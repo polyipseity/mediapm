@@ -33,7 +33,16 @@ use tokio::sync::Notify;
 use crate::error::ConductorError;
 
 /// Current on-disk index format marker.
-const INDEX_VERSION: u32 = 1;
+///
+/// Version 2 dropped the persisted prune timestamp: an explicit prune has no
+/// cooldown, and the background loop keeps its interval in memory, so nothing
+/// reads a stored run time any more.
+const INDEX_VERSION: u32 = 2;
+/// First index format, which also persisted a prune timestamp.
+///
+/// Read for compatibility so an upgrade keeps the entries instead of treating
+/// the file as unreadable; the next write publishes [`INDEX_VERSION`].
+const LEGACY_INDEX_VERSION: u32 = 1;
 /// Default metadata index file name.
 const DEFAULT_INDEX_FILE_NAME: &str = "tools.json";
 
@@ -42,8 +51,6 @@ const CACHE_PRUNE_INTERVAL_SECONDS: u64 = crate::defaults::DEFAULT_CACHE_PRUNE_I
 
 /// Fixed entry TTL for automatic cache eviction (7 days).
 pub const ENTRY_TTL_SECONDS: u64 = crate::defaults::DEFAULT_CACHE_ENTRY_TTL_SECONDS;
-/// Minimum interval between full prune scans (24 hours).
-const PRUNE_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 /// Minimum interval between persisted access-timestamp updates (5 minutes).
 const TOUCH_PERSIST_INTERVAL_SECONDS: u64 = 5 * 60;
 
@@ -189,6 +196,88 @@ impl Drop for InFlightIndexWrite {
     }
 }
 
+/// Cancellation signal shared by the background prune loop and its owner.
+///
+/// The flag is the state the loop reads between passes, and the notify is what
+/// wakes a loop already waiting for the next interval, so a cancelled loop
+/// leaves the wait instead of sleeping it out. It is in memory only: a
+/// cancelled loop keeps nothing on disk to resume from.
+#[derive(Debug, Default)]
+struct PruneCancel {
+    /// Set once cancellation is requested; never cleared.
+    cancelled: Arc<AtomicBool>,
+    /// Wakes a loop waiting for the next interval.
+    wake: Notify,
+}
+
+impl PruneCancel {
+    /// Requests cancellation and wakes a waiting loop. Idempotent.
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.wake.notify_waiters();
+    }
+
+    /// Whether cancellation was requested.
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once cancellation was requested.
+    ///
+    /// Interest is registered before the flag is read, so a [`Self::cancel`]
+    /// between the two calls still wakes this waiter.
+    async fn cancelled(&self) {
+        loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Spawns the background prune loop and wraps it in its guard.
+///
+/// The first pass runs immediately, so opening a cache starts with a prune.
+/// Each later pass waits `interval` counted from the previous pass's
+/// completion, and the wait is [`PruneCancel`]-selected so cancellation ends
+/// the loop promptly instead of after the interval.
+fn spawn_prune_loop(
+    cas: FileSystemCas,
+    domains: BTreeMap<String, DomainState>,
+    clock: Clock,
+    interval: Duration,
+    cancel: &Arc<PruneCancel>,
+    #[cfg(test)] prune_passes: Option<Arc<AtomicU64>>,
+) -> BackgroundMaintenanceGuard {
+    let loop_cancel = Arc::clone(cancel);
+    let domain_names: Vec<String> = domains.keys().cloned().collect();
+    let handle = tokio::spawn(async move {
+        loop {
+            if loop_cancel.is_cancelled() {
+                break;
+            }
+            for domain in &domain_names {
+                let _ = prune_expired_inner_core(&cas, &domains, domain, clock.now()).await;
+            }
+            #[cfg(test)]
+            if let Some(prune_passes) = &prune_passes {
+                prune_passes.fetch_add(1, Ordering::SeqCst);
+            }
+            // Rest between passes: the wait starts only now that this pass
+            // finished, never when it started.
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = loop_cancel.cancelled() => break,
+            }
+        }
+    });
+    BackgroundMaintenanceGuard::new(Arc::clone(&cancel.cancelled), handle)
+}
+
 /// Generic CAS-backed multi-domain cache.
 ///
 /// Manages multiple named domains, each with its own index file and TTL,
@@ -226,6 +315,8 @@ pub struct Cache {
     /// Resolved policy, kept so a test can observe that the caller's value was
     /// threaded into the loop rather than the engine default.
     prune_interval: Duration,
+    /// Cancellation signal shared with the background prune loop.
+    prune_cancel: Arc<PruneCancel>,
 }
 
 /// Creates the CAS store and loads all domain index files.
@@ -312,10 +403,10 @@ async fn open_domain_setup_with_cache_ttl(
     Ok((cas, domains_map))
 }
 
-/// Core prune logic without cooldown check, for one domain.
+/// Core prune logic for one domain.
 ///
-/// Used by the background maintenance loop so background prunes do not
-/// interfere with [`Cache::prune_expired_entries`] cooldown tracking.
+/// The background maintenance loop and the foreground prune both run this, so
+/// there is one definition of what expires and what is reclaimed.
 ///
 /// Takes the CAS store and domain map directly instead of a full [`Cache`]:
 /// the background prune task captures owned clones, so it never keeps a
@@ -339,7 +430,7 @@ async fn prune_expired_inner_core(
     // All domain_state borrows are dropped before any await so the
     // resulting Future is Send (required by tokio::spawn background
     // loop).
-    let (_cutoff, index_path, expired_keys, expired_hashes) = {
+    let (index_path, expired_keys, expired_hashes) = {
         let domain_state = domains
             .get(domain)
             .ok_or_else(|| ConductorError::Workflow(format!("unknown cache domain '{domain}'")))?;
@@ -356,22 +447,13 @@ async fn prune_expired_inner_core(
                 expired_hashes.push(entry.hash.clone());
             }
         }
-        if !expired_keys.is_empty() {
-            for key in &expired_keys {
-                index.entries.remove(key);
-            }
-            // A pass that removed something records when it ran; Phase 2
-            // publishes this together with the rows it removed. An empty pass
-            // stamps nothing on purpose: the background loop drives this core
-            // on every tick with no gate, and a stamp over an index with
-            // nothing to prune would close the manual gate for the next day
-            // over work that never happened.
-            index.last_prune_unix_seconds = now;
+        for key in &expired_keys {
+            index.entries.remove(key);
         }
         // domain_state and index (MutexGuard) dropped here. The snapshot is
         // deliberately *not* taken here: Phase 2 re-reads the live index
         // under the same lock it writes under.
-        (cutoff, index_path, expired_keys, expired_hashes)
+        (index_path, expired_keys, expired_hashes)
     };
 
     // ── Phase 2: persist the mutated index via spawn_blocking ──
@@ -529,6 +611,7 @@ impl Cache {
     ) -> Result<Self, ConductorError> {
         let (cas, domains_map) =
             open_domain_setup_with_cache_ttl(root, domains, verify_strategies, cache_ttl).await?;
+        let prune_cancel = Arc::new(PruneCancel::default());
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -538,48 +621,33 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval,
+            prune_cancel: Arc::clone(&prune_cancel),
         };
 
-        // Start background prune loop that iterates all domains.
-        //
-        // Capture owned clones of the CAS and domain map instead of a full
-        // `Cache` clone: a captured clone would keep the last `Cache` alive
+        // The loop gets owned clones of the CAS, domains and clock instead of
+        // a `Cache` clone: a captured clone would keep the last `Cache` alive
         // until runtime teardown, at which point its Drop index flush would
-        // recreate a tempdir the owning scope already removed (orphan leak
-        // of index-only directories under `$TMPDIR`).
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_clone = cancelled.clone();
-        let bg_cas = cache.cas.clone();
-        let bg_domains = cache.domains.clone();
-        let bg_clock = cache.clock.clone();
-        let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
-        let loop_interval = cache.prune_interval;
-        let handle = tokio::spawn(async move {
-            loop {
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                for domain in &domain_names {
-                    let _ = prune_expired_inner_core(&bg_cas, &bg_domains, domain, bg_clock.now())
-                        .await;
-                }
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(loop_interval).await;
-            }
-        });
-        cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
+        // recreate a tempdir the owning scope already removed (orphan leak of
+        // index-only directories under `$TMPDIR`).
+        cache.bg_guard = Some(Arc::new(spawn_prune_loop(
+            cache.cas.clone(),
+            cache.domains.clone(),
+            cache.clock.clone(),
+            cache.prune_interval,
+            &prune_cancel,
+            #[cfg(test)]
+            None,
+        )));
         Ok(cache)
     }
 
     /// Opens a multi-domain cache at the given root **without** starting the
-    /// 24-hour background prune loop.
+    /// background prune loop.
     ///
     /// Intended for short-lived CLI invocations (e.g. `mediapm global
     /// tool-cache status` / `prune`) where a lingering background thread would
     /// outlive the process and hold the CAS lock. Pruning is performed only
-    /// on explicit demand via [`Cache::prune_expired_immediate`].
+    /// on explicit demand via [`Cache::prune_expired_entries`].
     ///
     /// # Errors
     ///
@@ -645,6 +713,7 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval: Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
+            prune_cancel: Arc::new(PruneCancel::default()),
         })
     }
 
@@ -704,6 +773,9 @@ impl Cache {
     /// dispatches to the blocking pool and
     /// [`tokio::task::spawn_blocking`] panics with no runtime to dispatch to.
     pub async fn shutdown(&self) {
+        // Wake a loop that is waiting for the next interval before the guard
+        // aborts it, so the wait ends through its own cancellation branch.
+        self.prune_cancel.cancel();
         if let Some(guard) = self.bg_guard.as_ref() {
             guard.shutdown().await;
         }
@@ -743,26 +815,6 @@ impl Cache {
         let result = body(&cache).await;
         cache.shutdown().await;
         Ok(result)
-    }
-
-    /// Prunes expired entries for one domain **immediately**, bypassing the
-    /// 24-hour `PRUNE_INTERVAL_SECONDS` cooldown enforced by
-    /// [`Cache::prune_expired_entries`].
-    ///
-    /// A manual prune must actually remove expired entries regardless of when
-    /// the last automatic or manual prune ran. The cooldown applies only to
-    /// the automatic background loop.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConductorError`] when the domain is unknown or index locking
-    /// or persistence fails.
-    pub async fn prune_expired_immediate(
-        &self,
-        domain: &str,
-    ) -> Result<CachePruneReport, ConductorError> {
-        let now = self.clock.now();
-        self.prune_expired_inner(domain, now).await
     }
 
     /// Returns a reference to the underlying CAS store.
@@ -917,9 +969,9 @@ impl Cache {
     /// Removes expired index rows and their unreferenced CAS payloads for
     /// one domain.
     ///
-    /// This method enforces the `PRUNE_INTERVAL_SECONDS` cooldown between
-    /// successive prunes per domain. Use `Self::prune_expired_inner` to bypass the
-    /// cooldown.
+    /// Runs every time it is called: an explicit prune has no cooldown, so
+    /// back-to-back calls each scan. Only the background loop paces itself,
+    /// and it keeps that interval in memory.
     ///
     /// # Errors
     ///
@@ -930,40 +982,13 @@ impl Cache {
         domain: &str,
     ) -> Result<CachePruneReport, ConductorError> {
         let now = self.clock.now();
-        let last_prune = {
-            let domain_state = self.domains.get(domain).ok_or_else(|| {
-                ConductorError::Workflow(format!("unknown cache domain '{domain}'"))
-            })?;
-            let index = domain_state.index.lock().map_err(|_| {
-                ConductorError::Internal("locking cache index mutex failed".to_string())
-            })?;
-            index.last_prune_unix_seconds
-        };
-        if now.saturating_sub(last_prune) < PRUNE_INTERVAL_SECONDS {
-            return Ok(CachePruneReport::default());
-        }
-        // Advance last_prune before proceeding so this call starts its own
-        // cooldown. A pass that removes entries stamps the same field in
-        // `prune_expired_inner_core`, so the gate above counts from the last
-        // prune that did work - this call or any other path's.
-        {
-            let domain_state = self.domains.get(domain).ok_or_else(|| {
-                ConductorError::Workflow(format!("unknown cache domain '{domain}'"))
-            })?;
-            let mut index = domain_state.index.lock().map_err(|_| {
-                ConductorError::Internal("locking cache index mutex failed".to_string())
-            })?;
-            index.last_prune_unix_seconds = now;
-        }
         self.prune_expired_inner(domain, now).await
     }
 
-    /// Core prune logic without cooldown check, for one domain.
+    /// Core prune logic for one domain.
     ///
-    /// This is the foreground path into [`prune_expired_inner_core`]:
-    /// [`Self::prune_expired_immediate`] calls it directly and
-    /// [`Self::prune_expired_entries`] calls it after its gate. The background
-    /// maintenance loop calls [`prune_expired_inner_core`] itself.
+    /// This is the foreground path into [`prune_expired_inner_core`]; the
+    /// background maintenance loop calls that free function itself.
     ///
     /// Synchronous filesystem I/O (index write, hash-refererence scan) is
     /// offloaded to [`tokio::task::spawn_blocking`] to avoid blocking the
@@ -1061,13 +1086,8 @@ fn normalize_index_file_name(value: &str) -> String {
 /// Persisted cache index file envelope (`*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct CacheIndex {
-    /// Envelope version marker.
+    /// Envelope version marker ([`INDEX_VERSION`] when written).
     version: u32,
-    /// When pruning last ran (Unix seconds): the gated manual call stamps it
-    /// before delegating, and any other pass stamps it when it removes an
-    /// entry.
-    #[serde(default)]
-    last_prune_unix_seconds: u64,
     /// Cache metadata rows keyed by logical identity key.
     #[serde(default)]
     entries: BTreeMap<String, CacheIndexEntry>,
@@ -1075,7 +1095,28 @@ struct CacheIndex {
 
 impl Default for CacheIndex {
     fn default() -> Self {
-        Self { version: INDEX_VERSION, last_prune_unix_seconds: 0, entries: BTreeMap::new() }
+        Self { version: INDEX_VERSION, entries: BTreeMap::new() }
+    }
+}
+
+impl CacheIndex {
+    /// Whether this envelope uses a format this build can read.
+    fn is_readable_version(&self) -> bool {
+        self.version == INDEX_VERSION || self.version == LEGACY_INDEX_VERSION
+    }
+
+    /// Migrates a readable envelope to [`INDEX_VERSION`].
+    ///
+    /// [`LEGACY_INDEX_VERSION`] also persisted a prune timestamp. Serde
+    /// ignores that unknown field, and the rows carry over unchanged, so an
+    /// upgrade keeps its cache instead of treating the file as unreadable and
+    /// re-downloading everything. The next write publishes
+    /// [`INDEX_VERSION`].
+    fn migrated(mut self) -> Self {
+        if self.version == LEGACY_INDEX_VERSION {
+            self.version = INDEX_VERSION;
+        }
+        self
     }
 }
 
@@ -1098,7 +1139,7 @@ async fn load_index_file(index_path: &Path) -> CacheIndex {
     let Ok(parsed) = serde_json::from_str::<CacheIndex>(&raw) else {
         return CacheIndex::default();
     };
-    if parsed.version == INDEX_VERSION { parsed } else { CacheIndex::default() }
+    if parsed.is_readable_version() { parsed.migrated() } else { CacheIndex::default() }
 }
 
 /// Synchronous version of [`load_index_file`] for use inside
@@ -1111,7 +1152,7 @@ fn load_index_file_sync(index_path: &Path) -> CacheIndex {
     let Ok(parsed) = serde_json::from_str::<CacheIndex>(&raw) else {
         return CacheIndex::default();
     };
-    if parsed.version == INDEX_VERSION { parsed } else { CacheIndex::default() }
+    if parsed.is_readable_version() { parsed.migrated() } else { CacheIndex::default() }
 }
 
 /// Collects active hash references from all index files under one cache
@@ -1314,6 +1355,12 @@ impl Cache {
         self.bg_guard.clone()
     }
 
+    /// Test-only: cancels the prune loop through its own signal without
+    /// aborting its task, so a test can observe the loop leaving its wait.
+    fn cancel_prune_loop_cooperatively(&self) {
+        self.prune_cancel.cancel();
+    }
+
     /// Test-only: returns the number of index writes this domain has dispatched
     /// to the blocking pool and not yet seen finish.
     #[must_use]
@@ -1349,6 +1396,7 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval: Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
+            prune_cancel: Arc::new(PruneCancel::default()),
         }
     }
 
@@ -1369,6 +1417,7 @@ impl Cache {
     ) -> Self {
         let (cas, domains_map) =
             open_domain_setup(root, domains, Vec::new()).await.expect("open cache");
+        let prune_cancel = Arc::new(PruneCancel::default());
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -1378,34 +1427,16 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval,
+            prune_cancel: Arc::clone(&prune_cancel),
         };
-        // Same capture pattern as `Cache::open`: owned clones of the CAS,
-        // domain map and clock, so the task never keeps a `Cache` alive past
-        // its owning scope (see `Cache::open` for the leak rationale).
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_clone = cancelled.clone();
-        let bg_cas = cache.cas.clone();
-        let bg_domains = cache.domains.clone();
-        let bg_clock = cache.clock.clone();
-        let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
-        let loop_interval = cache.prune_interval;
-        let handle = tokio::spawn(async move {
-            loop {
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                for domain in &domain_names {
-                    let _ = prune_expired_inner_core(&bg_cas, &bg_domains, domain, bg_clock.now())
-                        .await;
-                }
-                prune_passes.fetch_add(1, Ordering::SeqCst);
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(loop_interval).await;
-            }
-        });
-        cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
+        cache.bg_guard = Some(Arc::new(spawn_prune_loop(
+            cache.cas.clone(),
+            cache.domains.clone(),
+            cache.clock.clone(),
+            cache.prune_interval,
+            &prune_cancel,
+            Some(prune_passes),
+        )));
         cache
     }
 
@@ -1425,6 +1456,7 @@ impl Cache {
             entry_ttl_seconds,
         };
         let (cas, domains_map) = open_domain_setup(root, &[config], verify_strategies).await?;
+        let prune_cancel = Arc::new(PruneCancel::default());
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -1434,34 +1466,17 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval: Duration::from_secs(maintenance_interval_seconds),
+            prune_cancel: Arc::clone(&prune_cancel),
         };
-        // Capture owned clones of the CAS, domain map and clock instead of a
-        // full `Cache` clone: a captured clone would keep the last `Cache`
-        // alive until runtime teardown, at which point its Drop index flush
-        // would recreate a tempdir the owning scope already removed (orphan
-        // leak of index-only directories under `$TMPDIR`).
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_clone = cancelled.clone();
-        let bg_cas = cache.cas.clone();
-        let bg_domains = cache.domains.clone();
-        let bg_clock = cache.clock.clone();
-        let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
-        let handle = tokio::spawn(async move {
-            loop {
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                for domain in &domain_names {
-                    let _ = prune_expired_inner_core(&bg_cas, &bg_domains, domain, bg_clock.now())
-                        .await;
-                }
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(maintenance_interval_seconds)).await;
-            }
-        });
-        cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
+        cache.bg_guard = Some(Arc::new(spawn_prune_loop(
+            cache.cas.clone(),
+            cache.domains.clone(),
+            cache.clock.clone(),
+            cache.prune_interval,
+            &prune_cancel,
+            #[cfg(test)]
+            None,
+        )));
         Ok(cache)
     }
 
@@ -1479,6 +1494,7 @@ impl Cache {
             entry_ttl_seconds,
         };
         let (cas, domains_map) = open_domain_setup(root, &[config], Vec::new()).await?;
+        let prune_cancel = Arc::new(PruneCancel::default());
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -1488,34 +1504,16 @@ impl Cache {
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
             prune_interval: Duration::from_secs(maintenance_interval_seconds),
+            prune_cancel: Arc::clone(&prune_cancel),
         };
-        // Capture owned clones of the CAS, domain map and clock instead of a
-        // full `Cache` clone: a captured clone would keep the last `Cache`
-        // alive until runtime teardown, at which point its Drop index flush
-        // would recreate a tempdir the owning scope already removed (orphan
-        // leak of index-only directories under `$TMPDIR`).
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_clone = cancelled.clone();
-        let bg_cas = cache.cas.clone();
-        let bg_domains = cache.domains.clone();
-        let bg_clock = cache.clock.clone();
-        let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
-        let handle = tokio::spawn(async move {
-            loop {
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                for domain in &domain_names {
-                    let _ = prune_expired_inner_core(&bg_cas, &bg_domains, domain, bg_clock.now())
-                        .await;
-                }
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(maintenance_interval_seconds)).await;
-            }
-        });
-        cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
+        cache.bg_guard = Some(Arc::new(spawn_prune_loop(
+            cache.cas.clone(),
+            cache.domains.clone(),
+            cache.clock.clone(),
+            cache.prune_interval,
+            &prune_cancel,
+            None,
+        )));
         Ok(cache)
     }
 }
@@ -1524,7 +1522,7 @@ impl Cache {
 mod tests {
     use super::{
         CACHE_PRUNE_INTERVAL_SECONDS, Cache, CacheDomainConfig, ENTRY_TTL_SECONDS,
-        PRUNE_INTERVAL_SECONDS, TOUCH_PERSIST_INTERVAL_SECONDS, TestClock,
+        TOUCH_PERSIST_INTERVAL_SECONDS, TestClock,
     };
     use mediapm_cas::{CasApi, FileSystemCas, Hash, VerifyTriggerStrategy};
     use std::collections::BTreeSet;
@@ -1535,7 +1533,6 @@ mod tests {
 
     // Compile-time assertions: TTL constants must be at least one day/hour/minute.
     const _: () = assert!(ENTRY_TTL_SECONDS >= 24 * 60 * 60);
-    const _: () = assert!(PRUNE_INTERVAL_SECONDS >= 60 * 60);
     const _: () = assert!(TOUCH_PERSIST_INTERVAL_SECONDS >= 60);
 
     // Teardown contract for every test in this module: a cache opened by an
@@ -1944,9 +1941,8 @@ mod tests {
     /// point: with a real clock this test could only assert the first, because
     /// whether it saw `T` or `T + ttl` depended on where the wall clock stood.
     ///
-    /// The prunes go through [`Cache::prune_expired_immediate`] because the
-    /// cooldown-gated entry point would answer `0` for the second reading
-    /// without consulting the entry at all.
+    /// The prunes go through [`Cache::prune_expired_entries`], the same entry
+    /// point the loop's core uses, so both readings consult the entry.
     #[tokio::test]
     async fn touch_bumps_last_access_and_prevents_prune() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
@@ -1967,12 +1963,12 @@ mod tests {
         clock.set(1_001);
         cache.touch("test", "key");
 
-        let report = cache.prune_expired_immediate("test").await.expect("prune");
+        let report = cache.prune_expired_entries("test").await.expect("prune");
         assert_eq!(report.removed_entries, 0, "the touch refreshed this entry");
         assert_eq!(cache.lookup_bytes("test", "key").await, Some(b"data".to_vec()));
 
         clock.set(1_002);
-        let report = cache.prune_expired_immediate("test").await.expect("prune");
+        let report = cache.prune_expired_entries("test").await.expect("prune");
         assert_eq!(report.removed_entries, 1, "one ttl past the touch it expires");
     }
 
@@ -2042,8 +2038,7 @@ mod tests {
         // A hand-driven clock and no background loop. The payload assertion
         // compares the entry's age, and a real clock can tick to the next
         // second between the store and the lookup; the loop would also prune
-        // both zero-TTL domains on its own schedule. The base second is past
-        // the 24h cooldown so the first gated prune is not swallowed.
+        // both zero-TTL domains on its own schedule.
         let clock = TestClock::new(1_000_000);
         let cache = Cache::with_test_clock(
             root.path(),
@@ -2142,8 +2137,8 @@ mod tests {
     /// which [`background_maintenance_cross_index_preserves_blob`] claims to
     /// cover but never does.
     ///
-    /// That test hand-calls [`Cache::prune_expired_entries`], the
-    /// cooldown-gated entry point, while the loop calls
+    /// That test hand-calls [`Cache::prune_expired_entries`], the foreground
+    /// entry point, while the loop calls
     /// [`Cache::prune_expired_inner`] for every domain with no gate at all.
     /// Driving the loop's own function is what makes the cross-domain
     /// reference check an assertion about the background maintenance path
@@ -2292,7 +2287,6 @@ mod tests {
         let live_hash = Hash::from_bytes([42u8; 32]).to_string();
         let content_index = super::CacheIndex {
             version: super::INDEX_VERSION,
-            last_prune_unix_seconds: 1,
             entries: std::collections::BTreeMap::from([(
                 "unrelated-key".to_string(),
                 super::CacheIndexEntry {
@@ -2303,7 +2297,6 @@ mod tests {
         };
         let metadata_index = super::CacheIndex {
             version: super::INDEX_VERSION,
-            last_prune_unix_seconds: 1,
             entries: std::collections::BTreeMap::from([(
                 "live-key".to_string(),
                 super::CacheIndexEntry { hash: live_hash.clone(), last_access_unix_seconds: 1 },
@@ -2324,7 +2317,13 @@ mod tests {
                     let mut index = metadata_index.clone();
                     // Vary the bytes so every round really replaces the
                     // destination instead of rewriting identical content.
-                    index.last_prune_unix_seconds = round + 1;
+                    index.entries.insert(
+                        "rewrite-round".to_string(),
+                        super::CacheIndexEntry {
+                            hash: Hash::from_bytes([7u8; 32]).to_string(),
+                            last_access_unix_seconds: round + 1,
+                        },
+                    );
                     super::write_index_file(&writer_path, &index)
                         .expect("rewrite the metadata index");
                     round += 1;
@@ -2515,49 +2514,6 @@ mod tests {
         );
     }
 
-    /// Verifies that prune cooldown (24h) prevents re-pruning within the
-    /// interval.
-    #[tokio::test]
-    async fn prune_cooldown_respects_interval() {
-        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
-        // A hand-driven clock and no background loop. The final lookup
-        // compares the entry's age, and a real clock can tick to the next
-        // second between the store and the lookup; the loop would also prune
-        // the zero-TTL entries on its own schedule. The base second is past
-        // the 24h cooldown so the first gated prune is not swallowed.
-        let clock = TestClock::new(1_000_000);
-        let cache = Cache::with_test_clock(
-            root.path(),
-            &[CacheDomainConfig {
-                domain: "test".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: 0,
-            }],
-            &clock,
-        )
-        .await;
-
-        // First prune — removes the immediately-expired entry.
-        cache.store_bytes("test", "expiring-key", b"ephemeral").await;
-        let report = cache.prune_expired_entries("test").await.expect("first prune");
-        assert!(report.removed_entries >= 1);
-
-        // Store a fresh entry.
-        cache.store_bytes("test", "fresh-key", b"fresh").await;
-
-        // Second prune within cooldown — must return empty report.
-        let report = cache.prune_expired_entries("test").await.expect("second prune");
-        assert_eq!(report.removed_entries, 0, "cooldown must prevent pruning");
-        assert_eq!(report.removed_payloads, 0, "cooldown must prevent payload removal");
-
-        // The entry survives because prune didn't run; the age-aware lookup
-        // proves it is still in the index although the zero TTL makes the
-        // fresh-only lookup miss it.
-        let retrieved = cache.lookup_bytes_with_age("test", "fresh-key").await;
-        assert_eq!(retrieved, Some((b"fresh".to_vec(), 0)));
-        cache.shutdown().await;
-    }
-
     /// Verifies that prune deletes the CAS payload blob when no index
     /// references its hash.
     #[tokio::test]
@@ -2620,10 +2576,10 @@ mod tests {
         );
     }
 
-    /// Verifies that `prune_expired_immediate` bypasses the 24h cooldown and
-    /// removes an expired entry even immediately after a prior prune.
+    /// Verifies that a manual prune has no cooldown: back-to-back calls each
+    /// remove the entries that expired since the previous one.
     #[tokio::test]
-    async fn cache_prune_expired_immediate_bypasses_cooldown() {
+    async fn manual_prune_repeats_back_to_back_without_cooldown() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         let cache = Cache::open_without_background(
             root.path(),
@@ -2637,7 +2593,7 @@ mod tests {
         .expect("open cache without background");
 
         cache.store_bytes("test", "expiring-key", b"ephemeral").await;
-        let first = cache.prune_expired_immediate("test").await.expect("first immediate prune");
+        let first = cache.prune_expired_entries("test").await.expect("first prune");
         assert!(first.removed_entries >= 1, "expired entry must be pruned");
         // The prune's own index write must have given its reservation back by
         // the time the call returns. This catches a reservation that is taken
@@ -2650,20 +2606,20 @@ mod tests {
             "a prune pass must release the index write reservation it took"
         );
 
-        // Store a fresh entry, then immediately prune again — cooldown must not
-        // block the immediate prune.
+        // Store a fresh entry, then prune again at once: no cooldown may
+        // swallow the second call.
         cache.store_bytes("test", "expiring-key-2", b"ephemeral-2").await;
-        let second = cache.prune_expired_immediate("test").await.expect("second immediate prune");
+        let second = cache.prune_expired_entries("test").await.expect("second prune");
         assert!(
             second.removed_entries >= 1,
-            "immediate prune must bypass cooldown and remove the new expired entry"
+            "a second manual prune must run and remove the newly expired entry"
         );
     }
 
-    /// Verifies that `prune_expired_immediate` reports removed payloads when
+    /// Verifies that `prune_expired_entries` reports removed payloads when
     /// the expired entry's blob is unreferenced by any domain.
     #[tokio::test]
-    async fn cache_prune_expired_immediate_reports_payloads() {
+    async fn prune_expired_reports_payloads() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         let cache = Cache::open_without_background(
             root.path(),
@@ -2680,7 +2636,7 @@ mod tests {
         cache.store_bytes("test", "expiring-key", &payload).await;
         let hash_text = cache.get_entry_hash("test", "expiring-key").expect("entry must exist");
 
-        let report = cache.prune_expired_immediate("test").await.expect("immediate prune");
+        let report = cache.prune_expired_entries("test").await.expect("prune");
         assert!(report.removed_entries >= 1, "expired entry must be pruned");
         assert!(
             report.removed_payloads >= 1,
@@ -2693,7 +2649,7 @@ mod tests {
         let hash = Hash::from_str(&hash_text).expect("valid hash");
         assert!(
             fresh_cas.get(hash).await.is_err(),
-            "blob must be physically deleted from CAS after immediate prune"
+            "blob must be physically deleted from CAS after the prune"
         );
     }
 
@@ -2701,7 +2657,7 @@ mod tests {
     /// blocking index-write closure can run to completion.
     ///
     /// The domain index mutex is taken first and held while the prune is
-    /// dispatched. The real [`Cache::prune_expired_immediate`] path drives
+    /// dispatched. The real [`Cache::prune_expired_entries`] path drives
     /// [`super::prune_expired_inner_core`], which reserves in
     /// [`super::InFlightIndexWrites`] before handing Phase 2 to the blocking
     /// pool, so the spawned closure blocks on that mutex after taking the
@@ -2750,7 +2706,7 @@ mod tests {
 
         let prune_cache = cache.clone();
         let mut prune_task =
-            tokio::spawn(async move { prune_cache.prune_expired_immediate("test").await });
+            tokio::spawn(async move { prune_cache.prune_expired_entries("test").await });
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -2834,9 +2790,6 @@ mod tests {
     /// second, one ttl past the content row and far short of the metadata
     /// row.
     ///
-    /// The clock starts well past `PRUNE_INTERVAL_SECONDS` on purpose: the
-    /// fresh index's `last_prune` is zero, and this test is about the payload
-    /// reference, not about the cooldown gate swallowing the prune.
     #[tokio::test]
     async fn prune_expired_cross_index_shared_hash_preserves_blob() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
@@ -2927,17 +2880,16 @@ mod tests {
         );
     }
 
-    /// Pins that a prune pass which removes entries records its run in the
-    /// index it rewrites.
+    /// Pins that a prune pass persists no checkpoint: the index keeps only
+    /// its format version and rows.
     ///
-    /// The stamp used to be written only by the gated `prune_expired_entries`
-    /// call, which production never reaches (`prune_expired_immediate` is the
-    /// foreground entry), so what a real prune did was never recorded. The
-    /// assertion reads the index file back rather than the in-memory index,
-    /// so the stamp has to have been published with the rows the pass
-    /// removed, not merely set.
+    /// The background loop's schedule lives in memory, so nothing on disk may
+    /// record when a pass ran or where it stopped; a later run would otherwise
+    /// resume from stale work instead of starting a fresh pass. The assertion
+    /// reads the index file back, so it covers what was published rather than
+    /// what the in-memory index holds.
     #[tokio::test]
-    async fn the_background_prune_stamps_last_prune() {
+    async fn a_prune_persists_no_checkpoint_fields() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         let clock = TestClock::new(1_000);
         let cache = Cache::with_test_clock(
@@ -2963,11 +2915,60 @@ mod tests {
         .expect("background prune pass");
         assert_eq!(report.removed_entries, 1, "the pass under test has to have pruned something");
 
-        let reloaded = super::load_index_file_sync(&root.path().join("tools.json"));
+        let raw = std::fs::read_to_string(root.path().join("tools.json")).expect("read index");
+        let persisted: serde_json::Value = serde_json::from_str(&raw).expect("parse index");
+        let keys: BTreeSet<&str> = persisted
+            .as_object()
+            .expect("index is a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(
-            reloaded.last_prune_unix_seconds, 1_000,
-            "a prune that removed an entry has to stamp the index it rewrote with the second it ran"
+            keys,
+            BTreeSet::from(["entries", "version"]),
+            "the index must hold only rows and its format version, no prune checkpoint"
         );
+        assert_eq!(persisted["version"], super::INDEX_VERSION);
+    }
+
+    /// A v1 index keeps its rows: the reader accepts the first format, drops
+    /// the prune timestamp this build no longer writes, and the reference scan
+    /// still sees the hash so a prune cannot reclaim a live payload.
+    #[test]
+    fn legacy_index_version_keeps_entries_and_references() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let index_path = root.path().join("tools.json");
+        let hash = Hash::from_bytes([9u8; 32]).to_string();
+        // Exactly the v1 shape, including the prune timestamp.
+        std::fs::write(
+            &index_path,
+            format!(
+                "{{\"version\":1,\"last_prune_unix_seconds\":1000,\"entries\":{{\"key\":{{\"hash\":\"{hash}\",\"last_access_unix_seconds\":900}}}}}}"
+            ),
+        )
+        .expect("seed v1 index");
+
+        let loaded = super::load_index_file_sync(&index_path);
+        assert_eq!(
+            loaded.version,
+            super::INDEX_VERSION,
+            "a readable legacy index migrates in memory"
+        );
+        assert_eq!(loaded.entries.len(), 1, "the legacy rows must survive the upgrade");
+        assert!(
+            super::collect_referenced_hashes_from_indexes(root.path()).contains(&hash),
+            "the prune scan must still see a legacy index's references"
+        );
+    }
+
+    /// An index written by a newer format is unreadable, so it loads empty
+    /// rather than being guessed at.
+    #[test]
+    fn unknown_index_version_loads_empty() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let index_path = root.path().join("tools.json");
+        std::fs::write(&index_path, "{\"version\":99,\"entries\":{}}").expect("seed future index");
+        assert!(super::load_index_file_sync(&index_path).entries.is_empty());
     }
 
     /// Verifies that the background prune loop removes expired entries.
@@ -3119,6 +3120,65 @@ mod tests {
         assert!(
             prune_passes.load(Ordering::SeqCst) > after_first,
             "a pass must run after the configured interval"
+        );
+        cache.shutdown().await;
+    }
+
+    /// A cancelled prune loop leaves its interval wait instead of sleeping it
+    /// out, and persists no checkpoint or pause artifact.
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_the_prune_loop_mid_wait_exits_promptly() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let clock = TestClock::new(1_000);
+        let prune_passes = Arc::new(AtomicU64::new(0));
+        let cache = Cache::with_test_clock_and_loop(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+            &clock,
+            Arc::clone(&prune_passes),
+            // Long enough that only cancellation can end the wait below.
+            Duration::from_secs(3_600),
+        )
+        .await;
+        // The first pass runs on open; wait for it so the loop is parked in
+        // its wait when cancellation arrives.
+        for _ in 0..128 {
+            if prune_passes.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(prune_passes.load(Ordering::SeqCst) > 0, "the first pass must run on open");
+        let guard = cache.get_bg_guard().expect("background guard");
+
+        // Cooperative cancellation only: no abort, so the loop can stop only
+        // by selecting the cancellation branch of its wait.
+        cache.cancel_prune_loop_cooperatively();
+        for _ in 0..128 {
+            if guard.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(
+            guard.is_finished(),
+            "the loop must exit at its wait when cancelled, not after the interval"
+        );
+
+        // A later run must start fresh: nothing may record where this one stopped.
+        let names: BTreeSet<String> = std::fs::read_dir(root.path())
+            .expect("read cache root")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            BTreeSet::from(["store".to_string(), "tools.json".to_string()]),
+            "the cancelled loop must leave no checkpoint or pause artifact"
         );
         cache.shutdown().await;
     }

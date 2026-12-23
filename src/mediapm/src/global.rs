@@ -222,10 +222,10 @@ pub(crate) mod opened_cache_policy {
 
 /// Returns the status of the global tool cache.
 ///
-/// Opens the user-level cache **without** starting the 24-hour background
-/// prune loop (a short-lived CLI must not spawn a lingering thread), then
-/// reports the real entry counts from each domain index plus the cache
-/// root/store/index paths.
+/// Opens the user-level cache **without** starting the background prune loop
+/// (a short-lived CLI must not spawn a lingering thread), then reports the
+/// real entry counts from each domain index plus the cache root/store/index
+/// paths.
 ///
 /// When `cache_root_override` is `Some`, the cache is opened at that root
 /// instead of the resolved default. `cache_ttls` is the run's resolved
@@ -274,10 +274,10 @@ pub struct GlobalToolCacheStatus {
 
 /// Prunes expired entries from the global tool cache.
 ///
-/// Opens the user-level cache **without** starting the 24-hour background
-/// prune loop, then performs an immediate prune (bypassing the automatic
-/// cooldown) across both cache domains and reports the removed entry and
-/// payload counts.
+/// Opens the user-level cache **without** starting the background prune loop,
+/// then prunes both cache domains and reports the removed entry and payload
+/// counts. An explicit prune always runs: only the background loop paces
+/// itself, and it does so in memory.
 ///
 /// When `cache_root_override` is `Some`, the cache is opened at that root
 /// instead of the resolved default. `cache_ttls` is the run's resolved
@@ -299,7 +299,7 @@ pub async fn global_tool_cache_prune_expired(
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
     for domain in cache_ttls.domains() {
-        let report = cache.prune_expired_immediate(&domain.domain).await?;
+        let report = cache.prune_expired_entries(&domain.domain).await?;
         removed_entries = removed_entries.saturating_add(report.removed_entries);
         removed_payloads = removed_payloads.saturating_add(report.removed_payloads);
     }
