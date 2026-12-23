@@ -107,5 +107,13 @@ name = "conductor_demo"
 required-features = ["cli"]
 
 [[example]]
+name = "conductor_explicit_conductor_generated_ncl"
+required-features = ["cli"]
+
+[[example]]
+name = "conductor_explicit_conductor_ncl"
+required-features = ["cli"]
+
+[[example]]
 name = "conductor_runtime_diagnostics"
 required-features = ["cli"]
