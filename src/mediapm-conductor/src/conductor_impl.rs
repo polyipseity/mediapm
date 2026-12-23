@@ -17,7 +17,9 @@ use crate::api::{
     RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::config::documents::NickelDocument;
-use crate::config::source::{ConfigOrigin, ConfigSource};
+#[cfg(feature = "cli")]
+use crate::config::source::ConfigOrigin;
+use crate::config::source::ConfigSource;
 use crate::config::versions;
 use crate::config::{ExternalDataEntry, InstanceKeySecretConfig};
 use crate::error::{ConductorError, ShutdownError};
@@ -1774,6 +1776,7 @@ fn load_unified_config_from_paths(
 /// loaded: the CAS verify strategies and the reconstructed-bytes cache TTL are
 /// runtime policy, so they must be read from the same merged document set the
 /// run itself will use rather than from a hard-coded default.
+#[cfg(feature = "cli")]
 pub(crate) fn load_runtime_config_from_paths(
     config_paths: &[ConfigSource],
 ) -> Result<crate::config::ConductorRuntimeConfig, ConductorError> {
@@ -2126,6 +2129,7 @@ pub(crate) fn outermost_config_dir(config_paths: &[ConfigSource], conductor_dir:
 pub(crate) const CONDUCTOR_USER_DOCUMENT_NAME: &str = "conductor.ncl";
 
 /// File name of the machine-owned standalone configuration document.
+#[cfg(feature = "cli")]
 pub(crate) const CONDUCTOR_GENERATED_DOCUMENT_NAME: &str = "conductor.generated.ncl";
 
 /// File name the standalone conductor used to create for the user document.
@@ -2204,6 +2208,7 @@ fn find_first_config(conductor_dir: &Path) -> Option<PathBuf> {
 ///
 /// Returns [`ConductorError`] when discovery or merging fails, a document
 /// cannot be encoded, or a document cannot be written.
+#[cfg(feature = "cli")]
 pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(), ConductorError> {
     // Explicitly wired documents belong to their caller; the conductor does
     // not create defaults beside them.
@@ -2237,6 +2242,7 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
 /// Writes the minimal user document at `path` when it is missing.
 ///
 /// The file belongs to its owner: an existing one is never rewritten.
+#[cfg(feature = "cli")]
 fn write_user_document(path: &Path) -> Result<(), ConductorError> {
     if path.exists() {
         return Ok(());
@@ -2247,6 +2253,7 @@ fn write_user_document(path: &Path) -> Result<(), ConductorError> {
 /// Writes `bytes` at `path` atomically, unless the file already holds them.
 ///
 /// A repeated boot with unchanged content leaves the file's timestamp alone.
+#[cfg(feature = "cli")]
 fn write_config_document(path: &Path, bytes: &[u8]) -> Result<(), ConductorError> {
     if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
         return Ok(());
@@ -2271,6 +2278,7 @@ fn write_config_document(path: &Path, bytes: &[u8]) -> Result<(), ConductorError
 /// built from the possibly-relative `--conductor-dir`; comparing one against
 /// the other unresolved would miss the prefix and write a cwd-relative path
 /// that the resolver then re-resolves under the config directory.
+#[cfg(feature = "cli")]
 fn path_relative_to(target: &Path, base: &Path) -> PathBuf {
     let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
     let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
@@ -4748,6 +4756,7 @@ mod tests {
     /// A missing standalone configuration creates a minimal unbannered user
     /// document and an explicit generated one, and a second call rewrites
     /// neither.
+    #[cfg(feature = "cli")]
     #[test]
     fn ensure_config_documents_creates_minimal_user_and_explicit_generated_once() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -4820,6 +4829,7 @@ mod tests {
 
     /// The generated document is the explicit snapshot of the user
     /// document's policy, and it never reads itself back in.
+    #[cfg(feature = "cli")]
     #[test]
     fn ensure_config_documents_snapshots_user_policy_without_feedback() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -4889,6 +4899,7 @@ mod tests {
     /// already resolved; comparing them unresolved would fall back to the
     /// cwd-relative target, which the resolver then re-resolves under the
     /// config directory.
+    #[cfg(feature = "cli")]
     #[test]
     fn path_relative_to_absolutizes_both_operands() {
         let cwd = std::env::current_dir().expect("current dir");
@@ -4909,6 +4920,7 @@ mod tests {
 
     /// A legacy `config.ncl` is the project's user document: it is kept as-is
     /// and no second user document is created beside it.
+    #[cfg(feature = "cli")]
     #[test]
     fn ensure_config_documents_keeps_a_legacy_config_ncl_as_the_user_document() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -4939,6 +4951,7 @@ mod tests {
 
     /// Explicitly wired documents belong to their caller: no defaults are
     /// created beside them.
+    #[cfg(feature = "cli")]
     #[test]
     fn ensure_config_documents_leaves_explicitly_wired_documents_alone() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
