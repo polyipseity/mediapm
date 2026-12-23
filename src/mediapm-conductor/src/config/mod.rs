@@ -1312,12 +1312,6 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                         "environment" => {
                             config.environment = map.next_value()?;
                         }
-                        // Flat form accepted for direct serde tests (S-D3):
-                        // `platform_inherited_env_vars` at the top level maps
-                        // into the nested `environment` sub-record.
-                        "platform_inherited_env_vars" => {
-                            config.environment.platform_inherited_env_vars = map.next_value()?;
-                        }
                         "materialization" => {
                             config.materialization = map.next_value()?;
                         }
@@ -1341,7 +1335,6 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                                 other,
                                 &[
                                     "environment",
-                                    "platform_inherited_env_vars",
                                     "materialization",
                                     "paths",
                                     "lifecycle",

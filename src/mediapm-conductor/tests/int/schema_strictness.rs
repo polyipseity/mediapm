@@ -1911,7 +1911,7 @@ fn strict_serde_document_rejects_unknown_field() {
 #[test]
 fn strict_platform_env_rejects_unknown_key() {
     let msg = serde_reject::<ConductorRuntimeConfig>(serde_json::json!({
-        "platform_inherited_env_vars": { "bsd": [] },
+        "environment": { "platform_inherited_env_vars": { "bsd": [] } },
     }));
     assert!(msg.contains("bsd"), "error must name the unknown key: {msg}");
 }
@@ -1920,7 +1920,7 @@ fn strict_platform_env_rejects_unknown_key() {
 #[test]
 fn strict_platform_env_rejects_empty_env_name() {
     let msg = serde_reject::<ConductorRuntimeConfig>(serde_json::json!({
-        "platform_inherited_env_vars": { "linux": [""] },
+        "environment": { "platform_inherited_env_vars": { "linux": [""] } },
     }));
     assert!(msg.contains("non-empty"), "error must explain the non-empty rule: {msg}");
 }

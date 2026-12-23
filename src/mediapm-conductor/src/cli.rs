@@ -247,8 +247,11 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 &crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir),
                 crate::outputs::step_outputs_root(&paths.conductor_dir),
             );
-            Ok(Conductor::new(paths, cas, boot.mode, boot.verifier)
-                .with_step_outputs_root(step_outputs_root))
+            Ok(conductor_with_lifecycle(
+                Conductor::new(paths, cas, boot.mode, boot.verifier)
+                    .with_step_outputs_root(step_outputs_root),
+                &runtime,
+            ))
         })
         .await
 }
@@ -271,14 +274,49 @@ pub async fn open_configured_cas(
     let config_paths = crate::conductor_impl::discover_config_paths(paths)?;
     let runtime = crate::conductor_impl::load_runtime_config_from_paths(&config_paths)?;
     let cas = ConfiguredCas::FileSystem(
-        FileSystemCas::open_with_strategies_and_cache_ttl(
-            &paths.cas_store_dir,
-            runtime.to_verify_strategies(),
-            std::time::Duration::from_secs(runtime.lifecycle.cas_reconstructed_cache_ttl_seconds),
-        )
-        .await?,
+        FileSystemCas::open_with_options(&paths.cas_store_dir, &cas_open_options(&runtime)).await?,
     );
     Ok((cas, config_paths, runtime))
+}
+
+/// The CAS open policy the runtime documents state.
+///
+/// The standalone CLI is this store's owner, so every policy value comes from
+/// the merged documents: the verify strategies, the reconstructed-bytes cache
+/// TTL, and the maintenance interval. Leaving the interval at its default
+/// would silently keep the built-in schedule for every document.
+fn cas_open_options(runtime: &ConductorRuntimeConfig) -> mediapm_cas::CasOpenOptions {
+    mediapm_cas::CasOpenOptions {
+        verify_strategies: runtime.to_verify_strategies(),
+        cache_ttl: std::time::Duration::from_secs(
+            runtime.lifecycle.cas_reconstructed_cache_ttl_seconds,
+        ),
+        maintenance_interval: std::time::Duration::from_secs(
+            runtime.lifecycle.cas_maintenance_interval_seconds,
+        ),
+    }
+}
+
+/// Applies the runtime documents' lifecycle policy to the conductor the CLI
+/// builds.
+///
+/// The GC grace period, the maintenance interval, and the provisioned-tool
+/// TTL are captured by the facade before its first run, so a non-default
+/// document has to reach them here or the standalone CLI runs the built-in
+/// defaults.
+fn conductor_with_lifecycle<C>(
+    conductor: Conductor<C>,
+    runtime: &ConductorRuntimeConfig,
+) -> Conductor<C>
+where
+    C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
+{
+    conductor
+        .with_gc_settings(
+            runtime.lifecycle.instance_ttl_seconds,
+            runtime.lifecycle.conductor_maintenance_interval_seconds,
+        )
+        .with_provisioned_tool_ttl_seconds(runtime.lifecycle.provisioned_tool_ttl_seconds)
 }
 
 async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), ConductorError> {
@@ -804,13 +842,14 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use clap::Parser;
-    use mediapm_cas::{Hash, InMemoryCas};
+    use mediapm_cas::{ConfiguredCas, Hash, InMemoryCas};
     use mediapm_utils::Timestamp;
 
     use super::{
-        Cli, MarkerChange, StatusIcon, change_instance_invalidation, conductor_gc_state_block,
-        exported_schemas_line, format_note_line, gc_summary_line, imported_tool_line,
-        marker_change_line, removed_external_data_line, removed_tool_line,
+        Cli, MarkerChange, StatusIcon, cas_open_options, change_instance_invalidation,
+        conductor_gc_state_block, conductor_with_lifecycle, exported_schemas_line,
+        format_note_line, gc_summary_line, imported_tool_line, marker_change_line,
+        open_configured_cas, removed_external_data_line, removed_tool_line,
         set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
@@ -927,6 +966,65 @@ mod tests {
             force_disable: true,
         };
         assert_eq!(merge_secret_policy(cli_off, InstanceKeySecretConfig::default()), cli_off,);
+    }
+
+    /// A document's non-default lifecycle policy reaches both the CAS the CLI
+    /// opens and the conductor it builds: the maintenance interval, the GC
+    /// grace period, the conductor interval, and the provisioned-tool TTL are
+    /// read from the merged runtime instead of the built-in defaults.
+    #[tokio::test]
+    async fn document_lifecycle_policy_reaches_the_cli_store_and_conductor() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = dir.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        std::fs::write(
+            dir.path().join("conductor.ncl"),
+            concat!(
+                "{\n",
+                "  version = 12,\n",
+                "  tools = {},\n",
+                "  workflows = [],\n",
+                "  runtime = {\n",
+                "    lifecycle = {\n",
+                "      instance_ttl_seconds = 111,\n",
+                "      conductor_maintenance_interval_seconds = 222,\n",
+                "      cas_maintenance_interval_seconds = 333,\n",
+                "      provisioned_tool_ttl_seconds = 444,\n",
+                "    },\n",
+                "  },\n",
+                "}\n",
+            ),
+        )
+        .expect("write conductor document");
+
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+        let (cas, _config_paths, runtime) =
+            open_configured_cas(&paths).await.expect("open configured cas");
+        assert_eq!(
+            cas_open_options(&runtime).maintenance_interval,
+            std::time::Duration::from_secs(333),
+            "the document's CAS maintenance interval reaches the open options",
+        );
+
+        let conductor = conductor_with_lifecycle(
+            Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None),
+            &runtime,
+        );
+        assert_eq!(
+            conductor.gc_settings(),
+            (111, 222),
+            "the document's instance TTL and conductor interval reach the facade",
+        );
+        assert_eq!(
+            conductor.provisioned_tool_ttl_seconds(),
+            444,
+            "the document's provisioned-tool TTL reaches the facade",
+        );
+
+        let ConfiguredCas::FileSystem(store) = cas else {
+            panic!("a filesystem store path opens a filesystem store");
+        };
+        store.close().await;
     }
 
     /// A user-authored config that disables secrets must survive the same
