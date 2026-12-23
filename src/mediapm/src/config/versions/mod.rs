@@ -488,13 +488,14 @@ pub const CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException]
 pub const CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] = &[
     ExplicitFieldException {
         field: "tools.*",
-        reason: "tool specs keep the minimal encoding so a generated default never collides \
-                 with a user document that states another value",
+        reason: "mirrors user intent, and a rank-0 user document always outranks the \
+                 generated rank 1 document, so the exception avoids equal-rank noise, not \
+                 shadowing",
     },
     ExplicitFieldException {
         field: "external_data",
-        reason: "machine-owned entries are written as recorded; an empty map has nothing to \
-                 state and is skipped",
+        reason: "entries are recorded content written only when present; their hashes come \
+                 from user-owned declarations",
     },
 ];
 
