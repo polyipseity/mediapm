@@ -77,8 +77,8 @@ pub use mediapm_conductor::ConfigPayloadStaging;
 /// Payload staging strategy a choice resolves to.
 ///
 /// Re-exported beside [`ConfigPayloadStaging`]: both appear on the document
-/// surface ([`RuntimeMaterializationConfig::payload_staging`] and
-/// [`ToolRequirement::payload_staging`]).
+/// surface ([`mediapm_conductor::config::RuntimeMaterializationConfig::payload_staging`]
+/// and [`ToolRequirement::payload_staging`]).
 pub use mediapm_conductor::PayloadStaging;
 
 /// Supported file materialization methods in preference order.
@@ -733,7 +733,8 @@ pub struct ToolRequirement {
     )]
     pub max_output_slots: u32,
     /// How this tool's payload is staged, or `Inherit` for the library-wide
-    /// default in [`RuntimeMaterializationConfig::payload_staging`].
+    /// default in
+    /// [`mediapm_conductor::config::RuntimeMaterializationConfig::payload_staging`].
     ///
     /// Omitted from serialization when inherited, so a document states only the
     /// tools that chose differently.

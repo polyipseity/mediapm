@@ -7,7 +7,7 @@
 //!
 //! `run_conductor_gc` is the whole cycle, and only the operator path runs it:
 //! the explicit `conductor gc` command and the `Conductor::run_gc` facade
-//! method. The background maintenance loop runs [`run_conductor_state_gc`]
+//! method. The background maintenance loop runs `run_conductor_state_gc`
 //! instead (the instance and orphan phases) and hands CAS maintenance to the
 //! CAS store's own loop after it releases the state gate.
 //!

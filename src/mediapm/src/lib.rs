@@ -787,7 +787,7 @@ fn pick_unless_default<T: PartialEq>(override_value: T, config_value: T, default
 /// The conductor's model has no per-platform "not stated" state once resolved:
 /// an absent platform already reads as its default list. So the override is
 /// taken only when it differs from the default group, the same
-/// default-means-unstated sentinel [`pick_lifecycle`] uses; otherwise the
+/// default-means-unstated sentinel `pick_lifecycle` uses; otherwise the
 /// document's group applies.
 #[must_use]
 pub fn merge_platform_inherited_env_vars(

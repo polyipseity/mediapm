@@ -66,7 +66,7 @@ pub fn workspace_cache_root(runtime_dir: &Path) -> PathBuf {
 
 /// Path of the conductor maintenance cursor under `cache_root`.
 ///
-/// See [`crate::maintenance`] for why the progress is persisted and why
+/// See `crate::maintenance` for why the progress is persisted and why
 /// deleting the file is safe.
 #[must_use]
 pub fn maintenance_cursor_path(cache_root: &Path) -> PathBuf {

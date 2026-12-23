@@ -584,7 +584,7 @@ impl PayloadStaging {
 ///
 /// This is the *choice* a document states; [`PayloadStaging`] is the *resolved*
 /// strategy a step executes. [`Self::Inherit`] means the tool takes the
-/// document's default — [`ConductorRuntimeConfig::payload_staging`] — and the
+/// document's default — [`RuntimeMaterializationConfig::payload_staging`] — and the
 /// other three state a strategy outright. The distinction cannot outlive the
 /// document boundary: [`Self::resolve`] turns a choice into a concrete
 /// [`PayloadStaging`] while the document is read, so nothing downstream of the
@@ -683,7 +683,7 @@ pub struct ToolRuntime {
     /// How this tool asks for its payload to be staged.
     ///
     /// The default is [`ConfigPayloadStaging::Inherit`], which takes
-    /// [`ConductorRuntimeConfig::payload_staging`]; a document that states no
+    /// [`RuntimeMaterializationConfig::payload_staging`]; a document that states no
     /// default there stages in place. `in_place` and `hard_link` both read the
     /// provisioned payload directory, which is derived from the tools root and
     /// the conductor tool id at use time; a document that carries a content map

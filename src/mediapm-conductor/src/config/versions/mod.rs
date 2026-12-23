@@ -217,8 +217,8 @@ pub fn latest_version() -> u32 {
 ///
 /// This is the multi-document entry point. Merging is presence-preserving
 /// (explicit beats implicit) and therefore operates on the raw wire envelope,
-/// so it lives in [`merge`]. Routing load and merge through a single call
-/// keeps [`merge::SourceDocument`] — and the `*Latest` type it wraps —
+/// so it lives in `merge`. Routing load and merge through a single call
+/// keeps `merge::SourceDocument` — and the `*Latest` type it wraps —
 /// unnameable from outside `versions/`.
 ///
 /// # Errors
@@ -433,7 +433,7 @@ pub fn encode_user_document() -> Result<Vec<u8>, ConductorError> {
 ///
 /// This is the all-explicit encode path for the conductor's own generated
 /// documents: the top-level envelope fields are written even when empty
-/// ([`v_latest::NickelEnvelopeExplicit`]), and the runtime block is written in
+/// (`v_latest::NickelEnvelopeExplicit`), and the runtime block is written in
 /// full from the resolved values, defaults included. The caller resolves an
 /// omitted `paths.step_outputs` to the explicit path it stands for before
 /// calling, because only the caller knows the directories it resolves against.

@@ -217,7 +217,8 @@ pub fn resolve_materialization_preference_order(
 ///
 /// Unset means [`defaults::default_path_sanitization`] (`inherit`), and
 /// `inherit` at the document root has no parent, so it resolves to the
-/// materializer's global default, [`SanitizeNamesConfig::Enabled`]: reserved
+/// materializer's global default,
+/// [`SanitizeNamesConfig::Enabled`](crate::config::SanitizeNamesConfig::Enabled): reserved
 /// characters in interpolated components are rewritten rather than rejected.
 #[must_use]
 pub fn resolve_path_sanitization(latest: &MediaRuntimeStorageLatest) -> super::SanitizeNamesConfig {
@@ -293,7 +294,7 @@ pub struct RuntimeBoundaryDeviations {
 ///
 /// [`runtime_boundary`] writes these into every path knob so the produced
 /// document documents the whole path surface instead of leaving it implicit.
-/// The values are the ones [`MediaPmPaths`](crate::paths::MediaPmPaths)
+/// The values are the ones [`MediaPmPaths`]
 /// resolves when no override is supplied, expressed relative to the workspace
 /// root (which is how a `mediapm.ncl` spells them).
 ///
@@ -1123,7 +1124,7 @@ pub fn validate_v14_document(source: &str) -> Result<Value, MediaPmError> {
 }
 
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing every file in [`CONTRACT_SOURCES`]).
+/// module (importing every file in `CONTRACT_SOURCES`).
 ///
 /// # Errors
 ///

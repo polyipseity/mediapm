@@ -114,7 +114,8 @@ pub(crate) fn load_conductor_user_document(
 /// the truly minimal schema-valid document, `{ version = <latest> }`: every
 /// other field has a contract default, so the file states nothing the user did
 /// not choose. This is the documented exception to the all-explicit ruling (see
-/// [`CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS`]). An all-explicit user
+/// [`CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS`](crate::config::versions::CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS)).
+/// An all-explicit user
 /// footing would outrank the generated document in the ranked merge merely
 /// because the file exists.
 ///
