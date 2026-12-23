@@ -618,6 +618,11 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 
 /// Flattens hierarchy nodes into runtime entries with resolved paths.
 ///
+/// `default_sanitize` is the document-wide policy an entry inherits when it
+/// states none of its own: `runtime.materialization.path_sanitization` on the
+/// mediapm surface. A node's own `sanitize_names` still wins, and `inherit`
+/// falls back to this default.
+///
 /// # Errors
 ///
 /// Returns [`MediaPmError::Workflow`] wrapping the first structural failure
@@ -625,15 +630,10 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 /// validation.
 pub fn flatten_hierarchy_nodes_for_runtime(
     hierarchy: &[HierarchyNode],
+    default_sanitize: &SanitizeNamesConfig,
 ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
     let mut flattened = Vec::new();
-    flatten_hierarchy_nodes_inner(
-        hierarchy,
-        &[],
-        None,
-        &SanitizeNamesConfig::Enabled,
-        &mut flattened,
-    )?;
+    flatten_hierarchy_nodes_inner(hierarchy, &[], None, default_sanitize, &mut flattened)?;
 
     let mut seen_paths = BTreeMap::<(String, String), Vec<usize>>::new();
     let mut seen_hierarchy_ids = BTreeMap::<String, String>::new();
@@ -780,7 +780,10 @@ struct ConsumedVariant {
 /// Returns [`MediaPmError::Workflow`] when flattening rejects the hierarchy, and
 /// when a selector resolves to nothing while no `default` variant exists.
 fn consumed_variants(document: &MediaPmDocument) -> Result<Vec<ConsumedVariant>, MediaPmError> {
-    let flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
+    let flattened = flatten_hierarchy_nodes_for_runtime(
+        &document.hierarchy,
+        &crate::config::versions::resolve_path_sanitization(&document.runtime),
+    )?;
     let mut consumed = Vec::<ConsumedVariant>::new();
 
     for entry in &flattened {
@@ -1309,6 +1312,13 @@ mod tests {
     use crate::config::source_types::MediaSourceSpec;
     use crate::config::versions::MediaRuntimeStorageLatest;
 
+    /// Flattens with the default sanitize policy, the shape most tests want.
+    fn flatten_default(
+        hierarchy: &[HierarchyNode],
+    ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
+        flatten_hierarchy_nodes_for_runtime(hierarchy, &SanitizeNamesConfig::Enabled)
+    }
+
     /// Splits a `/`-separated path into the declared component text a flattened
     /// entry carries before the materializer parses it.
     fn template_components(path: &str) -> Vec<String> {
@@ -1470,7 +1480,7 @@ mod tests {
 
     #[test]
     fn flatten_empty_hierarchy_returns_empty_vec() {
-        let result = flatten_hierarchy_nodes_for_runtime(&[]).unwrap();
+        let result = flatten_default(&[]).unwrap();
         assert_eq!(result.len(), 0, "flattening an empty hierarchy yields no node");
     }
 
@@ -1483,7 +1493,7 @@ mod tests {
             variant: Some("1080p".into()),
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path_components, template_components("video"));
         assert_eq!(result[0].entry.media_id, "vid1");
@@ -1500,7 +1510,7 @@ mod tests {
             variants: vec!["v1".into(), "v2".into()],
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path_components, template_components("folder"));
         assert_eq!(result[0].entry.media_id, "mf1");
@@ -1530,7 +1540,7 @@ mod tests {
             children: vec![child1, child2],
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].path_components, template_components("series/ep1"));
         assert_eq!(result[1].path_components, template_components("series/ep2"));
@@ -1557,7 +1567,7 @@ mod tests {
             children: vec![inner],
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path_components, template_components("a/b/c"));
     }
@@ -1569,7 +1579,7 @@ mod tests {
             path: HierarchyPath::simple("playlist1"),
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].entry.kind, HierarchyEntryKind::Playlist);
         assert_eq!(result[0].entry.media_id, "");
@@ -1584,7 +1594,7 @@ mod tests {
             variant: Some("hq".into()),
             ..base_node()
         }];
-        let err = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap_err();
+        let err = flatten_default(&nodes).unwrap_err();
         assert!(err.to_string().contains("media node must define media_id"));
     }
 
@@ -1603,7 +1613,7 @@ mod tests {
             variant: Some("hq".into()),
             ..base_node()
         }];
-        let err = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap_err();
+        let err = flatten_default(&nodes).unwrap_err();
         assert!(
             err.to_string().contains("must be NFD-normalized"),
             "unexpected rejection reason: {err}"
@@ -1621,7 +1631,7 @@ mod tests {
             variant: Some("hq".into()),
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path_components, template_components("Cafe\u{301}"));
     }
@@ -1644,7 +1654,7 @@ mod tests {
                 ..base_node()
             },
         ];
-        let err = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap_err();
+        let err = flatten_default(&nodes).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("hierarchy id 'dup' is duplicated"), "{msg}");
         assert!(msg.contains("'a'"), "{msg}");
@@ -1664,7 +1674,7 @@ mod tests {
             ..base_node()
         };
 
-        let reserved = flatten_hierarchy_nodes_for_runtime(&[node("Caf\u{00e9}<")])
+        let reserved = flatten_default(&[node("Caf\u{00e9}<")])
             .expect_err("reserved character must be rejected")
             .to_string();
         assert!(reserved.contains("reserved character '<'"), "unexpected message: {reserved}");
@@ -1673,7 +1683,7 @@ mod tests {
             "reserved-character rejection must not claim an NFD cause: {reserved}"
         );
 
-        let nfd = flatten_hierarchy_nodes_for_runtime(&[node("Caf\u{00e9}")])
+        let nfd = flatten_default(&[node("Caf\u{00e9}")])
             .expect_err("NFC spelling must be rejected")
             .to_string();
         assert!(nfd.contains("must be NFD-normalized"), "unexpected message: {nfd}");
@@ -1824,7 +1834,7 @@ mod tests {
     /// Flattens a media node bound to `media_id` and returns the rejection
     /// message, failing the test when the boundary accepted the id.
     fn media_id_rejection(media_id: &str) -> String {
-        flatten_hierarchy_nodes_for_runtime(&[media_node_with_id(media_id)])
+        flatten_default(&[media_node_with_id(media_id)])
             .map(|flattened| {
                 panic!(
                     "media id '{media_id}' must be rejected at the config boundary, got {} entr(y/ies)",
@@ -1959,7 +1969,7 @@ mod tests {
     /// that break identity and not the ids the tree already uses.
     #[test]
     fn media_id_accepts_plain_id() {
-        let flattened = flatten_hierarchy_nodes_for_runtime(&[media_node_with_id("vid1")])
+        let flattened = flatten_default(&[media_node_with_id("vid1")])
             .expect("a plain media id must stay accepted");
         assert_eq!(flattened[0].entry.media_id, "vid1");
     }
@@ -1968,9 +1978,8 @@ mod tests {
     /// components `.` and `..` as whole ids, not any id containing a dot.
     #[test]
     fn media_id_accepts_dotted_id() {
-        let flattened =
-            flatten_hierarchy_nodes_for_runtime(&[media_node_with_id("youtube.dQw4w9WgXcQ")])
-                .expect("the demo's dotted media id must stay accepted");
+        let flattened = flatten_default(&[media_node_with_id("youtube.dQw4w9WgXcQ")])
+            .expect("the demo's dotted media id must stay accepted");
         assert_eq!(flattened[0].entry.media_id, "youtube.dQw4w9WgXcQ");
     }
 
@@ -1990,7 +1999,7 @@ mod tests {
             children: vec![child],
             ..base_node()
         }];
-        let result = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap();
+        let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].path_components, template_components("a/b/c"));
     }

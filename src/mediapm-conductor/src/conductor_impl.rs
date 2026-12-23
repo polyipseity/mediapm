@@ -120,6 +120,14 @@ where
     /// tests shorten it, and `mediapm` sets it from the resolved workspace
     /// runtime.
     provisioned_tool_ttl_seconds: u64,
+    /// Root directory step outputs are written under, when the runtime stated
+    /// one.
+    ///
+    /// `None` keeps the derived default `<conductor_dir>/outputs`. A caller
+    /// resolves `runtime.paths.step_outputs` against its outermost config
+    /// directory and sets the result with [`Self::with_step_outputs_root`], so
+    /// the facade's allocation and export agree with the document.
+    step_outputs_root: Option<PathBuf>,
     /// Instance-key mode resolved by the boot that created this facade.
     instance_key_mode: ResolvedSecretMode,
     /// Verifier resolved by that same boot, kept separately because a workflow
@@ -162,6 +170,7 @@ where
                 crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
             provisioned_tool_ttl_seconds: crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
+            step_outputs_root: None,
             instance_key_mode,
             boot_verifier: verifier,
         }
@@ -191,6 +200,19 @@ where
     pub fn with_gc_settings(mut self, ttl_seconds: u64, interval_seconds: u64) -> Self {
         self.gc_ttl_seconds = ttl_seconds;
         self.background_gc_interval_secs = interval_seconds;
+        self
+    }
+
+    /// Sets the root directory step outputs are written under.
+    ///
+    /// The caller resolves `runtime.paths.step_outputs` against the directory
+    /// holding the outermost config document (an omitted setting keeps
+    /// `<conductor_dir>/outputs`). Like [`Self::with_gc_settings`], this must
+    /// be set before the first workflow run or before
+    /// [`Self::prepare_step_outputs_run`].
+    #[must_use]
+    pub fn with_step_outputs_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.step_outputs_root = Some(root.into());
         self
     }
 
@@ -363,13 +385,15 @@ where
 
     /// Returns the root directory step outputs are written under.
     ///
-    /// This is `<conductor_dir>/outputs`, the parent of each run's
-    /// `<unix_ms>/` folder. It is computed from the runtime paths and creates
-    /// nothing; [`Self::prepare_step_outputs_run`] allocates a run folder under
-    /// it.
+    /// This is `runtime.paths.step_outputs` when the caller resolved one, and
+    /// `<conductor_dir>/outputs` otherwise: the parent of each run's
+    /// `<unix_ms>/` folder. It creates nothing;
+    /// [`Self::prepare_step_outputs_run`] allocates a run folder under it.
     #[must_use]
     pub fn step_outputs_root(&self) -> PathBuf {
-        crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir)
+        self.step_outputs_root
+            .clone()
+            .unwrap_or_else(|| crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir))
     }
 
     /// Allocates this run's step-output directory before the workflow starts.
@@ -384,7 +408,7 @@ where
     ///
     /// Returns [`ConductorError`] when the directory cannot be created.
     pub fn prepare_step_outputs_run(&self) -> Result<PreparedStepOutputsRun, ConductorError> {
-        crate::outputs::prepare_step_outputs_run(&self.storage_paths.conductor_dir)
+        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root())
     }
 
     /// Takes the caller's step-outputs request, allocating only when absent.
@@ -1846,7 +1870,7 @@ pub async fn boot_secret_mode<C: CasApi>(
 /// `unwrap_or` keeps the input when it fails — and one input it refuses is an
 /// empty directory, so a run whose root is the empty string (or a document
 /// path with no parent component) hands on an empty path.
-fn outermost_config_dir(config_paths: &[ConfigSource], conductor_dir: &Path) -> PathBuf {
+pub(crate) fn outermost_config_dir(config_paths: &[ConfigSource], conductor_dir: &Path) -> PathBuf {
     let dir = config_paths
         .first()
         .and_then(|source| source.path().parent())
@@ -1994,6 +2018,30 @@ mod tests {
         assert!(!conductor.step_outputs_root().exists(), "announcing the root must not create it");
     }
 
+    /// A stated step-outputs root replaces the derived one for both the
+    /// announcement and the allocation, so `runtime.paths.step_outputs`
+    /// reaches the directory the run writes into.
+    #[test]
+    fn with_step_outputs_root_moves_the_allocated_directory() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let custom_root = dir.path().join("custom-outputs");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        )
+        .with_step_outputs_root(&custom_root);
+
+        assert_eq!(conductor.step_outputs_root(), custom_root);
+        let prepared = conductor.prepare_step_outputs_run().expect("run dir");
+        assert!(
+            prepared.dir().starts_with(&custom_root),
+            "the allocation must follow the stated root, got {}",
+            prepared.dir().display()
+        );
+    }
+
     /// Two allocations in one millisecond get distinct existing directories
     /// under the outputs root.
     #[test]
@@ -2110,6 +2158,37 @@ mod tests {
             summary.warnings.is_empty(),
             "a clean export warns nothing: {:?}",
             summary.warnings
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// The run reads `runtime.step_outputs` from the unified config: a
+    /// `save = false` policy still allocates and reports the run folder but
+    /// writes nothing into it.
+    #[tokio::test]
+    async fn save_false_in_the_runtime_config_writes_no_step_outputs() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_capturing_workflow_config_with_policy(
+            dir.path(),
+            crate::config::StepOutputPolicy { save: false, retention_seconds: None },
+        );
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let summary = conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("workflow run");
+
+        let outputs = summary.step_outputs_dir.expect("the run still reports its folder");
+        assert_eq!(
+            std::fs::read_dir(&outputs).expect("run dir").count(),
+            0,
+            "save = false must write no manifest or captured file"
         );
         conductor.shutdown().await.expect("conductor shutdown");
     }
@@ -2614,8 +2693,21 @@ mod tests {
     }
 
     /// Builds a one-step workflow that captures the echo builtin's stdout, at
-    /// the location standalone discovery reads.
+    /// the location standalone discovery reads, under the default
+    /// step-output policy.
     fn write_capturing_workflow_config(dir: &Path) {
+        write_capturing_workflow_config_with_policy(
+            dir,
+            crate::config::StepOutputPolicy::default(),
+        );
+    }
+
+    /// [`write_capturing_workflow_config`] with an explicit
+    /// `runtime.step_outputs` policy, so a test can prove the run reads it.
+    fn write_capturing_workflow_config_with_policy(
+        dir: &Path,
+        step_outputs: crate::config::StepOutputPolicy,
+    ) {
         use crate::config::{
             CaptureKind, InputBinding, OutputCaptureSpec, SaveMode, ToolKindSpec, ToolSpec,
             WorkflowSpec, WorkflowStepSpec,
@@ -2654,6 +2746,10 @@ mod tests {
                 ..WorkflowSpec::default()
             }],
             ..NickelDocument::default()
+        };
+        let doc = NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig { step_outputs, ..doc.runtime },
+            ..doc
         };
         std::fs::write(
             dir.join("conductor.ncl"),

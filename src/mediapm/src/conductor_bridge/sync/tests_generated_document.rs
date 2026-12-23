@@ -468,7 +468,6 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
                     macos: vec!["MACOS_VAR".to_string()],
                 },
             },
-            profiler_enabled: true,
         },
         materialization: crate::config::RuntimeMaterializationConfig {
             conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
@@ -572,7 +571,6 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "materialization_preference_order",
         "preference_order",
         "verify_materialization",
-        "profiler_enabled",
         "mediapm_dir",
         "hierarchy_root_dir",
         "mediapm_state_config",
@@ -790,6 +788,42 @@ fn stamped_step_outputs_follow_the_generated_document_without_a_user_document() 
         paths.runtime_root.join("outputs"),
         "with no user document the generated document's directory is the resolution base"
     );
+}
+
+#[test]
+fn resolved_step_outputs_root_matches_the_conductor_resolution() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let conductor_config_dir = tmp.path().join("conductor-config");
+    std::fs::create_dir_all(&conductor_config_dir).expect("create conductor config dir");
+    let mut paths = MediaPmPaths::from_root(tmp.path());
+    paths.conductor_user_ncl = conductor_config_dir.join("mediapm.conductor.ncl");
+    std::fs::write(
+        &paths.conductor_user_ncl,
+        mediapm_conductor::encode_document(NickelDocument::default()).expect("encode user doc"),
+    )
+    .expect("write user conductor document");
+
+    let cases = [
+        (Path::new(""), paths.runtime_root.join("outputs")),
+        (Path::new("custom/outputs"), conductor_config_dir.join("custom/outputs")),
+        (Path::new("/absolute/outputs"), PathBuf::from("/absolute/outputs")),
+    ];
+    for (stated, expected) in cases {
+        assert_eq!(
+            resolved_step_outputs_root(&paths, stated),
+            expected,
+            "mediapm's root for {stated:?}"
+        );
+        assert_eq!(
+            mediapm_conductor::resolve_step_outputs_root(
+                stated,
+                &conductor_config_dir,
+                paths.runtime_root.join("outputs"),
+            ),
+            expected,
+            "the conductor's root for {stated:?}"
+        );
+    }
 }
 
 #[test]

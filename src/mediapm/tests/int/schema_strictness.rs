@@ -178,14 +178,6 @@ fn without_tool_recheck() -> String {
     .to_string()
 }
 
-/// Builds a minimal v5 document that states no `profiler_enabled`.
-fn without_profiler_setting() -> String {
-    r"{
-  version = 5,
-}"
-    .to_string()
-}
-
 /// Realistic v2 document: same shape as `REALISTIC_V1_DOC` but version 2 and
 /// no `state` field (state is managed via `state.json`, not the v2 config
 /// surface).
@@ -385,8 +377,9 @@ fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(mod_source.contains("current_version = "), "mod.ncl must export current_version");
     assert!(
-        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"),
-        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
+        mod_source
+            .contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"),
+        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -394,11 +387,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v14_migration.validate_document_v14"),
+        mod_source.contains("validate_document = v15_migration.validate_document_v15"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v14_migration.envelope_contract_v14"),
+        mod_source.contains("envelope_contract = v15_migration.envelope_contract_v15"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
@@ -1930,20 +1923,12 @@ fn parity_instance_ttl_defaults_to_three_days() {
     assert_eq!(mediapm::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS, 259_200);
 }
 
-/// D8: profiling is off unless a document asks for it, so a run that says
-/// nothing writes no profile. The default is already correct; this pins it,
-/// because every demo sets it to `true` and nothing else would notice a flip.
+/// V15 removed the unused profiler knob, so a V14 document that states it
+/// still loads through the migration instead of failing the closed contract.
 #[test]
-fn parity_profiler_defaults_to_disabled() {
-    const {
-        assert!(!mediapm::config::defaults::DEFAULT_PROFILER_ENABLED);
-    };
-    let doc = without_profiler_setting();
-    let decoded = decode_document(doc.as_bytes()).expect("a document without profiler loads");
-    assert!(
-        !decoded.runtime.environment.profiler_enabled.unwrap_or(false),
-        "an unstated profiler_enabled must mean off"
-    );
+fn parity_v14_profiler_setting_migrates_away() {
+    let doc = r"{ version = 14, runtime = { environment = { profiler_enabled = true } } }";
+    decode_document(doc.as_bytes()).expect("a v14 document with the removed profiler knob loads");
 }
 
 /// D9: a playlist path mode is one of two words, so a typo fails instead of

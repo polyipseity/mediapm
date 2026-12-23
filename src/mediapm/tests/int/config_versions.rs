@@ -1,6 +1,8 @@
 //! Versioned `mediapm.ncl` config behavior, including the v6 secret policy
 //! and the v7 identity/identifier migration.
 
+use std::path::PathBuf;
+
 use mediapm::config::RuntimeBasePaths;
 use mediapm::config::versions::{
     RuntimeBoundaryDeviations, resolve_runtime_storage, runtime_boundary,
@@ -180,6 +182,80 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
             "an explicit {stated} wins over the document's 3600"
         );
     }
+}
+
+/// A document value survives the merge when the caller states no override,
+/// for the path, boolean, staging, and sanitization knobs whose default
+/// sentinel used to win by accident.
+#[test]
+fn document_values_survive_an_empty_override() {
+    let document = MediaRuntimeStorage {
+        paths: mediapm::config::RuntimePathsConfig {
+            mediapm_state_config: PathBuf::from("state/custom.json"),
+            ..Default::default()
+        },
+        materialization: mediapm::config::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
+                payload_staging: mediapm::PayloadStaging::Copy,
+            },
+            verify_materialization: true,
+            path_sanitization: mediapm::config::SanitizeNamesConfig::Disabled,
+            ..Default::default()
+        },
+        ..MediaRuntimeStorage::default()
+    };
+
+    let merged = merge_runtime_storage(&document, &MediaRuntimeStorage::default());
+    assert_eq!(
+        merged.paths.mediapm_state_config,
+        PathBuf::from("state/custom.json"),
+        "an unset override must not blank the document's state path"
+    );
+    assert!(
+        merged.materialization.verify_materialization,
+        "an unset override must not flip the document's verify policy off"
+    );
+    assert_eq!(
+        merged.materialization.conductor.payload_staging,
+        mediapm::PayloadStaging::Copy,
+        "an unset override must not replace the document's staging strategy"
+    );
+    assert_eq!(
+        merged.materialization.path_sanitization,
+        mediapm::config::SanitizeNamesConfig::Disabled,
+        "an unset override must not drop the document's sanitization policy"
+    );
+
+    let override_value = MediaRuntimeStorage {
+        paths: mediapm::config::RuntimePathsConfig {
+            mediapm_state_config: PathBuf::from("cli/state.json"),
+            ..Default::default()
+        },
+        materialization: mediapm::config::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
+                payload_staging: mediapm::PayloadStaging::HardLink,
+            },
+            path_sanitization: mediapm::config::SanitizeNamesConfig::Enabled,
+            ..Default::default()
+        },
+        ..MediaRuntimeStorage::default()
+    };
+    let merged = merge_runtime_storage(&document, &override_value);
+    assert_eq!(
+        merged.paths.mediapm_state_config,
+        PathBuf::from("cli/state.json"),
+        "a stated override still wins"
+    );
+    assert_eq!(
+        merged.materialization.conductor.payload_staging,
+        mediapm::PayloadStaging::HardLink,
+        "a stated staging override still wins"
+    );
+    assert_eq!(
+        merged.materialization.path_sanitization,
+        mediapm::config::SanitizeNamesConfig::Enabled,
+        "a stated sanitization override still wins"
+    );
 }
 
 /// A malformed identifier is rejected at deserialize and names the field/problem.

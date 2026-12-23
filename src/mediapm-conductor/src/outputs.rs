@@ -25,13 +25,35 @@ use crate::state::ConductorState;
 /// Subdirectory of the conductor directory that holds run output folders.
 pub(crate) const STEP_OUTPUTS_DIR_NAME: &str = "outputs";
 
-/// Root directory holding every run output folder: `<conductor_dir>/outputs`.
+/// Root directory holding every run output folder when the runtime states
+/// none: `<conductor_dir>/outputs`.
 ///
-/// The single derivation of the root, shared by the export below and the
-/// facade accessor callers announce it with. It creates nothing;
-/// [`prepare_step_outputs_run`] allocates a run folder under it.
+/// The single derivation of the omitted default, shared by the facade
+/// accessor callers announce it with. It creates nothing;
+/// [`prepare_step_outputs_run`] allocates a run folder under the resolved
+/// root.
 pub(crate) fn step_outputs_root(conductor_dir: &Path) -> PathBuf {
     conductor_dir.join(STEP_OUTPUTS_DIR_NAME)
+}
+
+/// Resolves the step-outputs root a runtime setting selects.
+///
+/// An empty setting is the omitted sentinel and keeps `default_root`. An
+/// absolute setting is kept, and a relative one resolves against
+/// `config_dir`, the directory holding the outermost config document.
+#[must_use]
+pub fn resolve_step_outputs_root(
+    stated: &Path,
+    config_dir: &Path,
+    default_root: PathBuf,
+) -> PathBuf {
+    if stated.as_os_str().is_empty() {
+        default_root
+    } else if stated.is_absolute() {
+        stated.to_path_buf()
+    } else {
+        config_dir.join(stated)
+    }
 }
 
 /// Renders the line announcing the run directory step outputs go to.
@@ -63,7 +85,7 @@ pub fn step_outputs_warning(message: impl std::fmt::Display) -> String {
 /// it exists for every run, an all-cached one included.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedStepOutputsRun {
-    /// The created `<conductor_dir>/outputs/<unix_ms>` directory.
+    /// The created `<outputs root>/<unix_ms>` directory.
     dir: PathBuf,
     /// Allocation clock in Unix milliseconds, used for retention.
     now_ms: u64,
@@ -77,17 +99,17 @@ impl PreparedStepOutputsRun {
     }
 }
 
-/// Allocates this run's output directory under `conductor_dir`.
+/// Allocates this run's output directory under `outputs_root`.
 ///
-/// Creates `<conductor_dir>/outputs/<unix_ms>`, stepping the millisecond
-/// forward while a candidate is taken, so two allocations in one millisecond
-/// cannot collide. Called before the workflow, so a caller can announce the
-/// exact folder.
+/// Creates `<outputs_root>/<unix_ms>`, stepping the millisecond forward while
+/// a candidate is taken, so two allocations in one millisecond cannot
+/// collide. Called before the workflow, so a caller can announce the exact
+/// folder.
 pub(crate) fn prepare_step_outputs_run(
-    conductor_dir: &Path,
+    outputs_root: &Path,
 ) -> Result<PreparedStepOutputsRun, ConductorError> {
     let now_ms = unix_now_ms();
-    let dir = create_unique_run_dir(&step_outputs_root(conductor_dir), now_ms)?;
+    let dir = create_unique_run_dir(outputs_root, now_ms)?;
     Ok(PreparedStepOutputsRun { dir, now_ms })
 }
 
@@ -851,6 +873,35 @@ mod tests {
     fn prepared(outputs_root: &Path, now_ms: u64) -> PreparedStepOutputsRun {
         let dir = create_unique_run_dir(outputs_root, now_ms).expect("create prepared run dir");
         PreparedStepOutputsRun { dir, now_ms }
+    }
+
+    /// The runtime's `paths.step_outputs` selects the root: an omitted value
+    /// keeps the derived default, a relative one resolves against the
+    /// outermost config directory, and an absolute one is kept.
+    #[test]
+    fn resolve_step_outputs_root_honors_the_runtime_setting() {
+        let config_dir = Path::new("/workspace/config");
+        let default_root = PathBuf::from("/workspace/.mediapm/outputs");
+
+        assert_eq!(
+            resolve_step_outputs_root(Path::new(""), config_dir, default_root.clone()),
+            default_root,
+            "an omitted setting keeps the derived root"
+        );
+        assert_eq!(
+            resolve_step_outputs_root(
+                Path::new("custom/outputs"),
+                config_dir,
+                default_root.clone()
+            ),
+            PathBuf::from("/workspace/config/custom/outputs"),
+            "a relative setting resolves against the config directory"
+        );
+        assert_eq!(
+            resolve_step_outputs_root(Path::new("/absolute/outputs"), config_dir, default_root),
+            PathBuf::from("/absolute/outputs"),
+            "an absolute setting is kept"
+        );
     }
 
     /// The shared wording names the run directory, without the note marker the

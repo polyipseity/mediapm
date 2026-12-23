@@ -343,17 +343,15 @@ impl Default for RuntimeLifecycleConfig {
 /// Environment settings for mediapm runtime children.
 ///
 /// The conductor-owned platform environment group is flattened in, so its
-/// field names and defaults have one definition; `profiler_enabled` is the
-/// only mediapm-only knob here.
+/// field names and defaults have one definition. The unused
+/// `profiler_enabled` knob V14 carried was removed in V15 because nothing in
+/// the workspace implements a profiler.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeEnvironmentConfig {
     /// Conductor-owned platform environment settings.
     #[serde(flatten)]
     pub conductor: mediapm_conductor::config::RuntimePlatformEnvConfig,
-    /// Whether the profiler is enabled.
-    #[serde(default = "defaults::default_profiler_enabled")]
-    pub profiler_enabled: bool,
 }
 
 /// Conductor-owned step-output policy, under mediapm's historical name.
@@ -880,6 +878,9 @@ impl MediaPmState {
         });
     }
 }
+
+#[cfg(test)]
+mod tests_runtime_consumers;
 
 #[cfg(test)]
 mod tests {

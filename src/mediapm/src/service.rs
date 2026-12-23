@@ -484,7 +484,31 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         paths: MediaPmPaths,
         runtime_storage_overrides: MediaRuntimeStorage,
     ) -> Self {
-        let metadata_cache = Arc::new(MetadataCache::open(&paths.workspace_mediapm_cache_dir()));
+        let metadata_ttl = runtime_storage_overrides.lifecycle.mediapm_metadata_cache_ttl_seconds;
+        Self::new_with_runtime_storage_overrides_and_metadata_ttl(
+            conductor,
+            paths,
+            runtime_storage_overrides,
+            metadata_ttl,
+        )
+    }
+
+    /// Creates a service whose metadata cache expires after `metadata_ttl_seconds`.
+    ///
+    /// The boot that resolved the document passes its merged
+    /// `lifecycle.mediapm_metadata_cache_ttl_seconds` here, so the cache's
+    /// expiry is the document's policy rather than the built-in default.
+    #[must_use]
+    fn new_with_runtime_storage_overrides_and_metadata_ttl(
+        conductor: Conductor<Cas>,
+        paths: MediaPmPaths,
+        runtime_storage_overrides: MediaRuntimeStorage,
+        metadata_ttl_seconds: u64,
+    ) -> Self {
+        let metadata_cache = Arc::new(MetadataCache::open_with_ttl(
+            &paths.workspace_mediapm_cache_dir(),
+            metadata_ttl_seconds,
+        ));
         Self {
             conductor,
             paths,
@@ -1923,12 +1947,17 @@ impl MediaPmService<FileSystemCas> {
             )
             .with_provisioned_tool_ttl_seconds(
                 merged_runtime.lifecycle.conductor.provisioned_tool_ttl_seconds,
-            );
+            )
+            .with_step_outputs_root(crate::conductor_bridge::sync::resolved_step_outputs_root(
+                &effective_paths,
+                &merged_runtime.paths.conductor.step_outputs,
+            ));
 
-        Ok(Self::new_with_runtime_storage_overrides(
+        Ok(Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
             effective_paths,
             runtime_storage_overrides,
+            merged_runtime.lifecycle.mediapm_metadata_cache_ttl_seconds,
         ))
     }
 
@@ -2775,6 +2804,35 @@ mod tests {
     use crate::config::ToolRegistryEntry;
     #[cfg(feature = "media-tagger")]
     use mediapm_conductor::cache::CacheDomainConfig;
+
+    /// The document's metadata-cache TTL is the one the service's cache
+    /// applies, so `runtime.lifecycle.mediapm_metadata_cache_ttl_seconds` is a
+    /// live setting and not a documented-but-unread field.
+    #[tokio::test]
+    async fn metadata_cache_ttl_comes_from_the_runtime_document() {
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        let mut document = MediaPmDocument::default();
+        document.runtime.lifecycle.mediapm_metadata_cache_ttl_seconds = Some(7);
+        save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
+            .expect("write the mediapm document");
+        // Only the cache root is an override; the TTL has to travel from the
+        // document through the merge.
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            ..MediaRuntimeStorage::default()
+        };
+        let service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+        assert_eq!(
+            service.metadata_cache.ttl_seconds(),
+            7,
+            "the opened cache must use the merged document TTL, not the one-day default"
+        );
+        service.shutdown().await.expect("service shuts down");
+    }
 
     /// A false on either side narrows the policy; force switches remain an
     /// operator decision and a config document cannot turn them on.

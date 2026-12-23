@@ -31,7 +31,8 @@ async fn document_cas_policy_reaches_the_cli_store() {
     )
     .expect("write conductor document");
     let paths = RuntimeStoragePaths::resolve_for(&conductor_dir, &PathOverrides::default());
-    let (cas, config_paths) = open_configured_cas(&paths).await.expect("open configured cas");
+    let (cas, config_paths, _runtime) =
+        open_configured_cas(&paths).await.expect("open configured cas");
     assert_eq!(config_paths.len(), 1, "the written document is discovered");
     let ConfiguredCas::FileSystem(store) = cas else {
         panic!("a filesystem store path opens a filesystem store");

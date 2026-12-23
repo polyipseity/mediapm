@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Default TTL for cached metadata entries (1 day in seconds).
-const METADATA_CACHE_ENTRY_TTL_SECONDS: u64 = 86_400;
+///
+/// Used when a caller opens the cache without stating a TTL; the runtime's
+/// `lifecycle.mediapm_metadata_cache_ttl_seconds` normally supplies one.
+pub(crate) const METADATA_CACHE_ENTRY_TTL_SECONDS: u64 = 86_400;
 
 /// Format version this build reads and writes.
 ///
@@ -67,6 +70,8 @@ pub(crate) struct MetadataCache {
     entries: Arc<Mutex<BTreeMap<String, MetadataCacheEntry>>>,
     /// Path to the cache file on disk.
     cache_path: PathBuf,
+    /// Seconds an entry survives after its last access.
+    ttl_seconds: u64,
     /// Whether the cache has unpersisted modifications.
     dirty: Arc<Mutex<bool>>,
 }
@@ -85,15 +90,35 @@ impl MetadataCache {
     /// Opening has no side effect on the disk: it reads, or it does not.
     #[must_use]
     pub(crate) fn open(cache_dir: &Path) -> Self {
+        Self::open_with_ttl(cache_dir, METADATA_CACHE_ENTRY_TTL_SECONDS)
+    }
+
+    /// Opens or creates a metadata cache whose entries expire after
+    /// `ttl_seconds` since their last access.
+    ///
+    /// The TTL is the runtime's `lifecycle.mediapm_metadata_cache_ttl_seconds`.
+    /// It is read at open and governs every later [`Self::get`] and
+    /// [`Self::prune_expired`] on this handle, so a shorter TTL expires
+    /// entries a longer one would keep.
+    #[must_use]
+    pub(crate) fn open_with_ttl(cache_dir: &Path, ttl_seconds: u64) -> Self {
         let _ = fs::create_dir_all(cache_dir);
         let cache_path = cache_dir.join(CACHE_FILE_NAME);
         let cache = MetadataCache {
             entries: Arc::new(Mutex::new(load_cache_file(&cache_path))),
             cache_path,
+            ttl_seconds,
             dirty: Arc::new(Mutex::new(false)),
         };
         cache.prune_expired();
         cache
+    }
+
+    /// Seconds an entry survives after its last access.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn ttl_seconds(&self) -> u64 {
+        self.ttl_seconds
     }
 
     /// Retrieves a cached value by key, or `None` if missing or expired.
@@ -108,8 +133,7 @@ impl MetadataCache {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get(key) {
             let now = unix_seconds_now();
-            if now.saturating_sub(entry.last_access_unix_seconds) > METADATA_CACHE_ENTRY_TTL_SECONDS
-            {
+            if now.saturating_sub(entry.last_access_unix_seconds) > self.ttl_seconds {
                 // Expired — remove and don't return.
                 entries.remove(key);
                 *self.dirty.lock().unwrap() = true;
@@ -176,7 +200,7 @@ impl MetadataCache {
         let now = unix_seconds_now();
         let len_before = entries.len();
         entries.retain(|_, entry| {
-            now.saturating_sub(entry.last_access_unix_seconds) <= METADATA_CACHE_ENTRY_TTL_SECONDS
+            now.saturating_sub(entry.last_access_unix_seconds) <= self.ttl_seconds
         });
         if entries.len() != len_before {
             *self.dirty.lock().unwrap() = true;
@@ -261,6 +285,51 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let cache = MetadataCache::open(dir.path());
         assert_eq!(cache.entry_count(), 0);
+    }
+
+    /// The configured TTL is the one the handle applies, not the built-in
+    /// default: a runtime document's value reaches expiry through this seam.
+    #[test]
+    fn open_with_ttl_records_the_configured_ttl() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache = MetadataCache::open_with_ttl(dir.path(), 123);
+        assert_eq!(cache.ttl_seconds(), 123);
+        assert_eq!(
+            MetadataCache::open(dir.path()).ttl_seconds(),
+            METADATA_CACHE_ENTRY_TTL_SECONDS,
+            "a caller that states no TTL keeps the documented default"
+        );
+    }
+
+    /// A one-second TTL expires an entry the default TTL would keep, proving
+    /// the configured value (not just the stored field) governs reads.
+    #[test]
+    fn a_short_configured_ttl_expires_an_entry_the_default_keeps() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let two_seconds_ago = unix_seconds_now().saturating_sub(2);
+        let seeded = BTreeMap::from([(
+            "entry".to_string(),
+            MetadataCacheEntry {
+                value: serde_json::json!("value"),
+                last_access_unix_seconds: two_seconds_ago,
+            },
+        )]);
+        fs::write(
+            dir.path().join(CACHE_FILE_NAME),
+            serde_json::to_string_pretty(&CacheFile { version: CACHE_VERSION, entries: seeded })
+                .expect("encode seeded cache"),
+        )
+        .expect("write seeded cache");
+
+        assert_eq!(
+            MetadataCache::open(dir.path()).entry_count(),
+            1,
+            "the one-day default keeps an entry touched two seconds ago"
+        );
+        assert!(
+            MetadataCache::open_with_ttl(dir.path(), 1).get("entry").is_none(),
+            "a one-second TTL expires it"
+        );
     }
 
     /// Ensures opening a cache on a fresh nested directory creates the

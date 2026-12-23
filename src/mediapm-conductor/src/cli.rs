@@ -34,6 +34,7 @@ use crate::api::{
     PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::conductor_impl::Conductor;
+use crate::config::ConductorRuntimeConfig;
 use crate::config::source::ConfigSource;
 use crate::defaults;
 use crate::derived_hash::DerivedHash;
@@ -229,7 +230,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 &conductor_dir,
                 crate::runtime_env::default_runtime_env_file_names(),
             )?;
-            let (cas, config_paths) = open_configured_cas(&paths).await?;
+            let (cas, config_paths, runtime) = open_configured_cas(&paths).await?;
             let boot = crate::conductor_impl::boot_secret_mode(
                 &config_paths,
                 &paths,
@@ -237,7 +238,13 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 secret_policy(),
             )
             .await?;
-            Ok(Conductor::new(paths, cas, boot.mode, boot.verifier))
+            let step_outputs_root = crate::outputs::resolve_step_outputs_root(
+                &runtime.paths.step_outputs,
+                &crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir),
+                crate::outputs::step_outputs_root(&paths.conductor_dir),
+            );
+            Ok(Conductor::new(paths, cas, boot.mode, boot.verifier)
+                .with_step_outputs_root(step_outputs_root))
         })
         .await
 }
@@ -246,7 +253,9 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
 /// documents.
 ///
 /// Returns the documents too, so boot-secret resolution loads the same set
-/// the CAS was opened with instead of rediscovering them.
+/// the CAS was opened with instead of rediscovering them, plus the runtime
+/// policy those documents resolve so a caller can wire the remaining
+/// settings without a second evaluation.
 ///
 /// # Errors
 ///
@@ -254,7 +263,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
 /// or loaded, or when the CAS store cannot be opened.
 pub async fn open_configured_cas(
     paths: &RuntimeStoragePaths,
-) -> Result<(ConfiguredCas, Vec<ConfigSource>), ConductorError> {
+) -> Result<(ConfiguredCas, Vec<ConfigSource>, ConductorRuntimeConfig), ConductorError> {
     let config_paths = crate::conductor_impl::discover_config_paths(paths)?;
     let runtime = crate::conductor_impl::load_runtime_config_from_paths(&config_paths)?;
     let cas = ConfiguredCas::FileSystem(
@@ -265,7 +274,7 @@ pub async fn open_configured_cas(
         )
         .await?,
     );
-    Ok((cas, config_paths))
+    Ok((cas, config_paths, runtime))
 }
 
 async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), ConductorError> {

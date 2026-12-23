@@ -10,7 +10,7 @@ use super::MaterializationMethod;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 14;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 15;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -130,9 +130,6 @@ pub const fn default_mediapm_metadata_cache_ttl_seconds() -> u64 {
     DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS
 }
 
-/// Default profiler enabled state.
-pub const DEFAULT_PROFILER_ENABLED: bool = false;
-
 /// Default verify-materialization state.
 pub const DEFAULT_VERIFY_MATERIALIZATION: bool = false;
 
@@ -171,12 +168,6 @@ pub fn default_tool_metadata_cache_ttl_seconds() -> u64 {
 #[must_use]
 pub fn default_instance_ttl_seconds() -> u64 {
     DEFAULT_INSTANCE_TTL_SECONDS
-}
-
-/// Serde default function returning the profiler enabled state.
-#[must_use]
-pub fn default_profiler_enabled() -> bool {
-    DEFAULT_PROFILER_ENABLED
 }
 
 /// Serde default function returning the verify-materialization state.

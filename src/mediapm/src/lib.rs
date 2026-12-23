@@ -546,12 +546,12 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// Merges config-declared runtime storage with service-level overrides.
 ///
 /// Precedence order is: service override > `mediapm.ncl` value > built-in default.
-/// For the `lifecycle` scalars the override half is read through
-/// `pick_lifecycle`, whose sentinel is the built-in default: an override
-/// equal to the default carries no intent, so those two fields resolve as
-/// service override (a non-default value) > `mediapm.ncl` > built-in
-/// default. The one expression this cannot make is forcing exactly the
-/// built-in default over a document that states something else.
+/// Most scalar and whole-value knobs read the override through a
+/// default-sentinel picker (`pick_lifecycle` for integers,
+/// `pick_unless_default` for any `PartialEq` value): an override equal to the
+/// built-in default carries no intent, so the `mediapm.ncl` value applies.
+/// The one expression this cannot make is forcing exactly the built-in
+/// default over a document that states something else.
 /// `provisioned_tool_ttl_seconds` is the exception: it reads the explicit
 /// `provisioned_tool_ttl_override`, so an explicit value always wins.
 ///
@@ -588,7 +588,10 @@ pub fn merge_runtime_storage(
                 &override_value.paths.hierarchy_root_dir,
                 &config_value.paths.hierarchy_root_dir,
             ),
-            mediapm_state_config: override_value.paths.mediapm_state_config.clone(),
+            mediapm_state_config: pick_path(
+                &override_value.paths.mediapm_state_config,
+                &config_value.paths.mediapm_state_config,
+            ),
             conductor_config: pick_path(
                 &override_value.paths.conductor_config,
                 &config_value.paths.conductor_config,
@@ -617,14 +620,29 @@ pub fn merge_runtime_storage(
         },
         materialization: config::RuntimeMaterializationConfig {
             conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: override_value.materialization.conductor.payload_staging,
+                payload_staging: pick_unless_default(
+                    override_value.materialization.conductor.payload_staging,
+                    config_value.materialization.conductor.payload_staging,
+                    &mediapm_conductor::PayloadStaging::InPlace,
+                ),
             },
-            materialization_preference_order: override_value
-                .materialization
-                .materialization_preference_order
-                .clone(),
-            verify_materialization: override_value.materialization.verify_materialization,
-            path_sanitization: override_value.materialization.path_sanitization.clone(),
+            materialization_preference_order: pick_unless_default(
+                override_value.materialization.materialization_preference_order.clone(),
+                config_value.materialization.materialization_preference_order.clone(),
+                &config::defaults::default_materialization_preference_order(),
+            ),
+            verify_materialization: pick_unless_default(
+                override_value.materialization.verify_materialization,
+                config_value.materialization.verify_materialization,
+                &config::defaults::default_verify_materialization(),
+            ),
+            path_sanitization: if override_value.materialization.path_sanitization
+                == config::SanitizeNamesConfig::Inherit
+            {
+                config_value.materialization.path_sanitization.clone()
+            } else {
+                override_value.materialization.path_sanitization.clone()
+            },
         },
         lifecycle: config::RuntimeLifecycleConfig {
             conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
@@ -665,7 +683,6 @@ pub fn merge_runtime_storage(
             conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
                 platform_inherited_env_vars: merged_platform_inherited_env_vars,
             },
-            profiler_enabled: override_value.environment.profiler_enabled,
         },
         cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
             config_value.cas
@@ -673,12 +690,12 @@ pub fn merge_runtime_storage(
             override_value.cas
         },
         step_outputs: mediapm_conductor::config::StepOutputPolicy {
-            save: pick_step_output(
+            save: pick_unless_default(
                 override_value.step_outputs.save,
                 config_value.step_outputs.save,
                 &mediapm_conductor::defaults::default_step_output_save(),
             ),
-            retention_seconds: pick_step_output(
+            retention_seconds: pick_unless_default(
                 override_value.step_outputs.retention_seconds,
                 config_value.step_outputs.retention_seconds,
                 &mediapm_conductor::defaults::default_step_output_retention_seconds(),
@@ -686,7 +703,11 @@ pub fn merge_runtime_storage(
         },
         auth: config::AuthConfig {
             file: pick_path(&override_value.auth.file, &config_value.auth.file),
-            auto_refresh: override_value.auth.auto_refresh,
+            auto_refresh: pick_unless_default(
+                override_value.auth.auto_refresh,
+                config_value.auth.auto_refresh,
+                &config::defaults::default_auth_auto_refresh(),
+            ),
             identity_cache_ttl_seconds: pick_lifecycle(
                 override_value.auth.identity_cache_ttl_seconds,
                 config_value.auth.identity_cache_ttl_seconds,
@@ -747,13 +768,17 @@ fn pick_lifecycle(override_value: u64, config_value: u64, default_value: u64) ->
     if override_value == default_value { config_value } else { override_value }
 }
 
-/// Picks the service override for a step-output knob unless it equals the
-/// built-in default, in which case the `mediapm.ncl` value applies.
+/// Picks the service override for a knob unless it equals the built-in
+/// default, in which case the `mediapm.ncl` value applies.
 ///
-/// Same "default means not stated" rule as [`pick_lifecycle`]: the override
-/// sources construct the group through [`config::RuntimeStepOutputConfig::default`].
+/// Same "default means not stated" rule as [`pick_lifecycle`]: every override
+/// source constructs these groups through their `Default`, so an override
+/// equal to the default carries no intent. Used for step outputs, staging,
+/// verify-materialization, the preference order, and auth auto-refresh. The
+/// one expression it cannot make is forcing exactly the built-in default over
+/// a document that states something else; no caller does.
 #[must_use]
-fn pick_step_output<T: PartialEq>(override_value: T, config_value: T, default_value: &T) -> T {
+fn pick_unless_default<T: PartialEq>(override_value: T, config_value: T, default_value: &T) -> T {
     if override_value == *default_value { config_value } else { override_value }
 }
 

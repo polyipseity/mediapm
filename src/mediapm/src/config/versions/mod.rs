@@ -3,22 +3,12 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v13.ncl`; `mod.ncl` is the
-//! registry that owns `current_version`, `supported_versions`, and the
-//! `migrate_to` dispatch. Each version file owns the migration *into* itself
-//! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
-//! exports `migrate_v2_to_v3` and `migrate_v4_to_v3`, `v4.ncl` exports
-//! `migrate_v3_to_v4` and `migrate_v5_to_v4`, `v5.ncl` exports
-//! `migrate_v4_to_v5` and `migrate_v6_to_v5`, `v6.ncl` exports
-//! `migrate_v5_to_v6` and `migrate_v7_to_v6`, `v7.ncl` exports
-//! `migrate_v6_to_v7` and `migrate_v8_to_v7`, `v8.ncl` exports
-//! `migrate_v7_to_v8` and `migrate_v9_to_v8`, `v9.ncl` exports
-//! `migrate_v8_to_v9` and `migrate_v10_to_v9`, `v10.ncl` exports
-//! `migrate_v9_to_v10` and `migrate_v11_to_v10`, `v11.ncl` exports
-//! `migrate_v10_to_v11` and `migrate_v12_to_v11`, `v12.ncl` exports
-//! `migrate_v11_to_v12` and `migrate_v13_to_v12`, `v13.ncl` exports
-//! `migrate_v12_to_v13`, `v1.ncl` exports `migrate_v2_to_v1`) and
-//! `mod.ncl` only dispatches.
+//! versioned contracts are `v1.ncl` through `v<N>.ncl`, where `N` is
+//! `mod.ncl`'s `current_version` (15 today); `mod.ncl` is the registry that
+//! owns `current_version`, `supported_versions`, and the `migrate_to`
+//! dispatch. Each version file owns the migrations that touch it: `vN.ncl`
+//! exports `migrate_v(N-1)_to_vN` for `N > 1`, and `migrate_v(N+1)_to_vN`
+//! once a newer version exists, while `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
 //! the embedded `.ncl` sources into a scratch workspace, evaluates a contract
@@ -33,12 +23,14 @@
 //! itself lives here, in `document.rs`.
 //!
 //! This module is the ONLY bridge between that family and the resolved
-//! (option-free) types in `config/mod.rs`. Three unversioned entry points
+//! (option-free) types in `config/mod.rs`. Four unversioned entry points
 //! cross the boundary, and none names a `*Latest` type where a caller outside
 //! `versions/` can see it:
 //!
 //! - [`resolve_runtime_storage`] — read direction, boundary to resolved.
 //! - [`resolve_materialization_preference_order`] — read direction for the one
+//!   knob a caller needs without resolving the whole storage model.
+//! - [`resolve_path_sanitization`] — read direction for the one sanitization
 //!   knob a caller needs without resolving the whole storage model.
 //! - [`runtime_boundary`] — write direction, resolved intent to a boundary
 //!   value whose every knob is spelled out.
@@ -54,7 +46,7 @@
 //! - `v_latest.rs` owns the active boundary types; `document.rs` owns the
 //!   wire-shaped document that carries one; `config/mod.rs` owns only the
 //!   resolved (option-free) types and reaches the boundary solely through the
-//!   two entry points above.
+//!   unversioned entry points above.
 //! - Do not re-export `v_latest` symbols. A `pub use` here would put the
 //!   active version number into the crate's public API, so the next schema
 //!   bump would break every consumer for a detail they never asked about.
@@ -121,9 +113,12 @@ pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
 /// The `v13.ncl` contract, which owns the migration up from `v12` and down
 /// from `v14`.
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
-/// The `v14.ncl` contract, the active version, which owns the migration up
-/// from `v13`.
+/// The `v14.ncl` contract, which owns the migration up from `v13` and down
+/// from `v15`.
 pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
+/// The `v15.ncl` contract, the active version, which owns the migration up
+/// from `v14`.
+pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -147,6 +142,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v12.ncl", V12_NCL_SOURCE),
     ("v13.ncl", V13_NCL_SOURCE),
     ("v14.ncl", V14_NCL_SOURCE),
+    ("v15.ncl", V15_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -208,6 +204,29 @@ pub fn resolve_materialization_preference_order(
     v_latest::resolved_materialization_preference_order(&latest.materialization)
 }
 
+/// Resolves the path-sanitization policy a document asks for.
+///
+/// The read-direction counterpart of the materialization preference order: the
+/// materializer hands this to hierarchy flattening as the policy an entry
+/// inherits when it states none of its own.
+///
+/// Unset means [`defaults::default_path_sanitization`] (`inherit`), and
+/// `inherit` at the document root has no parent, so it resolves to the
+/// materializer's global default, [`SanitizeNamesConfig::Enabled`]: reserved
+/// characters in interpolated components are rewritten rather than rejected.
+#[must_use]
+pub fn resolve_path_sanitization(latest: &MediaRuntimeStorageLatest) -> super::SanitizeNamesConfig {
+    match latest
+        .materialization
+        .path_sanitization
+        .clone()
+        .unwrap_or_else(defaults::default_path_sanitization)
+    {
+        super::SanitizeNamesConfig::Inherit => super::SanitizeNamesConfig::Enabled,
+        stated => stated,
+    }
+}
+
 /// The runtime knobs a document may deviate from the spelled-out defaults by.
 ///
 /// [`runtime_boundary`] writes out every knob of the boundary value, using
@@ -223,6 +242,7 @@ pub fn resolve_materialization_preference_order(
 ///
 /// [`Default`] means "deviate from nothing", which is the right base for a
 /// document that wants the standard runtime surface written out in full.
+///
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeBoundaryDeviations {
     /// Value for `paths.hierarchy_root_dir`.
@@ -251,12 +271,10 @@ pub struct RuntimeBoundaryDeviations {
     /// [`DEFAULT_INSTANCE_TTL_SECONDS`](crate::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS).
     pub instance_ttl_seconds: Option<u64>,
 
-    /// Value for `environment.profiler_enabled`.
+    /// Value for `materialization.path_sanitization`.
     ///
-    /// The spelled-out default is
-    /// [`DEFAULT_PROFILER_ENABLED`](crate::config::defaults::DEFAULT_PROFILER_ENABLED)
-    /// (`false`).
-    pub profiler_enabled: Option<bool>,
+    /// Unset leaves the record absent, which the runtime reads as `inherit`.
+    pub path_sanitization: Option<super::SanitizeNamesConfig>,
 
     /// Value for `environment.platform_inherited_env_vars`.
     ///
@@ -328,7 +346,6 @@ fn spelled_path(knob: &str) -> String {
 /// let mut document = MediaPmDocument::default();
 /// document.runtime = versions::runtime_boundary(versions::RuntimeBoundaryDeviations {
 ///     hierarchy_root_dir: Some("media".to_string()),
-///     profiler_enabled: Some(true),
 ///     ..Default::default()
 /// });
 /// assert_eq!(document.runtime.paths.hierarchy_root_dir.as_deref(), Some("media"));
@@ -338,20 +355,19 @@ fn spelled_path(knob: &str) -> String {
 /// Every knob absent from `deviations` is written out explicitly — the scalar
 /// ones from [`defaults`], the path ones from
 /// `spelled_path_layout` — so the produced document documents the whole
-/// runtime surface rather than only the interesting parts. Three knobs are left
+/// runtime surface rather than only the interesting parts. Two knobs are left
 /// absent instead: the staging default, because absent already means `in_place`
 /// and spelling it out would restate the default rather than record a decision,
-/// `path_sanitization`, because the boundary carries no deviation for it and
-/// an absent record means the names are not rewritten, and `auth_file`, because
-/// its default follows the effective `mediapm_dir` rather than a fixed
-/// workspace-relative path.
+/// and `auth_file`, because its default follows the effective `mediapm_dir`
+/// rather than a fixed workspace-relative path. `path_sanitization` is written
+/// only when a deviation states it, since an absent record means `inherit`.
 #[must_use]
 pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeStorageLatest {
     let RuntimeBoundaryDeviations {
         hierarchy_root_dir,
         mediapm_state_config,
         instance_ttl_seconds,
-        profiler_enabled,
+        path_sanitization,
         platform_inherited_env_vars,
     } = deviations;
 
@@ -387,7 +403,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
                 defaults::default_materialization_preference_order(),
             ),
             verify_materialization: Some(defaults::default_verify_materialization()),
-            path_sanitization: None,
+            path_sanitization,
         },
         lifecycle: {
             let conductor = mediapm_conductor::config::RuntimeLifecycleConfig::default();
@@ -409,12 +425,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
                 ),
             }
         },
-        environment: RuntimeEnvironmentConfigLatest {
-            platform_inherited_env_vars,
-            profiler_enabled: Some(
-                profiler_enabled.unwrap_or(defaults::default_profiler_enabled()),
-            ),
-        },
+        environment: RuntimeEnvironmentConfigLatest { platform_inherited_env_vars },
         cas: Some(mediapm_conductor::config::RuntimeCasConfig::default()),
         step_outputs: Some(mediapm_conductor::config::StepOutputPolicy::default()),
         instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig::default(),
@@ -462,6 +473,7 @@ fn apply_version_contract(
     let v12_path = dir.path().join("v12.ncl");
     let v13_path = dir.path().join("v13.ncl");
     let v14_path = dir.path().join("v14.ncl");
+    let v15_path = dir.path().join("v15.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -535,6 +547,11 @@ fn apply_version_contract(
     std::fs::write(&v14_path, V14_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v14.ncl".to_string(),
         path: v14_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v15_path, V15_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v15.ncl".to_string(),
+        path: v15_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -869,7 +886,7 @@ pub fn validate_v14_document(source: &str) -> Result<Value, MediaPmError> {
 }
 
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing `mod.ncl` and `v1.ncl` through `v13.ncl`).
+/// module (importing every file in [`CONTRACT_SOURCES`]).
 ///
 /// # Errors
 ///
@@ -1013,10 +1030,6 @@ mod tests {
         assert_eq!(
             resolved.lifecycle.conductor.provisioned_tool_ttl_seconds,
             crate::config::defaults::default_provisioned_tool_ttl_seconds()
-        );
-        assert_eq!(
-            resolved.environment.profiler_enabled,
-            crate::config::defaults::default_profiler_enabled()
         );
         assert_eq!(resolved.step_outputs.save, crate::config::defaults::default_step_output_save());
         assert_eq!(
@@ -1321,7 +1334,6 @@ mod tests {
             Some(mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS),
             "the write direction spells out the provisioned-tool TTL"
         );
-        assert!(boundary.environment.profiler_enabled.is_some());
         assert!(boundary.step_outputs.is_some());
 
         assert_eq!(
@@ -1336,7 +1348,7 @@ mod tests {
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset legacy `auth_file` and satisfies the active v14 contract.
+    /// unset legacy `auth_file` and satisfies the v14 contract.
     #[test]
     fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
@@ -1360,7 +1372,7 @@ mod tests {
         );
 
         let validated = validate_v14_document(&source)
-            .expect("a boundary-built document must satisfy the active v14 contract");
+            .expect("a boundary-built document must satisfy the v14 contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"
@@ -1890,6 +1902,42 @@ mod tests {
         );
     }
 
+    /// V15 drops the unused profiler knob, and the down migration restores
+    /// its documented default without disturbing the rest of the group.
+    #[test]
+    fn v15_drops_the_unused_profiler_setting() {
+        let source = r#"{
+          version = 14,
+          runtime = {
+            environment = {
+              profiler_enabled = true,
+              platform_inherited_env_vars = { windows = ["PATH"] },
+            },
+          },
+        }"#;
+        let upgraded = evaluate_mod_ncl_expression(&format!("shared.migrate_to 15 ({source})"))
+            .expect("a v14 document migrates up");
+        assert_eq!(
+            upgraded["runtime"]["environment"],
+            serde_json::json!({ "platform_inherited_env_vars": { "windows": ["PATH"] } }),
+            "the dead profiler knob is removed and the rest of the group survives"
+        );
+
+        let downgraded = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 14 (shared.migrate_to 15 ({source}))"
+        ))
+        .expect("the v15 document migrates down");
+        assert_eq!(
+            downgraded["runtime"]["environment"]["profiler_enabled"], false,
+            "the down migration restores the old default"
+        );
+        assert_eq!(
+            downgraded["runtime"]["environment"]["platform_inherited_env_vars"],
+            serde_json::json!({ "windows": ["PATH"] }),
+            "the down migration keeps the rest of the group"
+        );
+    }
+
     /// A group the document omits stays omitted through the round trip.
     ///
     /// The recursive merge is the risk here: a V14-only child left beside its
@@ -1959,16 +2007,24 @@ mod tests {
         assert_eq!(policy["stale"]["timeout_seconds"], 2_592_000);
     }
 
-    /// `validate_v14_document` accepts a minimal document and the active
-    /// registry aliases point at it.
+    /// `validate_v14_document` still accepts a minimal V14 document: the
+    /// migration chain keeps every supported version as a fixed point.
     #[test]
     fn validate_v14_document_accepts_a_minimal_document() {
         let value = validate_v14_document("{ version = 14 }")
-            .expect("a minimal v14 document satisfies the active contract");
+            .expect("a minimal v14 document satisfies the v14 contract");
         assert_eq!(value["version"], 14);
+    }
+
+    /// The unversioned registry aliases resolve to the active V15 contract.
+    #[test]
+    fn active_registry_aliases_resolve_to_v15() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 14);
+        assert_eq!(current, 15);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 15 }")
+            .expect("the active alias validates a v15 document");
+        assert_eq!(validated["version"], 15);
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,

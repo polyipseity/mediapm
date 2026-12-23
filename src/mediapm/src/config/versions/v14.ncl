@@ -784,6 +784,24 @@ let migrate_v13_to_v14_fn = fun data =>
   (drop_field_v14 "version" (drop_field_v14 "runtime" data)) & { version = 14, runtime = runtime_v14 }
 in
 
+# ||| Migration edge DOWN from V15: V15 removed `environment.profiler_enabled`
+# ||| as dead configuration, so the V14 contract gets its documented default
+# ||| back. The value was never read, so restoring the default loses nothing.
+let migrate_v15_to_v14_fn = fun data =>
+  let runtime = field_or_v14 "runtime" {} data in
+  let runtime_v14 =
+    if std.record.has_field "environment" runtime then
+      (drop_field_v14 "environment" runtime)
+      & {
+        environment =
+          (drop_field_v14 "profiler_enabled" runtime.environment)
+          & { profiler_enabled = false },
+      }
+    else runtime
+  in
+  (drop_field_v14 "version" (drop_field_v14 "runtime" data)) & { version = 14, runtime = runtime_v14 }
+in
+
 {
   # ||| Validates one V14 mediapm document, filling in defaults.
   validate_document_v14 = fun document => document | _media_pm_document_v14,
@@ -791,6 +809,8 @@ in
   envelope_contract_v14 = _media_pm_document_v14,
   # ||| Migrates one V13 document to V14.
   migrate_v13_to_v14 = migrate_v13_to_v14_fn,
+  # ||| Migrates one V15 document down to V14.
+  migrate_v15_to_v14 = migrate_v15_to_v14_fn,
   MbidV14 = MbidV14,
   IsrcV14 = IsrcV14,
   DiscIdV14 = DiscIdV14,

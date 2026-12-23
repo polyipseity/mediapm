@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v14.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v15.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v14.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v15.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -208,16 +208,13 @@ pub struct RuntimeLifecycleConfigLatest {
 
 /// Wire shape of the environment runtime group.
 ///
-/// The conductor-owned platform map keeps its type; `profiler_enabled` is
-/// mediapm-only. The field is spelled out instead of flattening the conductor's
-/// group so `deny_unknown_fields` still applies at this boundary.
+/// The field is spelled out instead of flattening the conductor's group so
+/// `deny_unknown_fields` still applies at this boundary.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeEnvironmentConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_inherited_env_vars: Option<mediapm_conductor::config::PlatformInheritedEnvVars>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profiler_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -415,10 +412,6 @@ pub fn resolve_runtime_storage(
                     .clone()
                     .unwrap_or_default(),
             },
-            profiler_enabled: latest
-                .environment
-                .profiler_enabled
-                .unwrap_or_else(defaults::default_profiler_enabled),
         },
         cas: latest.cas.unwrap_or_default(),
         step_outputs: latest.step_outputs.unwrap_or_default(),

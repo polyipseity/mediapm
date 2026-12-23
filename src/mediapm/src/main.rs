@@ -33,6 +33,7 @@ use mediapm::{
     YtDlpOutputVariantConfig, ensure_global_directory_layout, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
     media_id_from_uri, resolve_effective_paths_for_root,
+    resolve_effective_runtime_storage_for_root,
 };
 #[cfg(feature = "media-tag-edit")]
 use mediapm_cli::InternalMediaTagEditArgs;
@@ -449,7 +450,18 @@ async fn main_cli() -> anyhow::Result<()> {
         Command::Sync(args) => {
             // The library entry point judges the flag combination at the start
             // of the sync; the binary only maps the flags onto the options.
-            let options = sync_library_options(&args, resolve_cache_ttls(user_cache_overrides)?);
+            // `--verify-materialization` / `--no-verify-materialization` win,
+            // and with neither stated the document's
+            // `materialization.verify_materialization` is the default.
+            let document_verify_materialization =
+                resolve_effective_runtime_storage_for_root(&cli.root, &rt)?
+                    .materialization
+                    .verify_materialization;
+            let options = sync_library_options(
+                &args,
+                resolve_cache_ttls(user_cache_overrides)?,
+                document_verify_materialization,
+            );
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -983,10 +995,11 @@ fn resolve_cache_ttls(overrides: UserCacheOverrides) -> anyhow::Result<mediapm::
 fn sync_library_options(
     args: &SyncArgs,
     cache_ttls: mediapm::CacheTtls,
+    verify_materialization_default: bool,
 ) -> mediapm::SyncLibraryOptions {
     mediapm::SyncLibraryOptions {
         cache_ttls,
-        verify_materialization: args.verify_materialization.resolve(true),
+        verify_materialization: args.verify_materialization.resolve(verify_materialization_default),
         recheck_override: resolve_recheck_override(args.recheck_policy),
         no_progress: args.no_progress,
         observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
@@ -2041,7 +2054,7 @@ mod tests {
             panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default(), true).repin_tools,
             "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
@@ -2050,12 +2063,60 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(&default_args, mediapm::CacheTtls::default()).repin_tools,
+            !super::sync_library_options(&default_args, mediapm::CacheTtls::default(), true)
+                .repin_tools,
             "a plain sync must not repin tools"
         );
 
         let old = Cli::try_parse_from(["mediapm", "sync", "--force-rerun"]);
         assert!(old.is_err(), "the old --force-rerun spelling must be rejected");
+    }
+
+    /// The document's verify-materialization value is the default when no flag
+    /// is stated, and an explicit flag wins either way.
+    ///
+    /// This is the hop that makes `runtime.materialization.verify_materialization`
+    /// live: the merged runtime is resolved before the options are built, and
+    /// `SyncLibraryOptions::verify_materialization` is what the materializer
+    /// reads.
+    #[test]
+    fn sync_verify_materialization_defaults_to_the_document() {
+        let parsed = Cli::try_parse_from(["mediapm", "sync"]).expect("plain sync parses");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("sync expected");
+        };
+        assert!(
+            !super::sync_library_options(&args, mediapm::CacheTtls::default(), false)
+                .verify_materialization,
+            "a document that disables verification is the default"
+        );
+        assert!(
+            super::sync_library_options(&args, mediapm::CacheTtls::default(), true)
+                .verify_materialization,
+            "a document that enables verification is the default"
+        );
+
+        let parsed = Cli::try_parse_from(["mediapm", "sync", "--no-verify-materialization"])
+            .expect("the disable flag parses");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("sync expected");
+        };
+        assert!(
+            !super::sync_library_options(&args, mediapm::CacheTtls::default(), true)
+                .verify_materialization,
+            "the explicit disable flag beats an enabling document"
+        );
+
+        let parsed = Cli::try_parse_from(["mediapm", "sync", "--verify-materialization"])
+            .expect("the enable flag parses");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("sync expected");
+        };
+        assert!(
+            super::sync_library_options(&args, mediapm::CacheTtls::default(), false)
+                .verify_materialization,
+            "the explicit enable flag beats a disabling document"
+        );
     }
 
     /// `--only` reaches the sync options as the library's step list, with
@@ -2072,7 +2133,7 @@ mod tests {
         let super::Command::Sync(args) = parsed.command else {
             panic!("--only must parse onto the sync command");
         };
-        let options = super::sync_library_options(&args, mediapm::CacheTtls::default());
+        let options = super::sync_library_options(&args, mediapm::CacheTtls::default(), true);
         assert_eq!(
             options.steps,
             vec![mediapm::SyncStep::Workflow, mediapm::SyncStep::Tools],
@@ -2164,7 +2225,7 @@ mod tests {
         let super::Command::Sync(args) = parsed.command else {
             panic!("sync expected");
         };
-        let options = super::sync_library_options(&args, mediapm::CacheTtls::default());
+        let options = super::sync_library_options(&args, mediapm::CacheTtls::default(), true);
         assert!(options.repin_tools, "the flag must reach SyncLibraryOptions::repin_tools");
         assert_eq!(
             options.steps,
@@ -2178,7 +2239,7 @@ mod tests {
             panic!("sync expected");
         };
         assert!(
-            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default(), true).repin_tools,
             "with the tools step selected, repin still reaches the options"
         );
     }

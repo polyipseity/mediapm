@@ -2436,7 +2436,6 @@ pub(crate) fn runtime_with(
             conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
                 platform_inherited_env_vars,
             },
-            ..Default::default()
         },
         materialization: crate::config::RuntimeMaterializationConfig {
             conductor: mediapm_conductor::config::RuntimeMaterializationConfig { payload_staging },
@@ -2509,7 +2508,7 @@ pub(crate) fn stamp_conductor_runtime(
 /// the first source the next conductor load will see; the conductor's own
 /// fallback (`conductor_dir`, the runtime root here) only applies to a load
 /// that never sees either document.
-fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
+pub(crate) fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
     let outermost = if paths.conductor_user_ncl.exists() {
         &paths.conductor_user_ncl
     } else {
@@ -2530,6 +2529,23 @@ fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: 
         relative_path_from(config_dir, &conductor_dir.join("outputs"))
     } else {
         stated.to_path_buf()
+    }
+}
+
+/// Resolves the step-outputs root a mediapm document setting selects.
+///
+/// An empty setting is the omitted sentinel and keeps
+/// `<conductor dir>/outputs` (the runtime root here). An absolute setting is
+/// kept, and a relative one resolves against the outermost conductor config
+/// directory, exactly as the conductor resolves it at run time.
+pub(crate) fn resolved_step_outputs_root(paths: &MediaPmPaths, stated: &Path) -> PathBuf {
+    let default_root = paths.runtime_root.join("outputs");
+    if stated.as_os_str().is_empty() {
+        default_root
+    } else if stated.is_absolute() {
+        stated.to_path_buf()
+    } else {
+        conductor_config_base_dir(paths).join(stated)
     }
 }
 

@@ -334,7 +334,10 @@ pub(crate) async fn sync_hierarchy_until(
         return Err(phase_timeout(deadline));
     }
 
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(
+        &document.hierarchy,
+        &crate::config::versions::resolve_path_sanitization(&document.runtime),
+    )?;
     if flattened.is_empty() {
         info!("hierarchy is empty, nothing to materialize");
         // No phase bar is ever created on this path, but the caller's overall
