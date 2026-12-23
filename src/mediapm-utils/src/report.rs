@@ -397,8 +397,8 @@ mod tests {
     #[test]
     fn note_line_starts_at_column_zero_with_the_arrow() {
         assert_eq!(
-            plain(&format_note_line("Step outputs: /tmp/run")),
-            "\u{2192} Step outputs: /tmp/run"
+            plain(&format_note_line("step outputs: /tmp/run")),
+            "\u{2192} step outputs: /tmp/run"
         );
     }
 

@@ -64,7 +64,7 @@ pub fn resolve_step_outputs_root(
 /// `→` note marker through [`mediapm_utils::report::format_note_line`].
 #[must_use]
 pub fn step_outputs_line(run_dir: &Path) -> String {
-    format!("Step outputs: {}", run_dir.display())
+    format!("step outputs: {}", run_dir.display())
 }
 
 /// Renders a step-output allocation failure as the run summary's warning.
@@ -910,7 +910,7 @@ mod tests {
     fn step_outputs_line_names_the_run_directory() {
         assert_eq!(
             step_outputs_line(Path::new("/tmp/mediapm/outputs/1000")),
-            "Step outputs: /tmp/mediapm/outputs/1000"
+            "step outputs: /tmp/mediapm/outputs/1000"
         );
     }
 

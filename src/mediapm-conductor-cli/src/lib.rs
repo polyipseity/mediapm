@@ -13,8 +13,9 @@
 //! Every doc comment on a clap type here is a user-facing string: clap renders
 //! it into the help text, and a multi-paragraph one additionally becomes
 //! `long_about`, which switches the whole command to long-help formatting. They
-//! are kept as the definition carried them, and the reasoning that would
-//! otherwise go in them belongs in this module's docs instead.
+//! follow the repository's lowercase help convention, preserving proper nouns,
+//! acronyms, identifiers, and paths, and the reasoning that would otherwise go
+//! in them belongs in this module's docs instead.
 
 pub mod env_registry;
 
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use clap::{ArgAction, Command, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-/// Top-level `mediapm-conductor` CLI arguments.
+/// top-level `mediapm-conductor` CLI arguments.
 #[derive(Parser)]
 #[command(name = "conductor", version, about = "mediapm-conductor workflow orchestrator")]
 #[expect(
@@ -31,29 +32,29 @@ use clap_complete::Shell;
     reason = "the clap definition mirrors five independent operator switches whose names and defaults are the CLI contract"
 )]
 pub struct Cli {
-    /// Override the conductor runtime directory.
+    /// override the conductor runtime directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_DIR")]
     pub conductor_dir: Option<PathBuf>,
-    /// Override the CAS store directory.
+    /// override the CAS store directory.
     #[arg(long, env = "MEDIAPM_CAS_STORE_DIR")]
     pub cas_store_dir: Option<PathBuf>,
-    /// Override the schema export directory.
+    /// override the schema export directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_SCHEMA_DIR")]
     pub conductor_schema_dir: Option<PathBuf>,
-    /// Override the temporary directory.
+    /// override the temporary directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_TMP_DIR")]
     pub conductor_tmp_dir: Option<PathBuf>,
-    /// Override the tools materialization directory.
+    /// override the tools materialization directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_TOOLS_DIR")]
     pub conductor_tools_dir: Option<PathBuf>,
-    /// Configuration source as `<rank>:<path>`; repeatable.
+    /// configuration source as `<rank>:<path>`; repeatable.
     ///
-    /// A lower rank number is a higher priority: a conflict between two
+    /// a lower rank number is a higher priority: a conflict between two
     /// sources resolves to the lower rank, while two sources of the same rank
     /// that disagree are an error.
     #[arg(long = "config", value_name = "RANK:PATH", action = ArgAction::Append)]
     pub config: Vec<String>,
-    /// Use a conductor-owned secret for instance-key derivation.
+    /// use a conductor-owned secret for instance-key derivation.
     #[arg(
         long,
         env = "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
@@ -65,10 +66,10 @@ pub struct Cli {
         conflicts_with = "no_use_instance_key_secret"
     )]
     pub use_instance_key_secret: bool,
-    /// Disable conductor-owned secret use for instance-key derivation.
+    /// disable conductor-owned secret use for instance-key derivation.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET")]
     pub no_use_instance_key_secret: bool,
-    /// Require the generated secret format and entropy sanity check.
+    /// require the generated secret format and entropy sanity check.
     #[arg(
         long,
         env = "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
@@ -76,10 +77,10 @@ pub struct Cli {
         action = ArgAction::Set
     )]
     pub require_generated_instance_key_secret_format: bool,
-    /// Generate a secret when state says no secret was used.
+    /// generate a secret when state says no secret was used.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")]
     pub force_generate_instance_key_secret: bool,
-    /// Continue without a secret when state says one was used.
+    /// continue without a secret when state says one was used.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")]
     pub force_disable_instance_key_secret: bool,
 
@@ -87,130 +88,130 @@ pub struct Cli {
     pub command: CliCommand,
 }
 
-/// Conductor CLI subcommands.
+/// conductor CLI subcommands.
 #[derive(Subcommand)]
 pub enum CliCommand {
-    /// Run a workflow by name.
+    /// run a workflow by name.
     Run {
-        /// Name of the workflow to execute.
+        /// name of the workflow to execute.
         workflow: String,
-        /// Re-execute every step even when its instance is cached.
+        /// re-execute every step even when its instance is cached.
         ///
-        /// Explicit invalidation: instances are never invalidated by the
+        /// explicit invalidation: instances are never invalidated by the
         /// passage of time, so this flag (or changed step material) is the
         /// way to force a fresh run.
         #[arg(long)]
         force_rerun: bool,
     },
-    /// Inspect or manipulate orchestration state.
+    /// inspect or manipulate orchestration state.
     State(StateArgs),
-    /// Import tools or data.
+    /// import tools or data.
     Import(ImportArgs),
-    /// Remove tools or data.
+    /// remove tools or data.
     Remove(RemoveArgs),
-    /// Inspect or run tools.
+    /// inspect or run tools.
     Tool(ToolArgs),
-    /// Passthrough to the CAS CLI.
+    /// passthrough to the CAS CLI.
     Cas {
-        /// Arguments forwarded to the CAS binary.
+        /// arguments forwarded to the CAS binary.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Export schemas to a directory.
+    /// export schemas to a directory.
     ExportSchemas {
-        /// Output directory for schema files.
+        /// output directory for schema files.
         #[arg(default_value = "schemas")]
         output: PathBuf,
     },
-    /// Run garbage collection on the CAS store.
+    /// run garbage collection on the CAS store.
     Gc,
-    /// Generate shell completions.
+    /// generate shell completions.
     Completions {
-        /// Target shell.
+        /// target shell.
         shell: Shell,
     },
-    /// Run CAS convergence to quiescence and print both loops' state.
+    /// run CAS convergence to quiescence and print both loops' state.
     Drain,
-    /// Print CAS convergence and conductor GC state.
+    /// print CAS convergence and conductor GC state.
     Status,
 }
 
-/// Arguments for the `state` subcommand.
+/// arguments for the `state` subcommand.
 #[derive(clap::Args)]
 pub struct StateArgs {
     #[command(subcommand)]
     pub command: Option<StateCommand>,
 }
 
-/// State subcommands.
+/// state subcommands.
 #[derive(Subcommand)]
 pub enum StateCommand {
-    /// Compile and display the effective configuration.
+    /// compile and display the effective configuration.
     Compile,
-    /// Show runtime diagnostics.
+    /// show runtime diagnostics.
     Show,
 
-    /// Mark a tool call instance as not to be reused.
+    /// mark a tool call instance as not to be reused.
     ///
-    /// The cache probe answers "miss" for a marked instance, so the work behind
-    /// it runs again on the next sync. Nothing is deleted: the record, its
+    /// the cache probe answers "miss" for a marked instance, so the work behind
+    /// it runs again on the next sync. nothing is deleted: the record, its
     /// outputs, and the blobs they name stay until garbage collection finds them
     /// unreachable, and re-running the work clears the marker by recording a
-    /// fresh instance. Undo with `state revalidate-tool-call`.
+    /// fresh instance. undo with `state revalidate-tool-call`.
     InvalidateToolCall {
-        /// Instance key to invalidate.
+        /// instance key to invalidate.
         key: String,
     },
-    /// Clear a tool call instance's invalidation marker.
+    /// clear a tool call instance's invalidation marker.
     ///
-    /// Undoes [`StateCommand::InvalidateToolCall`]: the recorded instance
-    /// becomes reusable again. A re-execution that landed on the same key has
+    /// undoes [`StateCommand::InvalidateToolCall`]: the recorded instance
+    /// becomes reusable again. a re-execution that landed on the same key has
     /// already cleared the marker by rewriting the record, so this reports that
     /// there was nothing to clear; one that landed on a new key leaves the old
     /// record marked, and clearing it is still meaningful because that record
     /// can still be projected by the materializer.
     RevalidateToolCall {
-        /// Instance key to revalidate.
+        /// instance key to revalidate.
         key: String,
     },
 }
 
-/// Arguments for the `import` subcommand.
+/// arguments for the `import` subcommand.
 #[derive(clap::Args)]
 pub struct ImportArgs {
     #[command(subcommand)]
     pub command: ImportCommand,
 }
 
-/// Import subcommands.
+/// import subcommands.
 #[derive(Subcommand)]
 pub enum ImportCommand {
-    /// Import a tool (directory or file).
+    /// import a tool (directory or file).
     Tool {
-        /// Path to the tool directory or binary file.
+        /// path to the tool directory or binary file.
         path: Option<PathBuf>,
-        /// Tool name override.
+        /// tool name override.
         #[arg(long)]
         name: Option<String>,
-        /// Process name override.
+        /// process name override.
         #[arg(long)]
         process_name: Option<String>,
     },
 }
 
-/// Arguments for the `remove` subcommand.
+/// arguments for the `remove` subcommand.
 #[derive(clap::Args)]
 pub struct RemoveArgs {
     #[command(subcommand)]
     pub command: RemoveCommand,
 }
 
-/// Remove subcommands.
+/// remove subcommands.
 #[derive(Subcommand)]
 pub enum RemoveCommand {
-    /// Remove external data by hash.
+    /// remove external data by hash.
     Data { hash: String },
-    /// Remove a tool configuration.
+    /// remove a tool configuration.
     Tool {
         name: String,
         #[arg(long)]
@@ -218,26 +219,26 @@ pub enum RemoveCommand {
     },
 }
 
-/// Arguments for the `tool` subcommand.
+/// arguments for the `tool` subcommand.
 #[derive(clap::Args)]
 pub struct ToolArgs {
     #[command(subcommand)]
     pub command: ToolCommand,
 }
 
-/// Tool subcommands.
+/// tool subcommands.
 #[derive(Subcommand)]
 pub enum ToolCommand {
-    /// Run a tool with passthrough arguments.
+    /// run a tool with passthrough arguments.
     Run {
-        /// Tool name to run.
+        /// tool name to run.
         #[arg(long)]
         tool: String,
-        /// Arguments forwarded to the tool.
+        /// arguments forwarded to the tool.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// List configured tools with their binary presence status.
+    /// list configured tools with their binary presence status.
     List,
 }
 

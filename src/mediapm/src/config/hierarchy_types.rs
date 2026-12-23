@@ -1297,7 +1297,7 @@ fn validate_path_template_field(template: &str, field: &str) -> Result<(), Media
             code: "MPM-E004",
             context: format!("hierarchy template field {field}"),
             detail,
-            suggestion: "Use `${media.id}` or `${media.metadata.<key>}` placeholders, or remove the `$` from literal text."
+            suggestion: "use `${media.id}` or `${media.metadata.<key>}` placeholders, or remove the `$` from literal text."
                 .to_string(),
         }
     })
@@ -1309,7 +1309,7 @@ fn validate_rename_replacement_field(template: &str, field: &str) -> Result<(), 
             code: "MPM-E004",
             context: format!("hierarchy template field {field}"),
             detail,
-            suggestion: "Use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion such as `${1}` / `${name}`, or remove the `$` from literal text."
+            suggestion: "use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion such as `${1}` / `${name}`, or remove the `$` from literal text."
                 .to_string(),
         }
     })

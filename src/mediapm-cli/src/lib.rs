@@ -117,73 +117,73 @@ use defaults::{
     reason = "the clap definition mirrors conductor's five independent operator switches whose names and defaults are the CLI contract"
 )]
 pub struct Cli {
-    /// Workspace root that hosts `mediapm.ncl` and `.mediapm/` runtime state.
+    /// workspace root that hosts `mediapm.ncl` and `.mediapm/` runtime state.
     #[arg(long, default_value = ".", env = "MEDIAPM_ROOT")]
     pub root: PathBuf,
-    /// Overrides `runtime.mediapm_dir` for this command invocation.
+    /// overrides `runtime.mediapm_dir` for this command invocation.
     #[arg(long, env = "MEDIAPM_DIR")]
     pub mediapm_dir: Option<PathBuf>,
-    /// Override for `runtime.hierarchy_root_dir`.
+    /// override for `runtime.hierarchy_root_dir`.
     #[arg(long, env = "MEDIAPM_HIERARCHY_ROOT_DIR")]
     pub hierarchy_root_dir: Option<PathBuf>,
-    /// Override for `runtime.conductor_config`.
+    /// override for `runtime.conductor_config`.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_CONFIG")]
     pub conductor_config: Option<PathBuf>,
-    /// Override for `runtime.conductor_generated_config`.
+    /// override for `runtime.conductor_generated_config`.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_GENERATED_CONFIG")]
     pub conductor_generated_config: Option<PathBuf>,
-    /// Override for `runtime.conductor_state_config`.
+    /// override for `runtime.conductor_state_config`.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_STATE_CONFIG")]
     pub conductor_state_config: Option<PathBuf>,
-    /// Override for `runtime.env_file`.
+    /// override for `runtime.env_file`.
     #[arg(long, env = "MEDIAPM_ENV_FILE")]
     pub env_file: Option<PathBuf>,
-    /// Override for `runtime.env_generated_file`.
+    /// override for `runtime.env_generated_file`.
     #[arg(long, env = "MEDIAPM_ENV_GENERATED_FILE")]
     pub env_generated_file: Option<PathBuf>,
-    /// Override for `runtime.auth_file`.
+    /// override for `runtime.auth_file`.
     #[arg(long, env = "MEDIAPM_AUTH_FILE")]
     pub auth_file: Option<PathBuf>,
-    /// Override for `runtime.mediapm_schema_dir`.
+    /// override for `runtime.mediapm_schema_dir`.
     #[arg(long, env = "MEDIAPM_MEDIAPM_SCHEMA_DIR")]
     pub mediapm_schema_dir: Option<PathBuf>,
-    /// Override for `runtime.media_state_config`.
+    /// override for `runtime.media_state_config`.
     #[arg(long, env = "MEDIAPM_MEDIA_STATE_CONFIG")]
     pub media_state_config: Option<PathBuf>,
-    /// Overrides the user-level tool download cache root for this invocation,
-    /// the directory holding `store/` and `tools.json`. Unset resolves the OS
+    /// overrides the user-level tool download cache root for this invocation,
+    /// the directory holding `store/` and `tools.json`. unset resolves the OS
     /// user cache; a test or a scripted run sets it so the cache stays inside
     /// its own directory.
     #[arg(long, env = "MEDIAPM_TOOL_CACHE_DIR")]
     pub tool_cache_dir: Option<PathBuf>,
-    /// Overrides the generic user cache entry TTL, in seconds: a cache domain
+    /// overrides the generic user cache entry TTL, in seconds: a cache domain
     /// without a dedicated TTL uses it, `0` makes every entry stale, and unset
     /// keeps the user config document's value (7 days when it says nothing).
     #[arg(long, env = "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS")]
     pub user_cache_entry_ttl_seconds: Option<u64>,
-    /// Overrides the user-wide tool content cache TTL, in seconds: older
+    /// overrides the user-wide tool content cache TTL, in seconds: older
     /// downloaded payload entries are pruned and refetched, `0` makes every
     /// entry stale, and unset keeps the user config document's value.
     #[arg(long, env = "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS")]
     pub user_tool_content_cache_ttl_seconds: Option<u64>,
-    /// Overrides the user-wide tool metadata cache TTL, in seconds: older
+    /// overrides the user-wide tool metadata cache TTL, in seconds: older
     /// metadata entries are refetched, `0` makes every entry stale, and unset
-    /// keeps the user config document's value. Independent of `--recheck`,
+    /// keeps the user config document's value. independent of `--recheck`,
     /// which only decides whether a recorded deployment is reused.
     #[arg(long, env = "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS")]
     pub user_tool_metadata_cache_ttl_seconds: Option<u64>,
-    /// Overrides the background cache prune interval, in seconds. It schedules
+    /// overrides the background cache prune interval, in seconds. it schedules
     /// the background prune loop only; a manual `global tool-cache prune`
     /// always runs.
     #[arg(long, env = "MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS")]
     pub user_cache_prune_interval_seconds: Option<u64>,
-    /// Overrides the workspace provisioned-tool TTL, in seconds: unused
+    /// overrides the workspace provisioned-tool TTL, in seconds: unused
     /// provisioned tool entries at least this old are swept, `0` expires
     /// every entry at the next sweep, and unset keeps the document's value
     /// (1 day when it says nothing).
     #[arg(long, env = "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS")]
     pub provisioned_tool_ttl_seconds: Option<u64>,
-    /// Use a conductor-owned secret for instance-key derivation.
+    /// use a conductor-owned secret for instance-key derivation.
     #[arg(
         long,
         env = "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
@@ -195,10 +195,10 @@ pub struct Cli {
         conflicts_with = "no_use_instance_key_secret"
     )]
     pub use_instance_key_secret: bool,
-    /// Disable conductor-owned secret use for instance-key derivation.
+    /// disable conductor-owned secret use for instance-key derivation.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET")]
     pub no_use_instance_key_secret: bool,
-    /// Require the generated secret format and entropy sanity check.
+    /// require the generated secret format and entropy sanity check.
     #[arg(
         long,
         env = "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
@@ -206,164 +206,164 @@ pub struct Cli {
         action = ArgAction::Set
     )]
     pub require_generated_instance_key_secret_format: bool,
-    /// Generate a secret when state says no secret was used.
+    /// generate a secret when state says no secret was used.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")]
     pub force_generate_instance_key_secret: bool,
-    /// Continue without a secret when state says one was used.
+    /// continue without a secret when state says one was used.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")]
     pub force_disable_instance_key_secret: bool,
-    /// Top-level command selector.
+    /// top-level command selector.
     #[command(subcommand)]
     pub command: Command,
 }
 
-/// Top-level `mediapm` commands.
+/// top-level `mediapm` commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Reconciles desired state and materializes the media library.
+    /// reconciles desired state and materializes the media library.
     ///
-    /// Default policy checks remote updates for tag-only selectors unless
+    /// default policy checks remote updates for tag-only selectors unless
     /// `--no-check-tag-updates` is provided.
     Sync(SyncArgs),
-    /// Tool lifecycle commands.
+    /// tool lifecycle commands.
     #[command(name = "tool", visible_alias = "tools")]
     Tool {
-        /// Tool subcommand selector.
+        /// tool subcommand selector.
         #[command(subcommand)]
         command: ToolCommand,
     },
-    /// Media-source registry commands.
+    /// media-source registry commands.
     Media {
-        /// Media subcommand selector.
+        /// media subcommand selector.
         #[command(subcommand)]
         command: MediaCommand,
     },
-    /// Hierarchy registry commands.
+    /// hierarchy registry commands.
     Hierarchy {
-        /// Hierarchy subcommand selector.
+        /// hierarchy subcommand selector.
         #[command(subcommand)]
         command: HierarchyCommand,
     },
-    /// User-scoped global `mediapm` directory management commands.
+    /// user-scoped global `mediapm` directory management commands.
     Global {
-        /// Global subcommand selector.
+        /// global subcommand selector.
         #[command(subcommand)]
         command: GlobalCommand,
     },
-    /// Passthrough to the `mediapm-cas` CLI.
+    /// passthrough to the `mediapm-cas` CLI.
     Cas(PassthroughArgs),
-    /// Passthrough to the conductor CLI.
+    /// passthrough to the conductor CLI.
     Conductor(PassthroughArgs),
-    /// Authentication commands for upstream services.
+    /// authentication commands for upstream services.
     Auth {
-        /// Skip remote validation or revocation for this auth action.
+        /// skip remote validation or revocation for this auth action.
         #[arg(long, global = true)]
         offline: bool,
-        /// Auth subcommand selector.
+        /// auth subcommand selector.
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// Generates shell completion scripts for the `mediapm` CLI.
+    /// generates shell completion scripts for the `mediapm` CLI.
     Completions {
-        /// Target shell for completion script generation.
+        /// target shell for completion script generation.
         shell: Shell,
     },
 }
 
-/// Tool lifecycle and bundled-tool commands.
+/// tool lifecycle and bundled-tool commands.
 #[derive(Debug, Subcommand)]
 pub enum ToolCommand {
-    /// Adds one tool requirement entry to `mediapm.ncl` by logical name.
+    /// adds one tool requirement entry to `mediapm.ncl` by logical name.
     ///
-    /// The tool must appear in the built-in downloader catalog. If a
+    /// the tool must appear in the built-in downloader catalog. if a
     /// requirement for this name already exists, the command is a no-op.
-    /// After adding, run `tool sync` to download and register the tool.
+    /// after adding, run `tool sync` to download and register the tool.
     Add {
-        /// Logical tool name (e.g. `yt-dlp`, `ffmpeg`, `deno`, `rsgain`,
+        /// logical tool name (e.g. `yt-dlp`, `ffmpeg`, `deno`, `rsgain`,
         /// `media-tagger`, `sd`).
         name: String,
     },
-    /// Reconciles desired tool requirements only (no workflow/materialization
+    /// reconciles desired tool requirements only (no workflow/materialization
     /// run).
     ///
-    /// Default policy checks remote updates for tag-only selectors unless
+    /// default policy checks remote updates for tag-only selectors unless
     /// `--no-check-tag-updates` is provided.
     Sync(SyncArgs),
-    /// Lists registered tools and binary status.
+    /// lists registered tools and binary status.
     List,
-    /// Removes one tool requirement entry from `mediapm.ncl`.
+    /// removes one tool requirement entry from `mediapm.ncl`.
     ///
-    /// This updates desired tool state only.
+    /// this updates desired tool state only.
     Remove {
-        /// Logical tool name.
+        /// logical tool name.
         name: String,
     },
-    /// Removes one installed tool binary while keeping metadata.
+    /// removes one installed tool binary while keeping metadata.
     ///
-    /// Pass `--metadata` to also remove tool metadata from the machine
+    /// pass `--metadata` to also remove tool metadata from the machine
     /// document and the tool registry entirely.
     Prune {
-        /// Immutable tool id.
+        /// immutable tool id.
         id: String,
-        /// Also remove tool metadata from the machine document and registry.
+        /// also remove tool metadata from the machine document and registry.
         #[arg(long)]
         metadata: bool,
     },
-    /// Runs one managed tool binary directly.
+    /// runs one managed tool binary directly.
     Run {
-        /// Immutable tool id or logical tool name.
+        /// immutable tool id or logical tool name.
         tool: String,
-        /// Trailing arguments passed to the managed tool executable.
+        /// trailing arguments passed to the managed tool executable.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Refreshes machine-managed runtime path defaults and dotenv scaffolding.
+    /// refreshes machine-managed runtime path defaults and dotenv scaffolding.
     RefreshRuntime,
-    /// Runs the `media-tagger` tool that ships inside the mediapm binary.
+    /// runs the `media-tagger` tool that ships inside the mediapm binary.
     ///
-    /// A workflow step spawns exactly this argv as its payload process; there
+    /// a workflow step spawns exactly this argv as its payload process; there
     /// is no in-process route.
     #[cfg(feature = "media-tagger")]
     MediaTagger(Box<InternalMediaTaggerArgs>),
-    /// Runs the `media-tag-edit` tool that ships inside the mediapm binary.
+    /// runs the `media-tag-edit` tool that ships inside the mediapm binary.
     ///
-    /// A workflow step spawns exactly this argv as its payload process; there
+    /// a workflow step spawns exactly this argv as its payload process; there
     /// is no in-process route.
     #[cfg(feature = "media-tag-edit")]
     MediaTagEdit(Box<InternalMediaTagEditArgs>),
 }
 
-/// Media-source registry commands.
+/// media-source registry commands.
 #[derive(Debug, Subcommand)]
 pub enum MediaCommand {
-    /// Adds one media source registered in `mediapm.ncl`.
+    /// adds one media source registered in `mediapm.ncl`.
     Add(Box<MediaAddArgs>),
-    /// Removes one media source from `mediapm.ncl` by id.
+    /// removes one media source from `mediapm.ncl` by id.
     Remove {
-        /// Media source id to remove.
+        /// media source id to remove.
         media_id: String,
     },
-    /// Invalidates cached tool output for a specific media step.
+    /// invalidates cached tool output for a specific media step.
     ///
-    /// After invalidation, run `mediapm sync` to regenerate outputs.
+    /// after invalidation, run `mediapm sync` to regenerate outputs.
     Invalidate(MediaInvalidateArgs),
 }
 
-/// Arguments for `media add <preset> <source>`.
+/// arguments for `media add <preset> <source>`.
 #[derive(Debug, Args)]
 pub struct MediaAddArgs {
-    /// Preset defining which toolchain to use.
+    /// preset defining which toolchain to use.
     #[arg(value_enum)]
     pub preset: MediaAddPreset,
-    /// Media source URL or local file path.
+    /// media source URL or local file path.
     pub source: String,
-    /// Optional human-readable title for the media source.
+    /// optional human-readable title for the media source.
     #[arg(long)]
     pub title: Option<String>,
-    /// Optional artist name override.
+    /// optional artist name override.
     #[arg(long)]
     pub artist: Option<String>,
-    /// Optional description for the media source.
+    /// optional description for the media source.
     #[arg(long)]
     pub description: Option<String>,
     /// `MusicBrainz` recording identifier.
@@ -387,13 +387,13 @@ pub struct MediaAddArgs {
     /// International Standard Musical Work Code.
     #[arg(long)]
     pub iswc: Option<String>,
-    /// Overwrite existing media source if media id already exists.
+    /// overwrite existing media source if media id already exists.
     #[arg(long)]
     pub overwrite: bool,
-    /// Insert position for the new entry.
+    /// insert position for the new entry.
     #[arg(long, default_value = "sorted")]
     pub insert_position: AddInsertPositionArg,
-    /// Optional album name override.
+    /// optional album name override.
     #[arg(long)]
     pub album: Option<String>,
     /// ffprobe command path (local preset only).
@@ -401,30 +401,30 @@ pub struct MediaAddArgs {
     pub ffprobe_command: Option<String>,
 }
 
-/// Preset for media add operations.
+/// preset for media add operations.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum MediaAddPreset {
-    /// Use yt-dlp to download and process media.
+    /// use yt-dlp to download and process media.
     YtDlp,
-    /// Add a local file as a media source.
+    /// add a local file as a media source.
     Local,
 }
 
-/// Insertion position for media/hierarchy add operations.
+/// insertion position for media/hierarchy add operations.
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum AddInsertPositionArg {
-    /// Insert in sorted (alphabetical) position.
+    /// insert in sorted (alphabetical) position.
     #[default]
     Sorted,
-    /// Insert at the beginning of the list.
+    /// insert at the beginning of the list.
     Beginning,
-    /// Insert at the end of the list.
+    /// insert at the end of the list.
     End,
 }
 
-/// Arguments for `media invalidate <media-id> <step-index>`.
+/// arguments for `media invalidate <media-id> <step-index>`.
 ///
-/// The command sets one marker: the recorded instances of the named step miss
+/// the command sets one marker: the recorded instances of the named step miss
 /// the probe, so the next sync re-executes them. `--undo` clears the same
 /// marker. `--invalidate-calls` and `--regenerate` stay accepted because they
 /// named the two halves of the command that used to differ — clearing recorded
@@ -432,128 +432,128 @@ pub enum AddInsertPositionArg {
 /// progress to clear, and the marker is not a queue.
 #[derive(Debug, Args)]
 pub struct MediaInvalidateArgs {
-    /// Media source id that owns the step.
+    /// media source id that owns the step.
     pub media_id: String,
-    /// Zero-based step index to mark (or unmark with `--undo`).
+    /// zero-based step index to mark (or unmark with `--undo`).
     ///
-    /// The index addresses this media's own workflow, so marking step 0 here
+    /// the index addresses this media's own workflow, so marking step 0 here
     /// never marks another media's step 0, even when both workflows number
     /// their steps the same way.
     pub step_index: usize,
-    /// Clear the marker instead of setting it.
+    /// clear the marker instead of setting it.
     #[arg(long, conflicts_with_all = ["invalidate_calls", "regenerate"])]
     pub undo: bool,
-    /// Accepted for compatibility; marking is what this command does.
+    /// accepted for compatibility; marking is what this command does.
     #[arg(long)]
     pub invalidate_calls: bool,
-    /// Accepted for compatibility; marking is what this command does.
+    /// accepted for compatibility; marking is what this command does.
     #[arg(long)]
     pub regenerate: bool,
 }
 
-/// Hierarchy registry commands.
+/// hierarchy registry commands.
 #[derive(Debug, Subcommand)]
 pub enum HierarchyCommand {
-    /// Adds one predefined hierarchy preset entry.
+    /// adds one predefined hierarchy preset entry.
     Add(HierarchyAddArgs),
-    /// Removes one hierarchy node by media id.
+    /// removes one hierarchy node by media id.
     Remove {
-        /// Hierarchy preset to remove from.
+        /// hierarchy preset to remove from.
         #[arg(long, value_enum)]
         preset: Option<HierarchyPresetArg>,
-        /// Root folder for hierarchy nodes.
+        /// root folder for hierarchy nodes.
         #[arg(long, default_value = "media/")]
         root_folder: String,
-        /// Media id of the hierarchy node to remove.
+        /// media id of the hierarchy node to remove.
         media_id: String,
     },
 }
 
-/// Arguments for `hierarchy add --preset <preset>`.
+/// arguments for `hierarchy add --preset <preset>`.
 #[derive(Debug, Args)]
 pub struct HierarchyAddArgs {
-    /// Predefined hierarchy preset.
+    /// predefined hierarchy preset.
     #[arg(value_enum)]
     pub preset: HierarchyPresetArg,
-    /// Root folder name for hierarchy nodes.
+    /// root folder name for hierarchy nodes.
     #[arg(long, default_value = "media/")]
     pub root_folder: String,
-    /// Overwrite existing hierarchy node.
+    /// overwrite existing hierarchy node.
     #[arg(long)]
     pub overwrite: bool,
-    /// Insert position for the new entry.
+    /// insert position for the new entry.
     #[arg(long, default_value = "sorted")]
     pub insert_position: AddInsertPositionArg,
-    /// Optional media id to associate with the hierarchy node.
+    /// optional media id to associate with the hierarchy node.
     pub media_id: Option<String>,
 }
 
-/// Hierarchy preset selector with user-friendly names.
+/// hierarchy preset selector with user-friendly names.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum HierarchyPresetArg {
-    /// Local-file library.
+    /// local-file library.
     Local,
     /// yt-dlp channel-based library.
     #[value(name = "yt-dlp")]
     YtDlp,
 }
 
-/// Global directory management commands.
+/// global directory management commands.
 #[derive(Debug, Subcommand)]
 pub enum GlobalCommand {
-    /// Print global directory paths.
+    /// print global directory paths.
     Path,
-    /// Creates the global directory layout if absent.
+    /// creates the global directory layout if absent.
     Init,
-    /// Tool-cache management commands.
+    /// tool-cache management commands.
     ToolCache {
-        /// Tool-cache subcommand selector.
+        /// tool-cache subcommand selector.
         #[command(subcommand)]
         command: GlobalToolCacheCommand,
     },
 }
 
-/// Global tool-cache management commands.
+/// global tool-cache management commands.
 #[derive(Debug, Subcommand)]
 pub enum GlobalToolCacheCommand {
-    /// Print tool-cache status information.
+    /// print tool-cache status information.
     Status,
-    /// Prune expired entries from the global tool cache.
+    /// prune expired entries from the global tool cache.
     Prune,
-    /// Clear the global tool cache entirely.
+    /// clear the global tool cache entirely.
     Clear,
 }
 
-/// Authentication commands for upstream services.
+/// authentication commands for upstream services.
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
-    /// Log in to a service.
+    /// log in to a service.
     Login {
-        /// Service to log in to.
+        /// service to log in to.
         service: AuthService,
-        /// Loopback callback port for the `MusicBrainz` browser flow.
+        /// loopback callback port for the `MusicBrainz` browser flow.
         ///
-        /// Honoured only for `musicbrainz`; `acoustid` and `github` reject it.
-        /// When unset, `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the
+        /// honoured only for `musicbrainz`; `acoustid` and `github` reject it.
+        /// when unset, `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the
         /// fixed default port is used.
         #[arg(long)]
         callback_port: Option<u16>,
     },
-    /// Report whether a service, or every service, is logged in.
+    /// report whether a service, or every service, is logged in.
     Status {
-        /// Service to inspect; omitted reports all of them.
+        /// service to inspect; omitted reports all of them.
         service: Option<AuthService>,
     },
-    /// Log out of a service.
+    /// log out of a service.
     Logout {
-        /// Service to log out of.
+        /// service to log out of.
         service: AuthService,
     },
 }
 
-/// Upstream service an auth command targets.
+/// upstream service an auth command targets.
 ///
-/// Declared alphabetically by display label, which is the order `auth --help`
+/// declared alphabetically by display label, which is the order `auth --help`
 /// and shell completions list; `auth` reports sort by the same label.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum AuthService {
@@ -568,18 +568,18 @@ pub enum AuthService {
     MusicBrainz,
 }
 
-/// Arguments for `tool media-tagger`.
+/// arguments for `tool media-tagger`.
 #[cfg(feature = "media-tagger")]
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "media-tagger has many option toggles")]
 pub struct InternalMediaTaggerArgs {
-    /// Input media file path.
+    /// input media file path.
     #[arg(short, long, default_value = "")]
     pub input: String,
-    /// Output file path.
+    /// output file path.
     #[arg(short, long, default_value = "")]
     pub output: String,
-    /// Sandbox directory (payload-tool mode).
+    /// sandbox directory (payload-tool mode).
     #[arg(long)]
     pub sandbox: Option<String>,
     /// `AcoustID` endpoint URL.
@@ -591,107 +591,107 @@ pub struct InternalMediaTaggerArgs {
     /// `Cover Art Archive` endpoint URL.
     #[arg(long, default_value = DEFAULT_CAA_ENDPOINT)]
     pub caa_endpoint: String,
-    /// Cache directory path.
+    /// cache directory path.
     #[arg(long)]
     pub cache_dir: Option<String>,
-    /// Path to the auth.json credential store.
+    /// path to the auth.json credential store.
     #[arg(long)]
     pub auth_file: Option<String>,
-    /// Cache expiry in seconds.
+    /// cache expiry in seconds.
     #[arg(long, default_value_t = DEFAULT_CACHE_EXPIRY_SECONDS as u64)]
     pub cache_expiry_seconds: u64,
-    /// Whether to use the on-disk metadata cache.
+    /// whether to use the on-disk metadata cache.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub use_cache: bool,
-    /// Write tags selection expression (all, all,-name, or name,name,...).
+    /// write tags selection expression (all, all,-name, or name,name,...).
     #[arg(long, default_value = "all")]
     pub write_tags: String,
-    /// Write images selection expression (all, all,-name, or name,name,...).
+    /// write images selection expression (all, all,-name, or name,name,...).
     #[arg(long, default_value = DEFAULT_WRITE_IMAGES)]
     pub write_images: String,
-    /// Save images to tags.
+    /// save images to tags.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_SAVE_IMAGES_TO_TAGS)]
     pub save_images_to_tags: bool,
-    /// Embed only one front image.
+    /// embed only one front image.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE)]
     pub embed_only_one_front_image: bool,
-    /// Cover art providers.
+    /// cover art providers.
     #[arg(long, default_value_t = DEFAULT_CA_PROVIDERS.to_string())]
     pub ca_providers: String,
     /// CAA image size.
     #[arg(long, default_value_t = DEFAULT_CAA_IMAGE_SIZE.to_string())]
     pub caa_image_size: String,
-    /// Restrict CAA entries to approved-only.
+    /// restrict CAA entries to approved-only.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_CAA_APPROVED_ONLY)]
     pub caa_approved_only: bool,
-    /// Preserve existing embedded images and attachments.
+    /// preserve existing embedded images and attachments.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_PRESERVE_EXISTING_IMAGES)]
     pub preserve_existing_images: bool,
-    /// Global tags to delete before applying (`all` or comma list).
+    /// global tags to delete before applying (`all` or comma list).
     #[arg(long)]
     pub delete_tags: Option<String>,
-    /// Per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
+    /// per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
     #[arg(long)]
     pub delete_stream_tags: Option<String>,
-    /// Enable tag writing.
+    /// enable tag writing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_TAG_SAVING)]
     pub enable_tag_saving: bool,
-    /// Enable rating tag emission.
+    /// enable rating tag emission.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_RATINGS)]
     pub enable_ratings: bool,
-    /// Release relationship processing.
+    /// release relationship processing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_RELEASE_ARS)]
     pub release_ars: bool,
-    /// Track-level relationship processing.
+    /// track-level relationship processing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_TRACK_ARS)]
     pub track_ars: bool,
-    /// Enable genre tag generation.
+    /// enable genre tag generation.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_USE_GENRES)]
     pub use_genres: bool,
-    /// Restrict genres to the authenticated user's own genres and tags.
+    /// restrict genres to the authenticated user's own genres and tags.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ONLY_MY_GENRES)]
     pub only_my_genres: bool,
-    /// Use artist genres as a fallback when track/album/release-group genres are empty.
+    /// use artist genres as a fallback when track/album/release-group genres are empty.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ARTISTS_GENRES)]
     pub artists_genres: bool,
-    /// Keep the artist-genre fallback for recordings with no release (mediapm
+    /// keep the artist-genre fallback for recordings with no release (mediapm
     /// divergence; false matches Picard).
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_STANDALONE_ARTIST_GENRES)]
     pub standalone_artist_genres: bool,
-    /// Use folksonomy tags as the merged genre source.
+    /// use folksonomy tags as the merged genre source.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_FOLKSONOMY_TAGS)]
     pub folksonomy_tags: bool,
-    /// Maximum number of genre tags to emit.
+    /// maximum number of genre tags to emit.
     #[arg(long, default_value_t = DEFAULT_MAX_GENRES)]
     pub max_genres: usize,
-    /// Minimum genre usage percentage relative to the top genre.
+    /// minimum genre usage percentage relative to the top genre.
     #[arg(long, default_value_t = DEFAULT_MIN_GENRE_USAGE)]
     pub min_genre_usage: u8,
-    /// Newline-delimited genre filter patterns.
+    /// newline-delimited genre filter patterns.
     #[arg(long, default_value = DEFAULT_GENRES_FILTER, allow_hyphen_values = true)]
     pub genres_filter: String,
-    /// Separator used to join genre values; empty emits multi-value tags.
+    /// separator used to join genre values; empty emits multi-value tags.
     #[arg(long, default_value = DEFAULT_JOIN_GENRES, allow_hyphen_values = true)]
     pub join_genres: String,
-    /// Allow `MusicBrainz` login-gated features when credentials are available.
+    /// allow `MusicBrainz` login-gated features when credentials are available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ)]
     pub enable_logged_in_features_musicbrainz: bool,
-    /// Allow `AcoustID` login-gated features when credentials are available.
+    /// allow `AcoustID` login-gated features when credentials are available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID)]
     pub enable_logged_in_features_acoustid: bool,
-    /// Include `MusicBrainz` user genres when available.
+    /// include `MusicBrainz` user genres when available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub include_user_genres: bool,
-    /// Include `MusicBrainz` user ratings when available.
+    /// include `MusicBrainz` user ratings when available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub include_user_ratings: bool,
-    /// Include `MusicBrainz` user collections when available.
+    /// include `MusicBrainz` user collections when available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub include_user_collections: bool,
-    /// Include `MusicBrainz` user tags when available.
+    /// include `MusicBrainz` user tags when available.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub include_user_tags: bool,
-    /// Cover art slot count.
+    /// cover art slot count.
     #[arg(long, default_value_t = DEFAULT_COVER_ART_SLOT_COUNT)]
     pub cover_art_slot_count: usize,
     /// `MusicBrainz` recording identifier.
@@ -717,82 +717,82 @@ pub struct InternalMediaTaggerArgs {
     pub iswc: Option<String>,
 }
 
-/// Arguments for `tool media-tag-edit`.
+/// arguments for `tool media-tag-edit`.
 #[cfg(feature = "media-tag-edit")]
 #[derive(Debug, Args)]
 pub struct InternalMediaTagEditArgs {
-    /// Sandbox directory (payload-tool mode). When set, the other `--*_content`
+    /// sandbox directory (payload-tool mode). when set, the other `--*_content`
     /// flags name files relative to this directory.
     #[arg(long)]
     pub sandbox: Option<String>,
-    /// Input content file, relative to `--sandbox` (payload-tool mode).
+    /// input content file, relative to `--sandbox` (payload-tool mode).
     #[arg(long)]
     pub input_content: Option<String>,
-    /// Cover-art content file, relative to `--sandbox` (payload-tool mode).
+    /// cover-art content file, relative to `--sandbox` (payload-tool mode).
     #[arg(long)]
     pub cover_art_content: Option<String>,
-    /// Action (`apply`, `export_ffmetadata`, `apply_ffmetadata`).
+    /// action (`apply`, `export_ffmetadata`, `apply_ffmetadata`).
     #[arg(long)]
     pub action: Option<String>,
     /// ffmetadata content file, relative to `--sandbox` (payload-tool mode).
     #[arg(long)]
     pub ffmetadata_content: Option<String>,
-    /// Extra metadata key=value lines (payload-tool mode).
+    /// extra metadata key=value lines (payload-tool mode).
     #[arg(long)]
     pub metadata: Option<String>,
 
-    /// Input media file path (manual mode).
+    /// input media file path (manual mode).
     #[arg(short, long)]
     pub input: Option<String>,
-    /// Tag payload JSON file path (apply mode, manual mode).
+    /// tag payload JSON file path (apply mode, manual mode).
     #[arg(long)]
     pub payload: Option<String>,
-    /// ffmetadata file path. Read for apply-ffmetadata; written for `--export` (manual mode).
+    /// ffmetadata file path. read for apply-ffmetadata; written for `--export` (manual mode).
     #[arg(long)]
     pub ffmetadata: Option<String>,
-    /// Output file path. Defaults to the input for apply modes.
+    /// output file path. defaults to the input for apply modes.
     #[arg(short, long)]
     pub output: Option<String>,
-    /// Export tags from the input as an ffmetadata document.
+    /// export tags from the input as an ffmetadata document.
     #[arg(long)]
     pub export: bool,
     /// Matroska `SimpleTag` name normalization (`strict` or `preserve`).
     #[arg(long, default_value = "strict")]
     pub tag_name_policy: String,
-    /// Global tags to delete before applying the payload (`all` or comma list).
+    /// global tags to delete before applying the payload (`all` or comma list).
     #[arg(long)]
     pub delete_tags: Option<String>,
-    /// Per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
+    /// per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
     #[arg(long)]
     pub delete_stream_tags: Option<String>,
 }
 
-/// Generic passthrough argument holder.
+/// generic passthrough argument holder.
 #[derive(Debug, Args)]
 pub struct PassthroughArgs {
-    /// Trailing passthrough arguments.
+    /// trailing passthrough arguments.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
 }
 
-/// Optional recheck policy override flags for sync commands.
+/// optional recheck policy override flags for sync commands.
 #[derive(Debug, Args, Clone, Copy, Default)]
 pub struct RecheckPolicyArgs {
-    /// Force re-resolve all version selectors from remote sources.
+    /// force re-resolve all version selectors from remote sources.
     #[arg(long, conflicts_with = "no_force_re_resolve")]
     pub force_re_resolve: bool,
-    /// Use cached metadata; do not force re-resolve.
+    /// use cached metadata; do not force re-resolve.
     #[arg(long)]
     pub no_force_re_resolve: bool,
 }
 
-/// Optional verify-materialization override flags for sync commands.
+/// optional verify-materialization override flags for sync commands.
 #[derive(Debug, Args, Clone, Copy, Default)]
 pub struct VerifyMaterializationArgs {
-    /// Enables materialization verification.
+    /// enables materialization verification.
     #[arg(long, conflicts_with = "no_verify_materialization")]
     pub verify_materialization: bool,
-    /// Disables materialization verification.
+    /// disables materialization verification.
     #[arg(long)]
     pub no_verify_materialization: bool,
 }
@@ -845,29 +845,29 @@ fn parse_sync_step(value: &str) -> Result<SyncStep, String> {
     }
 }
 
-/// Arguments for top-level `mediapm sync`.
+/// arguments for top-level `mediapm sync`.
 #[derive(Debug, Args, Clone, Default)]
 pub struct SyncArgs {
-    /// Optional override for tool recheck policy.
+    /// optional override for tool recheck policy.
     #[command(flatten)]
     pub recheck_policy: RecheckPolicyArgs,
-    /// Optional override for materialization verification.
+    /// optional override for materialization verification.
     #[command(flatten)]
     pub verify_materialization: VerifyMaterializationArgs,
-    /// Run only the named steps, repeatable and comma-separated.
+    /// run only the named steps, repeatable and comma-separated.
     ///
-    /// Values are `tools`, `workflow`, and `materialize`; whitespace around a
-    /// comma is trimmed. Omitting the flag runs every step. Repeating a step is
+    /// values are `tools`, `workflow`, and `materialize`; whitespace around a
+    /// comma is trimmed. omitting the flag runs every step. repeating a step is
     /// harmless.
     #[arg(long, value_delimiter = ',', value_parser = parse_sync_step)]
     pub only: Vec<SyncStep>,
-    /// Suppress all progress bar output (for headless/scripted use).
+    /// suppress all progress bar output (for headless/scripted use).
     #[arg(long, env = "MEDIAPM_NO_PROGRESS")]
     pub no_progress: bool,
-    /// Repin every managed workflow step to the active tool deployment.
+    /// repin every managed workflow step to the active tool deployment.
     ///
-    /// A step whose work is unchanged keeps its previous tool deployment by
-    /// default, so a tool upgrade alone rewrites nothing. This flag drops that
+    /// a step whose work is unchanged keeps its previous tool deployment by
+    /// default, so a tool upgrade alone rewrites nothing. this flag drops that
     /// reuse hypothesis for every step, rewrites each to the active tool id, and
     /// thereby derives a new instance key.
     #[arg(long)]

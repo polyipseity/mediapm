@@ -253,7 +253,7 @@ pub struct SyncSummary {
     /// Conductor-prepared step-output directories, one per managed workflow.
     ///
     /// Each run folder is announced before its workflow through the CLI
-    /// observer's `→ Step outputs: <dir>` note line, never repeated at the end
+    /// observer's `→ step outputs: <dir>` note line, never repeated at the end
     /// of the report; this list stays for JSON and library consumers. An
     /// all-cached re-run keeps its prepared empty folder, because the previous
     /// folder already records the cached steps' outputs. Each directory holds

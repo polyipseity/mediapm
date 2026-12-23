@@ -81,7 +81,7 @@ pub trait SyncPhaseObserver: Send + Sync {
     /// it captures. Rendering is the observer's job: the default does nothing,
     /// so a caller that passes no observer (or keeps the default) gets no
     /// announcement at all. The CLI observer is the one that prints the shared
-    /// `→ Step outputs: <dir>` note line, and a library observer is not forced
+    /// `→ step outputs: <dir>` note line, and a library observer is not forced
     /// to write to stdout.
     fn on_workflow_run_start(&self, _step_outputs_run: &Path) {}
 

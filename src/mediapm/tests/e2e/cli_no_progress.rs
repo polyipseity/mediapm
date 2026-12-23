@@ -122,7 +122,7 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
     // and the step-outputs note never prints. The note is per run, not a root
     // announcement: a config with no run has nothing to announce.
     assert!(
-        !stdout.contains("Step outputs:"),
+        !stdout.contains("step outputs:"),
         "no managed workflow means no step-outputs note; stdout:\n{stdout}"
     );
     // The located line must belong to a complete report: the materialize line
@@ -148,7 +148,7 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
 ///
 /// The sibling test above pins that a config with no workflow prints no note;
 /// this one pins the positive half on the same binary. The note is the shared
-/// `→ Step outputs: <dir>` form, names an existing numeric directory, and is
+/// `→ step outputs: <dir>` form, names an existing numeric directory, and is
 /// never repeated at the end of the run. The directory check runs after the
 /// child exited, so it proves the announced folder exists at the end of the
 /// run, not that it existed when the note was printed; ordering is pinned only
@@ -164,15 +164,15 @@ fn sync_announces_the_step_outputs_run_once_with_no_progress() {
 
     assert!(output.status.success(), "sync --no-progress must succeed, stderr:\n{stderr}");
     assert_eq!(
-        stdout.matches("Step outputs:").count(),
+        stdout.matches("step outputs:").count(),
         1,
         "the run folder is announced exactly once, never repeated at the end; stdout:\n{stdout}"
     );
     let note = stdout
         .lines()
-        .find(|line| line.contains("Step outputs:"))
+        .find(|line| line.contains("step outputs:"))
         .expect("the managed workflow announces its run folder");
-    let announced = note.strip_prefix("\u{2192} Step outputs: ").unwrap_or_else(|| {
+    let announced = note.strip_prefix("\u{2192} step outputs: ").unwrap_or_else(|| {
         panic!("the note is the shared column-0 form, no indent and no extra label: {note:?}")
     });
     let announced = std::path::Path::new(announced);
@@ -189,7 +189,7 @@ fn sync_announces_the_step_outputs_run_once_with_no_progress() {
         "the run folder is named by a Unix millisecond: {}",
         announced.display()
     );
-    let note_at = stdout.find("Step outputs:").expect("located above");
+    let note_at = stdout.find("step outputs:").expect("located above");
     let report_at = stdout
         .find(SYNC_REPORT_STEP_MARKERS[1])
         .unwrap_or_else(|| panic!("the sync must reach its report; stdout:\n{stdout}"));
@@ -284,7 +284,7 @@ fn sync_draws_a_frame_on_stderr_when_progress_is_allowed() {
 
     assert!(output.status.success(), "sync must succeed, stderr:\n{stderr}");
     assert!(
-        !stdout.contains("Step outputs:"),
+        !stdout.contains("step outputs:"),
         "the same absence with progress on: the note is per run, not tied to --no-progress; \
          stdout:\n{stdout}"
     );

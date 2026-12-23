@@ -344,7 +344,7 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
     // An all-cached re-run writes no files: every cached step's captured
     // outputs are already recorded in the previous run's folder, so the new
     // run folder the conductor prepared stays empty. The summary still names
-    // it, and the report prints no `Step outputs:` line at the end.
+    // it, and the report prints no `step outputs:` line at the end.
     assert_eq!(
         second.step_outputs_dirs.len(),
         1,

@@ -710,7 +710,7 @@ mod tests {
     fn step_outputs_line_renders_the_literal_announcement() {
         assert_eq!(
             super::render_step_outputs_line(std::path::Path::new("/tmp/mediapm-outputs/1000")),
-            "\u{2192} Step outputs: /tmp/mediapm-outputs/1000",
+            "\u{2192} step outputs: /tmp/mediapm-outputs/1000",
             "column 0, the note arrow, then the conductor's run wording"
         );
     }

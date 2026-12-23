@@ -619,7 +619,7 @@ fn collect_metadata_placeholder_keys(template: &str) -> Result<BTreeSet<String>,
             code: "MPM-E004",
             context: format!("hierarchy template '{template}'"),
             detail,
-            suggestion: "Use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion, or remove the `$` from literal text."
+            suggestion: "use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion, or remove the `$` from literal text."
                 .to_string(),
         }
     })?;

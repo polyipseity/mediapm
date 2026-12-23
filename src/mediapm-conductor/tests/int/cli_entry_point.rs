@@ -719,7 +719,7 @@ fn run_announces_the_step_outputs_run_before_the_workflow_line() {
         .lines()
         .next()
         .unwrap_or_else(|| panic!("`run` printed nothing; stdout: {}", run.stdout));
-    let announced = first.strip_prefix("\u{2192} Step outputs: ").unwrap_or_else(|| {
+    let announced = first.strip_prefix("\u{2192} step outputs: ").unwrap_or_else(|| {
         panic!("the first stdout line must be the step-outputs note; stdout: {}", run.stdout)
     });
     let announced = std::path::Path::new(announced);
@@ -739,7 +739,7 @@ fn run_announces_the_step_outputs_run_before_the_workflow_line() {
     );
     assert!(announced.is_dir(), "the announced directory must exist before the run");
     assert_eq!(
-        run.stdout.matches("Step outputs:").count(),
+        run.stdout.matches("step outputs:").count(),
         1,
         "the run directory is announced once, never repeated at the end; stdout: {}",
         run.stdout,

@@ -12,20 +12,21 @@
 //! Every doc comment on a clap type here is a user-facing string: clap renders
 //! it into the help text, and a multi-paragraph one additionally becomes
 //! `long_about`, which switches the whole command to long-help formatting. They
-//! are kept as the definition carried them, and the reasoning that would
-//! otherwise go in them belongs in this module's docs instead.
+//! follow the repository's lowercase help convention, preserving proper nouns,
+//! acronyms, identifiers, and paths, and the reasoning that would otherwise go
+//! in them belongs in this module's docs instead.
 
 use clap::{Command, CommandFactory, Parser, Subcommand};
 
-/// Top-level `mediapm-cas` CLI arguments.
+/// top-level `mediapm-cas` CLI arguments.
 #[derive(Debug, Parser)]
 #[command(name = "mediapm-cas", author, version, about = "mediapm CAS CLI")]
 pub struct Cli {
-    /// Storage backend locator (e.g. "memory", "/path/to/store").
+    /// storage backend locator (e.g. "memory", "/path/to/store").
     #[arg(long, default_value = "memory")]
     pub storage: String,
 
-    /// Subcommand to execute.
+    /// subcommand to execute.
     #[command(subcommand)]
     pub command: CasCommand,
 }
@@ -33,33 +34,33 @@ pub struct Cli {
 /// CAS CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum CasCommand {
-    /// Store data from stdin and print the hash.
+    /// store data from stdin and print the hash.
     Put,
-    /// Retrieve data by hash and write to stdout.
+    /// retrieve data by hash and write to stdout.
     Get {
         /// BLAKE3 hash of the object (hex).
         hash: String,
     },
-    /// Print metadata for an object.
+    /// print metadata for an object.
     Stat {
         /// BLAKE3 hash of the object (hex).
         hash: String,
     },
-    /// Delete an object by hash.
+    /// delete an object by hash.
     Delete {
         /// BLAKE3 hash of the object (hex).
         hash: String,
     },
-    /// Generate shell completions.
+    /// generate shell completions.
     Completions {
-        /// Shell name (bash, elvish, fish, powershell, zsh).
+        /// shell name (bash, elvish, fish, powershell, zsh).
         shell: String,
     },
-    /// List objects whose every physical form is corrupt.
+    /// list objects whose every physical form is corrupt.
     Corrupted,
-    /// Run CAS convergence until quiescent and print what it did.
+    /// run CAS convergence until quiescent and print what it did.
     Drain,
-    /// Print pending convergence work, the last converged epoch, and idle state.
+    /// print pending convergence work, the last converged epoch, and idle state.
     Status,
 }
 

@@ -179,7 +179,7 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
 
 /// The wiring, not the writer: a sync over two steps that captured stdout
 /// reports its conductor-written run folders on the summary and prints no
-/// end-of-sync `Step outputs:` lines.
+/// end-of-sync `step outputs:` lines.
 ///
 /// The conductor's own tests cover the writer; this drives the whole sync so a
 /// field that is never populated would fail here, while the report is asserted
@@ -197,7 +197,7 @@ async fn step_output_folders_are_reported_without_end_of_sync_lines() -> Result<
     );
     let report = mediapm::output::render_sync_report(&summary);
     assert_eq!(
-        report.matches("Step outputs:").count(),
+        report.matches("step outputs:").count(),
         0,
         "the run folders are announced before their runs, not at the end of the report:\n{report}"
     );

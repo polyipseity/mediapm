@@ -124,7 +124,7 @@ mod tests {
         );
         assert_eq!(
             mediapm::output::render_step_outputs_line(&run_dir),
-            format!("\u{2192} Step outputs: {}", run_dir.display()),
+            format!("\u{2192} step outputs: {}", run_dir.display()),
             "the announcement is the shared note line at column 0"
         );
         let run_at =
@@ -157,7 +157,7 @@ mod tests {
             "an all-cached re-run writes no file into its prepared folder"
         );
         assert!(
-            !mediapm::output::render_sync_report(&second).contains("Step outputs:"),
+            !mediapm::output::render_sync_report(&second).contains("step outputs:"),
             "the report never repeats the folder at the end"
         );
 

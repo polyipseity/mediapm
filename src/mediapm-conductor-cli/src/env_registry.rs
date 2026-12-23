@@ -18,37 +18,37 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
-            doc: "Use a conductor-owned secret for instance-key derivation.",
+            doc: "use a conductor-owned secret for instance-key derivation.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Disable conductor-owned secret use for instance-key derivation.",
+            doc: "disable conductor-owned secret use for instance-key derivation.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
             default: "true",
-            doc: "Require the generated secret format and entropy sanity check.",
+            doc: "require the generated secret format and entropy sanity check.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Generate a secret when state says no secret was used.",
+            doc: "generate a secret when state says no secret was used.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Continue without a secret when state says one was used.",
+            doc: "continue without a secret when state says one was used.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_DIR",
             default: "",
-            doc: "Conductor runtime directory root; defaults to <project root>/.conductor.",
+            doc: "conductor runtime directory root; defaults to <project root>/.conductor.",
             group: EnvVarGroup::CliPaths,
         },
         EnvVarEntry {
@@ -60,19 +60,19 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_SCHEMA_DIR",
             default: "",
-            doc: "Conductor contract-source export directory.",
+            doc: "conductor contract-source export directory.",
             group: EnvVarGroup::CliPaths,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_TMP_DIR",
             default: "",
-            doc: "Conductor sandbox temporary directory root.",
+            doc: "conductor sandbox temporary directory root.",
             group: EnvVarGroup::CliPaths,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_TOOLS_DIR",
             default: "",
-            doc: "Provisioned tool payload directory.",
+            doc: "provisioned tool payload directory.",
             group: EnvVarGroup::CliPaths,
         },
     ]

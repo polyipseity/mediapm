@@ -1540,7 +1540,7 @@ mod tests {
         let dir = std::path::PathBuf::from("runtime").join("outputs").join("1000");
         assert_eq!(
             format_note_line(crate::outputs::step_outputs_line(&dir)),
-            format!("\u{2192} Step outputs: {}", dir.display())
+            format!("\u{2192} step outputs: {}", dir.display())
         );
     }
 

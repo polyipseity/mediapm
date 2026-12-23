@@ -45,25 +45,25 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_HTTP_TIMEOUT_SECONDS",
             default: "1800",
-            doc: "Shared HTTP request timeout in seconds; 1800 (30 minutes) when unset, values below 30 ignored.",
+            doc: "shared HTTP request timeout in seconds; 1800 (30 minutes) when unset, values below 30 ignored.",
             group: EnvVarGroup::Timeouts,
         },
         EnvVarEntry {
             name: "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             default: "4",
-            doc: "Concurrent HTTP requests per host:port across every client; 4 when unset, zero or unparseable.",
+            doc: "concurrent HTTP requests per host:port across every client; 4 when unset, zero or unparseable.",
             group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {
             name: "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             default: "",
-            doc: "Concurrent downloads inside one tool's fetch phase; every source starts when unset or zero.",
+            doc: "concurrent downloads inside one tool's fetch phase; every source starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {
             name: "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             default: "",
-            doc: "Concurrent provisioning entries; every entry starts when unset or zero.",
+            doc: "concurrent provisioning entries; every entry starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {
@@ -93,25 +93,25 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_PROGRESS_DEBUG",
             default: "",
-            doc: "Progress debug JSONL sink: 'auto' or a file path; unset disables it.",
+            doc: "progress debug JSONL sink: 'auto' or a file path; unset disables it.",
             group: EnvVarGroup::DebugSeams,
         },
         EnvVarEntry {
             name: "MEDIAPM_USER_CONFIG_FILE",
             default: "",
-            doc: "User-scope JSON config path override; <config dir>/mediapm/config.json when unset.",
+            doc: "user-scope JSON config path override; <config dir>/mediapm/config.json when unset.",
             group: EnvVarGroup::CliPaths,
         },
         EnvVarEntry {
             name: "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
             default: "",
-            doc: "Manual override for media-tagger's ffmpeg binary (normally generated into .env.generated).",
+            doc: "manual override for media-tagger's ffmpeg binary (normally generated into .env.generated).",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
             default: "49311",
-            doc: "Loopback callback port for MusicBrainz OAuth login; 49311 when unset.",
+            doc: "loopback callback port for MusicBrainz OAuth login; 49311 when unset.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
@@ -147,31 +147,31 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
-            doc: "Use a conductor-owned secret for instance-key derivation.",
+            doc: "use a conductor-owned secret for instance-key derivation.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Disable conductor-owned secret use for instance-key derivation.",
+            doc: "disable conductor-owned secret use for instance-key derivation.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
             default: "true",
-            doc: "Require the generated secret format and entropy sanity check.",
+            doc: "require the generated secret format and entropy sanity check.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Generate a secret when state says no secret was used.",
+            doc: "generate a secret when state says no secret was used.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
             default: "false",
-            doc: "Continue without a secret when state says one was used.",
+            doc: "continue without a secret when state says one was used.",
             group: EnvVarGroup::Core,
         },
     ]
