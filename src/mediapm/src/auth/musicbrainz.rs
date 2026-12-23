@@ -52,29 +52,29 @@ pub const MUSICBRAINZ_OAUTH_SCOPES: &str = "profile tag rating collection";
 #[derive(Debug, Error)]
 pub enum MusicBrainzAuthError {
     /// No user token is stored.
-    #[error("You are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.")]
+    #[error("you are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.")]
     NotLoggedIn,
     /// Refresh token was rejected and the stored record must be cleared.
-    #[error("Your MusicBrainz login expired. Run `mediapm auth login musicbrainz`.")]
+    #[error("your MusicBrainz login expired. Run `mediapm auth login musicbrainz`.")]
     LoginExpired,
     /// HTTP client could not be obtained.
-    #[error("Could not create the MusicBrainz HTTP client. Run `mediapm auth login musicbrainz`.")]
+    #[error("could not create the MusicBrainz HTTP client. Run `mediapm auth login musicbrainz`.")]
     HttpClient,
     /// HTTP request failed.
-    #[error("The MusicBrainz request failed. Run `mediapm auth login musicbrainz`.")]
+    #[error("the MusicBrainz request failed. Run `mediapm auth login musicbrainz`.")]
     HttpRequest,
     /// Token endpoint returned an unexpected response.
     #[error("MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`.")]
     TokenEndpoint,
     /// OAuth callback flow failed.
-    #[error("The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`.")]
+    #[error("the MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`.")]
     Callback,
     /// The authorization server returned an error.
     #[error("MusicBrainz did not authorize the login. Run `mediapm auth login musicbrainz`.")]
     Authorization,
     /// The loopback server could not bind the named port.
     #[error(
-        "Could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+        "could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
     )]
     BindLoopback {
         /// Loopback port that could not be bound.
@@ -85,7 +85,7 @@ pub enum MusicBrainzAuthError {
     },
     /// Opening the browser failed.
     #[error(
-        "Could not open a browser for MusicBrainz login. Run `mediapm auth login musicbrainz`."
+        "could not open a browser for MusicBrainz login. Run `mediapm auth login musicbrainz`."
     )]
     OpenBrowser,
 }
@@ -137,14 +137,14 @@ fn missing_credentials_error() -> AuthError {
 
 fn cannot_revoke_error() -> AuthError {
     AuthError::Service(
-        "Cannot revoke MusicBrainz without stored client credentials. Run `mediapm auth logout musicbrainz --offline`."
+        "cannot revoke MusicBrainz without stored client credentials. Run `mediapm auth logout musicbrainz --offline`."
             .to_owned(),
     )
 }
 
 fn not_logged_in_error() -> AuthError {
     AuthError::Service(
-        "You are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.".to_owned(),
+        "you are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.".to_owned(),
     )
 }
 
@@ -552,7 +552,7 @@ async fn ensure_access_token_with_base(
     }
     if !auto_refresh {
         return Err(AuthError::Service(
-            "The MusicBrainz access token expired and automatic refresh is disabled. Run `mediapm auth login musicbrainz`."
+            "the MusicBrainz access token expired and automatic refresh is disabled. Run `mediapm auth login musicbrainz`."
                 .to_owned(),
         ));
     }
@@ -1146,8 +1146,8 @@ pub fn receive_loopback_callback(
     })?;
     let result = parse_oauth_callback(target);
     let (status, body) = match &result {
-        Ok(_) => ("200 OK", "MusicBrainz login complete. You can close this tab."),
-        Err(_) => ("400 Bad Request", "MusicBrainz login failed. You can close this tab."),
+        Ok(_) => ("200 OK", "MusicBrainz login complete. you can close this tab."),
+        Err(_) => ("400 Bad Request", "MusicBrainz login failed. you can close this tab."),
     };
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1367,7 +1367,7 @@ mod tests {
                 crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE,
                 crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP,
             ];
-            let is_musicbrainz_login_help = text.starts_with("To log in to MusicBrainz:\n")
+            let is_musicbrainz_login_help = text.starts_with("to log in to MusicBrainz:\n")
                 && text.contains("mediapm will listen on http://127.0.0.1:")
                 && text.ends_with(" for this login.");
             assert!(
@@ -2757,7 +2757,7 @@ mod tests {
         let error = logout(&missing, &prompt, false).await.expect_err("nothing stored");
         assert_eq!(
             error.to_string(),
-            "You are already logged out of MusicBrainz. Run `mediapm auth login musicbrainz`."
+            "you are already logged out of MusicBrainz. Run `mediapm auth login musicbrainz`."
         );
 
         let credentials_only = dir.path().join("credentials-only.json");
@@ -2880,7 +2880,7 @@ mod tests {
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
         assert_eq!(
             error.to_string(),
-            "The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
+            "the MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
         );
         assert_eq!(
             std::fs::read(&path).ok(),
@@ -2978,7 +2978,7 @@ mod tests {
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
         assert_eq!(
             error.to_string(),
-            "The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
+            "the MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
         );
         assert_eq!(
             std::fs::read(&path).ok(),

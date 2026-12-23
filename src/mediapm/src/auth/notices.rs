@@ -10,7 +10,7 @@ use super::service::AuthServiceId;
 #[must_use]
 pub fn musicbrainz_login_help(callback_uri: &str) -> String {
     format!(
-        "To log in to MusicBrainz:\n\
+        "to log in to MusicBrainz:\n\
          1. Open https://musicbrainz.org/account/applications/register and sign in.\n\
          2. Choose Installed Application.\n\
          3. Fill in Name and Description. Leave the redirect URI empty; any loopback redirect is accepted for an installed application.\n\
@@ -26,7 +26,7 @@ pub const MUSICBRAINZ_OFFLINE_LOGIN_NOTICE: &str =
 
 /// Help printed before an `AcoustID` login collects anything.
 pub const ACOUSTID_LOGIN_HELP: &str = concat!(
-    "To log in to AcoustID:\n",
+    "to log in to AcoustID:\n",
     "1. Register an application key at https://acoustid.org/new-application.\n",
     "2. Copy your user key from https://acoustid.org/api-key.\n",
     "3. Run `mediapm auth login acoustid` and enter both keys when prompted.",
@@ -34,19 +34,19 @@ pub const ACOUSTID_LOGIN_HELP: &str = concat!(
 
 /// Help printed before a `MusicBrainz` logout runs.
 pub const MUSICBRAINZ_LOGOUT_HELP: &str = concat!(
-    "Logging out of MusicBrainz removes the local session.\n",
-    "To revoke the grant, remove the application at https://musicbrainz.org/account/applications.",
+    "logging out of MusicBrainz removes the local session.\n",
+    "to revoke the grant, remove the application at https://musicbrainz.org/account/applications.",
 );
 
 /// Help printed before an `AcoustID` logout runs.
 pub const ACOUSTID_LOGOUT_HELP: &str = concat!(
-    "Logging out of AcoustID removes the local keys.\n",
-    "The keys stay valid until you replace them at https://acoustid.org/api-key.",
+    "logging out of AcoustID removes the local keys.\n",
+    "the keys stay valid until you replace them at https://acoustid.org/api-key.",
 );
 
 /// Help printed before a `GitHub` login collects anything.
 pub const GITHUB_LOGIN_HELP: &str = concat!(
-    "To log in to GitHub:\n",
+    "to log in to GitHub:\n",
     "1. Create a fine-grained personal access token at ",
     github_token_url!(),
     ".\n",
@@ -56,8 +56,8 @@ pub const GITHUB_LOGIN_HELP: &str = concat!(
 
 /// Help printed before a `GitHub` logout runs.
 pub const GITHUB_LOGOUT_HELP: &str = concat!(
-    "Logging out of GitHub removes the local token.\n",
-    "The token stays valid until you delete it at ",
+    "logging out of GitHub removes the local token.\n",
+    "the token stays valid until you delete it at ",
     github_token_url!(),
     ".",
 );
@@ -96,7 +96,7 @@ mod tests {
         let callback_uri = "http://127.0.0.1:49311/callback";
         let help = musicbrainz_login_help(callback_uri);
         let expected = concat!(
-            "To log in to MusicBrainz:\n",
+            "to log in to MusicBrainz:\n",
             "1. Open https://musicbrainz.org/account/applications/register and sign in.\n",
             "2. Choose Installed Application.\n",
             "3. Fill in Name and Description. Leave the redirect URI empty; any loopback redirect is accepted for an installed application.\n",
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn acoustid_login_help_is_a_numbered_walkthrough() {
         let expected = concat!(
-            "To log in to AcoustID:\n",
+            "to log in to AcoustID:\n",
             "1. Register an application key at https://acoustid.org/new-application.\n",
             "2. Copy your user key from https://acoustid.org/api-key.\n",
             "3. Run `mediapm auth login acoustid` and enter both keys when prompted.",
@@ -126,15 +126,15 @@ mod tests {
     fn logout_help_names_the_revocation_page_and_local_effect() {
         let musicbrainz = logout_help(AuthServiceId::MusicBrainz);
         let musicbrainz_expected = concat!(
-            "Logging out of MusicBrainz removes the local session.\n",
-            "To revoke the grant, remove the application at https://musicbrainz.org/account/applications.",
+            "logging out of MusicBrainz removes the local session.\n",
+            "to revoke the grant, remove the application at https://musicbrainz.org/account/applications.",
         );
         assert_eq!(musicbrainz, musicbrainz_expected);
 
         let acoustid = logout_help(AuthServiceId::AcoustId);
         let acoustid_expected = concat!(
-            "Logging out of AcoustID removes the local keys.\n",
-            "The keys stay valid until you replace them at https://acoustid.org/api-key.",
+            "logging out of AcoustID removes the local keys.\n",
+            "the keys stay valid until you replace them at https://acoustid.org/api-key.",
         );
         assert_eq!(acoustid, acoustid_expected);
         assert!(acoustid.contains(ACOUSTID_USER_KEY_URL));
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn github_login_help_is_a_numbered_walkthrough() {
         let expected = concat!(
-            "To log in to GitHub:\n",
+            "to log in to GitHub:\n",
             "1. Create a fine-grained personal access token at ",
             github_token_url!(),
             ".\n",

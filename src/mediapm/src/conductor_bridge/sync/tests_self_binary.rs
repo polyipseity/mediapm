@@ -319,17 +319,17 @@ async fn self_binary_payload_readme_tabulates_every_platform_asset() {
     // shared with the downloaded producer except for the source-column
     // sentence, which must name the release layout here.
     let expected = format!(
-        "# mediapm tool payload: mediapm\n\n## Assets\n\n\
+        "# mediapm tool payload: mediapm\n\n## assets\n\n\
          | path | sha256 | source |\n| --- | --- | --- |\n{}\n\n\
-         ## Provenance\n\n\
-         Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
-         serve these bytes from the content cache instead of fetching them. The source\n\
-         column names the release layout each asset was staged from. Each hash is the\n\
+         ## provenance\n\n\
+         provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+         serve these bytes from the content cache instead of fetching them. the source\n\
+         column names the release layout each asset was staged from. each hash is the\n\
          SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
          materializes, not a file on disk, so this table is not directly consumable by\n\
-         `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
-         ## Contents\n\n\
-         Managed by mediapm. Editing this file changes the payload content map.\n",
+         `sha256sum -c`. the content map itself addresses entries by BLAKE3.\n\n\
+         ## contents\n\n\
+         managed by mediapm. editing this file changes the payload content map.\n",
         expected_rows.join("\n")
     );
     assert_eq!(readme, expected, "the self-binary README is pinned byte for byte");

@@ -157,7 +157,7 @@ pub async fn validate_api_keys(
 ) -> Result<ProbeOutcome, AuthError> {
     let http_client = shared_http_client().map_err(|_error| {
         AuthError::Service(
-            "Could not create the AcoustID HTTP client. Run `mediapm auth login acoustid`."
+            "could not create the AcoustID HTTP client. Run `mediapm auth login acoustid`."
                 .to_owned(),
         )
     })?;
@@ -176,7 +176,7 @@ pub async fn validate_api_keys(
     .map_err(|error| {
         let _error = error.without_url();
         AuthError::Service(
-            "The AcoustID request failed. Run `mediapm auth login acoustid`.".to_owned(),
+            "the AcoustID request failed. Run `mediapm auth login acoustid`.".to_owned(),
         )
     })?;
     // AcoustID explains a rejection in JSON with a 4xx status. Reading the
@@ -184,7 +184,7 @@ pub async fn validate_api_keys(
     // throw it away.
     let payload = response.text().await.map_err(|_error| {
         AuthError::Service(
-            "Could not read the AcoustID response. Run `mediapm auth login acoustid`.".to_owned(),
+            "could not read the AcoustID response. Run `mediapm auth login acoustid`.".to_owned(),
         )
     })?;
     let decoded = serde_json::from_str::<ProbeResponse>(&payload).map_err(|_error| {

@@ -226,7 +226,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::AcoustId, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                        "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                             .to_owned(),
                     ));
                 }
@@ -247,7 +247,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::GitHub, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                        "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                             .to_owned(),
                     ));
                 }
@@ -455,13 +455,13 @@ pub(super) fn already_logged_in_error(
         None => String::new(),
     };
     AuthError::Service(format!(
-        "You are already logged in to {service}{who}. Run `{logout_command}`."
+        "you are already logged in to {service}{who}. Run `{logout_command}`."
     ))
 }
 
 /// Explains that there is nothing stored to remove for the named service.
 pub(super) fn already_logged_out_error(service: &str, login_command: &str) -> AuthError {
-    AuthError::Service(format!("You are already logged out of {service}. Run `{login_command}`."))
+    AuthError::Service(format!("you are already logged out of {service}. Run `{login_command}`."))
 }
 
 /// Runs one service/action pair against the effective auth file.
@@ -502,7 +502,7 @@ pub async fn run_auth_action(
         (AuthServiceId::AcoustId, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                    "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                         .to_owned(),
                 ));
             }
@@ -517,7 +517,7 @@ pub async fn run_auth_action(
         (AuthServiceId::GitHub, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                    "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                         .to_owned(),
                 ));
             }
@@ -755,7 +755,7 @@ mod tests {
             .expect_err("AcoustID login must reject callback_port");
         assert_eq!(
             error.to_string(),
-            "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+            "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
         );
     }
 

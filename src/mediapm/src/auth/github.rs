@@ -64,7 +64,7 @@ struct UserResponse {
 async fn validate_token(endpoint: &str, token: &str) -> Result<String, AuthError> {
     let http_client = shared_http_client().map_err(|_error| {
         AuthError::Service(
-            "Could not create the GitHub HTTP client. Run `mediapm auth login github`.".to_owned(),
+            "could not create the GitHub HTTP client. Run `mediapm auth login github`.".to_owned(),
         )
     })?;
     let response = send_gated(http_client, http_client.get(endpoint).bearer_auth(token))
@@ -72,13 +72,13 @@ async fn validate_token(endpoint: &str, token: &str) -> Result<String, AuthError
         .map_err(|error| {
             let _error = error.without_url();
             AuthError::Service(
-                "The GitHub request failed. Run `mediapm auth login github`.".to_owned(),
+                "the GitHub request failed. Run `mediapm auth login github`.".to_owned(),
             )
         })?;
     let status = response.status();
     let payload = response.text().await.map_err(|_error| {
         AuthError::Service(
-            "Could not read the GitHub response. Run `mediapm auth login github`.".to_owned(),
+            "could not read the GitHub response. Run `mediapm auth login github`.".to_owned(),
         )
     })?;
     if status != reqwest::StatusCode::OK {

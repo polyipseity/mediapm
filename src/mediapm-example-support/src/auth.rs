@@ -5,7 +5,7 @@ use mediapm_cli::AuthCommand;
 
 /// Parsed `mediapm auth <action> <service>` invocation.
 #[derive(Debug, Parser)]
-#[command(name = "auth", about = "Authentication commands for upstream services")]
+#[command(name = "auth", about = "authentication commands for upstream services")]
 pub struct AuthArgs {
     /// Skip remote validation or revocation for this auth action.
     #[arg(long, global = true)]

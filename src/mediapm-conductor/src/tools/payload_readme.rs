@@ -40,16 +40,16 @@ impl<'a> PayloadReadmeProvenance<'a> {
             Self::RecordedVersion(_) => (
                 "version",
                 "version\ncolumn names the canonical version the sync records for this tool,\n\
-                 which is also what `state.json` carries. Each hash is the",
+                 which is also what `state.json` carries. each hash is the",
             ),
             Self::DeclaredSource(_) => (
                 "source",
                 "source\ncolumn names each source's first declared candidate, not necessarily the\n\
-                 candidate that served it. Each hash is the",
+                 candidate that served it. each hash is the",
             ),
             Self::ReleaseLayout(_) => (
                 "source",
-                "source\ncolumn names the release layout each asset was staged from. Each hash is the",
+                "source\ncolumn names the release layout each asset was staged from. each hash is the",
             ),
         }
     }
@@ -130,22 +130,22 @@ pub fn render_payload_readme(tool_id: &str, rows: &[PayloadReadmeRow<'_>]) -> St
         None => (
             "source",
             "source\ncolumn names each source's first declared candidate, not necessarily the\n\
-             candidate that served it. Each hash is the",
+             candidate that served it. each hash is the",
         ),
     };
     format!(
         "# mediapm tool payload: {tool_id}\n\n\
-         ## Assets\n\n\
+         ## assets\n\n\
          | path | sha256 | {column} |\n| --- | --- | --- |\n\
          {table}\n\n\
-         ## Provenance\n\n\
-         Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
-         serve these bytes from the content cache instead of fetching them. The {provenance}\n\
+         ## provenance\n\n\
+         provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+         serve these bytes from the content cache instead of fetching them. the {provenance}\n\
          SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
          materializes, not a file on disk, so this table is not directly consumable by\n\
-         `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
-         ## Contents\n\n\
-         Managed by mediapm. Editing this file changes the payload content map.\n"
+         `sha256sum -c`. the content map itself addresses entries by BLAKE3.\n\n\
+         ## contents\n\n\
+         managed by mediapm. editing this file changes the payload content map.\n"
     )
 }
 
@@ -175,9 +175,9 @@ mod tests {
             provenance: PayloadReadmeProvenance::ReleaseLayout("mediapm-linux-x86_64"),
         }];
         let readme = render_payload_readme("mediapm", &rows);
-        assert!(readme.starts_with("# mediapm tool payload: mediapm\n\n## Assets\n\n"));
+        assert!(readme.starts_with("# mediapm tool payload: mediapm\n\n## assets\n\n"));
         assert!(readme.ends_with(
-            "## Contents\n\nManaged by mediapm. Editing this file changes the payload content map.\n"
+            "## contents\n\nmanaged by mediapm. editing this file changes the payload content map.\n"
         ));
     }
 
