@@ -122,17 +122,13 @@ pub(crate) fn load_conductor_user_document(
 ///
 /// # Errors
 ///
-/// Returns a serialization error when the minimal document cannot be rendered,
+/// Returns a conductor error when the minimal document cannot be rendered,
 /// and an I/O error when it cannot be written.
 pub(crate) fn ensure_conductor_user_document(paths: &MediaPmPaths) -> Result<(), MediaPmError> {
     if paths.conductor_user_ncl.exists() {
         return Ok(());
     }
-    let minimal =
-        serde_json::json!({ "version": mediapm_conductor::config::versions::latest_version() });
-    let bytes =
-        mediapm_utils::nickel::render_document_as_nickel(&minimal, "conductor user document")
-            .map_err(MediaPmError::Serialization)?;
+    let bytes = mediapm_conductor::config::versions::encode_user_document()?;
     write_bytes_if_changed(&paths.conductor_user_ncl, &bytes, "saving conductor user NCL")
 }
 
