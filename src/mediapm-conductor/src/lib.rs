@@ -23,6 +23,7 @@ pub mod http;
 pub mod instance_key;
 pub mod instance_key_secret;
 pub mod keyed_hash;
+mod maintenance;
 pub mod orchestration;
 mod outputs;
 pub mod provision;

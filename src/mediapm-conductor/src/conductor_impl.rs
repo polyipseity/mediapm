@@ -32,6 +32,30 @@ use crate::orchestration::step_worker::process::set_child_environment;
 use crate::outputs::PreparedStepOutputsRun;
 use crate::state::{ConductorState, OutputSaveMode, StepRef};
 
+/// Counts a foreground operation from before it queues for `state_gate` until
+/// it holds it.
+///
+/// The maintenance pass reads the count between work units. It must be taken
+/// before the lock is awaited, so a pass that holds the gate sees the waiter and
+/// pauses at its next boundary; it is dropped right after the gate is acquired,
+/// so a pass that then queues behind the foreground op does not see a stale
+/// count and pause again for nothing.
+struct ForegroundWaiter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl ForegroundWaiter {
+    /// Registers a foreground operation that is about to wait for the gate.
+    fn enter(counter: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for ForegroundWaiter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Concrete facade over the conductor orchestration runtime.
 ///
 /// Wraps a lazily initialized `ConductorActorClient` and persists
@@ -100,12 +124,33 @@ where
     /// of sleeping on the wall clock.
     #[cfg(test)]
     maintenance_probe: Arc<MaintenanceProbe>,
-    /// Seconds the background maintenance loop waits after each pass.
+    /// Seconds the conductor maintenance loop waits after each pass
+    /// completes.
     ///
     /// Production leaves this at
     /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS);
     /// tests shorten it because a day is not a test duration.
-    background_gc_interval_secs: u64,
+    maintenance_interval_seconds: u64,
+    /// Path of the persisted maintenance cursor.
+    ///
+    /// Derived from the runtime directory's cache root
+    /// ([`crate::cache::maintenance_cursor_path`]) unless a caller overrides it
+    /// with [`Self::with_maintenance_cursor_path`]. It is never a config or
+    /// state path: see [`crate::maintenance`].
+    maintenance_cursor_path: PathBuf,
+    /// Wakes the CAS store's maintenance loop after a conductor pass releases
+    /// the state gate.
+    ///
+    /// The conductor never runs CAS maintenance itself in the background: the
+    /// CAS loop owns it. A host wires this to its store's trigger
+    /// (`FileSystemCas::request_maintenance`); without one, the CAS loop still
+    /// runs on its own schedule and the conductor simply has nothing to wake.
+    cas_maintenance_handoff: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Foreground operations waiting for or holding [`Self::state_gate`].
+    ///
+    /// The maintenance pass reads this between work units and pauses at the
+    /// next safe boundary, so a run never waits behind a whole long pass.
+    foreground_waiters: Arc<std::sync::atomic::AtomicUsize>,
     /// Seconds an unreferenced instance's grace period lasts before either GC
     /// trigger (the background sweep and the facade's `run_gc`) may evict it.
     ///
@@ -153,6 +198,9 @@ where
     ) -> Self {
         let mut initial_state = ConductorState::new_empty();
         initial_state.instance_key_secret_verifier = verifier;
+        let maintenance_cursor_path = crate::cache::maintenance_cursor_path(
+            &crate::cache::workspace_cache_root(&storage_paths.conductor_dir),
+        );
         Self {
             cas: Arc::new(cas),
             actor_client: OnceCell::new(),
@@ -166,8 +214,11 @@ where
             last_run_config: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             maintenance_probe: Arc::new(MaintenanceProbe::default()),
-            background_gc_interval_secs:
+            maintenance_interval_seconds:
                 crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
+            maintenance_cursor_path,
+            cas_maintenance_handoff: None,
+            foreground_waiters: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
             provisioned_tool_ttl_seconds: crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
             step_outputs_root: None,
@@ -186,11 +237,11 @@ where
     ///
     /// `ttl_seconds` is the grace period an unreferenced instance ages under
     /// before a sweep may evict it; `interval_seconds` is how long the
-    /// background loop waits after each pass. The defaults are unchanged at
+    /// maintenance loop waits after each pass completes. They default to
     /// [`DEFAULT_CONDUCTOR_GC_TTL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS)
-    /// and
+    /// (the unified instance TTL) and
     /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS),
-    /// so a caller that configures nothing keeps today's behaviour.
+    /// so a caller that configures nothing keeps the built-in policy.
     ///
     /// Consumes and returns the facade so a construction site can chain it
     /// (`Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None).with_gc_settings(ttl, interval)`).
@@ -199,7 +250,32 @@ where
     #[must_use]
     pub fn with_gc_settings(mut self, ttl_seconds: u64, interval_seconds: u64) -> Self {
         self.gc_ttl_seconds = ttl_seconds;
-        self.background_gc_interval_secs = interval_seconds;
+        self.maintenance_interval_seconds = interval_seconds;
+        self
+    }
+
+    /// Overrides where the maintenance cursor is persisted.
+    ///
+    /// The default is `<runtime>/cache/conductor/maintenance.json`
+    /// ([`crate::cache::maintenance_cursor_path`]). Tests point it at their own
+    /// tree; production keeps the workspace cache root.
+    #[must_use]
+    pub fn with_maintenance_cursor_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.maintenance_cursor_path = path.into();
+        self
+    }
+
+    /// Wires the CAS maintenance trigger the conductor wakes after a pass.
+    ///
+    /// The conductor owns conductor state GC only. CAS maintenance belongs to
+    /// the CAS store's own loop, and this callback is how a pass asks it to run
+    /// one without waiting for it while holding `state_gate`.
+    #[must_use]
+    pub fn with_cas_maintenance_handoff(
+        mut self,
+        handoff: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.cas_maintenance_handoff = Some(Arc::new(handoff));
         self
     }
 
@@ -234,13 +310,13 @@ where
     }
 
     /// The GC knobs this facade was built with, as
-    /// `(instance_ttl_seconds, background_gc_interval_seconds)`.
+    /// `(instance_ttl_seconds, maintenance_interval_seconds)`.
     ///
     /// Embedding crates (mediapm's hop tests) cannot read the private fields;
     /// this is the one public observation point for what the sweep will use.
     #[must_use]
     pub fn gc_settings(&self) -> (u64, u64) {
-        (self.gc_ttl_seconds, self.background_gc_interval_secs)
+        (self.gc_ttl_seconds, self.maintenance_interval_seconds)
     }
 
     /// Returns or initialises the conductor actor client.
@@ -268,26 +344,32 @@ where
         Ok(client)
     }
 
-    /// Starts the background maintenance loop unless it is already running.
+    /// Starts the conductor maintenance loop unless it is already running.
     ///
-    /// The loop runs the full GC cycle — instance eviction, orphan reclamation,
-    /// CAS metadata maintenance — and persists what it decided. Deleting a blob
-    /// assumes every live byte is accounted for, and the loop's account comes
-    /// from the document: every hash a document names is declared in
-    /// `external_data` (see `NickelDocument::validate_external_data_invariant`),
-    /// and every byte a run produced is a recorded instance output, so the root
-    /// set the pass computes names the application's bytes as well as the
-    /// conductor's own. Failures are logged and the next pass tries again —
-    /// maintenance is not the reason a workflow fails.
+    /// The loop owns conductor state GC only: instance eviction, orphan
+    /// reclamation, and the state save that publishes them. It never runs CAS
+    /// maintenance while holding [`Self::state_gate`]; when a pass completes it
+    /// wakes the CAS store's own maintenance loop through
+    /// [`Self::cas_maintenance_handoff`] and returns without waiting for it.
+    /// Deleting a blob assumes every live byte is accounted for, and the loop's
+    /// account comes from the document: every hash a document names is declared
+    /// in `external_data` (see
+    /// `NickelDocument::validate_external_data_invariant`), and every byte a
+    /// run produced is a recorded instance output, so the root set the pass
+    /// computes names the application's bytes as well as the conductor's own.
+    /// Failures are logged and the next pass tries again — maintenance is not
+    /// the reason a workflow fails.
     ///
     /// A pass is not started at spawn: the first one waits for
     /// [`Self::maintenance_wakeup`] (a finished workflow run) or for one
-    /// interval, whichever comes first, and later passes run on the interval.
-    /// The run that spawns the actor holds [`Self::state_gate`] until it
-    /// returns, so a pass started with it would only queue on that gate inside
-    /// the tool-sync -> first-step gap; a long-lived process still collects
-    /// after its first run, and one with no run at all collects after an
-    /// interval.
+    /// interval, whichever comes first. Later passes run one interval after the
+    /// previous pass *completed* (a paused pass does not arm the interval; it
+    /// resumes as soon as the gate is free), so a pass that took long does not
+    /// shorten the gap before the next. The run that spawns the actor holds
+    /// [`Self::state_gate`] until it returns, so a pass started with it would
+    /// only queue on that gate inside the tool-sync -> first-step gap; a
+    /// long-lived process still collects after its first run, and one with no
+    /// run at all collects after an interval.
     ///
     /// # Panics
     ///
@@ -305,10 +387,13 @@ where
         let runtime_gate = Arc::clone(&self.runtime_gate);
         let cas = self.cas.clone();
         let paths = self.storage_paths.clone();
-        let interval = self.background_gc_interval_secs;
+        let interval = self.maintenance_interval_seconds;
         let ttl = self.gc_ttl_seconds;
         let wakeup = Arc::clone(&self.maintenance_wakeup);
         let last_run_config = Arc::clone(&self.last_run_config);
+        let cursor_path = self.maintenance_cursor_path.clone();
+        let handoff = self.cas_maintenance_handoff.clone();
+        let foreground = Arc::clone(&self.foreground_waiters);
         #[cfg(test)]
         let probe = Arc::clone(&self.maintenance_probe);
         let handle = tokio::spawn(async move {
@@ -345,25 +430,55 @@ where
                 }
                 #[cfg(test)]
                 probe.record_pass();
+                #[cfg(test)]
+                probe.hold_if_armed().await;
                 let pass = maintenance_pass(
                     &*cas,
                     &paths,
                     &state,
-                    &gate,
-                    &runtime_gate,
                     ttl,
                     &last_run_config,
+                    PassControl {
+                        gate: &gate,
+                        runtime_gate: &runtime_gate,
+                        cursor_path: &cursor_path,
+                        foreground: &foreground,
+                        cancelled: &cancelled_flag,
+                    },
                 )
                 .await;
+                let paused = match pass {
+                    Ok(MaintenancePassOutcome::Completed { config_reused }) => {
+                        #[cfg(test)]
+                        if config_reused {
+                            probe.record_config_reuse();
+                        }
+                        #[cfg(not(test))]
+                        let _ = config_reused;
+                        // The gate is released: hand CAS maintenance to the
+                        // loop that owns it instead of running it here.
+                        if let Some(handoff) = &handoff {
+                            handoff();
+                        }
+                        false
+                    }
+                    Ok(MaintenancePassOutcome::Paused) => true,
+                    Err(error) => {
+                        tracing::warn!("conductor background maintenance failed: {error}");
+                        false
+                    }
+                };
                 #[cfg(test)]
-                if matches!(&pass, Ok(true)) {
-                    probe.record_config_reuse();
-                }
-                if let Err(error) = pass {
-                    tracing::warn!("conductor background maintenance failed: {error}");
-                }
+                probe.record_completed();
                 if cancelled_flag.load(Ordering::Relaxed) {
                     break;
+                }
+                if paused {
+                    // Resume immediately: the foreground operation that asked
+                    // for the gate is queued in front of the next lock, so this
+                    // pass waits behind it rather than sleeping a whole
+                    // interval with the work half done.
+                    continue;
                 }
                 tokio::time::sleep(Duration::from_secs(interval)).await;
             }
@@ -511,7 +626,10 @@ where
         // One state-mutating operation at a time: the run replaces the recorded
         // instances wholesale, so a pass that snapshot the state underneath it
         // would write its snapshot back over the run's records.
-        let _gate = self.state_gate.lock().await;
+        let waiting = ForegroundWaiter::enter(&self.foreground_waiters);
+        let gate = self.state_gate.lock().await;
+        drop(waiting);
+        let _gate = gate;
         // The run's documents are discovered once, and both the load and the
         // run's outermost directory are derived from that one list, so the
         // directory cannot disagree with what was loaded.
@@ -827,7 +945,10 @@ where
     where
         F: FnOnce(&mut ConductorState) -> Result<T, ConductorError>,
     {
-        let _gate = self.state_gate.lock().await;
+        let waiting = ForegroundWaiter::enter(&self.foreground_waiters);
+        let gate = self.state_gate.lock().await;
+        drop(waiting);
+        let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let mut state = self.get_state()?;
         let outcome = edit(&mut state)?;
@@ -1159,7 +1280,10 @@ where
         ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
         let client = self.ensure_actor_client().await?;
         let unified = load_unified_config(self.storage_paths())?;
-        let _gate = self.state_gate.lock().await;
+        let waiting = ForegroundWaiter::enter(&self.foreground_waiters);
+        let gate = self.state_gate.lock().await;
+        drop(waiting);
+        let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
         let (mut new_state, report) = client.run_gc(state, unified, self.gc_ttl_seconds).await?;
@@ -1329,6 +1453,16 @@ struct MaintenanceProbe {
     config_reuses: std::sync::atomic::AtomicUsize,
     /// Set when the loop task is dropped.
     stopped: AtomicBool,
+    /// Whether the next pass holds itself open for an interval test.
+    pass_gate_armed: AtomicBool,
+    /// Notified when a pass has entered its held section.
+    pass_gate_entered: Notify,
+    /// Releases a pass held in its held section.
+    pass_gate_release: Notify,
+    /// Passes that returned.
+    completed: std::sync::atomic::AtomicUsize,
+    /// Notified when a pass returns.
+    completed_notify: Notify,
 }
 
 #[cfg(test)]
@@ -1343,6 +1477,33 @@ impl MaintenanceProbe {
     fn record_config_reuse(&self) {
         self.config_reuses.fetch_add(1, Ordering::SeqCst);
     }
+
+    /// Makes the next pass hold itself open until [`Self::release_pass_gate`].
+    ///
+    /// Interval tests need a pass that spans virtual time: only then does
+    /// "interval after completion" differ from "interval after start".
+    fn arm_pass_gate(&self) {
+        self.pass_gate_armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Holds the pass open when a test armed the gate.
+    async fn hold_if_armed(&self) {
+        if self.pass_gate_armed.swap(false, Ordering::SeqCst) {
+            self.pass_gate_entered.notify_one();
+            self.pass_gate_release.notified().await;
+        }
+    }
+
+    /// Releases a pass held by [`Self::hold_if_armed`].
+    fn release_pass_gate(&self) {
+        self.pass_gate_release.notify_one();
+    }
+
+    /// Records a pass returning.
+    fn record_completed(&self) {
+        self.completed.fetch_add(1, Ordering::SeqCst);
+        self.completed_notify.notify_one();
+    }
 }
 
 /// Marks [`MaintenanceProbe::stopped`] when the maintenance task is dropped.
@@ -1356,19 +1517,33 @@ impl Drop for MaintenanceProbeDrop {
     }
 }
 
+/// How one background maintenance pass ended.
+enum MaintenancePassOutcome {
+    /// Both state phases completed and the state was published.
+    Completed {
+        /// Whether the pass reused the last run's merged configuration.
+        config_reused: bool,
+    },
+    /// The pass stopped at a safe boundary and saved its resume point.
+    Paused,
+}
+
 /// Runs one background maintenance pass and publishes its result.
 ///
-/// The pass is the full cycle, [`crate::gc::run_conductor_gc`]: instance
-/// eviction decided by the recorded seeds, orphan reclamation, then CAS metadata
-/// maintenance. It may delete payload bytes, and what makes that safe on a timer
-/// is the document: every hash a document names is declared in `external_data`
-/// (enforced at load by
-/// `NickelDocument::validate_external_data_invariant`) and every
-/// byte a run produced is a recorded instance output, so the root set names what
-/// the store holds for both the conductor and the application sharing it. The
-/// result is saved before the in-memory snapshot is replaced: the evictions and
-/// deletions it made are what the next process must read, and the file is where
-/// it reads them.
+/// The pass owns conductor state GC only, [`crate::gc::run_conductor_state_gc`]:
+/// instance eviction decided by the recorded seeds, orphan reclamation, and the
+/// state save that publishes them. The coordinator runs no sweep of its own:
+/// two concurrent sweeps would race. CAS maintenance is the CAS store's own
+/// loop's work; this pass never runs it while holding `state_gate` (the caller
+/// wakes that loop after the gate is released). It may delete payload bytes,
+/// and what makes that safe on a timer is the document: every hash a document
+/// names is declared in `external_data` (enforced at load by
+/// `NickelDocument::validate_external_data_invariant`) and every byte a run
+/// produced is a recorded instance output, so the root set names what the store
+/// holds for both the conductor and the application sharing it. The result is
+/// saved before the in-memory snapshot is replaced: the evictions and deletions
+/// it made are what the next process must read, and the file is where it reads
+/// them.
 ///
 /// The config is resolved after the gate is taken, immediately before the
 /// cycle that acts on it. The root set comes from that document, so a document
@@ -1382,14 +1557,33 @@ impl Drop for MaintenanceProbeDrop {
 /// read and the reclamation; an application that declares a hash and stages
 /// its bytes under that declaration is not affected by the gap.
 ///
-/// The gate covers the state work too, so a run that is recording instances and
-/// a pass that is evicting them never start from the same snapshot.
+/// The pass pauses cooperatively: between work units it checks the cancellation
+/// flag and whether a foreground operation is waiting for `state_gate`, and on
+/// either it publishes the state and the cursor, releases the gate, and returns
+/// [`MaintenancePassOutcome::Paused`]. The next pass resumes from the cursor.
 ///
 /// An empty in-memory snapshot is filled from the file first. A facade whose
 /// actor was spawned for something other than a workflow run has never loaded
 /// the state, and passing its empty snapshot would write it over the records on
 /// disk.
 ///
+/// The gate, resume point, and cooperation flags one pass works under.
+///
+/// Grouped so a pass takes one control value instead of five independent
+/// references that a caller could mix up.
+struct PassControl<'a> {
+    /// Serializes a pass against foreground state writes.
+    gate: &'a tokio::sync::Mutex<()>,
+    /// Serializes file writes under the runtime root.
+    runtime_gate: &'a Arc<DirGate>,
+    /// Where the resume point is persisted.
+    cursor_path: &'a Path,
+    /// Foreground operations queued for the gate.
+    foreground: &'a std::sync::atomic::AtomicUsize,
+    /// Set when the loop is shutting down.
+    cancelled: &'a AtomicBool,
+}
+
 /// # Errors
 ///
 /// Returns a config, state-load, GC, or write error. The caller logs it and
@@ -1398,14 +1592,14 @@ async fn maintenance_pass<C>(
     cas: &C,
     paths: &RuntimeStoragePaths,
     state: &std::sync::Mutex<ConductorState>,
-    gate: &tokio::sync::Mutex<()>,
-    runtime_gate: &Arc<DirGate>,
     ttl_seconds: u64,
     cached_config: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
-) -> Result<bool, ConductorError>
+    control: PassControl<'_>,
+) -> Result<MaintenancePassOutcome, ConductorError>
 where
     C: CasApi + CasMaintenanceApi,
 {
+    let PassControl { gate, runtime_gate, cursor_path, foreground, cancelled } = control;
     let _gate = gate.lock().await;
     let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
@@ -1415,10 +1609,51 @@ where
     {
         snapshot = persisted;
     }
-    crate::gc::run_conductor_gc(cas, &mut snapshot, &unified, ttl_seconds).await?;
+    let mut cursor = crate::maintenance::load_cursor(cursor_path);
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.phase == crate::maintenance::MaintenancePhase::Orphans)
+        && !paths.state_file_path.exists()
+    {
+        // Phase 2 resumes on the strength of phase 1's saved state. Without
+        // that checkpoint the cursor would skip phase 1 and reclaim against an
+        // empty account, so it is ignored as if it were corrupt.
+        tracing::warn!(
+            "ignoring conductor maintenance cursor at {}: no state checkpoint to resume from",
+            cursor_path.display()
+        );
+        cursor = None;
+    }
+    let stop = || cancelled.load(Ordering::Relaxed) || foreground.load(Ordering::SeqCst) > 0;
+    let outcome = crate::gc::run_conductor_state_gc(
+        cas,
+        &mut snapshot,
+        &unified,
+        ttl_seconds,
+        cursor.as_ref(),
+        stop,
+    )
+    .await?;
+    // Publish the state before a cursor that points into it: a crash between
+    // the two leaves a cursor behind the state, which only repeats work.
     save_state_file_gated(paths, &snapshot, runtime_gate).await?;
     *state.lock().expect("state lock") = snapshot;
-    Ok(config_reused)
+    match outcome {
+        crate::gc::StateGcOutcome::Completed(_) => {
+            if let Err(error) = crate::maintenance::clear_cursor(cursor_path, runtime_gate).await {
+                tracing::warn!("could not clear conductor maintenance cursor: {error}");
+            }
+            Ok(MaintenancePassOutcome::Completed { config_reused })
+        }
+        crate::gc::StateGcOutcome::Paused { cursor } => {
+            if let Err(error) =
+                crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor).await
+            {
+                tracing::warn!("could not save conductor maintenance cursor: {error}");
+            }
+            Ok(MaintenancePassOutcome::Paused)
+        }
+    }
 }
 
 /// Loads the merged unified configuration (no state file read).
@@ -2971,7 +3206,7 @@ mod tests {
         .with_gc_settings(1, 1);
 
         assert_eq!(
-            conductor.background_gc_interval_secs, 1,
+            conductor.maintenance_interval_seconds, 1,
             "the background loop must wait the configured interval",
         );
         assert_eq!(
@@ -3289,7 +3524,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 1;
+        conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -3339,7 +3574,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 1;
+        conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -3420,7 +3655,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 1;
+        conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
 
@@ -3462,7 +3697,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 3600;
+        conductor.maintenance_interval_seconds = 3600;
         conductor.start_background_maintenance();
 
         tokio::time::timeout(
@@ -3546,7 +3781,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 3600;
+        conductor.maintenance_interval_seconds = 3600;
         conductor.start_background_maintenance();
 
         tokio::time::timeout(
@@ -3570,6 +3805,311 @@ mod tests {
             0,
             "a task the shutdown joined cannot consume the leftover wakeup",
         );
+    }
+
+    /// The next pass is due one interval after the previous one completed.
+    ///
+    /// A pass held open across three intervals proves the deadline is armed on
+    /// completion, not on start: with a start-relative deadline the next pass
+    /// would be due immediately once the hold ends.
+    #[tokio::test(start_paused = true)]
+    async fn the_interval_starts_after_a_pass_completes() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.maintenance_interval_seconds = 60;
+        conductor.start_background_maintenance();
+
+        conductor.maintenance_probe.waiting.notified().await;
+        conductor.maintenance_probe.arm_pass_gate();
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.pass_gate_entered.notified().await;
+
+        tokio::time::advance(Duration::from_secs(180)).await;
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            1,
+            "a pass still running does not arm the next one"
+        );
+
+        conductor.maintenance_probe.release_pass_gate();
+        conductor.maintenance_probe.completed_notify.notified().await;
+        // Let the loop register its sleep before moving the clock past it.
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            1,
+            "one second short of the interval starts nothing"
+        );
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            2,
+            "the interval is counted from completion"
+        );
+
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// A completed pass hands CAS maintenance to the CAS loop only after it has
+    /// released `state_gate`, and never runs it itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_pass_hands_cas_maintenance_off_after_releasing_the_gate() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let handed_off = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate_was_free = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&conductor.state_gate);
+        let handed_off_in = Arc::clone(&handed_off);
+        let gate_was_free_in = Arc::clone(&gate_was_free);
+        conductor.cas_maintenance_handoff = Some(Arc::new(move || {
+            handed_off_in.fetch_add(1, Ordering::SeqCst);
+            if gate.try_lock().is_ok() {
+                gate_was_free_in.store(true, Ordering::SeqCst);
+            }
+        }));
+        conductor.maintenance_interval_seconds = 3600;
+        conductor.start_background_maintenance();
+
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.completed_notify.notified().await;
+
+        assert_eq!(
+            handed_off.load(Ordering::SeqCst),
+            1,
+            "a completed pass must wake the CAS maintenance loop"
+        );
+        assert!(
+            gate_was_free.load(Ordering::SeqCst),
+            "the handoff runs after `state_gate` is released, never while it is held"
+        );
+
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// The background pass runs conductor state GC only, never CAS
+    /// maintenance, which belongs to the CAS store's own loop.
+    ///
+    /// The observable is a constraint with a base no object backs: both CAS
+    /// maintenance entry points (`run_maintenance_cycle` and
+    /// `prune_constraints`) drop such a base, so a pass that ran either would
+    /// leave the constraint smaller. The store's loop is opened with a zero
+    /// interval, which disables its scheduled pass, so the constraint surviving
+    /// means nothing ran a CAS maintenance pass. The completed-pass counter is
+    /// the second half of the same claim.
+    #[tokio::test(start_paused = true)]
+    async fn a_background_pass_runs_no_cas_maintenance() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let cas = mediapm_cas::FileSystemCas::open_with_options(
+            &dir.path().join("cas"),
+            &mediapm_cas::CasOpenOptions {
+                maintenance_interval: Duration::ZERO,
+                ..mediapm_cas::CasOpenOptions::default()
+            },
+        )
+        .await
+        .expect("open file CAS");
+        let target =
+            cas.put(bytes::Bytes::from_static(b"a constraint target")).await.expect("put target");
+        let dead_base = Hash::from_content(b"a base nothing stores");
+        cas.set_constraint(target, BTreeSet::from([dead_base])).await.expect("set constraint");
+        write_single_workflow_config_declaring(dir.path(), "default", &[target]);
+
+        let mut conductor = Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None);
+        conductor.maintenance_interval_seconds = 3600;
+        conductor.start_background_maintenance();
+
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.completed_notify.notified().await;
+
+        assert_eq!(
+            conductor.cas().maintenance_completed_passes(),
+            0,
+            "the conductor pass must not run a CAS maintenance pass",
+        );
+        assert_eq!(
+            conductor.cas().get_constraint(target).await.expect("read constraint"),
+            BTreeSet::from([dead_base]),
+            "the conductor pass must not prune CAS constraints",
+        );
+
+        conductor.shutdown().await.expect("conductor shutdown");
+        let cas = Arc::clone(conductor.cas());
+        drop(conductor);
+        let Ok(cas) = Arc::try_unwrap(cas) else {
+            panic!("the conductor dropped every CAS handle");
+        };
+        cas.close().await;
+    }
+
+    /// Shutting down while a pass is in flight stops it without a temp leak.
+    ///
+    /// The gate is held so the woken pass blocks on it instead of finishing:
+    /// that is the abort-and-await path, not the already-idle one the existing
+    /// shutdown test covers. After `shutdown` returns, the task must be joined
+    /// (the probe records its drop) and the runtime tmp tree removed.
+    #[tokio::test]
+    async fn shutdown_stops_a_pass_waiting_for_the_gate() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.maintenance_interval_seconds = 3600;
+        conductor.start_background_maintenance();
+        conductor.maintenance_probe.waiting.notified().await;
+
+        let gate = Arc::clone(&conductor.state_gate);
+        let held = gate.lock().await;
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.started.notified().await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+
+        tokio::time::timeout(Duration::from_secs(10), conductor.shutdown())
+            .await
+            .expect("shutdown must not wait for the blocked pass")
+            .expect("conductor shutdown");
+        drop(held);
+
+        assert!(
+            conductor.maintenance_probe.stopped.load(Ordering::SeqCst),
+            "shutdown must await the aborted pass, not only abort it",
+        );
+        assert!(
+            !conductor.storage_paths().conductor_tmp_dir.exists(),
+            "shutdown removes the runtime tmp root after stopping the pass",
+        );
+    }
+
+    /// Foreground work makes the pass pause at a safe boundary, and the next
+    /// pass resumes from the persisted cursor.
+    #[tokio::test]
+    async fn a_pass_pauses_for_foreground_work_and_resumes_from_the_cursor() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let cas = mediapm_cas::new_in_memory_cas();
+        let orphan =
+            cas.put(bytes::Bytes::from_static(b"an orphan payload")).await.expect("put orphan");
+        let conductor = Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None);
+        let foreground = std::sync::atomic::AtomicUsize::new(1);
+        let cancelled = AtomicBool::new(false);
+
+        let outcome = maintenance_pass(
+            &*conductor.cas,
+            conductor.storage_paths(),
+            &conductor.state,
+            conductor.gc_ttl_seconds,
+            &conductor.last_run_config,
+            PassControl {
+                gate: &conductor.state_gate,
+                runtime_gate: &conductor.runtime_gate,
+                cursor_path: &conductor.maintenance_cursor_path,
+                foreground: &foreground,
+                cancelled: &cancelled,
+            },
+        )
+        .await
+        .expect("paused pass");
+
+        assert!(
+            matches!(outcome, MaintenancePassOutcome::Paused),
+            "a waiting foreground operation must pause the pass"
+        );
+        assert!(conductor.cas.get(orphan).await.is_err(), "the unit before the pause ran");
+        assert!(
+            conductor.maintenance_cursor_path.exists(),
+            "a paused pass persists its resume point"
+        );
+
+        foreground.store(0, Ordering::SeqCst);
+        let outcome = maintenance_pass(
+            &*conductor.cas,
+            conductor.storage_paths(),
+            &conductor.state,
+            conductor.gc_ttl_seconds,
+            &conductor.last_run_config,
+            PassControl {
+                gate: &conductor.state_gate,
+                runtime_gate: &conductor.runtime_gate,
+                cursor_path: &conductor.maintenance_cursor_path,
+                foreground: &foreground,
+                cancelled: &cancelled,
+            },
+        )
+        .await
+        .expect("resumed pass");
+
+        assert!(
+            matches!(outcome, MaintenancePassOutcome::Completed { .. }),
+            "with no foreground waiter the pass finishes"
+        );
+        assert!(!conductor.maintenance_cursor_path.exists(), "a completed pass clears the cursor");
+    }
+
+    /// A corrupt cursor is ignored: the pass runs fully and functionality is
+    /// unaffected.
+    #[tokio::test(start_paused = true)]
+    async fn a_corrupt_maintenance_cursor_does_not_break_a_pass() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let cursor_path = conductor.maintenance_cursor_path.clone();
+        std::fs::create_dir_all(cursor_path.parent().expect("cursor parent"))
+            .expect("create cursor dir");
+        std::fs::write(&cursor_path, b"{ not a cursor").expect("write corrupt cursor");
+        conductor.maintenance_interval_seconds = 3600;
+        conductor.start_background_maintenance();
+
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.completed_notify.notified().await;
+
+        assert_eq!(
+            conductor.maintenance_probe.completed.load(Ordering::SeqCst),
+            1,
+            "a corrupt cursor must not stop the pass"
+        );
+        assert!(!cursor_path.exists(), "the completed pass clears the cursor");
+
+        conductor.shutdown().await.expect("conductor shutdown");
     }
 
     /// A poisoned guard slot is recovered, not panicked on.
@@ -3638,7 +4178,7 @@ mod tests {
         write_single_workflow_config_declaring(dir.path(), "default", &[declared]);
 
         let mut conductor = Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None);
-        conductor.background_gc_interval_secs = 1;
+        conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
 
@@ -3688,7 +4228,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        conductor.background_gc_interval_secs = 1;
+        conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
         tokio::time::sleep(Duration::from_millis(300)).await;

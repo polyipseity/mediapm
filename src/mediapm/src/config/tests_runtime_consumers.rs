@@ -57,7 +57,7 @@ const CONSUMERS: &[(&str, &str)] = &[
     ),
     (
         "runtime.lifecycle.cas_maintenance_interval_seconds",
-        "unread: deferred; the CAS maintenance loop interval is wired by task T9",
+        "CasOpenOptions::maintenance_interval for FileSystemCas::open_with_options (mediapm/src/service.rs)",
     ),
     (
         "runtime.lifecycle.cas_reconstructed_cache_ttl_seconds",

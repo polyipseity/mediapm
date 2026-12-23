@@ -46,6 +46,33 @@ const LEGACY_INDEX_VERSION: u32 = 1;
 /// Default metadata index file name.
 const DEFAULT_INDEX_FILE_NAME: &str = "tools.json";
 
+/// Directory under the workspace cache root that holds conductor maintenance
+/// bookkeeping.
+pub const CONDUCTOR_MAINTENANCE_DIR_NAME: &str = "conductor";
+
+/// File name of the persisted conductor maintenance cursor.
+pub const CONDUCTOR_MAINTENANCE_CURSOR_FILE_NAME: &str = "maintenance.json";
+
+/// Workspace cache root for a conductor runtime directory.
+///
+/// The runtime directory owns its cache tree at `<runtime>/cache`, the same
+/// layout `MediaPmPaths` uses in mediapm. The maintenance cursor lives there
+/// rather than in the runtime root's state files, because it is disposable
+/// bookkeeping and not orchestration state.
+#[must_use]
+pub fn workspace_cache_root(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("cache")
+}
+
+/// Path of the conductor maintenance cursor under `cache_root`.
+///
+/// See [`crate::maintenance`] for why the progress is persisted and why
+/// deleting the file is safe.
+#[must_use]
+pub fn maintenance_cursor_path(cache_root: &Path) -> PathBuf {
+    cache_root.join(CONDUCTOR_MAINTENANCE_DIR_NAME).join(CONDUCTOR_MAINTENANCE_CURSOR_FILE_NAME)
+}
+
 /// Default interval between cache prune cycles (24 hours).
 const CACHE_PRUNE_INTERVAL_SECONDS: u64 = crate::defaults::DEFAULT_CACHE_PRUNE_INTERVAL_SECONDS;
 
@@ -1522,7 +1549,7 @@ impl Cache {
 mod tests {
     use super::{
         CACHE_PRUNE_INTERVAL_SECONDS, Cache, CacheDomainConfig, ENTRY_TTL_SECONDS,
-        TOUCH_PERSIST_INTERVAL_SECONDS, TestClock,
+        TOUCH_PERSIST_INTERVAL_SECONDS, TestClock, maintenance_cursor_path, workspace_cache_root,
     };
     use mediapm_cas::{CasApi, FileSystemCas, Hash, VerifyTriggerStrategy};
     use std::collections::BTreeSet;
@@ -1543,6 +1570,18 @@ mod tests {
     // index-only orphan that the janitor gate reports. A mid-test `drop(cache)`
     // that reopens the same store needs the same await, because the loop's
     // task holds a CAS clone of that store.
+
+    /// The cursor lives under the workspace cache root, not the runtime root.
+    #[test]
+    fn the_maintenance_cursor_is_under_the_cache_root() {
+        let runtime = std::path::Path::new(".mediapm");
+        let cache_root = workspace_cache_root(runtime);
+        assert_eq!(cache_root, runtime.join("cache"));
+        assert_eq!(
+            maintenance_cursor_path(&cache_root),
+            runtime.join("cache").join("conductor").join("maintenance.json"),
+        );
+    }
 
     /// The opener records the caller's resolved interval, not the engine
     /// default, and the default opener still records the engine default.

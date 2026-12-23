@@ -3,15 +3,18 @@
 //! Conductor GC covers state-instance pruning, CAS orphan reclamation, and CAS
 //! metadata maintenance. It is distinct from CAS-internal GC.
 //!
-//! # One cycle, two triggers
+//! # One cycle, two owners
 //!
-//! `run_conductor_gc` is the whole cycle, and both triggers run it: the explicit
-//! `conductor gc` command and the background maintenance loop.
+//! `run_conductor_gc` is the whole cycle, and only the operator path runs it:
+//! the explicit `conductor gc` command and the `Conductor::run_gc` facade
+//! method. The background maintenance loop runs [`run_conductor_state_gc`]
+//! instead (the instance and orphan phases) and hands CAS maintenance to the
+//! CAS store's own loop after it releases the state gate.
 //!
 //! Deleting a blob assumes every live byte is accounted for, and the two
-//! triggers establish that differently. An operator invoking `conductor gc`
-//! asserts nothing is in flight. A timer has to read the account off the
-//! document instead, which is what the root set is built from: every hash a
+//! paths establish that differently. An operator invoking `conductor gc`
+//! asserts nothing is in flight. The maintenance loop has to read the account
+//! off the document instead, which is what the root set is built from: every hash a
 //! document names is declared in `external_data`
 //! (`NickelDocument::validate_external_data_invariant` rejects a document that
 //! names one without declaring it), and every byte a run produced
@@ -58,9 +61,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, Hash, PruneReport};
+use mediapm_utils::Timestamp;
 
 use crate::derived_hash::DerivedHash;
 use crate::error::ConductorError;
+use crate::maintenance::{MaintenanceCursor, MaintenancePhase};
 use crate::orchestration::protocol::UnifiedNickelDocument;
 
 use crate::state::{CapturedOutput, ConductorState};
@@ -202,25 +207,51 @@ fn prune_seeds_for_removed_declarations(
     });
 }
 
-/// Earliest phase of the cycle: evict the instance records the reachability walk
-/// did not keep, and return what it decided.
+/// What the instance phase decided before it changes any record.
 ///
-/// This is the whole of what a background pass may do to the state, and it
+/// Held separately from the application so a pass can stop between records and
+/// resume the rest later: the decision is a pure function of the state and the
+/// document, and re-deriving it on resume yields the same answer for every
+/// record the pass has not visited yet.
+struct InstanceGcPlan {
+    /// Instances a live workflow can still reach.
+    reachable: BTreeSet<DerivedHash>,
+    /// Why the pass refused to decide, or `None` when it walked.
+    abstention: Option<String>,
+}
+
+impl InstanceGcPlan {
+    /// The counts known before any record is evicted.
+    fn counts(&self, instance_count: usize) -> InstanceGcCounts {
+        InstanceGcCounts {
+            instances_removed: 0,
+            reachable_instances: self.reachable.len(),
+            superseded_instances: if self.abstention.is_none() {
+                instance_count.saturating_sub(self.reachable.len())
+            } else {
+                0
+            },
+            abstention: self.abstention.clone(),
+        }
+    }
+}
+
+/// Decides the instance phase: prune seeds the document no longer declares,
+/// then compute the reachability closure.
+///
+/// The instance phase is the only state work a background pass may do, and it
 /// touches no bytes: evicting a record leaves its blobs alone, which is why a
 /// pass that runs while the application is working cannot destroy the
-/// application's work.
-///
-/// # Phases
+/// application's work. Its decisions are:
 ///
 /// 1. Seed pruning — an entry whose workflow the merged document no longer
 ///    declares is dropped, so a deleted workflow's instances become
 ///    unreachable.
 /// 2. Closure — the seed keys, plus every instance that recorded, as an output,
 ///    a hash some reached instance names in `materialized_inputs`.
-/// 3. Reachability refresh — every key in the closure keeps its record and its
-///    clock is refreshed to the GC epoch.
-/// 4. TTL sweep — an instance outside the closure is evicted once its clock is
-///    past the TTL.
+///
+/// [`apply_instance_gc`] then refreshes every key in the closure and evicts an
+/// instance outside it once its clock is past the TTL.
 ///
 /// Two abstentions stop the walk from deciding more than it knows. A merged
 /// document that declares no workflow is treated as unreadable rather than as
@@ -228,11 +259,12 @@ fn prune_seeds_for_removed_declarations(
 /// pass refresh and evict nothing. Pruning waits until the pass is otherwise
 /// proceeding, because a generated document can be legitimately incomplete for
 /// one run.
-pub(crate) fn run_instance_gc(
-    state: &mut ConductorState,
-    unified: &UnifiedNickelDocument,
-    ttl_seconds: u64,
-) -> InstanceGcCounts {
+///
+/// Seed pruning is the one mutation here. It is idempotent, so a resumed pass
+/// repeats it harmlessly, and it is skipped while abstaining: a seed for a
+/// workflow or step the document does not declare is only evidence of
+/// deletion when the document is otherwise describing the same world.
+fn plan_instance_gc(state: &mut ConductorState, unified: &UnifiedNickelDocument) -> InstanceGcPlan {
     let unseeded: Vec<String> = unified
         .workflows
         .keys()
@@ -250,42 +282,79 @@ pub(crate) fn run_instance_gc(
         Some(format!("workflow(s) without a recorded instance seed: {}", unseeded.join(", ")))
     };
 
-    let Some(reason) = unseeded_reason else {
-        // Declaration-based pruning is skipped while abstaining: a seed for a
-        // workflow or step the document does not declare is only evidence of
-        // deletion when the document is otherwise describing the same world.
-        prune_seeds_for_removed_declarations(state, unified);
-        let reachable = reachability_closure(state);
-        let reachable_instances = reachable.len();
-        let superseded_instances =
-            state.tool_call_instances.len().saturating_sub(reachable_instances);
+    if let Some(reason) = unseeded_reason {
         tracing::info!(
-            "conductor GC phase 1/3: instance pruning (ttl={ttl_seconds}s, \
-             reachable={reachable_instances}, superseded={superseded_instances})"
+            "conductor GC phase 1/3: {reason}, so this pass refreshes and evicts nothing"
         );
-        let instance_count_before = state.tool_call_instances.len();
-        state.run_conductor_gc(&reachable, ttl_seconds);
-        // Prune dangling step_instances mappings and empty workflow records.
-        for steps in state.step_instances.values_mut() {
-            steps.retain(|_, key| state.tool_call_instances.contains_key(key));
-        }
-        state.step_instances.retain(|_, steps| !steps.is_empty());
-        return InstanceGcCounts {
-            instances_removed: instance_count_before
-                .saturating_sub(state.tool_call_instances.len()),
-            reachable_instances,
-            superseded_instances,
-            abstention: None,
-        };
-    };
+        // Even when abstaining, drop mappings that point to no instance record.
+        prune_dangling_step_instances(state);
+        return InstanceGcPlan { reachable: BTreeSet::new(), abstention: Some(reason) };
+    }
 
-    tracing::info!("conductor GC phase 1/3: {reason}, so this pass refreshes and evicts nothing");
-    // Even when abstaining, drop mappings that point to no instance record.
+    prune_seeds_for_removed_declarations(state, unified);
+    let reachable = reachability_closure(state);
+    tracing::info!(
+        "conductor GC phase 1/3: instance pruning (reachable={}, superseded={})",
+        reachable.len(),
+        state.tool_call_instances.len().saturating_sub(reachable.len()),
+    );
+    InstanceGcPlan { reachable, abstention: None }
+}
+
+/// Applies one instance phase record at a time, stopping after a unit when
+/// `stop` asks it to.
+///
+/// Returns the number of records evicted so far and, when it stopped, the key
+/// of the last completed unit (the resume marker). The refresh and eviction
+/// rules match [`ConductorState::run_conductor_gc`] exactly, including the
+/// epoch they read: the pass's previous GC timestamp, not the clock at resume.
+fn apply_instance_gc(
+    state: &mut ConductorState,
+    reachable: &BTreeSet<DerivedHash>,
+    ttl_seconds: u64,
+    after: Option<DerivedHash>,
+    stop: &mut impl FnMut() -> bool,
+) -> (usize, Option<DerivedHash>) {
+    let ttl_nanos = ttl_seconds.saturating_mul(1_000_000_000);
+    let epoch = state.conductor_gc_ran_at;
+    let epoch_nanos = epoch.as_unix_nanos();
+    let keys: Vec<DerivedHash> = state.tool_call_instances.keys().copied().collect();
+    let mut removed = 0;
+    for key in keys {
+        if after.is_some_and(|after| key <= after) {
+            continue;
+        }
+        if reachable.contains(&key) {
+            if let Some(instance) = state.tool_call_instances.get_mut(&key) {
+                instance.last_referenced_at_nk = epoch;
+            }
+        } else if state.tool_call_instances.get(&key).is_some_and(|instance| {
+            instance.last_referenced_at_nk.as_unix_nanos().saturating_add(ttl_nanos) < epoch_nanos
+        }) {
+            state.tool_call_instances.remove(&key);
+            removed += 1;
+        }
+        if stop() {
+            return (removed, Some(key));
+        }
+    }
+    (removed, None)
+}
+
+/// Closes the instance phase: prune dangling mappings, then advance the GC
+/// epoch exactly once, the way a completed pass always has.
+fn finish_instance_gc(state: &mut ConductorState) {
+    prune_dangling_step_instances(state);
+    state.conductor_gc_ran_at = Timestamp::now();
+}
+
+/// Drops `step_instances` mappings that point to no instance record, and the
+/// workflow records left empty.
+fn prune_dangling_step_instances(state: &mut ConductorState) {
     for steps in state.step_instances.values_mut() {
         steps.retain(|_, key| state.tool_call_instances.contains_key(key));
     }
     state.step_instances.retain(|_, steps| !steps.is_empty());
-    InstanceGcCounts { abstention: Some(reason), ..InstanceGcCounts::default() }
 }
 
 /// Whether a captured output recorded itself as not worth keeping.
@@ -315,18 +384,21 @@ fn keeps_output(
 /// Runs full conductor garbage collection: instance pruning, CAS orphan
 /// deletion, and CAS maintenance.
 ///
-/// Both triggers run this: the operator path (`conductor gc`, and the
-/// `Conductor::run_gc` facade method) and the background maintenance loop.
+/// Only the operator path runs this: `conductor gc`, and the
+/// `Conductor::run_gc` facade method. The background maintenance loop runs
+/// [`run_conductor_state_gc`] and hands CAS maintenance to the CAS store's own
+/// loop after releasing the state gate.
 /// Deleting orphans assumes every live byte is named by the root set, which is
 /// built from the surviving instances' outputs, the merged document's
 /// `external_data` keys, and its tool content hashes. An operator invoking
 /// `conductor gc` adds the stronger assertion that nothing is in flight; the
-/// timer relies on the document being complete, which
+/// maintenance loop relies on the document being complete, which
 /// `NickelDocument::validate_external_data_invariant` enforces at load.
 ///
 /// # Phases
 ///
-/// 1. [`run_instance_gc`] — evict the records the walk did not keep.
+/// 1. Instance pruning ([`plan_instance_gc`] then [`apply_instance_gc`]) —
+///    evict the records the walk did not keep.
 /// 2. Root-set / orphan reclamation — collect referenced CAS hashes from
 ///    surviving instances and the unified config, then delete orphans. An
 ///    instance's outputs are roots except the ones it recorded as unsaved, and
@@ -360,10 +432,164 @@ pub(crate) async fn run_conductor_gc<C>(
 where
     C: CasApi + CasMaintenanceApi,
 {
-    let counts = run_instance_gc(state, unified, ttl_seconds);
+    let report = run_conductor_state_gc_to_completion(cas, state, unified, ttl_seconds).await?;
+
+    // ---- Phase 3: CAS maintenance (optimize + prune constraints) ----
+    tracing::info!("conductor GC phase 3/3: CAS maintenance");
+    let prune_report = run_cas_gc_sweep(cas).await?;
+
+    Ok(ConductorGcReport {
+        instances_removed: report.instances.instances_removed,
+        reachable_instances: report.instances.reachable_instances,
+        superseded_instances: report.instances.superseded_instances,
+        classification: report
+            .instances
+            .abstention
+            .map_or(GcClassification::Classified, |reason| GcClassification::Abstained { reason }),
+        orphans_removed: report.orphans_removed,
+        prune_report,
+    })
+}
+
+/// What one state-only GC pass decided, as the two phases' outcomes.
+#[derive(Debug, Clone)]
+pub(crate) struct ConductorStateGcReport {
+    /// Instance pruning counts.
+    pub instances: InstanceGcCounts,
+    /// Orphan CAS blobs deleted.
+    pub orphans_removed: usize,
+}
+
+/// How a resumable state pass ended.
+#[derive(Debug, Clone)]
+pub(crate) enum StateGcOutcome {
+    /// Both phases ran to the end.
+    Completed(ConductorStateGcReport),
+    /// The pass stopped at a safe boundary; `cursor` names the last unit done.
+    Paused {
+        /// Resume point for the next pass.
+        cursor: MaintenanceCursor,
+    },
+}
+
+/// Runs the state phases to completion for callers that never pause.
+async fn run_conductor_state_gc_to_completion<C>(
+    cas: &C,
+    state: &mut ConductorState,
+    unified: &UnifiedNickelDocument,
+    ttl_seconds: u64,
+) -> Result<ConductorStateGcReport, ConductorError>
+where
+    C: CasApi + CasMaintenanceApi,
+{
+    match run_conductor_state_gc(cas, state, unified, ttl_seconds, None, || false).await? {
+        StateGcOutcome::Completed(report) => Ok(report),
+        StateGcOutcome::Paused { .. } => Err(ConductorError::Internal(
+            "conductor state GC paused although the caller never asked it to".to_string(),
+        )),
+    }
+}
+
+/// Runs conductor state GC (the instance phase and orphan reclamation) in
+/// resumable work units.
+///
+/// This is everything a background pass may own. CAS maintenance is not here:
+/// it belongs to the CAS store's own maintenance loop, which the caller wakes
+/// after this returns and the state gate is released.
+///
+/// `resume` continues a pass that stopped at a safe boundary. The unit markers
+/// are a lower bound: a record already refreshed or evicted is skipped, and an
+/// already-deleted orphan is simply absent from the next listing. `stop` is
+/// polled after each unit; when it returns `true`, the pass returns
+/// [`StateGcOutcome::Paused`] with the cursor pointing at the last unit it
+/// finished.
+///
+/// # Errors
+///
+/// Returns [`ConductorError::Cas`] when listing, deleting, or flushing fails.
+pub(crate) async fn run_conductor_state_gc<C, F>(
+    cas: &C,
+    state: &mut ConductorState,
+    unified: &UnifiedNickelDocument,
+    ttl_seconds: u64,
+    resume: Option<&MaintenanceCursor>,
+    mut stop: F,
+) -> Result<StateGcOutcome, ConductorError>
+where
+    C: CasApi + CasMaintenanceApi,
+    F: FnMut() -> bool,
+{
+    let resume_phase = resume.map(|cursor| cursor.phase);
+    let resume_after = resume.and_then(|cursor| cursor.after.as_deref());
+
+    // ---- Phase 1: instance pruning ----
+    let mut instances = InstanceGcCounts::default();
+    if resume_phase != Some(MaintenancePhase::Orphans) {
+        let plan = plan_instance_gc(state, unified);
+        instances = plan.counts(state.tool_call_instances.len());
+        if plan.abstention.is_none() {
+            let after = resume_after.and_then(parse_instance_marker);
+            let (removed, paused_after) =
+                apply_instance_gc(state, &plan.reachable, ttl_seconds, after, &mut stop);
+            instances.instances_removed = removed;
+            if let Some(key) = paused_after {
+                return Ok(StateGcOutcome::Paused {
+                    cursor: MaintenanceCursor::new(MaintenancePhase::Instances, key.to_string()),
+                });
+            }
+            finish_instance_gc(state);
+        }
+        // An abstained plan changed no record and left the epoch untouched.
+    }
 
     // ---- Phase 2: Root-set collection + CAS orphan deletion ----
     tracing::info!("conductor GC phase 2/3: root-set collection and orphan reclamation");
+    // A pass resumed straight into phase 2 no longer knows whether phase 1
+    // abstained, and an abstained pass keeps every output. Keeping unsaved
+    // outputs for one resumed pass costs only a later reclamation; the reverse
+    // would delete bytes on a walk that never vouched for them.
+    let keep_every_unsaved_output =
+        instances.abstention.is_some() || resume_phase == Some(MaintenancePhase::Orphans);
+    let root_set = conductor_root_set(state, unified, keep_every_unsaved_output);
+    let all_hashes: BTreeSet<Hash> =
+        cas.list_hashes().await.map_err(ConductorError::Cas)?.into_iter().collect();
+    let orphans: Vec<Hash> = all_hashes.difference(&root_set).copied().collect();
+    let after = if resume_phase == Some(MaintenancePhase::Orphans) {
+        resume_after.and_then(parse_orphan_marker)
+    } else {
+        None
+    };
+    let mut orphans_removed = 0;
+    for hash in orphans {
+        if after.is_some_and(|after| hash <= after) {
+            continue;
+        }
+        // CONDUCTOR GC: deleting orphan CAS blob {hash}
+        cas.delete(hash).await.map_err(ConductorError::Cas)?;
+        orphans_removed += 1;
+        if stop() {
+            // Flush the deletions already made so the next listing does not
+            // show them again, even if the process exits now.
+            cas.flush().await.map_err(ConductorError::Cas)?;
+            return Ok(StateGcOutcome::Paused {
+                cursor: MaintenanceCursor::new(MaintenancePhase::Orphans, hash.to_string()),
+            });
+        }
+    }
+    cas.flush().await.map_err(ConductorError::Cas)?;
+    Ok(StateGcOutcome::Completed(ConductorStateGcReport { instances, orphans_removed }))
+}
+
+/// Root set of one orphan-reclamation pass: the bytes the application's
+/// records and document name.
+///
+/// `keep_every_unsaved_output` is the abstention case: with no trustworthy
+/// walk, every unsaved output stays a root.
+fn conductor_root_set(
+    state: &ConductorState,
+    unified: &UnifiedNickelDocument,
+    keep_every_unsaved_output: bool,
+) -> BTreeSet<Hash> {
     let mut root_set: BTreeSet<Hash> = BTreeSet::new();
 
     // Hashes referenced by surviving tool-call instance outputs, minus the ones
@@ -371,7 +597,7 @@ where
     // is recomputed rather than carried out of phase 1 because phase 1 abstains
     // without computing one, and an abstention is exactly the case where this
     // pass must keep every output.
-    let reachable = counts.abstention.is_none().then(|| reachability_closure(state));
+    let reachable = (!keep_every_unsaved_output).then(|| reachability_closure(state));
     for (instance_key, instance) in &state.tool_call_instances {
         for record in instance.outputs.values() {
             if let Some(hash) = record.hash_nk
@@ -387,36 +613,34 @@ where
 
     // Tool-content-map hashes referenced by the config.
     root_set.extend(unified.tool_content_hashes.iter().copied());
+    root_set
+}
 
-    let all_hashes: BTreeSet<Hash> =
-        cas.list_hashes().await.map_err(ConductorError::Cas)?.into_iter().collect();
-
-    let orphans: Vec<&Hash> = all_hashes.difference(&root_set).collect();
-    let orphans_removed = orphans.len();
-
-    for hash in &orphans {
-        // CONDUCTOR GC: deleting orphan CAS blob {hash}
-        cas.delete(**hash).await.map_err(ConductorError::Cas)?;
+/// Parses a persisted instance marker, ignoring a malformed one the way any
+/// other corrupt cursor field is ignored.
+fn parse_instance_marker(marker: &str) -> Option<DerivedHash> {
+    match marker.parse() {
+        Ok(hash) => Some(hash),
+        Err(error) => {
+            tracing::warn!(
+                "ignoring conductor maintenance cursor instance marker {marker:?}: {error}"
+            );
+            None
+        }
     }
+}
 
-    // Flush pending WAL entries (deletes) so the maintenance step sees a
-    // consistent state.
-    cas.flush().await.map_err(ConductorError::Cas)?;
-
-    // ---- Phase 3: CAS maintenance (optimize + prune constraints) ----
-    tracing::info!("conductor GC phase 3/3: CAS maintenance");
-    let prune_report = run_cas_gc_sweep(cas).await?;
-
-    Ok(ConductorGcReport {
-        instances_removed: counts.instances_removed,
-        reachable_instances: counts.reachable_instances,
-        superseded_instances: counts.superseded_instances,
-        classification: counts
-            .abstention
-            .map_or(GcClassification::Classified, |reason| GcClassification::Abstained { reason }),
-        orphans_removed,
-        prune_report,
-    })
+/// Parses a persisted orphan marker, ignoring a malformed one.
+fn parse_orphan_marker(marker: &str) -> Option<Hash> {
+    match marker.parse() {
+        Ok(hash) => Some(hash),
+        Err(error) => {
+            tracing::warn!(
+                "ignoring conductor maintenance cursor orphan marker {marker:?}: {error}"
+            );
+            None
+        }
+    }
 }
 
 /// What one instance-only pass decided.
@@ -1309,5 +1533,132 @@ mod tests {
         let steps = state.step_instances.get("removed").expect("workflow seed kept on abstention");
         assert!(steps.contains_key("live"), "live mapping must remain");
         assert!(!steps.contains_key("dangling"), "dangling mapping must be pruned");
+    }
+
+    /// A pass stops inside the instance phase and resumes after the last unit
+    /// it finished, rather than repeating the phase.
+    #[tokio::test]
+    async fn a_pass_pauses_mid_instance_phase_and_resumes_after_the_marker() {
+        let cas = InMemoryCas::new();
+        let fixtures: Vec<FixtureInstance> =
+            (0..4).map(|index| instance(&format!("instance-{index}"), &[], &[])).collect();
+        let keys: BTreeSet<Hash> = fixtures.iter().map(|fixture| fixture.key).collect();
+        let mut state = state_with(fixtures, BTreeMap::from([("wf".to_string(), keys)]));
+        keep_records_within_their_grace_period(&mut state);
+        let epoch_before = state.conductor_gc_ran_at;
+        let ordered: Vec<DerivedHash> = state.tool_call_instances.keys().copied().collect();
+
+        let mut units = 0;
+        let outcome = run_conductor_state_gc(
+            &cas,
+            &mut state,
+            &unified_with(&["wf"]),
+            A_GRACE_PERIOD_THAT_OUTLASTS_THE_TEST,
+            None,
+            || {
+                units += 1;
+                units == 2
+            },
+        )
+        .await
+        .expect("pass");
+
+        let StateGcOutcome::Paused { cursor } = outcome else {
+            panic!("the pass must pause after the second unit, got {outcome:?}");
+        };
+        assert_eq!(cursor.phase, MaintenancePhase::Instances);
+        assert_eq!(
+            cursor.after.as_deref(),
+            Some(ordered[1].to_string().as_str()),
+            "the cursor names the last completed unit"
+        );
+        assert_eq!(
+            state.conductor_gc_ran_at, epoch_before,
+            "a paused pass must not advance the GC epoch, or it would claim a phase it never finished"
+        );
+
+        let mut resumed_units = 0;
+        let outcome = run_conductor_state_gc(
+            &cas,
+            &mut state,
+            &unified_with(&["wf"]),
+            A_GRACE_PERIOD_THAT_OUTLASTS_THE_TEST,
+            Some(&cursor),
+            || {
+                resumed_units += 1;
+                false
+            },
+        )
+        .await
+        .expect("resume");
+
+        assert!(matches!(outcome, StateGcOutcome::Completed(_)));
+        assert_eq!(
+            resumed_units, 2,
+            "only the units after the marker run again, not the whole phase"
+        );
+        assert_ne!(
+            state.conductor_gc_ran_at, epoch_before,
+            "a completed instance phase advances the GC epoch"
+        );
+    }
+
+    /// A pass stops inside orphan reclamation and resumes after the last hash
+    /// it deleted.
+    #[tokio::test]
+    async fn a_pass_pauses_mid_orphan_phase_and_resumes_without_redoing_units() {
+        let cas = InMemoryCas::new();
+        let mut orphans = Vec::new();
+        for index in 0..4 {
+            orphans
+                .push(cas.put(bytes::Bytes::from(format!("orphan-{index}"))).await.expect("put"));
+        }
+        orphans.sort_unstable();
+        let mut state = ConductorState::new_empty();
+
+        let mut units = 0;
+        let outcome =
+            run_conductor_state_gc(&cas, &mut state, &unified_with(&["wf"]), 0, None, || {
+                units += 1;
+                units == 2
+            })
+            .await
+            .expect("pass");
+
+        let StateGcOutcome::Paused { cursor } = outcome else {
+            panic!("the pass must pause after the second orphan, got {outcome:?}");
+        };
+        assert_eq!(cursor.phase, MaintenancePhase::Orphans);
+        assert_eq!(cursor.after.as_deref(), Some(orphans[1].to_string().as_str()));
+        cas.bg_engine().run_wal_consumer().await.expect("materialize deletes");
+        assert_eq!(
+            cas.list_hashes().await.expect("hashes").len(),
+            2,
+            "the units before the pause are already deleted"
+        );
+
+        let mut resumed_units = 0;
+        let outcome = run_conductor_state_gc(
+            &cas,
+            &mut state,
+            &unified_with(&["wf"]),
+            0,
+            Some(&cursor),
+            || {
+                resumed_units += 1;
+                false
+            },
+        )
+        .await
+        .expect("resume");
+
+        assert!(matches!(outcome, StateGcOutcome::Completed(_)));
+        assert_eq!(resumed_units, 2, "only the orphans after the marker are visited");
+        cas.bg_engine().run_wal_consumer().await.expect("materialize deletes");
+        assert_eq!(
+            cas.list_hashes().await.expect("hashes").len(),
+            0,
+            "the resumed pass finishes the reclamation"
+        );
     }
 }

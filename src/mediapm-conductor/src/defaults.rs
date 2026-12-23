@@ -43,9 +43,14 @@ pub const DEFAULT_SCHEDULER_TRACE_CAPACITY: usize = 1024;
 /// Default conductor maintenance interval in seconds (24h).
 pub const DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
 
-/// Default conductor GC TTL (grace period) in seconds (7 days).
-/// Instances unreferenced after this window are evicted.
-pub const DEFAULT_CONDUCTOR_GC_TTL_SECONDS: u64 = 604_800;
+/// Default conductor GC TTL (grace period) in seconds (3 days).
+///
+/// Instances unreferenced after this window are evicted. This is the same
+/// grace period as [`DEFAULT_INSTANCE_TTL_SECONDS`], the
+/// `runtime.lifecycle.instance_ttl_seconds` default: the facade's sweep and the
+/// document policy must not disagree about how long an unreferenced instance
+/// lives, so one constant carries both names.
+pub const DEFAULT_CONDUCTOR_GC_TTL_SECONDS: u64 = DEFAULT_INSTANCE_TTL_SECONDS;
 
 /// Default instance TTL in seconds (3 days).
 ///
