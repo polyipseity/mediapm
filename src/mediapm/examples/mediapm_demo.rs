@@ -87,7 +87,9 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, decode_document, encode_document};
 use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
-use mediapm_utils::report::{format_example_end, format_example_start, format_note_line};
+use mediapm_utils::report::{
+    format_example_end, format_example_section, format_example_start, format_note_line, format_rule,
+};
 use same_file::is_same_file;
 use serde::Serialize;
 
@@ -118,6 +120,9 @@ const DEMO_LIBRARY_ROOT: &str = "music videos";
 const DEMO_MEDIA_FOLDER_TEMPLATE: &str =
     "${media.metadata.artist} - ${media.metadata.title} [${media.id}]";
 const IMPORT_KIND_CAS_HASH: &str = "cas_hash";
+
+/// Name this example's framing rules carry.
+const DEMO_EXAMPLE_NAME: &str = "mediapm_demo";
 
 /// One offline demo run, summarized.
 ///
@@ -893,6 +898,10 @@ async fn generate_demo_outputs(
     .await?;
     let paths = ingest_service.paths().clone();
 
+    if run_sync {
+        print_lines(&[format_rule("first sync")]);
+    }
+
     let (_precheck_updated_tools, _precheck_added_tools) = if run_sync {
         run_tools_update_precheck(&mut ingest_service, &workspace_root, roots).await?
     } else {
@@ -990,6 +999,7 @@ async fn generate_demo_outputs(
     // the artifact a human inspects shows the no-op guarantee rather than
     // claiming it, and the run refuses to finish if the re-run did work.
     if maybe_summary.is_some() {
+        print_lines(&[format_rule("second sync (idempotency)")]);
         let second_options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             ..Default::default()
@@ -1059,6 +1069,51 @@ async fn generate_demo_outputs(
     Ok(DemoRunPaths { output_root: root })
 }
 
+/// The opening block: identity and the state before any sync.
+///
+/// `sync executed: pending` is a state a reader can compare with the closing
+/// block: a transcript that ends while still pending never claims the syncs ran.
+fn start_framing_lines() -> [String; 2] {
+    [
+        format_example_start(DEMO_EXAMPLE_NAME),
+        format_example_section("start", ["sync executed: pending"]),
+    ]
+}
+
+/// The closing block: where this run put its artifacts and the state after it.
+///
+/// `sync_executed` is `false` when the run did not sync, so a transcript that
+/// ends after a failed or skipped sync does not claim it ran.
+fn result_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 2] {
+    [
+        format_example_section(
+            "result",
+            [
+                format!("generated outputs root: {}", output_root.display()),
+                format!("sync executed: {sync_executed}"),
+            ],
+        ),
+        format_example_end(DEMO_EXAMPLE_NAME),
+    ]
+}
+
+/// Prints whole lines, one per stdout line, recording them for the embedded
+/// test that pins the framing sequence.
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        #[cfg(test)]
+        FRAMING_LINES.with(|buffer| buffer.borrow_mut().push(line.clone()));
+        println!("{line}");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Framing lines in print order, read by `main_is_exercised`.
+    static FRAMING_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
     // Under `cargo test` argv belongs to the harness; the parser is tested
@@ -1067,7 +1122,7 @@ async fn main() -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
-    println!("{}", format_example_start("mediapm_demo"));
+    print_lines(&start_framing_lines());
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -1083,12 +1138,7 @@ async fn main() -> ExampleResult<()> {
         )?;
     }
     let paths = generate_demo_outputs(true, &roots).await?;
-    println!(
-        "{}",
-        format_note_line(format!("generated outputs root: {}", paths.output_root.display()))
-    );
-    println!("{}", format_note_line("sync executed: true"));
-    println!("{}", format_example_end("mediapm_demo"));
+    print_lines(&result_framing_lines(&paths.output_root, true));
     Ok(())
 }
 
@@ -1118,6 +1168,11 @@ mod tests {
         .expect("resolve test roots")
     }
 
+    /// Strips styling so a framing assertion reads the grammar, not the terminal.
+    fn plain(line: &str) -> String {
+        console::strip_ansi_codes(line).into_owned()
+    }
+
     /// A caller-supplied env root must keep files the demo did not generate:
     /// embedded tests use that same route, and caller roots are never removed.
     #[test]
@@ -1136,12 +1191,36 @@ mod tests {
         );
     }
 
-    /// Executes the documented example entry point via `main()` in full-sync mode.
+    /// Executes the documented example entry point via `main()` in full-sync mode
+    /// and pins the framing sequence: identity and start block, one rule per sync,
+    /// then the result block and the closing identity.
     #[test]
     fn main_is_exercised() {
         let _isolated = IsolatedExampleRoots::with_cache();
+        let roots = test_roots();
 
+        // `main` frames the root `reset_output_root` resolves, and a sharing
+        // violation can make that an isolated fallback. Resolve it the same
+        // way here instead of assuming the workspace root; the fallback stays
+        // alive until the assertion.
+        let (output_root, _fallback_output) =
+            super::reset_output_root(&roots).expect("resolve the demo output root");
+
+        super::FRAMING_LINES.with(|buffer| buffer.borrow_mut().clear());
         super::main().expect("example main should run to completion");
+
+        let framing: Vec<String> = super::FRAMING_LINES
+            .with(|buffer| buffer.borrow().iter().map(|line| plain(line)).collect());
+        let expected: Vec<String> = super::start_framing_lines()
+            .into_iter()
+            .chain([
+                mediapm_utils::report::format_rule("first sync"),
+                mediapm_utils::report::format_rule("second sync (idempotency)"),
+            ])
+            .chain(super::result_framing_lines(&output_root, true))
+            .map(|line| plain(&line))
+            .collect();
+        assert_eq!(framing, expected, "the run frames both syncs between start and result");
     }
 
     /// Both demo entry points announce auth through the mediapm-owned printer

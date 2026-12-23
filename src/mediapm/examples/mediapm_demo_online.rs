@@ -5317,7 +5317,7 @@ mod tests {
         assert_eq!(
             start,
             [
-                format!("\u{2500}\u{2500} Example: mediapm_demo_online {}", "\u{2500}".repeat(40)),
+                format!("\u{2500}\u{2500} example: mediapm_demo_online {}", "\u{2500}".repeat(40)),
                 "generated outputs root: demo root".to_string(),
                 "sync executed: pending".to_string(),
             ]
@@ -5332,7 +5332,7 @@ mod tests {
                     "generated outputs root: demo root".to_string(),
                     state.to_string(),
                     format!(
-                        "\u{2500}\u{2500} Example: mediapm_demo_online: done {}",
+                        "\u{2500}\u{2500} example: mediapm_demo_online: done {}",
                         "\u{2500}".repeat(34)
                     ),
                 ]

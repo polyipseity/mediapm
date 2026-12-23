@@ -32,8 +32,9 @@
 //!   order; [`format_report_item`] nests an item's facts one level deeper.
 //! - **Rule** ([`format_rule`], stdout): a labelled, fixed-width `─` rule. The
 //!   example entry points frame themselves with [`format_example_start`] and
-//!   [`format_example_end`], and put one rule between phases. Examples are
-//!   developer-facing, so the `Example:` identity is theirs alone; the
+//!   [`format_example_end`], put one rule between phases, and stack their
+//!   metadata facts in [`format_example_section`] blocks. Examples are
+//!   developer-facing, so the `example:` identity is theirs alone; the
 //!   binaries' own output never prints one.
 //!
 //! Progress rendering is separate and unchanged.
@@ -246,7 +247,7 @@ pub fn format_report_item(item: &str, entries: &[(&str, &dyn std::fmt::Display)]
 /// Renders a labelled fixed-width rule without printing it.
 ///
 /// `── {label} ─────…`, padded with `─` to a fixed width. The label is bold
-/// and the rule glyphs dim. Examples use it as their `Example: <name>`
+/// and the rule glyphs dim. Examples use it as their `example: <name>`
 /// identity and as a phase separator; no product line does.
 #[must_use]
 pub fn format_rule(label: &str) -> String {
@@ -261,22 +262,42 @@ pub fn format_rule(label: &str) -> String {
     )
 }
 
-/// Renders an example's opening identity rule: `Example: <name>`.
+/// Renders an example's opening identity rule: `example: <name>`.
 ///
 /// Paired with [`format_example_end`] so a transcript's start and end name the
-/// same example.
+/// same example. Labels are lowercase like every other human label; only the
+/// name itself keeps its spelling.
 #[must_use]
 pub fn format_example_start(name: &str) -> String {
-    format_rule(&format!("Example: {name}"))
+    format_rule(&format!("example: {name}"))
 }
 
-/// Renders an example's closing identity rule: `Example: <name>: done`.
+/// Renders an example's closing identity rule: `example: <name>: done`.
 ///
 /// The `: done` suffix is what tells the end of one example from its start; the
-/// `Example: <name>` identity itself is shared with [`format_example_start`].
+/// `example: <name>` identity itself is shared with [`format_example_start`].
 #[must_use]
 pub fn format_example_end(name: &str) -> String {
-    format_rule(&format!("Example: {name}: done"))
+    format_rule(&format!("example: {name}: done"))
+}
+
+/// Renders one example metadata section without printing it.
+///
+/// A `── {label} ──` rule followed by one `→ {fact}` note per fact. Examples use
+/// it for the `start` block that opens a run's metadata and the `result` block
+/// that closes it, so neither the section rule nor the arrow is hand-written
+/// and both blocks keep one shape.
+#[must_use]
+pub fn format_example_section(
+    label: &str,
+    facts: impl IntoIterator<Item = impl std::fmt::Display>,
+) -> String {
+    use std::fmt::Write;
+    let mut rendered = format_rule(label);
+    for fact in facts {
+        write!(rendered, "\n{}", format_note_line(fact)).expect("writing to a String cannot fail");
+    }
+    rendered
 }
 
 /// Renders diagnostic streams: warnings first, then errors, one line each.
@@ -472,11 +493,35 @@ mod tests {
     fn example_start_and_end_share_the_identity() {
         assert_eq!(
             plain(&format_example_start("cas_demo")),
-            format!("\u{2500}\u{2500} Example: cas_demo {}", "\u{2500}".repeat(51)),
+            format!("\u{2500}\u{2500} example: cas_demo {}", "\u{2500}".repeat(51)),
         );
         assert_eq!(
             plain(&format_example_end("cas_demo")),
-            format!("\u{2500}\u{2500} Example: cas_demo: done {}", "\u{2500}".repeat(45)),
+            format!("\u{2500}\u{2500} example: cas_demo: done {}", "\u{2500}".repeat(45)),
+        );
+    }
+
+    #[test]
+    fn example_section_stacks_arrow_notes_under_its_rule() {
+        assert_eq!(
+            plain(&format_example_section("start", ["sync executed: pending"])),
+            format!(
+                "\u{2500}\u{2500} start {}\n\u{2192} sync executed: pending",
+                "\u{2500}".repeat(63)
+            ),
+        );
+        assert_eq!(
+            plain(&format_example_section(
+                "result",
+                [
+                    String::from("generated outputs root: /tmp/out"),
+                    String::from("sync executed: true"),
+                ],
+            )),
+            format!(
+                "\u{2500}\u{2500} result {}\n\u{2192} generated outputs root: /tmp/out\n\u{2192} sync executed: true",
+                "\u{2500}".repeat(62)
+            ),
         );
     }
 

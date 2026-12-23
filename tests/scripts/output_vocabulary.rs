@@ -2,7 +2,7 @@
 //!
 //! Every human-facing glyph, prefix, spacing, and block shape belongs to
 //! `mediapm-utils::report`. A CLI or output module that hand-writes `→`, `Δ`,
-//! `✓`, `✗`, `–`, a `─` rule, an `Example:` identity, or a `warning:`/`error:`
+//! `✓`, `✗`, `–`, a `─` rule, an `example:`/`Example:` identity, or a `warning:`/`error:`
 //! prefix forks that vocabulary, and the three binaries then drift apart one
 //! line at a time.
 //!
@@ -44,7 +44,7 @@ const SCANNED: &[&str] = &[
 /// Example roots whose sources frame themselves through the vocabulary.
 ///
 /// Every example but the documented [`EXEMPT_EXAMPLES`] prints
-/// developer-facing framing (`── Example: <name> ──` plus one rule per phase)
+/// developer-facing framing (`── example: <name> ──` plus one rule per phase)
 /// and product-vocabulary lines inside it. The support modules and helper
 /// binaries under `examples/support/` are skipped: their output is raw
 /// payload, not a human line.
@@ -69,9 +69,11 @@ const EXEMPT_EXAMPLES: &[&str] = &[
 /// the same fork as a literal `✓`, and a guard that only saw one would pass a
 /// file that spelled the glyph the other way. `"warning:` and `"error:` match
 /// the word prefix only at the start of a string literal, which is how a
-/// hand-written diagnostic line begins. The rule glyph and the `Example:`
+/// hand-written diagnostic line begins. The rule glyph and the `example:`
 /// identity are the framing vocabulary: an example builds them with
-/// `format_rule`/`format_example_start`/`format_example_end`.
+/// `format_rule`/`format_example_start`/`format_example_end`. Matching is
+/// case-sensitive, so both spellings of the identity are listed: a
+/// capital-initial `Example:` is the same fork as the lowercase one.
 const FORBIDDEN: &[&str] = &[
     "\u{2192}",
     "\\u{2192}",
@@ -86,6 +88,7 @@ const FORBIDDEN: &[&str] = &[
     "\u{2500}",
     "\\u{2500}",
     "\"Example:",
+    "\"example:",
     "\"warning:",
     "\"error:",
 ];
@@ -370,7 +373,7 @@ fn cli_output_code_uses_only_the_shared_vocabulary() {
 }
 
 /// Examples are framed by the same vocabulary: a raw glyph, a hand-written
-/// rule, or a literal `Example:` identity is the same fork the CLI guard
+/// rule, or a literal `example:` identity is the same fork the CLI guard
 /// rejects, and every non-exempt example still opens and closes its output
 /// with the shared identity.
 #[test]
@@ -413,7 +416,8 @@ fn example_sources_use_the_shared_framing() {
 /// The source also carries a char literal holding a quote and a brace: a scan
 /// that read `'"'` as a string opener or `'{'` as a brace would report the
 /// comment's arrow or end the test skip early, so this one fixture covers those
-/// two shapes as well as a seeded framing literal and rule glyph.
+/// two shapes as well as both spellings of the seeded framing literal and a
+/// rule glyph.
 #[test]
 fn the_scan_catches_code_and_exempts_docs_and_tests() {
     let source = concat!(
@@ -422,7 +426,8 @@ fn the_scan_catches_code_and_exempts_docs_and_tests() {
         "    format!(\"\u{2192} written\")\n",
         "}\n",
         "pub fn quote() -> char { '\"' } // \u{2192} is prose here\n",
-        "pub fn frame() -> String { format!(\"Example: seeded\") }\n",
+        "pub fn frame() -> String { format!(\"example: seeded\") }\n",
+        "pub fn frame_capital() -> String { format!(\"Example: seeded\") }\n",
         "pub fn rule() -> String { \"\\u{2500}\".repeat(3) }\n",
         "#[cfg(test)]\n",
         "mod tests {\n",
@@ -434,7 +439,7 @@ fn the_scan_catches_code_and_exempts_docs_and_tests() {
         "}\n",
     );
     let violations = violations_in("synthetic.rs", source);
-    assert_eq!(violations.len(), 3, "the code literals are reported: {violations:?}");
+    assert_eq!(violations.len(), 4, "the code literals are reported: {violations:?}");
     assert!(
         violations[0].starts_with("synthetic.rs:3:"),
         "the line number is real: {violations:?}"
