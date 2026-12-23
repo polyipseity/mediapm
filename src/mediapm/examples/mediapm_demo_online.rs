@@ -205,7 +205,9 @@ use mediapm_test_support::media_fixture::{
 use mediapm_test_support::mock_musicbrainz::MockMusicBrainz;
 use mediapm_test_support::seams::SeamGuard;
 use mediapm_test_support::stub_media::{self, OfflineToolChain};
-use mediapm_utils::report::{format_example_end, format_example_start, format_rule};
+use mediapm_utils::report::{
+    format_example_end, format_example_section, format_example_start, format_note_line, format_rule,
+};
 use same_file::is_same_file;
 use serde::Serialize;
 
@@ -553,11 +555,16 @@ struct DemoRunPaths {
 ///
 /// `sync executed: pending` is a state a reader can compare with the closing
 /// block: a transcript that ends while still pending never claims the syncs ran.
-fn start_framing_lines(output_root: &Path) -> [String; 3] {
+fn start_framing_lines(output_root: &Path) -> [String; 2] {
     [
         format_example_start(DEMO_EXAMPLE_NAME),
-        format!("generated outputs root: {}", output_root.display()),
-        "sync executed: pending".to_string(),
+        format_example_section(
+            "start",
+            [
+                format!("generated outputs root: {}", output_root.display()),
+                "sync executed: pending".to_string(),
+            ],
+        ),
     ]
 }
 
@@ -565,10 +572,15 @@ fn start_framing_lines(output_root: &Path) -> [String; 3] {
 ///
 /// `sync_executed` is `false` when the run failed, so a failed transcript ends
 /// in an honest state instead of a bare error.
-fn end_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 3] {
+fn end_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 2] {
     [
-        format!("generated outputs root: {}", output_root.display()),
-        format!("sync executed: {sync_executed}"),
+        format_example_section(
+            "result",
+            [
+                format!("generated outputs root: {}", output_root.display()),
+                format!("sync executed: {sync_executed}"),
+            ],
+        ),
         format_example_end(DEMO_EXAMPLE_NAME),
     ]
 }
@@ -981,9 +993,12 @@ fn reset_output_root(
         if is_share_violation_remove_error(&error) {
             let (fallback_dir, fallback_path) = example_isolation::isolated_output_dir()?;
             eprintln!(
-                "[demo_online] canonical artifact root '{}' is locked; using fallback root '{}'",
-                root.display(),
-                fallback_path.display()
+                "{}",
+                format_note_line(format!(
+                    "[demo_online] canonical artifact root '{}' is locked; using fallback root '{}'",
+                    root.display(),
+                    fallback_path.display()
+                ))
             );
             return Ok((fallback_path, Some(fallback_dir)));
         }
@@ -1000,15 +1015,18 @@ fn reset_output_root(
 fn failure_root_messages(output_root: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     if output_root.exists() {
-        lines.push(format!("[demo_online] output root: {}", output_root.display()));
+        lines.push(format_note_line(format!(
+            "[demo_online] output root: {}",
+            output_root.display()
+        )));
     }
     let manifest = output_root.join("manifest.json");
     if manifest.exists() {
-        lines.push(format!("[demo_online] manifest: {}", manifest.display()));
+        lines.push(format_note_line(format!("[demo_online] manifest: {}", manifest.display())));
     }
     let media = output_root.join("media");
     if media.exists() {
-        lines.push(format!("[demo_online] hierarchy root: {}", media.display()));
+        lines.push(format_note_line(format!("[demo_online] hierarchy root: {}", media.display())));
     }
     lines
 }
@@ -5226,7 +5244,10 @@ mod tests {
                 let expected = super::failure_root_messages(&durable_root);
                 assert_eq!(
                     expected,
-                    vec![format!("[demo_online] output root: {}", durable_root.display())],
+                    vec![mediapm_utils::report::format_note_line(format!(
+                        "[demo_online] output root: {}",
+                        durable_root.display()
+                    ))],
                     "a run that fails before writing artifacts names the output root only"
                 );
                 super::FAILURE_ROOT_LINES.with(|buf| {
@@ -5309,11 +5330,13 @@ mod tests {
             });
     }
 
-    /// The framing blocks are exact: identity rule, root, and state at each end.
+    /// The framing blocks are exact: identity plus one labelled metadata
+    /// section at each end.
     ///
     /// The rule text comes from `mediapm_utils::report`, so the expectation
-    /// strips styling and pins the plain line a transcript shows. The state line
-    /// is compared whole: no trimming, so a padded or shortened state fails.
+    /// strips styling and pins the plain line a transcript shows. Each section is
+    /// compared whole, newlines included: no trimming, so a padded or shortened
+    /// note fails.
     #[test]
     fn framing_blocks_name_the_example_root_and_state() {
         let root = Path::new("demo root");
@@ -5323,8 +5346,10 @@ mod tests {
             start,
             [
                 format!("\u{2500}\u{2500} example: mediapm_demo_online {}", "\u{2500}".repeat(40)),
-                "generated outputs root: demo root".to_string(),
-                "sync executed: pending".to_string(),
+                format!(
+                    "\u{2500}\u{2500} start {}\n\u{2192} generated outputs root: demo root\n\u{2192} sync executed: pending",
+                    "\u{2500}".repeat(63)
+                ),
             ]
         );
 
@@ -5334,8 +5359,10 @@ mod tests {
             assert_eq!(
                 end,
                 [
-                    "generated outputs root: demo root".to_string(),
-                    state.to_string(),
+                    format!(
+                        "\u{2500}\u{2500} result {}\n\u{2192} generated outputs root: demo root\n\u{2192} {state}",
+                        "\u{2500}".repeat(62)
+                    ),
                     format!(
                         "\u{2500}\u{2500} example: mediapm_demo_online: done {}",
                         "\u{2500}".repeat(34)
@@ -5385,7 +5412,10 @@ mod tests {
         let messages = super::failure_root_messages(root.path());
         assert_eq!(
             messages,
-            vec![format!("[demo_online] output root: {}", root.path().display())],
+            vec![mediapm_utils::report::format_note_line(format!(
+                "[demo_online] output root: {}",
+                root.path().display()
+            ))],
             "an empty root names the output root and no placeholder artifact"
         );
 
@@ -5394,9 +5424,18 @@ mod tests {
         assert_eq!(
             super::failure_root_messages(root.path()),
             vec![
-                format!("[demo_online] output root: {}", root.path().display()),
-                format!("[demo_online] manifest: {}", root.path().join("manifest.json").display()),
-                format!("[demo_online] hierarchy root: {}", root.path().join("media").display()),
+                mediapm_utils::report::format_note_line(format!(
+                    "[demo_online] output root: {}",
+                    root.path().display()
+                )),
+                mediapm_utils::report::format_note_line(format!(
+                    "[demo_online] manifest: {}",
+                    root.path().join("manifest.json").display()
+                )),
+                mediapm_utils::report::format_note_line(format!(
+                    "[demo_online] hierarchy root: {}",
+                    root.path().join("media").display()
+                )),
             ],
             "each artifact line appears exactly when its subject exists"
         );
@@ -5408,7 +5447,10 @@ mod tests {
         let messages = super::failure_root_messages(root.path());
         assert_eq!(
             messages,
-            vec![format!("[demo_online] output root: {}", root.path().display())],
+            vec![mediapm_utils::report::format_note_line(format!(
+                "[demo_online] output root: {}",
+                root.path().display()
+            ))],
             "only the existing output root should be named: {messages:?}"
         );
         let missing = root.path().join("missing-root");
@@ -7041,9 +7083,9 @@ mod tests {
     }
 
     /// Walks the document, allowing the one current `save` key: the field of
-    /// the grouped `runtime.step_output` policy. Every other `save` is the
+    /// the grouped `runtime.step_outputs` policy. Every other `save` is the
     /// legacy per-variant spelling this guard exists to keep out of the demo.
-    fn assert_no_legacy_demo_keys_at(value: &serde_json::Value, in_step_output: bool) {
+    fn assert_no_legacy_demo_keys_at(value: &serde_json::Value, in_step_outputs: bool) {
         match value {
             serde_json::Value::Object(map) => {
                 for key in ["use_genres", "musicbrainz_identity"] {
@@ -7052,14 +7094,14 @@ mod tests {
                         "demo config must not contain legacy key '{key}'"
                     );
                 }
-                if !in_step_output {
+                if !in_step_outputs {
                     assert!(
                         !map.contains_key("save"),
                         "demo config must not contain legacy key 'save'"
                     );
                 }
                 for (key, child) in map {
-                    assert_no_legacy_demo_keys_at(child, key == "step_output");
+                    assert_no_legacy_demo_keys_at(child, key == "step_outputs");
                 }
             }
             serde_json::Value::Array(items) => {

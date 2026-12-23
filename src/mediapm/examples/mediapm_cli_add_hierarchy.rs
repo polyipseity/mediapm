@@ -15,7 +15,7 @@ use mediapm::{
 };
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_note_line, format_rule,
+    format_example_end, format_example_section, format_example_start, print_error,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -123,17 +123,31 @@ async fn main() -> ExampleResult<()> {
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
     println!("{}", format_example_start("mediapm_cli_add_hierarchy"));
-
-    let manifest = run_add_hierarchy_example(&roots).await?;
-
-    println!("{}", format_rule("result"));
     println!(
         "{}",
-        format_note_line(format!("hierarchy node count: {}", manifest.hierarchy_node_count))
+        format_example_section(
+            "start",
+            [
+                format!("workspace root: {}", roots.workspace_root.display()),
+                format!("cache root: {}", roots.cache_root.display()),
+            ],
+        )
     );
+
+    let outcome = run_add_hierarchy_example(&roots).await;
+    match &outcome {
+        Ok(manifest) => println!(
+            "{}",
+            format_example_section(
+                "result",
+                [format!("hierarchy node count: {}", manifest.hierarchy_node_count)],
+            )
+        ),
+        Err(error) => print_error(error.as_ref()),
+    }
     println!("{}", format_example_end("mediapm_cli_add_hierarchy"));
 
-    Ok(())
+    outcome.map(|_manifest| ())
 }
 
 #[cfg(test)]

@@ -375,7 +375,7 @@ fn cli_output_code_uses_only_the_shared_vocabulary() {
 /// Examples are framed by the same vocabulary: a raw glyph, a hand-written
 /// rule, or a literal `example:` identity is the same fork the CLI guard
 /// rejects, and every non-exempt example still opens and closes its output
-/// with the shared identity.
+/// with the shared identity around a `start` and a `result` metadata section.
 #[test]
 fn example_sources_use_the_shared_framing() {
     let root = repo_root();
@@ -389,25 +389,200 @@ fn example_sources_use_the_shared_framing() {
         violations.join("\n"),
     );
 
-    for file in &files {
-        let relative = relative_path(&root, file);
-        let source =
-            fs::read_to_string(file).unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
-        let lines = code_lines(&source);
-        let position =
-            |needle: &str| lines.iter().position(|(_line_number, code)| code.contains(needle));
-        let start = position("format_example_start(").unwrap_or_else(|| {
-            panic!("{relative} must open with mediapm_utils::report::format_example_start")
-        });
-        let end = position("format_example_end(").unwrap_or_else(|| {
-            panic!("{relative} must close with mediapm_utils::report::format_example_end")
-        });
-        assert!(
-            start < end,
-            "{relative} must open with mediapm_utils::report::format_example_start before it \
-             closes with mediapm_utils::report::format_example_end",
-        );
+    let sources: Vec<(String, String)> = files
+        .iter()
+        .map(|file| {
+            let source = fs::read_to_string(file)
+                .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+            (relative_path(&root, file), source)
+        })
+        .collect();
+    let framing =
+        framing_scan(sources.iter().map(|(name, source)| (name.as_str(), source.as_str())));
+    assert!(
+        framing.is_empty(),
+        "an example must frame itself with identity rules around labelled metadata sections:\n{}",
+        framing.join("\n"),
+    );
+}
+
+/// Returns every framing violation across `sources`, each a `(name, source)`
+/// pair.
+///
+/// The real gate and its seeded proof both go through this loop, so a seeded
+/// source exercises the same aggregation the scanned examples do.
+fn framing_scan<'a>(sources: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    sources.into_iter().flat_map(|(name, source)| framing_violations(name, source)).collect()
+}
+
+/// Returns the framing-order violations in `source`, a file named `name`.
+///
+/// A non-exempt example opens with `format_example_start`, keeps exactly one
+/// `start` metadata section and exactly one `result` metadata section between
+/// the identity rules in that order, and closes with `format_example_end`. The
+/// sections are what keeps header and footer facts out of the phase output, so
+/// a missing, duplicated, or misplaced one is a violation even when both
+/// identity rules are present.
+fn framing_violations(name: &str, source: &str) -> Vec<String> {
+    let code: String = code_lines(source)
+        .into_iter()
+        .map(|(_line_number, code)| code)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut violations = Vec::new();
+    let Some(start) = code.find("format_example_start(") else {
+        violations
+            .push(format!("{name} must open with mediapm_utils::report::format_example_start"));
+        return violations;
+    };
+    let Some(end) = code.find("format_example_end(") else {
+        violations
+            .push(format!("{name} must close with mediapm_utils::report::format_example_end"));
+        return violations;
+    };
+    if start >= end {
+        violations.push(format!(
+            "{name} must open with format_example_start before it closes with format_example_end"
+        ));
     }
+    let mut sections = [("start", Vec::new()), ("result", Vec::new())];
+    for (label, positions) in &mut sections {
+        *positions = section_call_positions(&code, label);
+        match positions.as_slice() {
+            [] => violations.push(format!(
+                "{name} must hold a `{label}` metadata section through mediapm_utils::report::format_example_section"
+            )),
+            [position] if *position < start || *position > end => violations.push(format!(
+                "{name} must place its `{label}` metadata section between format_example_start and format_example_end"
+            )),
+            [_] => {}
+            duplicates => violations.push(format!(
+                "{name} must hold exactly one `{label}` metadata section, found {}",
+                duplicates.len()
+            )),
+        }
+    }
+    let [(_, start_positions), (_, result_positions)] = sections;
+    if let (Some(start_position), Some(result_position)) =
+        (start_positions.first(), result_positions.first())
+        && start_position >= result_position
+    {
+        violations.push(format!(
+            "{name} must order its `start` metadata section before its `result` metadata section"
+        ));
+    }
+    violations
+}
+
+/// Byte offsets of every `format_example_section("<label>", ...)` call in
+/// `code`, in source order.
+///
+/// The label is the call's first argument, so it may sit on the call line or on
+/// the next one; reading up to the first comma and normalizing whitespace
+/// accepts both shapes without trusting a fixed layout. All matches are
+/// returned so the guard can reject a duplicated section instead of stopping
+/// at the first one.
+fn section_call_positions(code: &str, label: &str) -> Vec<usize> {
+    let needle = "format_example_section(";
+    let expected = format!("\"{label}\"");
+    let mut positions = Vec::new();
+    let mut offset = 0;
+    while let Some(index) = code[offset..].find(needle) {
+        let call = offset + index;
+        let after = &code[call + needle.len()..];
+        let first_argument = after.split(',').next().unwrap_or_default();
+        if first_argument.split_whitespace().collect::<String>() == expected {
+            positions.push(call);
+        }
+        offset = call + needle.len();
+    }
+    positions
+}
+
+/// The framing guard reports a seeded violation, so a green run of
+/// [`example_sources_use_the_shared_framing`] means something.
+#[test]
+fn the_framing_guard_requires_start_and_result_sections() {
+    let framed = concat!(
+        "fn main() {\n",
+        "    println!(\"{}\", format_example_start(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"start\", [\"sync executed: pending\"]));\n",
+        "    println!(\"{}\", format_rule(\"first sync\"));\n",
+        "    println!(\"{}\", format_example_section(\n",
+        "        \"result\",\n",
+        "        [\"sync executed: true\"],\n",
+        "    ));\n",
+        "    println!(\"{}\", format_example_end(\"demo\"));\n",
+        "}\n",
+    );
+    assert!(
+        framing_scan([("framed.rs", framed)]).is_empty(),
+        "the policy's shape passes, including a label on its own line"
+    );
+
+    let without_start = concat!(
+        "fn main() {\n",
+        "    println!(\"{}\", format_example_start(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"result\", [\"sync executed: true\"]));\n",
+        "    println!(\"{}\", format_example_end(\"demo\"));\n",
+        "}\n",
+    );
+    let violations = framing_scan([("seeded.rs", without_start)]);
+    assert_eq!(
+        violations.len(),
+        1,
+        "a missing start section is the only violation: {violations:?}"
+    );
+    assert!(
+        violations[0].contains("`start`"),
+        "the report names the missing section: {violations:?}"
+    );
+
+    let result_after_end = concat!(
+        "fn main() {\n",
+        "    println!(\"{}\", format_example_start(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"start\", [\"sync executed: pending\"]));\n",
+        "    println!(\"{}\", format_example_end(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"result\", [\"sync executed: true\"]));\n",
+        "}\n",
+    );
+    let violations = framing_scan([("late.rs", result_after_end)]);
+    assert_eq!(violations.len(), 1, "a result section after the end is reported: {violations:?}");
+    assert!(
+        violations[0].contains("between format_example_start and format_example_end"),
+        "the report names the ordering rule: {violations:?}"
+    );
+
+    let duplicated_start = concat!(
+        "fn main() {\n",
+        "    println!(\"{}\", format_example_start(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"start\", [\"sync executed: pending\"]));\n",
+        "    println!(\"{}\", format_example_section(\"start\", [\"cache root: kept\"]));\n",
+        "    println!(\"{}\", format_example_section(\"result\", [\"sync executed: true\"]));\n",
+        "    println!(\"{}\", format_example_end(\"demo\"));\n",
+        "}\n",
+    );
+    let violations = framing_scan([("duplicated.rs", duplicated_start)]);
+    assert_eq!(violations.len(), 1, "a second start section is reported: {violations:?}");
+    assert!(
+        violations[0].contains("exactly one `start`"),
+        "the report names the uniqueness rule: {violations:?}"
+    );
+
+    let result_before_start = concat!(
+        "fn main() {\n",
+        "    println!(\"{}\", format_example_start(\"demo\"));\n",
+        "    println!(\"{}\", format_example_section(\"result\", [\"sync executed: true\"]));\n",
+        "    println!(\"{}\", format_example_section(\"start\", [\"sync executed: pending\"]));\n",
+        "    println!(\"{}\", format_example_end(\"demo\"));\n",
+        "}\n",
+    );
+    let violations = framing_scan([("reversed.rs", result_before_start)]);
+    assert_eq!(violations.len(), 1, "a result before its start is reported: {violations:?}");
+    assert!(
+        violations[0].contains("before its `result`"),
+        "the report names the section order: {violations:?}"
+    );
 }
 
 /// The scan catches a seeded literal in code while leaving doc comments and

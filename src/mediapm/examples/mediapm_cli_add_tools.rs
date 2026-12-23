@@ -25,7 +25,7 @@ use mediapm_conductor::{
 use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_note_line, format_rule,
+    format_example_end, format_example_section, format_example_start, print_error,
 };
 
 const TOOL_NAMES: [&str; 6] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd", "media-tagger"];
@@ -203,6 +203,16 @@ async fn main() -> ExampleResult<()> {
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
     println!("{}", format_example_start("mediapm_cli_add_tools"));
+    println!(
+        "{}",
+        format_example_section(
+            "start",
+            [
+                format!("workspace root: {}", roots.workspace_root.display()),
+                format!("cache root: {}", roots.cache_root.display()),
+            ],
+        )
+    );
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -210,26 +220,30 @@ async fn main() -> ExampleResult<()> {
     // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
     // provisioner's own hard error instead. The env lock serializes the write
     // against other examples.
-    {
-        let _env_lock = mediapm::example_isolation::lock_process_env();
-        platform_binaries::ensure_self_binaries(
-            &roots.cache_root,
-            PreflightOptions::from_flag(cli.no_cross_build),
-        )?;
+    let outcome: ExampleResult<()> = async {
+        {
+            let _env_lock = mediapm::example_isolation::lock_process_env();
+            platform_binaries::ensure_self_binaries(
+                &roots.cache_root,
+                PreflightOptions::from_flag(cli.no_cross_build),
+            )?;
+        }
+        run_add_tools_example(&roots).await
     }
-    run_add_tools_example(&roots).await?;
-
-    println!("{}", format_rule("result"));
-    println!(
-        "{}",
-        format_note_line(format!(
-            "mediapm config: {}",
-            roots.workspace_root.join("mediapm.ncl").display()
-        ))
-    );
+    .await;
+    match &outcome {
+        Ok(()) => println!(
+            "{}",
+            format_example_section(
+                "result",
+                [format!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display())],
+            )
+        ),
+        Err(error) => print_error(error.as_ref()),
+    }
     println!("{}", format_example_end("mediapm_cli_add_tools"));
 
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]

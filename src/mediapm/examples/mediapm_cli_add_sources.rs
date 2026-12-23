@@ -12,7 +12,7 @@ use clap::Parser;
 use mediapm::{AddInsertPosition, MediaPmService, MediaSourceSpec, example_isolation};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_note_line, format_rule,
+    format_example_end, format_example_section, format_example_start, print_error,
 };
 use url::Url;
 
@@ -93,20 +93,31 @@ async fn main() -> ExampleResult<()> {
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
     println!("{}", format_example_start("mediapm_cli_add_sources"));
-
-    run_add_sources_example(&roots).await?;
-
-    println!("{}", format_rule("result"));
     println!(
         "{}",
-        format_note_line(format!(
-            "mediapm config: {}",
-            roots.workspace_root.join("mediapm.ncl").display()
-        ))
+        format_example_section(
+            "start",
+            [
+                format!("workspace root: {}", roots.workspace_root.display()),
+                format!("cache root: {}", roots.cache_root.display()),
+            ],
+        )
     );
+
+    let outcome = run_add_sources_example(&roots).await;
+    match &outcome {
+        Ok(()) => println!(
+            "{}",
+            format_example_section(
+                "result",
+                [format!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display())],
+            )
+        ),
+        Err(error) => print_error(error.as_ref()),
+    }
     println!("{}", format_example_end("mediapm_cli_add_sources"));
 
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]
