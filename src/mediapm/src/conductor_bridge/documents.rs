@@ -130,10 +130,9 @@ pub(crate) fn ensure_conductor_user_document(paths: &MediaPmPaths) -> Result<(),
     }
     let minimal =
         serde_json::json!({ "version": mediapm_conductor::config::versions::latest_version() });
-    let rendered =
+    let bytes =
         mediapm_utils::nickel::render_document_as_nickel(&minimal, "conductor user document")
             .map_err(MediaPmError::Serialization)?;
-    let bytes = mediapm_utils::generated::prepend_banner(&rendered);
     write_bytes_if_changed(&paths.conductor_user_ncl, &bytes, "saving conductor user NCL")
 }
 
@@ -437,6 +436,16 @@ mod tests {
 
         ensure_conductor_user_document(&paths).expect("generate the user document");
         let first = std::fs::read(&paths.conductor_user_ncl).expect("read generated document");
+        let first_text = String::from_utf8(first.clone()).expect("the user document is UTF-8");
+        assert_eq!(
+            first_text.lines().next(),
+            Some("{"),
+            "the user document opens with the Nickel record, not a banner"
+        );
+        assert!(
+            !first_text.contains("GENERATED"),
+            "a user-owned document must carry no generated-file banner: {first_text}"
+        );
         let evaluated =
             crate::config::nickel_io::evaluate_nickel_source_to_json(&paths.conductor_user_ncl)
                 .expect("the generated document evaluates");
