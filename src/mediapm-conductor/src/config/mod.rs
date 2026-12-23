@@ -28,6 +28,7 @@ pub mod documents;
 
 pub(crate) use documents::NickelDocument;
 pub(crate) mod nickel_io;
+pub mod source;
 pub mod versions;
 
 /// Optional per-output persistence override.

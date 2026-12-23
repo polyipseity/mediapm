@@ -46,6 +46,13 @@ pub struct Cli {
     /// Override the tools materialization directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_TOOLS_DIR")]
     pub conductor_tools_dir: Option<PathBuf>,
+    /// Configuration source as `<rank>:<path>`; repeatable.
+    ///
+    /// A lower rank number is a higher priority: a conflict between two
+    /// sources resolves to the lower rank, while two sources of the same rank
+    /// that disagree are an error.
+    #[arg(long = "config", value_name = "RANK:PATH", action = ArgAction::Append)]
+    pub config: Vec<String>,
     /// Use a conductor-owned secret for instance-key derivation.
     #[arg(
         long,

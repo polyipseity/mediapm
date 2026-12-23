@@ -119,3 +119,8 @@ mod cli_entry_point;
 /// (cli-only, for the same reason as `cli_entry_point`).
 #[cfg(feature = "cli")]
 mod cli_gc;
+
+/// The spawned binary's `--config <RANK>:<PATH>` arguments decide the merge
+/// end to end (cli-only, for the same reason as `cli_entry_point`).
+#[cfg(feature = "cli")]
+mod cli_config_rank;

@@ -34,6 +34,7 @@ use crate::api::{
     PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::conductor_impl::Conductor;
+use crate::config::source::ConfigSource;
 use crate::defaults;
 use crate::derived_hash::DerivedHash;
 use crate::error::ConductorError;
@@ -158,6 +159,12 @@ pub async fn run_from_args(args: &[&str]) -> Result<(), ConductorError> {
 async fn run(cli: Cli) -> Result<(), ConductorError> {
     // Read the policy before the path overrides move fields out of `cli`.
     let secret_policy = secret_policy_from_cli(&cli);
+    let config_docs = cli
+        .config
+        .iter()
+        .map(|raw| ConfigSource::parse_ranked_argument(raw))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| ConductorError::Workflow(format!("--config: {error}")))?;
     set_conductor_overrides(
         cli.conductor_dir,
         PathOverrides {
@@ -165,7 +172,7 @@ async fn run(cli: Cli) -> Result<(), ConductorError> {
             tmp: cli.conductor_tmp_dir,
             schemas: cli.conductor_schema_dir,
             tools: cli.conductor_tools_dir,
-            config_docs: None,
+            config_docs: (!config_docs.is_empty()).then_some(config_docs),
             state_file: None,
         },
     );
@@ -223,7 +230,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 &conductor_dir,
                 crate::runtime_env::default_runtime_env_file_names(),
             )?;
-            let config_paths = crate::conductor_impl::discover_config_paths(&paths);
+            let config_paths = crate::conductor_impl::discover_config_paths(&paths)?;
             let boot = crate::conductor_impl::boot_secret_mode(
                 &config_paths,
                 &paths,
@@ -776,6 +783,35 @@ mod tests {
     use crate::instance_key_secret::{InstanceKeySecretPolicy, ResolvedSecretMode};
     use crate::state::{CapturedOutput, ConductorState, StepRef, ToolCallInstance};
 
+    /// The repeatable `--config` spelling parses to the same sources the
+    /// library API constructs, rank before the first colon and a Windows
+    /// drive colon kept in the path.
+    #[test]
+    fn repeated_config_arguments_match_the_library_api() {
+        let cli = Cli::try_parse_from([
+            "conductor",
+            "--config",
+            "1:generated.ncl",
+            "--config",
+            r"0:C:\user.ncl",
+            "gc",
+        ])
+        .expect("parse ranked config sources");
+        let parsed = cli
+            .config
+            .iter()
+            .map(|raw| crate::config::source::ConfigSource::parse_ranked_argument(raw))
+            .collect::<Result<Vec<_>, _>>()
+            .expect("every argument is a ranked source");
+        assert_eq!(
+            parsed,
+            vec![
+                crate::config::source::ConfigSource::generated("generated.ncl"),
+                crate::config::source::ConfigSource::user(r"C:\user.ncl"),
+            ]
+        );
+    }
+
     /// The negative switch must be the sole source of `use_secret`, while the
     /// generated-format check and the two force switches keep their own values.
     #[test]
@@ -880,7 +916,8 @@ mod tests {
         .expect("write config");
 
         let paths = RuntimeStoragePaths::new(&conductor_dir);
-        let config_paths = crate::conductor_impl::discover_config_paths(&paths);
+        let config_paths =
+            crate::conductor_impl::discover_config_paths(&paths).expect("standalone discovery");
         let cli = Cli::try_parse_from(["conductor", "gc"]).expect("parse gc");
 
         let boot = boot_secret_mode(

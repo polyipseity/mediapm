@@ -36,11 +36,13 @@ pub struct RuntimeStoragePaths {
     pub conductor_schema_dir: PathBuf,
     /// Tool materialization subdirectory.
     pub conductor_tools_dir: PathBuf,
-    /// Explicit ordered config-document paths. Empty means standalone
-    /// discovery (parent `conductor.ncl` + `.ncl` fragments in
-    /// `conductor_dir`).
+    /// Explicit ranked config-document sources in the order given. Empty
+    /// means standalone discovery (parent `conductor.ncl` + `.ncl` fragments
+    /// in `conductor_dir`). The merge itself orders by rank and is
+    /// independent of this order; the first source only names the outermost
+    /// document directory.
     #[serde(default)]
-    pub config_doc_paths: Vec<PathBuf>,
+    pub config_doc_paths: Vec<crate::config::source::ConfigSource>,
     /// Conductor state file path (pretty JSON of the current state schema).
     #[serde(default)]
     pub state_file_path: PathBuf,
@@ -104,14 +106,16 @@ impl RuntimeStoragePaths {
         }
     }
 
-    /// Attaches explicit ordered config-document paths and a state-file path.
+    /// Attaches explicit ranked config-document sources and a state-file path.
     ///
-    /// Explicit paths bypass standalone discovery entirely: the conductor
-    /// loads exactly these documents (in order, existing files only).
+    /// Explicit sources bypass standalone discovery entirely: the conductor
+    /// loads exactly these documents (existing files only) in the order given.
+    /// The merge orders them by rank, so the order affects only which
+    /// document is read as the outermost one.
     #[must_use]
     pub fn with_config_paths(
         mut self,
-        config_doc_paths: Vec<PathBuf>,
+        config_doc_paths: Vec<crate::config::source::ConfigSource>,
         state_file_path: PathBuf,
     ) -> Self {
         self.config_doc_paths = config_doc_paths;
@@ -133,9 +137,9 @@ pub struct PathOverrides {
     pub schemas: Option<PathBuf>,
     /// Override for tools directory.
     pub tools: Option<PathBuf>,
-    /// Explicit ordered config-document paths (standalone discovery when
+    /// Explicit ranked config-document sources (standalone discovery when
     /// `None`).
-    pub config_docs: Option<Vec<PathBuf>>,
+    pub config_docs: Option<Vec<crate::config::source::ConfigSource>>,
     /// Override for the conductor state file path.
     pub state_file: Option<PathBuf>,
 }

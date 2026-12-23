@@ -17,6 +17,7 @@ use crate::api::{
     RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::config::documents::NickelDocument;
+use crate::config::source::ConfigSource;
 use crate::config::versions;
 use crate::config::{ExternalDataEntry, InstanceKeySecretConfig};
 use crate::error::{ConductorError, ShutdownError};
@@ -489,7 +490,13 @@ where
         // The run's documents are discovered once, and both the load and the
         // run's outermost directory are derived from that one list, so the
         // directory cannot disagree with what was loaded.
-        let config_paths = discover_config_paths(self.storage_paths());
+        let config_paths = match discover_config_paths(self.storage_paths()) {
+            Ok(paths) => paths,
+            Err(error) => {
+                finish_overall(true);
+                return Err(error);
+            }
+        };
         // Fingerprinted before the merge reads them: a file that changes after
         // this read leaves the cached value stale, and the maintenance pass's
         // comparison then forces a reload instead of reusing it.
@@ -844,7 +851,11 @@ where
             find_first_config(config_dir).unwrap_or_else(|| config_dir.join("config.ncl"));
 
         // Check for duplicate tool name across ALL existing configs (merged view).
-        let config_paths = discover_config_paths(self.storage_paths());
+        let config_paths = discover_config_paths(self.storage_paths())?;
+        // The merged save policy per hash, so a declaration this import adds
+        // agrees with what another document already states instead of
+        // conflicting with it at equal rank.
+        let mut merged_save_modes = BTreeMap::new();
         if !config_paths.is_empty() {
             let merged = versions::merge_document_sources(&config_paths)?;
             if merged.tools.contains_key(name) {
@@ -852,6 +863,8 @@ where
                     "tool '{name}' already exists in a config document"
                 )));
             }
+            merged_save_modes =
+                merged.external_data.iter().map(|(hash, entry)| (*hash, entry.save_mode)).collect();
         }
 
         let mut doc = if config_path.exists() {
@@ -883,10 +896,11 @@ where
         doc.tools.insert(name.to_string(), tool);
         // Declare every content-map hash this import writes. Encoding refuses a
         // document whose content map names an undeclared hash, so an import into
-        // a document that declared none could never be saved. An entry that is
-        // already declared keeps its description and save policy: documents
-        // union their declarations and keep the most permissive save mode, so a
-        // default declaration here cannot weaken what another document stated.
+        // a document that declared none could never be saved. The declaration
+        // copies the merged save policy when another document already states
+        // one, and `or_insert` keeps an entry this document already declared, so
+        // the import neither replaces a policy nor contradicts one at equal
+        // rank.
         let imported_hashes: Vec<Hash> = doc
             .tools
             .get(name)
@@ -895,10 +909,10 @@ where
             .filter_map(|value| value.parse::<Hash>().ok())
             .collect();
         for hash in imported_hashes {
-            doc.external_data.entry(hash).or_insert(ExternalDataEntry {
-                description: None,
-                save_mode: OutputSaveMode::Saved,
-            });
+            let save_mode = merged_save_modes.get(&hash).copied().unwrap_or(OutputSaveMode::Saved);
+            doc.external_data
+                .entry(hash)
+                .or_insert(ExternalDataEntry { description: None, save_mode });
         }
         crate::cli_document_io::save_document(&config_path, &doc)
     }
@@ -1368,7 +1382,7 @@ where
     C: CasApi + CasMaintenanceApi,
 {
     let _gate = gate.lock().await;
-    let config_paths = discover_config_paths(paths);
+    let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
@@ -1386,7 +1400,7 @@ where
 fn load_unified_config(
     storage_paths: &RuntimeStoragePaths,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
-    load_unified_config_from_paths(&discover_config_paths(storage_paths))
+    load_unified_config_from_paths(&discover_config_paths(storage_paths)?)
 }
 
 /// A merged configuration with the source fingerprints it was merged from.
@@ -1414,18 +1428,23 @@ struct CachedUnifiedConfig {
 ///
 /// Returns [`ConductorError::Io`] when an existing path cannot be read.
 fn config_source_fingerprints(
-    config_paths: &[PathBuf],
+    config_paths: &[ConfigSource],
 ) -> Result<Vec<(PathBuf, Option<blake3::Hash>)>, ConductorError> {
     config_paths
         .iter()
-        .map(|path| match std::fs::read(path) {
-            Ok(bytes) => Ok((path.clone(), Some(blake3::hash(&bytes)))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path.clone(), None)),
-            Err(source) => Err(ConductorError::Io {
-                operation: "reading config document for freshness check".to_string(),
-                path: path.clone(),
-                source,
-            }),
+        .map(|config_source| {
+            let path = config_source.path();
+            match std::fs::read(path) {
+                Ok(bytes) => Ok((path.to_path_buf(), Some(blake3::hash(&bytes)))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Ok((path.to_path_buf(), None))
+                }
+                Err(source) => Err(ConductorError::Io {
+                    operation: "reading config document for freshness check".to_string(),
+                    path: path.to_path_buf(),
+                    source,
+                }),
+            }
         })
         .collect()
 }
@@ -1446,7 +1465,7 @@ fn config_source_fingerprints(
 /// Returns the fingerprint read error, or the config load error when a changed
 /// document cannot be evaluated.
 fn unified_config_for_pass(
-    config_paths: &[PathBuf],
+    config_paths: &[ConfigSource],
     cached: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
 ) -> Result<(UnifiedNickelDocument, bool), ConductorError> {
     let fingerprints = config_source_fingerprints(config_paths)?;
@@ -1477,7 +1496,7 @@ fn unified_config_for_pass(
 /// it stages (`require_usable_payload_root` in the step worker's sandbox), which
 /// is the operation that actually needs it.
 fn load_unified_config_from_paths(
-    config_paths: &[PathBuf],
+    config_paths: &[ConfigSource],
 ) -> Result<UnifiedNickelDocument, ConductorError> {
     let merged = versions::merge_document_sources(config_paths)?;
     Ok(merged.to_unified())
@@ -1490,7 +1509,7 @@ fn load_unified_config_from_paths(
 async fn load_unified_config_and_state_async<C: CasApi>(
     cas: &C,
     storage_paths: &RuntimeStoragePaths,
-    config_paths: &[PathBuf],
+    config_paths: &[ConfigSource],
     runtime_gate: &Arc<DirGate>,
     decoded_config_document: Option<&crate::api::DecodedConfigDocument>,
 ) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
@@ -1666,45 +1685,77 @@ fn runtime_root_is_gone(paths: &RuntimeStoragePaths) -> bool {
 /// [`RuntimeStoragePaths::conductor_dir`] for `.ncl` files and checks for
 /// `conductor.ncl` at the parent of `conductor_dir`.
 ///
+/// An explicit source whose file is missing is an error unless the source is
+/// marked optional: a path supplied through `--config` names a file the caller
+/// asked for, so a silently skipped one would run against a different document
+/// set than requested. The mediapm bridge marks its workspace documents
+/// optional because either may not exist yet.
+///
 /// The CLI boot calls this before resolving its secret policy, so policy
 /// loading and workflow loading see the same documents in the same order.
-pub(crate) fn discover_config_paths(storage_paths: &RuntimeStoragePaths) -> Vec<PathBuf> {
-    // Explicit doc paths (mediapm passes `mediapm.conductor.ncl` +
-    // `mediapm.conductor.generated.ncl`): load exactly those, in order,
-    // skipping missing files so optional user docs do not fail loading.
+///
+/// # Errors
+///
+/// Returns [`ConductorError::Workflow`] naming a required explicit source whose
+/// file does not exist.
+pub(crate) fn discover_config_paths(
+    storage_paths: &RuntimeStoragePaths,
+) -> Result<Vec<ConfigSource>, ConductorError> {
+    // Explicit ranked sources (mediapm passes `mediapm.conductor.ncl` as the
+    // user footing and `mediapm.conductor.generated.ncl` as the generated
+    // one): load exactly those, skipping only the ones their owner marked
+    // optional so an absent user document does not fail loading while a
+    // mistyped `--config` path does.
     if !storage_paths.config_doc_paths.is_empty() {
-        return storage_paths
-            .config_doc_paths
-            .iter()
-            .filter(|path| path.exists())
-            .cloned()
-            .collect();
+        let mut explicit = Vec::with_capacity(storage_paths.config_doc_paths.len());
+        for config_source in &storage_paths.config_doc_paths {
+            if config_source.path().exists() {
+                explicit.push(config_source.clone());
+            } else if !config_source.is_optional() {
+                return Err(ConductorError::Workflow(format!(
+                    "explicit config document '{}' does not exist",
+                    config_source.path().display()
+                )));
+            }
+        }
+        return Ok(explicit);
     }
 
-    let mut paths = Vec::new();
+    let mut sources = Vec::new();
 
-    // Standalone root config at the project marker location.
+    // Standalone root config at the project marker location is user-owned.
     if let Some(parent) = storage_paths.conductor_dir.parent() {
-        for name in ["conductor.ncl"] {
-            let candidate = parent.join(name);
-            if candidate.exists() {
-                paths.push(candidate);
-                break;
-            }
+        let candidate = parent.join("conductor.ncl");
+        if candidate.exists() {
+            sources.push(ConfigSource::user(candidate));
         }
     }
 
-    // Additional config fragments inside conductor_dir.
+    // Additional config fragments inside conductor_dir, sorted by path so a
+    // directory scan gives the merge the same source order every run. A
+    // fragment whose name marks it generated takes the generated footing;
+    // every other fragment is user-owned.
+    let mut fragments = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&storage_paths.conductor_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "ncl") {
-                paths.push(path);
+                let generated = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.contains(".generated."));
+                fragments.push(if generated {
+                    ConfigSource::generated(path)
+                } else {
+                    ConfigSource::user(path)
+                });
             }
         }
     }
+    fragments.sort_by(|a, b| a.path().cmp(b.path()));
+    sources.extend(fragments);
 
-    paths
+    Ok(sources)
 }
 
 /// Non-secret outcome of resolving the instance-key policy at boot.
@@ -1748,7 +1799,7 @@ pub(crate) fn merge_secret_policy(
 /// Returns [`ConductorError`] when a config document cannot be merged, the
 /// state file cannot be read or decoded, or the policy cannot be satisfied.
 pub async fn boot_secret_mode<C: CasApi>(
-    config_paths: &[PathBuf],
+    config_paths: &[ConfigSource],
     storage_paths: &RuntimeStoragePaths,
     cas: &C,
     policy: InstanceKeySecretPolicy,
@@ -1782,10 +1833,10 @@ pub async fn boot_secret_mode<C: CasApi>(
 /// `unwrap_or` keeps the input when it fails — and one input it refuses is an
 /// empty directory, so a run whose root is the empty string (or a document
 /// path with no parent component) hands on an empty path.
-fn outermost_config_dir(config_paths: &[PathBuf], conductor_dir: &Path) -> PathBuf {
+fn outermost_config_dir(config_paths: &[ConfigSource], conductor_dir: &Path) -> PathBuf {
     let dir = config_paths
         .first()
-        .and_then(|path| path.parent())
+        .and_then(|source| source.path().parent())
         .map_or_else(|| conductor_dir.to_path_buf(), Path::to_path_buf);
     std::path::absolute(&dir).unwrap_or(dir)
 }
@@ -2196,8 +2247,7 @@ mod tests {
         conductor.shutdown().await.expect("conductor shutdown");
     }
 
-    /// Explicit config-doc paths are used as-is (existing files only), in
-    /// order; missing explicit paths are skipped.
+    /// Explicit config-doc paths are used as-is, in order, when they exist.
     #[test]
     fn discover_config_paths_uses_explicit_paths_in_order() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -2207,12 +2257,56 @@ mod tests {
         let user = tmp.path().join("user.ncl");
         let generated = tmp.path().join("generated.ncl");
         std::fs::write(&user, "{}").expect("write user.ncl");
+        std::fs::write(&generated, "{}").expect("write generated.ncl");
 
         let paths = paths.with_config_paths(
-            vec![user.clone(), generated.clone()],
+            vec![ConfigSource::user(user.clone()), ConfigSource::generated(generated.clone())],
             tmp.path().join("state.json"),
         );
-        assert_eq!(discover_config_paths(&paths), vec![user]);
+        assert_eq!(
+            discover_config_paths(&paths).expect("existing explicit paths load"),
+            vec![ConfigSource::user(user), ConfigSource::generated(generated)]
+        );
+    }
+
+    /// A missing explicit path is an error unless its owner marked it
+    /// optional, and the error names the path.
+    ///
+    /// `--config` names a file the caller asked for, so skipping it silently
+    /// would run against a different document set. The mediapm bridge marks
+    /// its workspace documents optional because either may not exist yet.
+    #[test]
+    fn discover_config_paths_requires_explicit_paths_unless_optional() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join("conductor_dir");
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+
+        let present = tmp.path().join("present.ncl");
+        let missing = tmp.path().join("missing.ncl");
+        std::fs::write(&present, "{}").expect("write present.ncl");
+
+        let required = paths.clone().with_config_paths(
+            vec![ConfigSource::user(present.clone()), ConfigSource::generated(missing.clone())],
+            tmp.path().join("state.json"),
+        );
+        let error = discover_config_paths(&required)
+            .expect_err("a missing required explicit path must fail");
+        assert!(
+            error.to_string().contains(&missing.display().to_string()),
+            "the error must name the missing path: {error}"
+        );
+
+        let optional = paths.with_config_paths(
+            vec![
+                ConfigSource::user(present.clone()),
+                ConfigSource::generated(missing).with_optional(true),
+            ],
+            tmp.path().join("state.json"),
+        );
+        assert_eq!(
+            discover_config_paths(&optional).expect("an optional missing path is skipped"),
+            vec![ConfigSource::user(present)]
+        );
     }
 
     /// Standalone discovery never picks up `mediapm.ncl` at the parent.
@@ -2228,9 +2322,9 @@ mod tests {
         std::fs::write(&conductor, "{}").expect("write conductor.ncl");
 
         let paths = RuntimeStoragePaths::new(&conductor_dir);
-        let found = discover_config_paths(&paths);
-        assert!(found.contains(&conductor));
-        assert!(!found.contains(&mediapm));
+        let found = discover_config_paths(&paths).expect("standalone discovery");
+        assert!(found.contains(&ConfigSource::user(conductor)));
+        assert!(!found.iter().any(|config_source| config_source.path() == mediapm));
     }
 
     /// The directory a run derives from its documents is absolute even when
@@ -2242,7 +2336,8 @@ mod tests {
     /// against the process working directory rather than be carried through.
     #[test]
     fn outermost_config_dir_is_absolute_for_a_relative_root() {
-        let dir = outermost_config_dir(&[PathBuf::from("./mediapm.conductor.ncl")], Path::new("."));
+        let dir =
+            outermost_config_dir(&[ConfigSource::user("./mediapm.conductor.ncl")], Path::new("."));
         assert!(dir.is_absolute(), "the field is an absolute directory, got '{}'", dir.display());
         assert_eq!(dir, std::env::current_dir().expect("current dir"));
     }
@@ -2261,7 +2356,7 @@ mod tests {
         std::fs::write(tmp.path().join("conductor.ncl"), "{}").expect("write root doc");
         let storage_paths = RuntimeStoragePaths::new(tmp.path());
 
-        let loaded = vec![tmp.path().join("nested").join("conductor.ncl")];
+        let loaded = vec![ConfigSource::user(tmp.path().join("nested").join("conductor.ncl"))];
         assert_eq!(
             outermost_config_dir(&loaded, &storage_paths.conductor_dir),
             tmp.path().join("nested")
@@ -3301,7 +3396,7 @@ mod tests {
     fn a_maintenance_pass_reuses_a_config_until_a_source_changes() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         write_single_workflow_config(dir.path(), "default");
-        let config_paths = vec![dir.path().join("conductor.ncl")];
+        let config_paths = vec![ConfigSource::user(dir.path().join("conductor.ncl"))];
         let cached = std::sync::Mutex::new(None);
 
         let (first, reused) = unified_config_for_pass(&config_paths, &cached).expect("first load");
@@ -3798,13 +3893,13 @@ mod tests {
         );
     }
 
-    /// An import into one of several documents keeps the merged save policy.
+    /// An import into one of several documents keeps a declared save policy.
     ///
-    /// Documents union their `external_data` and keep the most permissive save
-    /// mode, so declaring an imported hash with the default policy in the file
-    /// the import writes cannot weaken a policy another document already
-    /// stated. Discovery order is not observable here: whichever document the
-    /// import lands in, the merged answer is the same.
+    /// The import declares a hash it writes only when the target document does
+    /// not already declare it (`or_insert`), and the declaration copies the
+    /// merged policy another document states, so equal-rank documents agree
+    /// instead of conflicting. Discovery order is not observable here:
+    /// whichever document the import lands in, the merged answer is the same.
     #[cfg(feature = "cli")]
     #[test]
     fn add_tool_config_keeps_the_merged_save_policy() {
@@ -3852,7 +3947,7 @@ mod tests {
         assert_eq!(
             merged.external_data_policies.get(&hash),
             Some(&OutputSaveMode::Full),
-            "the most permissive policy survives the import"
+            "the declared policy survives the import"
         );
     }
 }

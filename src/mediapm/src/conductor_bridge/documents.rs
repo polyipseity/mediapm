@@ -11,7 +11,8 @@
 //! mediapm config and the conductor runtime state file respectively, not here.
 
 use mediapm_conductor::{
-    NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec, decode_document, encode_document, tools,
+    ConfigSource, NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec, decode_document,
+    encode_document, tools,
 };
 
 use crate::conductor_bridge::constants::MEDIAPM_TOOL_ID_PREFIX;
@@ -20,6 +21,25 @@ use crate::paths::MediaPmPaths;
 use crate::tools::workflows::MANAGED_WORKFLOW_PREFIX;
 
 use super::util::write_bytes_if_changed;
+
+/// The conductor documents this workspace loads, under their ranks.
+///
+/// `mediapm.conductor.ncl` is user-owned intent, so it takes the user footing
+/// (rank 0); `mediapm.conductor.generated.ncl` is written by mediapm, so it
+/// takes the generated footing (rank 1). A lower rank number is a higher
+/// priority, which is what makes a user declaration beat a generated one when
+/// the conductor merges them. Both are optional: the user document is absent on
+/// most workspaces, and the generated one is absent before the first sync, so a
+/// missing file is skipped rather than failing the conductor's load. Callers
+/// that need only existing documents filter this list instead of rebuilding it,
+/// so no site can pair the two paths with the wrong ranks.
+#[must_use]
+pub(crate) fn conductor_config_sources(paths: &MediaPmPaths) -> Vec<ConfigSource> {
+    vec![
+        ConfigSource::user(paths.conductor_user_ncl.clone()).with_optional(true),
+        ConfigSource::generated(paths.conductor_generated_ncl.clone()).with_optional(true),
+    ]
+}
 
 /// Validates that a user-owned conductor document does not collide with the
 /// mediapm-managed namespaces (two-file model, condition 2).
@@ -281,6 +301,27 @@ mod tests {
         let paths = MediaPmPaths::from_root(tmp.path());
         let loaded = load_conductor_user_document(&paths).expect("missing user doc loads as None");
         assert!(loaded.is_none());
+    }
+
+    /// The workspace's conductor documents carry the user and generated
+    /// footings, so a user declaration outranks a generated one in the merge.
+    #[test]
+    fn conductor_config_sources_rank_user_before_generated() {
+        let tmp = mediapm_utils::temp::output_dir().unwrap();
+        let paths = MediaPmPaths::from_root(tmp.path());
+
+        let sources = conductor_config_sources(&paths);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].path(), paths.conductor_user_ncl.as_path());
+        assert_eq!(sources[0].origin(), mediapm_conductor::ConfigOrigin::User);
+        assert!(sources[0].is_optional(), "the user document may be absent");
+        assert_eq!(sources[1].path(), paths.conductor_generated_ncl.as_path());
+        assert_eq!(sources[1].origin(), mediapm_conductor::ConfigOrigin::Generated);
+        assert!(sources[1].is_optional(), "the generated document may be absent before sync");
+        assert!(
+            sources[0].rank() < sources[1].rank(),
+            "the user footing must be the higher priority"
+        );
     }
 
     #[test]

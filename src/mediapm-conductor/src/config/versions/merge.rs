@@ -29,36 +29,57 @@
 //! - Do not re-export anything from this file. A re-export would move a
 //!   versioned symbol back out of the boundary these entry points protect.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::NickelDocument;
+use crate::config::source::ConfigSource;
+use crate::config::{NickelDocument, PlatformInheritedEnvVars};
 use crate::error::ConductorError;
 
 use super::v_latest::{
     ConductorRuntimeConfigLatest, InstanceKeySecretConfigLatest, NICKEL_VERSION_LATEST,
-    NickelEnvelopeLatest, OutputPolicyLatest, StepOutputPolicyLatest, WorkflowSpecLatest,
+    NickelEnvelopeLatest, OutputPolicyLatest, StepOutputPolicyLatest, ToolSpecLatest,
+    WorkflowSpecLatest,
 };
+
+/// A step-output policy compared by its resolved value.
+///
+/// Two documents can state one effective policy in different wire shapes
+/// (`{ save }` versus `{ save, retention_seconds = 604800 }`), so the merge
+/// compares this wrapper instead of the wire form.
+#[derive(Clone)]
+struct ResolvedStepOutput(StepOutputPolicyLatest);
+
+impl PartialEq for ResolvedStepOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.resolved() == other.0.resolved()
+    }
+}
 
 /// Reads and evaluates one `.ncl` file into a presence-preserving source
 /// document.
 ///
 /// The envelope keeps boundary defaults UNAPPLIED so a later merge can tell an
-/// explicitly written field from an implicitly defaulted one.
+/// explicitly written field from an implicitly defaulted one. The document is
+/// migrated to the current schema version here, so every source a merge sees
+/// carries the same version and a document written against an older contract
+/// compares by its migrated value rather than by its original shape.
 ///
 /// # Errors
 ///
 /// Returns [`ConductorError::Io`] when the file cannot be read, and
 /// [`ConductorError::Serialization`] when the bytes are not UTF-8 or the
 /// Nickel evaluation/migration pipeline fails.
-pub(super) fn load_source(path: &Path) -> Result<SourceDocument, ConductorError> {
-    let bytes = std::fs::read(path).map_err(|source| ConductorError::Io {
+pub(super) fn load_source(source: &ConfigSource) -> Result<SourceDocument, ConductorError> {
+    let path = source.path();
+    let bytes = std::fs::read(path).map_err(|error| ConductorError::Io {
         operation: "reading config document".to_string(),
         path: path.to_path_buf(),
-        source,
+        source: error,
     })?;
     let (source_version, envelope) = super::decode_document_envelope(&bytes)?;
-    Ok(SourceDocument { path: path.to_path_buf(), envelope, source_version })
+    Ok(SourceDocument { source: source.clone(), envelope, source_version })
 }
 
 /// Copies human-readable fields from the old wire envelope onto the outgoing
@@ -88,16 +109,17 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
     }
 }
 
-/// A wire envelope paired with its source file path.
+/// A wire envelope paired with the source it was loaded from.
 ///
 /// Used during configuration loading to track which file each document
-/// originated from — critical for error reporting on merge conflicts.  The
-/// envelope is the presence-preserving wire form (boundary defaults NOT yet
-/// applied) so merging can distinguish explicit from implicit values.
+/// originated from and what priority it carries — critical for error
+/// reporting on merge conflicts and for deciding which declaration wins.
+/// The envelope is the presence-preserving wire form (boundary defaults NOT
+/// yet applied) so merging can distinguish explicit from implicit values.
 #[derive(Debug, Clone)]
 pub(super) struct SourceDocument {
-    /// Absolute path to the `.ncl` file this document was loaded from.
-    pub path: PathBuf,
+    /// The ranked source this document was loaded from.
+    pub source: ConfigSource,
     /// The parsed latest-schema wire envelope.
     pub envelope: NickelEnvelopeLatest,
     /// Schema version the source document was written in.
@@ -108,43 +130,134 @@ pub(super) struct SourceDocument {
     pub source_version: u32,
 }
 
+impl SourceDocument {
+    /// Path of the source document.
+    fn path(&self) -> &Path {
+        self.source.path()
+    }
+
+    /// Priority rank; a lower number is a higher priority.
+    fn rank(&self) -> u32 {
+        self.source.rank()
+    }
+}
+
 /// A conflict between two source documents during merge.
 #[derive(Debug, Clone)]
 pub(super) enum MergeConflict {
-    /// Two documents declare the same tool name with incompatible specs.
+    /// Two documents of equal rank declare the same tool name with different
+    /// specs.
     DuplicateTool { name: String, first_path: PathBuf, second_path: PathBuf },
-    /// Two documents declare the same workflow name with CONFLICTING
-    /// definitions. Identical re-declarations (ignoring the human-readable
-    /// `display_name`/`description`) merge cleanly instead.
+    /// Two documents of equal rank declare the same workflow name with
+    /// CONFLICTING definitions. Identical re-declarations (ignoring the
+    /// human-readable `display_name`/`description`) merge cleanly instead.
     DuplicateWorkflow { name: String, first_path: PathBuf, second_path: PathBuf },
-    /// Two documents explicitly set the same runtime field to conflicting
-    /// values (explicit beats implicit; two explicit conflicts error).
+    /// Two documents of equal rank explicitly set different `save` policies
+    /// for the same external-data hash.
+    ConflictingExternalDataSave {
+        hash: mediapm_cas::Hash,
+        first_path: PathBuf,
+        second_path: PathBuf,
+    },
+    /// Two documents of equal rank explicitly set the same runtime field to
+    /// conflicting values.
     ConflictingRuntime { field: &'static str, first_path: PathBuf, second_path: PathBuf },
+}
+
+/// One declaration folded under the weak total order.
+///
+/// The rank decides: a lower rank replaces the stored declaration, a higher
+/// rank is ignored, and an equal rank with a different value is a conflict.
+struct Ranked<T> {
+    rank: u32,
+    path: PathBuf,
+    value: T,
+}
+
+impl<T: PartialEq> Ranked<T> {
+    /// Folds one declaration into this slot.
+    ///
+    /// Returns the two paths when an equal rank states a different value;
+    /// `conflicts` details are the caller's to name.
+    fn fold(&mut self, rank: u32, path: &Path, value: T) -> Option<(PathBuf, PathBuf)> {
+        match rank.cmp(&self.rank) {
+            Ordering::Less => {
+                self.rank = rank;
+                self.path = path.to_path_buf();
+                self.value = value;
+                None
+            }
+            Ordering::Greater => None,
+            Ordering::Equal if self.value == value => None,
+            Ordering::Equal => Some((self.path.clone(), path.to_path_buf())),
+        }
+    }
+}
+
+/// Folds one optional runtime field under the weak total order.
+fn fold_runtime<T: PartialEq>(
+    slot: &mut Option<Ranked<T>>,
+    field: &'static str,
+    rank: u32,
+    path: &Path,
+    value: T,
+    conflicts: &mut Vec<MergeConflict>,
+) {
+    match slot {
+        Some(existing) => {
+            if let Some((first_path, second_path)) = existing.fold(rank, path, value) {
+                conflicts.push(MergeConflict::ConflictingRuntime {
+                    field,
+                    first_path,
+                    second_path,
+                });
+            }
+        }
+        None => *slot = Some(Ranked { rank, path: path.to_path_buf(), value }),
+    }
+}
+
+/// Returns the value of one optional runtime slot, if any source stated it.
+fn runtime_value<T>(slot: Option<Ranked<T>>) -> Option<T> {
+    slot.map(|ranked| ranked.value)
 }
 
 /// Merges multiple source documents into one unified document.
 ///
-/// Documents are merged in declaration order. The merge is symmetric and
-/// order-independent:
+/// Sources merge under a weak total order: **a lower rank number is a higher
+/// priority**. Generated documents use rank 1 and user documents rank 0, so a
+/// user declaration beats a generated one, and any other rank orders the same
+/// way. The merge is symmetric and order-independent:
 ///
-/// - **Tools** — two documents defining the same tool name error
+/// - **Tools** — keyed by name. A declaration from a lower rank replaces one
+///   from a higher rank; identical declarations at the same rank merge
+///   cleanly; two different declarations at the same rank error
 ///   ([`MergeConflict::DuplicateTool`]).
-/// - **Workflows** — keyed by name. Two documents declaring the same name
-///   with IDENTICAL definitions (ignoring the human-readable
-///   `display_name`/`description`, which are never compared) merge into one
-///   entry; conflicting definitions error
+/// - **Workflows** — keyed by name, with the same rank rule. Definitions are
+///   compared ignoring the human-readable `display_name`/`description`, which
+///   are never compared or merged: a conflicting duplicate errors
 ///   ([`MergeConflict::DuplicateWorkflow`]).
-/// - **External data** — unioned by CAS hash. `save` policies merge to the
-///   most-permissive explicitly-specified value (`Full` > `Saved` >
-///   `Unsaved`); absent `save` is implicit `Saved` and never beats an
-///   explicit value. Descriptions are never merged and always stay `None` in
-///   the merged result.
-/// - **Runtime** — per-field merge of `platform_inherited_env_vars` and
-///   `payload_staging` where an explicit value wins over an implicit (absent)
-///   one; two explicit CONFLICTING values error
-///   ([`MergeConflict::ConflictingRuntime`]). The `instance_key_secret`
-///   booleans combine by logical AND instead, so any document's `false`
-///   restricts the policy and `true` never conflicts with the default.
+/// - **External data** — unioned by CAS hash. The `save` policy follows the
+///   rank rule: a lower rank wins, an equal rank stating identical explicit
+///   values merges, and an equal rank stating two different explicit values
+///   errors ([`MergeConflict::ConflictingExternalDataSave`]). An absent `save`
+///   is implicit `Saved` and never beats an explicit value, whatever its rank;
+///   two absent values stay absent and the boundary default applies at the
+///   end. Descriptions are never merged and always stay `None` in the merged
+///   result.
+/// - **Runtime** — per-field, with the same rank rule: a lower rank wins, an
+///   equal rank with different values errors
+///   ([`MergeConflict::ConflictingRuntime`]), and a higher rank's differing
+///   value is ignored. `step_output` policies compare resolved, so `{ save }`
+///   and `{ save, retention_seconds = <default> }` agree. The
+///   `instance_key_secret` booleans combine by logical AND instead, so any
+///   document's `false` restricts the policy and `true` never conflicts with
+///   the default.
+///
+/// Every source arrives migrated to the current schema version, so the
+/// version marker never participates in priority or conflict: two documents
+/// written against different contracts that state the same effective value
+/// merge cleanly.
 ///
 /// Boundary defaults (`save_mode = Saved`, `payload_staging = in_place`) are
 /// applied once at the end, so the returned document is definite for all
@@ -169,21 +282,23 @@ pub(super) fn merge_documents(docs: &[SourceDocument]) -> Result<NickelDocument,
     state.finish()
 }
 
-/// Accumulated state while folding [`SourceDocument`]s in declaration order.
+/// Accumulated state while folding [`SourceDocument`]s under their ranks.
 struct MergeState {
     /// Merged presence-preserving envelope (defaults applied at the end).
     merged: NickelEnvelopeLatest,
-    /// Path each tool name was first declared in.
-    tool_sources: BTreeMap<String, PathBuf>,
-    /// Path each workflow name was first declared in.
-    workflow_sources: BTreeMap<String, PathBuf>,
+    /// Winning declaration per tool name.
+    tool_sources: BTreeMap<String, Ranked<ToolSpecLatest>>,
+    /// Winning declaration per workflow name, as an index into `merged.workflows`.
+    workflow_sources: BTreeMap<String, Ranked<usize>>,
+    /// Winning declaration per external-data hash.
+    external_data_sources: BTreeMap<mediapm_cas::Hash, Ranked<Option<OutputPolicyLatest>>>,
 
-    /// Path of the first document that explicitly set platform env vars.
-    runtime_platform_source: Option<PathBuf>,
-    /// Path of the first document that explicitly set the staging default.
-    runtime_staging_source: Option<PathBuf>,
-    /// Path of the first document that explicitly set the step-output policy.
-    runtime_step_output_source: Option<PathBuf>,
+    /// Winning declaration of the platform env-var map.
+    runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
+    /// Winning declaration of the staging default.
+    runtime_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
+    /// Winning declaration of the step-output policy, compared resolved.
+    runtime_step_output: Option<Ranked<ResolvedStepOutput>>,
     /// Conflicts accumulated while merging.
     conflicts: Vec<MergeConflict>,
 }
@@ -200,10 +315,11 @@ impl MergeState {
             },
             tool_sources: BTreeMap::new(),
             workflow_sources: BTreeMap::new(),
+            external_data_sources: BTreeMap::new(),
 
-            runtime_platform_source: None,
-            runtime_staging_source: None,
-            runtime_step_output_source: None,
+            runtime_platform: None,
+            runtime_staging: None,
+            runtime_step_output: None,
             conflicts: Vec::new(),
         }
     }
@@ -218,14 +334,29 @@ impl MergeState {
 
     fn merge_tools(&mut self, source: &SourceDocument) {
         for (tool_name, tool_spec) in &source.envelope.tools {
-            if let Some(first_path) = self.tool_sources.get(tool_name) {
-                self.conflicts.push(MergeConflict::DuplicateTool {
-                    name: tool_name.clone(),
-                    first_path: first_path.clone(),
-                    second_path: source.path.clone(),
-                });
+            if let Some(existing) = self.tool_sources.get_mut(tool_name) {
+                if let Some((first_path, second_path)) =
+                    existing.fold(source.rank(), source.path(), tool_spec.clone())
+                {
+                    self.conflicts.push(MergeConflict::DuplicateTool {
+                        name: tool_name.clone(),
+                        first_path,
+                        second_path,
+                    });
+                } else {
+                    // Either a lower rank replaced it or a higher rank was
+                    // ignored; the map always carries the winning value.
+                    self.merged.tools.insert(tool_name.clone(), existing.value.clone());
+                }
             } else {
-                self.tool_sources.insert(tool_name.clone(), source.path.clone());
+                self.tool_sources.insert(
+                    tool_name.clone(),
+                    Ranked {
+                        rank: source.rank(),
+                        path: source.path().to_path_buf(),
+                        value: tool_spec.clone(),
+                    },
+                );
                 self.merged.tools.insert(tool_name.clone(), tool_spec.clone());
             }
         }
@@ -233,112 +364,136 @@ impl MergeState {
 
     fn merge_workflows(&mut self, source: &SourceDocument) {
         for workflow in &source.envelope.workflows {
-            if let Some(first_path) = self.workflow_sources.get(&workflow.name) {
-                // A conflicting duplicate is an error; an identical duplicate
-                // is a no-op (the first definition already stands).
-                let conflicting = self
-                    .merged
-                    .workflows
-                    .iter()
-                    .find(|w| w.name == workflow.name)
-                    .is_some_and(|previous| workflow_conflicts(previous, workflow));
-                if conflicting {
+            if let Some(existing) = self.workflow_sources.get_mut(&workflow.name) {
+                let previous = &self.merged.workflows[existing.value];
+                if existing.rank == source.rank() && workflow_conflicts(previous, workflow) {
                     self.conflicts.push(MergeConflict::DuplicateWorkflow {
                         name: workflow.name.clone(),
-                        first_path: first_path.clone(),
-                        second_path: source.path.clone(),
+                        first_path: existing.path.clone(),
+                        second_path: source.path().to_path_buf(),
                     });
+                } else if source.rank() < existing.rank {
+                    // Lower rank replaces the definition; human-readable
+                    // fields are never merged, so the replacement carries
+                    // none either.
+                    let mut replacement = workflow.clone();
+                    replacement.display_name = None;
+                    replacement.description = None;
+                    self.merged.workflows[existing.value] = replacement;
+                    existing.rank = source.rank();
+                    existing.path = source.path().to_path_buf();
                 }
             } else {
-                self.workflow_sources.insert(workflow.name.clone(), source.path.clone());
+                let index = self.merged.workflows.len();
                 // Human-readable fields are never merged: the merged
                 // definition carries none (rule 1).
                 let mut merged_workflow = workflow.clone();
                 merged_workflow.display_name = None;
                 merged_workflow.description = None;
                 self.merged.workflows.push(merged_workflow);
+                self.workflow_sources.insert(
+                    workflow.name.clone(),
+                    Ranked { rank: source.rank(), path: source.path().to_path_buf(), value: index },
+                );
             }
         }
     }
 
     fn merge_external_data(&mut self, source: &SourceDocument) {
-        // Union by hash, most-permissive explicit `save`, descriptions never
-        // merged.
+        // Union by hash; the save policy follows the rank rule, so an equal
+        // rank that states two different explicit values is a conflict rather
+        // than a silent union. Descriptions never merge.
         for (hash, entry) in &source.envelope.external_data {
-            if let Some(existing) = self.merged.external_data.get_mut(hash) {
-                existing.save_mode =
-                    merge_save_modes(existing.save_mode.take(), entry.save_mode.clone());
+            if let Some(existing) = self.external_data_sources.get_mut(hash) {
+                if let Some(new_save) = entry.save_mode.clone() {
+                    if let Some(current) = existing.value.clone() {
+                        match source.rank().cmp(&existing.rank) {
+                            Ordering::Less => {
+                                existing.value = Some(new_save);
+                                existing.rank = source.rank();
+                                existing.path = source.path().to_path_buf();
+                            }
+                            Ordering::Equal if current != new_save => {
+                                self.conflicts.push(MergeConflict::ConflictingExternalDataSave {
+                                    hash: *hash,
+                                    first_path: existing.path.clone(),
+                                    second_path: source.path().to_path_buf(),
+                                });
+                            }
+                            // Identical explicit values agree; a higher rank
+                            // is ignored.
+                            Ordering::Equal | Ordering::Greater => {}
+                        }
+                    } else {
+                        // An explicit value always beats an implicit one,
+                        // whatever the ranks: the implicit document stated
+                        // nothing to prefer.
+                        existing.value = Some(new_save);
+                        existing.rank = source.rank();
+                        existing.path = source.path().to_path_buf();
+                    }
+                }
+                self.merged.external_data.entry(*hash).and_modify(|merged_entry| {
+                    merged_entry.save_mode.clone_from(&existing.value);
+                });
             } else {
                 let mut merged_entry = entry.clone();
                 merged_entry.description = None;
                 self.merged.external_data.insert(*hash, merged_entry);
+                self.external_data_sources.insert(
+                    *hash,
+                    Ranked {
+                        rank: source.rank(),
+                        path: source.path().to_path_buf(),
+                        value: entry.save_mode.clone(),
+                    },
+                );
             }
         }
     }
 
     fn merge_runtime(&mut self, source: &SourceDocument) {
-        // Per-field, explicit wins over implicit; two explicit conflicting
-        // values error.
+        let rank = source.rank();
+        let path = source.path();
         let rt = &source.envelope.runtime;
-        if let Some(platform_env) = &rt.environment.platform_inherited_env_vars {
-            match self.runtime_platform_source.as_ref() {
-                Some(first_path)
-                    if self.merged.runtime.environment.platform_inherited_env_vars.as_ref()
-                        != Some(platform_env) =>
-                {
-                    self.conflicts.push(MergeConflict::ConflictingRuntime {
-                        field: "platform_inherited_env_vars",
-                        first_path: first_path.clone(),
-                        second_path: source.path.clone(),
-                    });
-                }
-                Some(_) => {}
-                None => {
-                    self.runtime_platform_source = Some(source.path.clone());
-                    self.merged.runtime.environment.platform_inherited_env_vars =
-                        Some(platform_env.clone());
-                }
-            }
-        }
-        match (self.runtime_staging_source.as_ref(), rt.payload_staging) {
-            (Some(first_path), Some(value))
-                if self.merged.runtime.payload_staging != Some(value) =>
-            {
-                self.conflicts.push(MergeConflict::ConflictingRuntime {
-                    field: "payload_staging",
-                    first_path: first_path.clone(),
-                    second_path: source.path.clone(),
-                });
-            }
-            (None, Some(value)) => {
-                self.runtime_staging_source = Some(source.path.clone());
-                self.merged.runtime.payload_staging = Some(value);
-            }
-            _ => {}
-        }
 
-        match (self.runtime_step_output_source.as_ref(), rt.step_output) {
+        if let Some(platform_env) = &rt.environment.platform_inherited_env_vars {
+            fold_runtime(
+                &mut self.runtime_platform,
+                "platform_inherited_env_vars",
+                rank,
+                path,
+                platform_env.clone(),
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.payload_staging {
+            fold_runtime(
+                &mut self.runtime_staging,
+                "payload_staging",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.step_output {
             // Compare resolved policies: `{ save }` and
             // `{ save, retention_seconds = 604800 }` are the same effective
             // policy, so the wire difference between an unstated retention and
             // the default must not read as a conflict.
-            (Some(first_path), Some(value))
-                if self.merged.runtime.step_output.map(StepOutputPolicyLatest::resolved)
-                    != Some(value.resolved()) =>
-            {
-                self.conflicts.push(MergeConflict::ConflictingRuntime {
-                    field: "step_output",
-                    first_path: first_path.clone(),
-                    second_path: source.path.clone(),
-                });
-            }
-            (None, Some(value)) => {
-                self.runtime_step_output_source = Some(source.path.clone());
-                self.merged.runtime.step_output = Some(value);
-            }
-            _ => {}
+            fold_runtime(
+                &mut self.runtime_step_output,
+                "step_output",
+                rank,
+                path,
+                ResolvedStepOutput(value),
+                &mut self.conflicts,
+            );
         }
 
+        // The secret policy is restrictive, not ranked: every document's
+        // `false` sticks and `true` never conflicts with the default.
         let current = self.merged.runtime.instance_key_secret.unwrap_or_default();
         let stated = rt.instance_key_secret.unwrap_or_default();
         let merged_secret = InstanceKeySecretConfigLatest {
@@ -351,7 +506,13 @@ impl MergeState {
     }
 
     /// Applies boundary defaults once and returns the merged live document.
-    fn finish(self) -> Result<NickelDocument, ConductorError> {
+    fn finish(mut self) -> Result<NickelDocument, ConductorError> {
+        // Workflows are the one merged collection that is a sequence, so the
+        // order sources were folded in would otherwise decide their order in
+        // the result. Sorting by name makes the merged document a function of
+        // the source set alone, which is what lets two load orders serialize
+        // byte for byte.
+        self.merged.workflows.sort_by(|a, b| a.name.cmp(&b.name));
         if !self.conflicts.is_empty() {
             let detail: Vec<String> = self
                 .conflicts
@@ -367,6 +528,13 @@ impl MergeState {
                         first_path.display(),
                         second_path.display()
                     ),
+                    MergeConflict::ConflictingExternalDataSave { hash, first_path, second_path } => {
+                        format!(
+                            "field 'external_data.save' for '{hash}' set to conflicting values in '{}' and '{}'",
+                            first_path.display(),
+                            second_path.display()
+                        )
+                    }
                     MergeConflict::ConflictingRuntime { field, first_path, second_path } => {
                         format!(
                             "runtime field '{field}' set to conflicting values in '{}' and '{}'",
@@ -381,6 +549,13 @@ impl MergeState {
                 detail.join("; ")
             )));
         }
+        // Publish the winning runtime declarations into the merged envelope.
+        if let Some(ranked) = self.runtime_platform {
+            self.merged.runtime.environment.platform_inherited_env_vars = Some(ranked.value);
+        }
+        self.merged.runtime.payload_staging = runtime_value(self.runtime_staging);
+        self.merged.runtime.step_output =
+            runtime_value(self.runtime_step_output).map(|policy| policy.0);
         // Defaults applied once at the end: the merged document is definite
         // for all merge-relevant fields (save_mode and the staging default).
         let doc = NickelDocument::try_from(self.merged)?;
@@ -398,31 +573,6 @@ fn workflow_conflicts(a: &WorkflowSpecLatest, b: &WorkflowSpecLatest) -> bool {
     a.name != b.name || a.impure != b.impure || a.steps != b.steps
 }
 
-/// Merges two optional save policies to the most-permissive explicit one;
-/// `None` (implicit) never beats an explicit value.
-fn merge_save_modes(
-    a: Option<OutputPolicyLatest>,
-    b: Option<OutputPolicyLatest>,
-) -> Option<OutputPolicyLatest> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(most_permissive_save_mode(a, b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
-/// Most-permissive save policy: `Full` > `Saved` > `Unsaved`.
-fn most_permissive_save_mode(a: OutputPolicyLatest, b: OutputPolicyLatest) -> OutputPolicyLatest {
-    match (a, b) {
-        (OutputPolicyLatest::Full, _) | (_, OutputPolicyLatest::Full) => OutputPolicyLatest::Full,
-        (OutputPolicyLatest::Bool(true), _) | (_, OutputPolicyLatest::Bool(true)) => {
-            OutputPolicyLatest::Bool(true)
-        }
-        _ => OutputPolicyLatest::Bool(false),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -430,7 +580,6 @@ fn most_permissive_save_mode(a: OutputPolicyLatest, b: OutputPolicyLatest) -> Ou
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use mediapm_cas::Hash;
 
@@ -484,19 +633,8 @@ mod tests {
             ..Default::default()
         };
 
-        let doc = merge_documents(&[
-            SourceDocument {
-                path: PathBuf::from("a.ncl"),
-                envelope: env_staging,
-                source_version: NICKEL_VERSION_LATEST,
-            },
-            SourceDocument {
-                path: PathBuf::from("b.ncl"),
-                envelope: env_platform,
-                source_version: NICKEL_VERSION_LATEST,
-            },
-        ])
-        .expect("merge succeeds");
+        let doc = merge_documents(&[source("a.ncl", env_staging), source("b.ncl", env_platform)])
+            .expect("merge succeeds");
 
         assert_eq!(doc.runtime.payload_staging, crate::config::PayloadStaging::HardLink);
         assert!(
@@ -647,10 +785,15 @@ mod tests {
         }
     }
 
-    /// Wraps an envelope in a `SourceDocument` under a dummy path.
+    /// Wraps an envelope in a user-footed `SourceDocument` under a dummy path.
     fn source(path: &str, envelope: NickelEnvelopeLatest) -> SourceDocument {
+        ranked_source(path, 0, envelope)
+    }
+
+    /// Wraps an envelope in a `SourceDocument` at an explicit rank.
+    fn ranked_source(path: &str, rank: u32, envelope: NickelEnvelopeLatest) -> SourceDocument {
         SourceDocument {
-            path: PathBuf::from(path),
+            source: ConfigSource::ranked(rank, path),
             envelope,
             source_version: NICKEL_VERSION_LATEST,
         }
@@ -726,14 +869,16 @@ mod tests {
         assert!(result.tools.contains_key("tool-b"));
     }
 
-    /// Verifies `merge_documents` rejects duplicate tool names with a
-    /// merge-conflict error.
+    /// Verifies `merge_documents` rejects two DIFFERENT definitions of one
+    /// tool name at the same rank with a merge-conflict error.
     #[test]
     fn merge_documents_duplicate_tool_rejected() {
         let mut env1 = envelope();
         env1.tools.insert("echo".to_string(), builtin_tool("echo"));
         let mut env2 = envelope();
-        env2.tools.insert("echo".to_string(), builtin_tool("echo"));
+        let mut different = builtin_tool("echo");
+        different.name = "echo-again".into();
+        env2.tools.insert("echo".to_string(), different);
         let err = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .unwrap_err();
         let msg = format!("{err}");
@@ -841,32 +986,40 @@ mod tests {
         );
     }
 
-    /// Verifies `merge_documents` keeps the most-permissive explicit `save`
-    /// policy when the same hash appears in multiple documents.
+    /// Verifies an equal rank must agree on an explicit `save` policy:
+    /// identical explicit values merge, two different ones are a conflict.
     #[test]
-    fn merge_documents_external_data_most_permissive() {
+    fn merge_documents_external_data_equal_rank_requires_agreement() {
         let hash = Hash::from_content(b"shared-payload");
-        // Saved (explicit) beats Unsaved.
-        let mut env1 = envelope();
-        env1.external_data.insert(hash, external_data(None, Some(OutputPolicyLatest::Bool(false))));
-        let mut env2 = envelope();
-        env2.external_data.insert(hash, external_data(None, Some(OutputPolicyLatest::Bool(true))));
-        let result =
-            merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
+        let doc = |save: Option<OutputPolicyLatest>| {
+            let mut env = envelope();
+            env.external_data.insert(hash, external_data(None, save));
+            env
+        };
+
+        let merged = merge_documents(&[
+            source("/dummy/a.ncl", doc(Some(OutputPolicyLatest::Full))),
+            source("/dummy/b.ncl", doc(Some(OutputPolicyLatest::Full))),
+        ])
+        .expect("identical explicit values at one rank agree");
         assert_eq!(
-            result.external_data.get(&hash).unwrap().save_mode,
-            crate::state::OutputSaveMode::Saved
-        );
-        // Full beats Saved.
-        let mut env3 = envelope();
-        env3.external_data.insert(hash, external_data(None, Some(OutputPolicyLatest::Bool(true))));
-        let mut env4 = envelope();
-        env4.external_data.insert(hash, external_data(None, Some(OutputPolicyLatest::Full)));
-        let result =
-            merge_documents(&[source("/dummy/c.ncl", env3), source("/dummy/d.ncl", env4)]).unwrap();
-        assert_eq!(
-            result.external_data.get(&hash).unwrap().save_mode,
+            merged.external_data.get(&hash).unwrap().save_mode,
             crate::state::OutputSaveMode::Full
+        );
+
+        let err = merge_documents(&[
+            source("/dummy/a.ncl", doc(Some(OutputPolicyLatest::Bool(false)))),
+            source("/dummy/b.ncl", doc(Some(OutputPolicyLatest::Full))),
+        ])
+        .expect_err("different explicit values at one rank must conflict");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("external_data.save"),
+            "the conflict must name the exact field: {msg}"
+        );
+        assert!(
+            msg.contains("a.ncl") && msg.contains("b.ncl"),
+            "the conflict must name both documents: {msg}"
         );
     }
 
@@ -998,5 +1151,144 @@ mod tests {
             assert_eq!(a.impure, b.impure);
             assert_eq!(a.steps, b.steps);
         }
+    }
+    /// A lower rank wins in both document orders for a duplicate tool.
+    #[test]
+    fn a_lower_rank_wins_a_duplicate_tool_in_both_orders() {
+        let mut user = envelope();
+        let mut user_tool = builtin_tool("echo");
+        user_tool.name = "from-user".into();
+        user.tools.insert("echo".to_string(), user_tool);
+        let mut generated = envelope();
+        let mut generated_tool = builtin_tool("echo");
+        generated_tool.name = "from-generated".into();
+        generated.tools.insert("echo".to_string(), generated_tool);
+
+        let forward = merge_documents(&[
+            ranked_source("user.ncl", 0, user.clone()),
+            ranked_source("generated.ncl", 1, generated.clone()),
+        ])
+        .expect("a lower rank resolves the duplicate");
+        assert_eq!(forward.tools["echo"].name, "from-user");
+
+        let reverse = merge_documents(&[
+            ranked_source("generated.ncl", 1, generated),
+            ranked_source("user.ncl", 0, user),
+        ])
+        .expect("the rank order is the same whatever the load order");
+        assert_eq!(reverse.tools["echo"].name, "from-user");
+    }
+
+    /// Two identical declarations at one rank merge cleanly, while two
+    /// different ones at that rank conflict.
+    #[test]
+    fn an_equal_rank_merges_identical_tools_and_rejects_different_ones() {
+        let mut first = envelope();
+        first.tools.insert("echo".to_string(), builtin_tool("echo"));
+        let mut identical = envelope();
+        identical.tools.insert("echo".to_string(), builtin_tool("echo"));
+
+        let merged = merge_documents(&[
+            ranked_source("a.ncl", 3, first.clone()),
+            ranked_source("b.ncl", 3, identical),
+        ])
+        .expect("identical declarations at one rank agree");
+        assert!(merged.tools.contains_key("echo"));
+
+        let mut different = envelope();
+        let mut other = builtin_tool("echo");
+        other.name = "other".into();
+        different.tools.insert("echo".to_string(), other);
+        let error = merge_documents(&[
+            ranked_source("a.ncl", 3, first),
+            ranked_source("b.ncl", 3, different),
+        ])
+        .expect_err("different declarations at one rank must conflict");
+        assert!(format!("{error}").contains("tool 'echo'"), "{error}");
+    }
+
+    /// Arbitrary ranks order like any other: a lower number wins, whatever
+    /// the standard footings are.
+    #[test]
+    fn arbitrary_ranks_order_by_number() {
+        let mut high = envelope();
+        let mut high_tool = builtin_tool("echo");
+        high_tool.name = "rank-7".into();
+        high.tools.insert("echo".to_string(), high_tool);
+        let mut low = envelope();
+        let mut low_tool = builtin_tool("echo");
+        low_tool.name = "rank-4".into();
+        low.tools.insert("echo".to_string(), low_tool);
+
+        let merged = merge_documents(&[
+            ranked_source("high.ncl", 7, high),
+            ranked_source("low.ncl", 4, low),
+        ])
+        .expect("arbitrary ranks merge");
+        assert_eq!(merged.tools["echo"].name, "rank-4", "the lower rank number wins");
+    }
+
+    /// A ranked runtime declaration resolves by rank instead of erroring.
+    #[test]
+    fn a_lower_rank_wins_a_runtime_conflict() {
+        let mut user = envelope();
+        user.runtime.payload_staging = Some(PayloadStagingLatest::Copy);
+        let mut generated = envelope();
+        generated.runtime.payload_staging = Some(PayloadStagingLatest::HardLink);
+
+        let merged = merge_documents(&[
+            ranked_source("generated.ncl", 1, generated),
+            ranked_source("user.ncl", 0, user),
+        ])
+        .expect("the lower rank resolves the runtime field");
+        assert_eq!(merged.runtime.payload_staging, crate::config::PayloadStaging::Copy);
+    }
+
+    /// The external-data save policy follows the rank: a lower rank's explicit
+    /// value wins in either document order.
+    #[test]
+    fn external_data_save_policy_follows_rank() {
+        let hash = Hash::from_content(b"ranked-save");
+        let doc = |save: Option<OutputPolicyLatest>| {
+            let mut env = envelope();
+            env.external_data.insert(hash, external_data(None, save));
+            env
+        };
+
+        let forward = merge_documents(&[
+            ranked_source("generated.ncl", 1, doc(Some(OutputPolicyLatest::Full))),
+            ranked_source("user.ncl", 0, doc(Some(OutputPolicyLatest::Bool(false)))),
+        ])
+        .expect("ranked save policies merge");
+        assert_eq!(forward.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);
+
+        let reverse = merge_documents(&[
+            ranked_source("user.ncl", 0, doc(Some(OutputPolicyLatest::Bool(false)))),
+            ranked_source("generated.ncl", 1, doc(Some(OutputPolicyLatest::Full))),
+        ])
+        .expect("the rank order is the same whatever the load order");
+        assert_eq!(reverse.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);
+    }
+
+    /// The merged document serializes identically whatever order its sources
+    /// were loaded in.
+    #[test]
+    fn merged_serialization_is_deterministic_across_source_order() {
+        let mut first = envelope();
+        first.tools.insert("t1".to_string(), builtin_tool("t1"));
+        first.workflows.push(workflow("zeta", &["s1"]));
+        let mut second = envelope();
+        second.tools.insert("t2".to_string(), builtin_tool("t2"));
+        second.workflows.push(workflow("alpha", &["s2"]));
+
+        let forward =
+            merge_documents(&[source("a.ncl", first.clone()), source("b.ncl", second.clone())])
+                .expect("forward merge");
+        let reverse =
+            merge_documents(&[source("b.ncl", second), source("a.ncl", first)]).expect("reverse");
+        assert_eq!(
+            super::super::encode_document(forward).expect("encode forward"),
+            super::super::encode_document(reverse).expect("encode reverse"),
+        );
     }
 }

@@ -9,7 +9,7 @@ use mediapm_conductor::instance_key_secret::{
 };
 use mediapm_conductor::keyed_hash::KeyedHash;
 use mediapm_conductor::{
-    ConductorState, NickelDocument, config::ConductorRuntimeConfig,
+    ConductorState, ConfigSource, NickelDocument, config::ConductorRuntimeConfig,
     config::InstanceKeySecretConfig, config::versions::encode_document, encode_state_json,
 };
 
@@ -41,7 +41,7 @@ fn write_config(path: &PathBuf, use_secret: bool, require_generated_format: bool
 /// parsing accepts.
 struct VerifierFixture {
     _dir: mediapm_utils::temp::ManagedTempDir,
-    config_paths: Vec<PathBuf>,
+    config_paths: Vec<ConfigSource>,
     storage_paths: RuntimeStoragePaths,
     verifier: KeyedHash,
 }
@@ -75,13 +75,16 @@ impl VerifierFixture {
 
         Self {
             _dir: dir,
-            config_paths: vec![user_config, generated_config],
+            config_paths: vec![
+                ConfigSource::user(user_config),
+                ConfigSource::generated(generated_config),
+            ],
             storage_paths,
             verifier,
         }
     }
 
-    fn config_paths(&self) -> &[PathBuf] {
+    fn config_paths(&self) -> &[ConfigSource] {
         &self.config_paths
     }
 

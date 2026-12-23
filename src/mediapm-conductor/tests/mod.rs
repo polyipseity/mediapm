@@ -213,8 +213,10 @@ impl TestConductor {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let paths = RuntimeStoragePaths::new(dir.path());
         let state_file_path = paths.state_file_path.clone();
-        let paths =
-            paths.with_config_paths(vec![dir.path().join("conductor.ncl")], state_file_path);
+        let paths = paths.with_config_paths(
+            vec![mediapm_conductor::ConfigSource::user(dir.path().join("conductor.ncl"))],
+            state_file_path,
+        );
         let conductor =
             Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
         Self { conductor, dir }

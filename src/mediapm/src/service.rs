@@ -25,7 +25,7 @@ use mediapm_conductor::{
 use url::Url;
 
 use crate::conductor_bridge::documents::{
-    load_conductor_generated_document, load_conductor_user_document,
+    conductor_config_sources, load_conductor_generated_document, load_conductor_user_document,
 };
 use crate::conductor_bridge::sync::{
     MediapmSecretPolicy, ToolDeployments, apply_resolved_field_backfills,
@@ -1915,22 +1915,16 @@ impl MediaPmService<FileSystemCas> {
             // source of that path.
             conductor_tmp_dir: effective_paths.conductor_tmp_dir.clone(),
             ..RuntimeStoragePaths::new(&effective_paths.runtime_root).with_config_paths(
-                vec![
-                    effective_paths.conductor_user_ncl.clone(),
-                    effective_paths.conductor_generated_ncl.clone(),
-                ],
+                conductor_config_sources(&effective_paths),
                 effective_paths.conductor_state_config.clone(),
             )
         };
         // The conductor's own discovery skips missing optional user docs, so
         // the boot does the same here instead of failing a fresh workspace.
-        let config_paths = [
-            effective_paths.conductor_user_ncl.clone(),
-            effective_paths.conductor_generated_ncl.clone(),
-        ]
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect::<Vec<_>>();
+        let config_paths = conductor_config_sources(&effective_paths)
+            .into_iter()
+            .filter(|config_source| config_source.path().exists())
+            .collect::<Vec<_>>();
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
         persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
         let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
@@ -2653,11 +2647,10 @@ impl MediaPmService<InMemoryCas> {
         let policy = restrict_secret_policy(default_secret_policy(), config_policy);
 
         let cas = InMemoryCas::new();
-        let config_paths =
-            [paths.conductor_user_ncl.clone(), paths.conductor_generated_ncl.clone()]
-                .into_iter()
-                .filter(|path| path.exists())
-                .collect::<Vec<_>>();
+        let config_paths = conductor_config_sources(&paths)
+            .into_iter()
+            .filter(|config_source| config_source.path().exists())
+            .collect::<Vec<_>>();
         let runtime_storage = RuntimeStoragePaths::new(&paths.runtime_root)
             .with_config_paths(config_paths.clone(), paths.conductor_state_config.clone());
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;

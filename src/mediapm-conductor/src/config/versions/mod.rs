@@ -30,8 +30,9 @@ pub(crate) mod v_latest;
 
 mod merge;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::config::source::ConfigSource;
 use crate::error::ConductorError;
 
 use super::nickel_io::{evaluate_document_source, migrate_document_source_to_version};
@@ -203,12 +204,9 @@ pub fn latest_version() -> u32 {
 /// the merged documents conflict or violate the `content_map` subset
 /// `external_data` invariant.
 pub(crate) fn merge_document_sources(
-    paths: &[PathBuf],
+    config_sources: &[ConfigSource],
 ) -> Result<crate::config::NickelDocument, ConductorError> {
-    let sources = paths
-        .iter()
-        .map(|path| merge::load_source(path.as_path()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let sources = config_sources.iter().map(merge::load_source).collect::<Result<Vec<_>, _>>()?;
     merge::merge_documents(&sources)
 }
 
@@ -225,22 +223,22 @@ pub(crate) fn merge_document_sources(
 ///
 /// Returns the same errors as [`merge_document_sources`].
 pub(crate) fn merge_document_sources_with_override(
-    paths: &[PathBuf],
+    config_sources: &[ConfigSource],
     override_path: &Path,
     document: crate::config::NickelDocument,
 ) -> Result<crate::config::NickelDocument, ConductorError> {
     let envelope = into_boundary(document);
-    let sources = paths
+    let sources = config_sources
         .iter()
-        .map(|path| {
-            if path == override_path {
+        .map(|config_source| {
+            if config_source.path() == override_path {
                 Ok(merge::SourceDocument {
-                    path: path.clone(),
+                    source: config_source.clone(),
                     envelope: envelope.clone(),
                     source_version: latest_version(),
                 })
             } else {
-                merge::load_source(path.as_path())
+                merge::load_source(config_source)
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -257,12 +255,12 @@ pub(crate) fn merge_document_sources_with_override(
 ///
 /// Returns the same errors as [`merge_document_sources`].
 pub(crate) fn merged_instance_key_secret_config(
-    paths: &[PathBuf],
+    config_sources: &[ConfigSource],
 ) -> Result<crate::config::InstanceKeySecretConfig, ConductorError> {
-    if paths.is_empty() {
+    if config_sources.is_empty() {
         return Ok(crate::config::InstanceKeySecretConfig::default());
     }
-    Ok(merge_document_sources(paths)?.runtime.instance_key_secret)
+    Ok(merge_document_sources(config_sources)?.runtime.instance_key_secret)
 }
 
 /// Restores human-readable fields from the document previously written at
@@ -283,7 +281,9 @@ pub(crate) fn restore_readable_fields(
     outgoing: &mut crate::config::NickelDocument,
     previous_path: &Path,
 ) -> Result<(), ConductorError> {
-    let previous = merge::load_source(previous_path)?;
+    // One document read for its human-readable fields: no rank is involved,
+    // so the source carries the ordinary user footing.
+    let previous = merge::load_source(&ConfigSource::user(previous_path))?;
     merge::preserve_readable_fields(outgoing, &previous.envelope);
     Ok(())
 }
@@ -1192,8 +1192,9 @@ mod tests {
         )
         .expect("write user document");
 
-        let doc = merge_document_sources(&[generated, user])
-            .expect("a split v6 setup must migrate the list binding after merge");
+        let doc =
+            merge_document_sources(&[ConfigSource::generated(generated), ConfigSource::user(user)])
+                .expect("a split v6 setup must migrate the list binding after merge");
         assert_eq!(
             doc.workflows[0].steps[0].inputs.get("args"),
             Some(&crate::config::InputBinding::Vec(vec![
@@ -2313,7 +2314,7 @@ mod tests {
         };
         std::fs::write(&path, encode_document(on_disk.clone()).expect("encode"))
             .expect("write document");
-        let paths = vec![path.clone()];
+        let paths = vec![ConfigSource::generated(path.clone())];
 
         let from_file = merge_document_sources(&paths).expect("merge from file");
         let decoded = decode_document(&std::fs::read(&path).expect("read")).expect("decode");
@@ -2332,6 +2333,35 @@ mod tests {
         assert!(
             !merged.runtime.step_output.save,
             "the handed override, not the file, must be what the run sees"
+        );
+    }
+    /// Documents written against different schema versions meet as equals
+    /// once each is migrated to the current version: the same effective value
+    /// merges cleanly, and only a real value difference conflicts.
+    ///
+    /// The merge compares latest-schema envelopes, so a v6 document's wire
+    /// shape must never be read against a v11 document's directly.
+    #[test]
+    fn merge_unifies_source_versions_before_comparing_values() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let old = dir.path().join("old.ncl");
+        let new = dir.path().join("new.ncl");
+        std::fs::write(&old, r#"{ version = 6, runtime = { payload_staging = "copy" } }"#)
+            .expect("write the v6 document");
+        std::fs::write(&new, r#"{ version = 11, runtime = { payload_staging = "copy" } }"#)
+            .expect("write the v11 document");
+
+        let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
+            .expect("the same effective value at two source versions must merge");
+        assert_eq!(merged.runtime.payload_staging, crate::config::PayloadStaging::Copy);
+
+        std::fs::write(&new, r#"{ version = 11, runtime = { payload_staging = "hard_link" } }"#)
+            .expect("rewrite the v11 document");
+        let error = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
+            .expect_err("a real difference must still conflict");
+        assert!(
+            format!("{error}").contains("payload_staging"),
+            "the conflict must name the field: {error}"
         );
     }
 }
