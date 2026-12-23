@@ -32,7 +32,9 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
 | `state.json` | Machine | Files/tool deployments |
 
-Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
+Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; current document version 15 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
+
+Only workspace-scope settings enter workspace documents. User-scope settings use `dirs::config_dir()/mediapm/config.json` (generated when missing, integer `version`), `MEDIAPM_USER_*` env, or `--user-*` flags; names always carry `user_` (workspace names never do), precedence CLI > env > JSON (`config/user_config.rs`).
 
 ## CLI overview
 
@@ -54,11 +56,12 @@ Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step ide
 
 ## Mediapm builtin: media-tagger
 
-`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and executed as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). The tagger resolves track/disc positions from the release payload alone and never reads a file's existing tags for them. `media-tag-edit` canonicalizes tag names per container.
+`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and run as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). The tagger resolves track/disc positions from the release payload alone, never from a file's existing tags; `media-tag-edit` canonicalizes tag names per container.
 
 ## Cache, materialization, CAS integrity
 
-- Local caches: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media-tagger/index.json`; `mediapm global tool-cache status|prune`.
+- Local caches: ffprobe `mediapm/metadata.json` (`mediapm_metadata_cache_ttl_seconds`, 1-day default), tagger `media-tagger/index.json`; `mediapm global tool-cache status|prune`.
+- User cache timings (`config/user_config.rs`): entry 604800 is the fallback for every domain, tool content 604800, tool metadata 86400, prune interval 86400 (background only); a new cache type takes the fallback unless a dedicated field is justified.
 - Materialization: CAS -> target directly, no staging; remove read-only targets first; skip by recorded bytes and `zip_member` hash/length; fallback order is a notice (`mediapm-architecture.instructions.md`).
 - CAS verify triggers and corruption fallback: `mediapm-cas/AGENTS.md`; hash mismatch has no fallback.
 

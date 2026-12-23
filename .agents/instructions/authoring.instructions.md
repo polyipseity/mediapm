@@ -10,12 +10,12 @@ applyTo: "AGENTS.md, src/**/AGENTS.md, README.md, .agents/**/*.md, .opencode/**/
 
 Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenCode prompts, `.github/` markdown. Root `AGENTS.md` durable/repo-wide; file detail in focused instructions; absent downstream files described as optional/future-facing.
 
-- `.markdownlint.jsonc` (root), `.agents/.markdownlint.jsonc`: `MD013` disabled (no hard-wrap), `MD033`/`MD051` disabled, `MD060` enabled (compact `| --- | --- |`, single-space cells); under `.agents/`/`.agents/**` `MD036` disabled, nested lists 3-space/5-space (`rumdl-fmt` enforces MD007/MD032, fails commit on fix).
+- `.markdownlint.jsonc` (root), `.agents/.markdownlint.jsonc`: `MD013` disabled (no hard-wrap), `MD033`/`MD051` disabled, `MD060` enabled (compact `| --- | --- |`, single-space cells); under `.agents/` `MD036` disabled and nested lists are 3-space/5-space (`rumdl-fmt` enforces MD007/MD032).
 - Link, don't embed: `.github/workflows/ci.yml`, `.commitlintrc.mjs`, `opencode.json`, `.vscode/settings.json` instead of duplicated policy.
 - `.instructions.md`/`.prompt.md`: YAML frontmatter between `---` with `description`, `name`, `applyTo`; preserve `argument-hint`, `${input:...}`.
 - Mirrored `.agents/prompts/*.prompt.md`/`.opencode/commands/*.prompt.md` byte-identical; `.opencode/` untracked, never hook-checked; edit both together unless intentionally diverging with documented why. Shell examples platform-accurate (PowerShell-native quoting, Bash/zsh heredocs).
 - No `.github/copilot-instructions.md`; no `docs/`; durable facts in instructions, `AGENTS.md`, coverage-matrix rows. Migrate retired plan-doc rules into active instructions in the same change; merge temporary repo-memory notes then delete them.
-- `AGENTS.md` exists only at the repository root, directly under `src/<crate>/`, or directly under `src/mediapm-conductor-builtins/<builtin>/`; `README.md` only at the repository root and in `scripts/picard-parity/`. Adding either anywhere else needs explicit owner approval, and an agent never adds one on its own. A payload README (the one inside a provisioned tool payload) is not a repository file.
+- `AGENTS.md` exists only at the repository root, directly under `src/<crate>/`, or directly under `src/mediapm-conductor-builtins/<builtin>/`; `README.md` only at the repository root and in `scripts/picard-parity/`. Adding either elsewhere needs explicit owner approval. A payload README (inside a provisioned tool payload) is not a repository file.
 
 ## TOML
 

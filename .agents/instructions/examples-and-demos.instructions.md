@@ -1,7 +1,7 @@
 ---
 description: "Use for examples, demos and golden fixture verification."
 name: "Examples and demos"
-applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/mediapm/tests/fixtures/demo_hierarchy_golden.json, src/mediapm/tests/int/demo_hierarchy_golden.rs, src/mediapm/tests/int/media_fixture.rs, src/mediapm/tests/e2e/demo_online_hierarchy_materialization.rs, src/mediapm/examples/support/materialization.rs"
+applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/mediapm/tests/fixtures/demo_hierarchy_golden.json, src/mediapm/tests/int/demo_hierarchy_golden.rs, src/mediapm/tests/int/media_fixture.rs, src/mediapm/tests/e2e/demo_online_hierarchy_materialization.rs"
 ---
 
 # Examples and demos
@@ -17,7 +17,7 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 
 ## Example invocation
 
-`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. `ExampleArgs` (`src/mediapm-example-support/src/args.rs`) declares the flags. Examples wrap phases in `report::format_rule` between `format_example_start`/`format_example_end`; `mediapm_progress_*` stay fixture-pinned.
+`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. `ExampleArgs` (`src/mediapm-example-support/src/args.rs`) declares the flags. Every non-progress example opens and closes with `format_example_start`/`format_example_end` (`── example: <name> ──`/`: done`), keeps header/footer metadata in `── start ──`/`── result ──` sections; metadata lines are `→` notes; human labels lowercase except proper nouns (`example:` included). `mediapm_progress_*` stay fixture-pinned.
 
 | Flag | Effect |
 | --- | --- |
@@ -26,7 +26,7 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 | `--auth-file` | Credentials; else `MEDIAPM_AUTH_FILE` or repo default |
 | `--keep` | Retains and prints only created roots |
 
-Unset temp roots are removed on exit unless `--keep`; supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. `mediapm auth login musicbrainz|acoustid` writes `<repo>/.mediapm/auth.json`, read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
+Unset temp roots are removed on exit unless `--keep`; supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. `mediapm auth login musicbrainz|acoustid` writes `<repo>/.mediapm/auth.json`, read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring auth inputs.
 
 ## Network-bound tests
 

@@ -10,12 +10,12 @@ applyTo: "src/**/*.rs, src/**/AGENTS.md"
 
 - Result (stdout): `{icon} {op}    {k}={v}`; `✓` did work, `–` nothing to do, `Δ` warnings, `✗` shortfall wins.
 - State (stdout): icon plus `<Subject>: <state>`; service lists sort by label unless a documented order applies.
-- Note: `→ {message}` at column 0, stdout in a report, stderr as guidance.
+- Note: `→ {message}` at column 0, stdout in a report, stderr as guidance. Human labels are lowercase except proper nouns, identifiers, paths, and quoted data.
 - Warning/error (stderr): `Δ {message}` / `✗ {message}`.
 - Report block (stdout): `<subject>:` then `<key>: <value>`, nested deeper.
 
 Report to stdout, diagnostics to stderr. Machine output is raw: CAS `put`/`get`, `tool list` TSV, `--json`, `state compile`, completions, passthrough. A top-level failure prints `✗`, exits 1; status matches glyph (`sync` warnings 3, incomplete library 4).
 
-Counters: one shape, no derived or always-zero counter, past-tense outcomes. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints a `→ Step outputs: <dir>` note before each run; an export failure is a `Δ` warning.
+Counters: one shape, no derived or always-zero counter, past-tense outcomes. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints a `→ step outputs: <dir>` note before each run; an export failure is a `Δ` warning.
 
 `tests/scripts/output_vocabulary.rs` enforces it.

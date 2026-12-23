@@ -11,11 +11,14 @@
 ## Configuration and state
 
 - User `conductor.ncl`, machine `conductor.generated.ncl`, runtime state `RuntimeStoragePaths.state_file_path` (default `.conductor/state.json`, pretty JSON with own `version`, not Nickel) (`state-and-versioning.instructions.md`).
-- Merge user + generated; state loads/saves separately. Unresolvable conflicts fail fast, manual resolution; automation mutates only generated doc.
+- Ranked merge (`config/source.rs`): repeatable `--config <RANK>:<PATH>`; lower rank number wins, user 0, generated 1, arbitrary ranks ordered alike, equal-rank disagreement errors. Versions migrate to one schema version before merging and never order a conflict. State loads/saves separately; automation mutates only the generated document.
+- This crate owns the shared runtime schema/defaults/types (`config/mod.rs`: `environment`, `materialization`, `paths`, `lifecycle`, `cas`, `step_outputs`, `instance_key_secret`); `mediapm` inherits them and mirrors none of its own back. An inherited setting defaults to its library's default unless strongly justified.
+- `lifecycle`: 259200s instance; 86400s conductor and CAS maintenance, provisioned tool; 3600s CAS reconstructed cache. `cas.verify_on_read` is `{always, modified, sample, stale}`: default `modified`, sample denominator 1024, stale timeout 2592000s, `always` off; `false` disables all, `true` restores defaults, a partial object merges over defaults, all-false is valid, strategies OR. `paths.step_outputs`: an explicit relative value resolves against the outermost document's directory, an omitted one from the layout.
+- Generated documents state every value explicitly, defaults included; per-type exception lists need owner justification (minimal `mediapm.conductor.ncl` documented), and a missing document is generated.
 - Paths from `RunWorkflowOptions.runtime_storage_paths` (not doc fields except runtime behavior/platform inherited env config). Contract export writes evaluated Nickel sources (`mod.ncl` + imports) before execution; `export-schemas` exports Nickel, not JSON schema.
 - `max_concurrent_calls`: `null` (default) or >=1; `max_retries` 3 default, `0` = one attempt; step override only `step.runtime.max_retries`; no impurity gate (state pointer moves only on success, D4a).
 - Integer versions/sequential migrations (`state-and-versioning.instructions.md`, `config/versions/`, `state/versions/`).
-- External-data invariant: every CAS hash named by a doc declared in `external_data` (tool `runtime.content_map` values, `${external_data.<hash>}` in step inputs/tool defaults/tool command parts, hash-valued inputs); `validate_external_data_invariant` at decode/encode/merge fails fast. An import declares its content map; a removal retires entries nothing else names. See `config/versions/mod.rs`, `config/versions/merge.rs`, `orchestration::step_worker::template::external_data_hashes`.
+- External-data invariant: every CAS hash named by a doc is declared in `external_data` (tool `runtime.content_map` values, `${external_data.<hash>}` in step inputs/tool defaults/tool command parts, hash-valued inputs); `validate_external_data_invariant` fails fast at decode/encode/merge. An import declares its content map; a removal retires entries nothing else names. See `config/versions/{mod,merge}.rs`, `orchestration::step_worker::template::external_data_hashes`.
 
 ## Core invariants
 
@@ -25,18 +28,18 @@
 
 ## Environment model
 
-Scrub ambient env; pass only declared names from platform defaults (`runtime.environment.platform_inherited_env_vars`, host entry), `inherited_env_vars`, literal `env_vars`. Literal outranks inherited/platform key; empty value = host value. Non-empty literals inlined as key material; inherited/empty reads provenance only; `conductor tool run` uses the same resolver. `mediapm_utils::child_env`; helpers `config/mod.rs`; resolution `orchestration/step_worker/`, `env_registry.rs`, `cli.rs`.
+Scrub ambient env; pass only declared names from platform defaults (`runtime.environment.platform_inherited_env_vars`, host entry), `inherited_env_vars`, literal `env_vars`. A literal outranks inherited/platform key; empty value = host value. Non-empty literals are inlined as key material; inherited/empty reads provenance only; `conductor tool run` uses the same resolver. `mediapm_utils::child_env`; helpers `config/mod.rs`; resolution `orchestration/step_worker/`, `env_registry.rs`, `cli.rs`.
 
 ## Instance key v9 and the instance key secret
 
 - `INSTANCE_KEY_VERSION = 9` with derivation in `src/mediapm-conductor/src/instance_key.rs` (domain `mediapm/conductor/tool call instances/v9`). Versions `7` and `8` remain migration inputs only. Records carry `key_version`/`attempted_key_version_nk`.
-- Keyed mode reads the sibling `instance-key-secret.hex` beside the conductor state file. The file holds 64 lowercase hex characters plus one newline, is published through a sibling temporary and rename with Unix mode `0600`, and passes a byte-frequency sanity check under the strict generated format; relaxed loads accept uppercase hex without the newline. State stores only a `KeyedHash` verifier with the `blake3-keyed:` prefix. CAS hashes keep `blake3:`.
+- Keyed mode reads the sibling `instance-key-secret.hex` beside the conductor state file: 64 lowercase hex characters plus one newline, published through a sibling temporary and rename with Unix mode `0600`, passing a byte-frequency sanity check under the strict generated format; relaxed loads accept uppercase hex without the newline. State stores only a `KeyedHash` verifier prefixed `blake3-keyed:`. CAS hashes keep `blake3:`.
 - Force-generate replaces the file and verifier when state records no verifier. Force-disable permits unkeyed mode only with the file gone and overrides a stored verifier. A verifier mismatch is an error.
 - Keyed v9 misses older unkeyed records, which re-execute instead of being privatized. Output hashes, timestamps, persistence facts, and inherited host env values stay results, not key material.
 
 ## Locking and workspace safety
 
-Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. `Conductor` owns `runtime_gate: Arc<DirGate>` for runtime-root creation, state temp-file write and rename, and the sandbox and payload-materialization creation sites (`create_sandbox`, `materialize_content_map`). `shutdown().await` closes it after the background pass settles; `Drop` closes it best effort. A refused mutation surfaces as `ConductorError::Io` naming the operation. Pointers `conductor_impl.rs`, `orchestration/`, `gc.rs`; CAS gate in `mediapm-cas`.
+Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. `Conductor` owns `runtime_gate: Arc<DirGate>` for runtime-root creation, state temp-file write and rename, and sandbox/payload-materialization creation (`create_sandbox`, `materialize_content_map`). `shutdown().await` closes it after the background pass settles; `Drop` closes it best effort. A refused mutation surfaces as `ConductorError::Io` naming the operation. Pointers `conductor_impl.rs`, `orchestration/`, `gc.rs`; CAS gate in `mediapm-cas`.
 
 ## Work materialization and CAS IO
 

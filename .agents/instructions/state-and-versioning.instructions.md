@@ -25,11 +25,11 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Credentials outside state
 
-Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside the runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
 
 ## mediapm state shape
 
-- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 13`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
+- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 15`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
 - Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
 - No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
@@ -56,7 +56,7 @@ One unversioned source of truth per surface; each version in its own `versions/`
 
 ## Nickel strictness S1-S13
 
-S1 closed records (no `..` without why-comment); S2 tag-like fields mirror Rust enums via `from_predicate`/`any_of`; S3 integer guards on `Number` (`std.number.is_integer`/floor equality); S4 top-level `version` on persisted contracts; S5 per-version exports + docs + record; S6 `mod.ncl` registry aliases; S7 `#[serde(deny_unknown_fields)]` on Rust serde boundaries; S8 no `Value`/`Dyn`/bare dict for closed shapes, typed untagged enums with per-variant `deny_unknown_fields`; S9 fail fast on unknown names; S10 contracts evaluated (`export_config_contracts` writes, runtime never reads); S11 migration satisfies target contract (round-trip); S12 parity tests assert strictness; S13 new schemas follow the cycle + coverage matrix.
+S1 closed records (no `..` without why-comment); S2 tag-like fields mirror Rust enums (`from_predicate`/`any_of`); S3 integer guards (`std.number.is_integer`/floor equality); S4 top-level `version` on persisted contracts; S5 per-version exports + docs + record; S6 `mod.ncl` registry aliases; S7 `#[serde(deny_unknown_fields)]` on Rust boundaries; S8 no `Value`/`Dyn`/bare dict for closed shapes, typed untagged enums with per-variant `deny_unknown_fields`; S9 fail fast on unknown names; S10 contracts evaluated (`export_config_contracts` writes, runtime never reads); S11 migration satisfies the target contract (round-trip); S12 parity tests assert strictness; S13 new schemas follow the cycle + coverage matrix.
 
 ## Nickel pitfalls
 

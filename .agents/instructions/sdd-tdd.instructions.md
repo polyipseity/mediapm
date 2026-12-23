@@ -26,6 +26,6 @@ R1 `regression_*` reject per closed hole with clear diagnostic; R2 round-trip pr
 ## Error codes and taxonomy
 
 - `error[CRATE-TYPE###]: <description>`; prefixes `MPM`, `CAS`, `CND`, `UTL`; `E` aborts, `W` non-fatal. Catalog in `MediaPmError::code` + workspace enums; no catalog codes at construction sites.
-- `MediaPmError` carries context: `Io` (`operation`, `path`, `source`), `ConductorDocument` (`operation`, `path`, `detail`); `ConfigValidation` sole structured variant (`context`/`detail`/`suggestion` required). Other variants derive code from `MediaPmError::code`.
-- Conductor errors via `?`/`From`; `Workflow` wrap only with extra context. Provisioning: non-critical warnings in `ToolSyncReport`, critical (doc load/save, CAS import) `Err`. `MediaPmError::Io` for filesystem, `MediaPmError::ConductorDocument` for NCL `decode_document`/`encode_document`, `MediaPmError::ConfigValidation` for fail-fast config and Nickel/serde decode of `mediapm.ncl`.
+- `MediaPmError` carries context: `Io` (`operation`, `path`, `source`), `ConductorDocument` (`operation`, `path`, `detail`); `ConfigValidation` is the sole structured variant (`context`/`detail`/`suggestion` required); other variants derive the code from `MediaPmError::code`.
+- Conductor errors via `?`/`From`; `Workflow` wrap only with extra context. Provisioning: non-critical warnings in `ToolSyncReport`, critical (doc load/save, CAS import) `Err`. Use `Io` for filesystem, `ConductorDocument` for NCL `decode_document`/`encode_document`, `ConfigValidation` for fail-fast config and Nickel/serde decode of `mediapm.ncl`.
 - `src/mediapm/src/error.rs`, `src/mediapm-conductor/src/error.rs`, `src/mediapm-cas/src/error.rs`.

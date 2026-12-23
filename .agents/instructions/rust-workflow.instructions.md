@@ -15,7 +15,7 @@ applyTo: "**/*.rs, Cargo.toml, Cargo.lock, rust-toolchain.toml, .rustfmt.toml, .
 - Inner loop: narrowest check — `cargo test -p <crate> <test_name>`, `cargo test-pkg <crate>`, `cargo clippy-pkg <crate>`, `cargo build-pkg <crate>`, targeted `cargo check`/`cargo fmt-check`/`cargo bin rumdl check`.
 - Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`.
 - Closeout beyond the fast loop: a slice touching `#[cfg(not(unix))]` code runs `cargo clippy -p <crate> --all-targets --target x86_64-pc-windows-msvc -- -D warnings`; one touching doc comments runs `cargo doc -p <crate> --no-deps`. `clippy-all` on macOS never compiles the non-unix arm, and CI runs rustdoc with `-D warnings`.
-- Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` binaries from `mediapm_platforms::PLATFORMS` into `target/<profile>/libexec/mediapm/`, beside the executable like an installation. The provisioner resolves only that production path: `target/<triple>/<profile>/mediapm` is a debug-build convenience compiled out of release builds, never production. `cargo install` builds the host only and cannot cross-build; build the matrix with `cargo platforms build`, then copy `libexec/mediapm/` beside the installed binary. Cross toolchains (`zig`+`cargo-zigbuild` linux/gnu, `clang`+`cargo-xwin` windows/msvc) are host- or CI-provisioned, never installed here; a missing one exits non-zero naming its provisioning line.
+- Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` binaries from `mediapm_platforms::PLATFORMS` into `target/<profile>/libexec/mediapm/`, beside the executable like an installation. The provisioner resolves only that production path; `target/<triple>/<profile>/mediapm` is a debug convenience compiled out of release builds. `cargo install` builds the host only: build the matrix with `cargo platforms build`, then copy `libexec/mediapm/` beside the installed binary. Cross toolchains (`zig`+`cargo-zigbuild` linux/gnu, `clang`+`cargo-xwin` windows/msvc) are host- or CI-provisioned, never installed here; a missing one exits non-zero naming its provisioning line.
 - Disk: root `AGENTS.md` policy; janitor in `temp-and-paths.instructions.md`.
 - `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause, no bare suppression.
 - libtest args after `--`.
@@ -24,14 +24,14 @@ applyTo: "**/*.rs, Cargo.toml, Cargo.lock, rust-toolchain.toml, .rustfmt.toml, .
 
 ## Hooks and CI parity
 
-- prek: pre-commit conflict/private-key/whitespace, `rumdl-fmt`, `fmt` on changed `.rs`; commit-msg `commitlint`; pre-push `cargo-check --workspace --all-targets --all-features`, `clippy --workspace --all-targets --all-features`, `test` (`test-runner test --all-features --locked`: nextest, unprefixed-tempdir, janitor), `test docs` (`test-runner doc --all-features --locked`: doctests, rustdoc links). No `rustdoc` hook id; use `SKIP=test-docs`.
+- prek: pre-commit conflict/private-key/whitespace, `rumdl-fmt`, `fmt` on changed `.rs`; commit-msg `commitlint`; pre-push `cargo-check`, `clippy`, `test` (`test-runner test --all-features --locked`: nextest, unprefixed-tempdir, janitor), `test docs` (`test-runner doc --all-features --locked`: doctests, rustdoc links). No `rustdoc` hook id; use `SKIP=test-docs`.
 - Commitlint lints the push range only; one `.commitlintrc.mjs` config, passed by CI, no shadow.
 - `.github/workflows/ci.yml` mirrors pre-push: `build` on `ubuntu-latest`/`windows-latest` (`fail-fast: false`), cheap checks, `test-all`/`test-doc-all`/`build-all`; `feature-matrix` CI-only. `release` builds `mediapm-cas`, `mediapm-conductor`, `mediapm` in `--release` for completion; `platform-bundle` installs cross toolchains. GitHub-side settings are out of scope: owner action, never work.
 - Hook recovery: an auto-fix may fail the commit; verify HEAD, re-add, fresh `git commit`, never `--amend`; prek restores stashed changes.
 
 ## Nextest caveats
 
-No doctests (`test-doc-all`); example `main()` not executed (embedded tests cover it). `#[should_panic]` can hit `slow-timeout`; edit `.config/nextest.toml` only when needed. Leak detection real; cargo-nextest pinned in `Cargo.toml`; no `leak-timeout` tuning, `result = "fail"`, or broad overrides. `--nocapture` off by default; `cargo nextest run --show-output`. Network tests serialized (`test-groups network`, `max-threads = 1`, longer `slow-timeout`); real upstream only manual/online.
+No doctests (`test-doc-all`); example `main()` not executed (embedded tests cover it). `#[should_panic]` can hit `slow-timeout`; edit `.config/nextest.toml` only when needed. Leak detection real; cargo-nextest pinned; no `leak-timeout` tuning, `result = "fail"`, or broad overrides. `--nocapture` off; `cargo nextest run --show-output`. Network tests serialized (`test-groups network`, `max-threads = 1`, longer `slow-timeout`); real upstream only manual/online.
 
 ## Editing conventions
 
@@ -52,7 +52,7 @@ Module `//!`/item `///` docs on touched code, private included: purpose, invaria
 
 ## Test expectations
 
-- Tests are executable specs: planner determinism, sync idempotency, record/object integrity, GC safety. Integration layout `tests/mod.rs` + `tests/e2e/`, `tests/int/`, `tests/prop/`; deterministic hermetic tests via `mediapm_utils::temp::output_dir()`/`cache_dir()`, `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT`, env locks (`temp-and-paths.instructions.md`); no fixtures in source or real OS cache. Arrange/act/assert, `assert_eq!(actual, expected)`, normalized separators, ordered collections.
+- Tests are executable specs: planner determinism, sync idempotency, record/object integrity, GC safety. Layout `tests/mod.rs` + `tests/{e2e,int,prop}/`; hermetic tests via `mediapm_utils::temp::output_dir()`/`cache_dir()`, `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT`, env locks (`temp-and-paths.instructions.md`); no fixtures in source or real OS cache. Arrange/act/assert, `assert_eq!(actual, expected)`, normalized separators, ordered collections.
 - Repository text reads compare line-ending-insensitively: `.gitattributes` pins `eol` for markdown/shell only, so JSON/TOML/Nickel carry host endings; use `mediapm_test_support::normalize::normalize_line_endings` both sides, CRLF via `crlf_checkout_of`, never replacing `\n` in possibly-CRLF files. Behavior changes update tests and demos atomically; every example has embedded `main()` test.
 - Terminal-rendered tests: exact `assert_eq!(term.contents(), concat!(...))`; substring/count only for nondeterministic timing, resize-dependent dimension, or preliminary check followed by exact assertion.
 - Async: `tokio::test`, `start_paused = true` for timeouts/intervals, await spawned handles; control ambient credentials/env explicitly.

@@ -3,7 +3,7 @@
 ## Repository Shape
 
 - Rust workspace for mediapm; root `AGENTS.md` workspace-wide, no `.github/copilot-instructions.md`.
-- Rules in `.agents/instructions/*.instructions.md`, workflows in `.agents/prompts/*.prompt.md` + mirrored `.opencode/commands/`, skills in `.agents/skills/<skill>/`. Crate and builtin rules live in `src/<crate>/AGENTS.md` and `src/mediapm-conductor-builtins/<builtin>/AGENTS.md`; `mediapm-test-support` uses this file.
+- Rules live in `.agents/instructions/*.instructions.md`, workflows in `.agents/prompts/` (mirrored in `.opencode/commands/`), skills in `.agents/skills/<skill>/`; crate and builtin rules in `src/<crate>/AGENTS.md` and `src/mediapm-conductor-builtins/<builtin>/AGENTS.md`, `mediapm-test-support` in this file.
 - Product crates are the `src/mediapm-*` workspace members plus `tests/` (`mediapm-tests`); integration tests are `tests/mod.rs` + `e2e|int|prop/`. Config: `opencode.jsonc`, `.vscode/settings.json`, `.github/workflows/`, `.commitlintrc.mjs`, `.editorconfig`, `.markdownlint*.jsonc`.
 
 ## Core Contract
@@ -22,7 +22,7 @@
 ## Workflow and Policy
 
 - SDD/TDD spec-first/test-first; plans in gitignored `.pi/plans/`, never `docs/`; never commit `.superpowers/`, no `git add -f` (`sdd-tdd.instructions.md`).
-- Validation: fast inner loop, full/parity gates at checkpoints; source of truth `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `.github/workflows/ci.yml`, `prek.toml` (`rust-workflow.instructions.md`).
+- Validation: fast inner loop, full/parity gates at checkpoints; commands from `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `.github/workflows/ci.yml`, `prek.toml` (`rust-workflow.instructions.md`).
 - CLI/API parity: no capability gaps (`rust-workflow.instructions.md`).
 - Disk: if >=1% free, continue. If <1% free/out-of-space: `cargo clean` here only; if still <2%, run `scripts/clean-mediapm-temp` janitor (sh/ps1) on `mediapm-*` temp roots only, not general cleanup; if still <2%, clear `examples/outputs/` only; if still <2%, stop and report. Nothing else.
 - Dependencies: minimal explicit, no unused; optional behavior behind features; internal cross-crate deps `default-features = false` unless required (`rust-workflow.instructions.md`).

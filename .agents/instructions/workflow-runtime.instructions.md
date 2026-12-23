@@ -8,14 +8,14 @@ applyTo: "src/mediapm-utils/src/progress/mod.rs, src/mediapm-utils/src/progress/
 
 ## Source of truth
 
-- `src/mediapm-utils/src/progress/inner/` (`plan.rs` plan/styles, `frame.rs` `run_frame`, `writer.rs` `write_frame` sole writer, `gate.rs` `WriteGate`/`commit_frame`, `renderer.rs` retention/finalize, `layout.rs` `settle_layout`, `components.rs` truncation/colors) and `src/mediapm-utils/src/progress/truncation.rs`.
-- Tests `src/mediapm-utils/tests/progress_output/*.rs` use `assert_eq!(term.contents(), concat!(...))`; examples `src/mediapm/examples/mediapm_progress_*.rs` + transcripts.
+- `src/mediapm-utils/src/progress/inner/` (`plan.rs` plan/styles, `frame.rs` `run_frame`, `writer.rs` `write_frame` sole writer, `gate.rs` `WriteGate`/`commit_frame`, `renderer.rs` retention/finalize, `layout.rs` `settle_layout`, `components.rs` truncation/colors) and `progress/truncation.rs`.
+- Tests `src/mediapm-utils/tests/progress_output/*.rs` assert exact rendered contents; examples `src/mediapm/examples/mediapm_progress_*.rs`.
 
 ## Layout
 
 - Constants `MIN/MAX_PREFIX_WIDTH=0/40`, `MIN/MAX_SUFFIX_WIDTH=0/65`, `FRAME_OVERHEAD_COLUMNS=4`, `MIN_BAR_WIDTH=1`.
-- `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, whole suffix by default), then suffix, no wrap; `fill_w = max(MIN_BAR_WIDTH, cols - (FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w))`. Every live row draws a bar; labels and timing yield before it. Five columns is the minimum line width.
-- Row template `{spinner} {prefix} {fill} {message}` adds the separators. `render_suffix_components` joins fields with single spaces, no leading one; `render_prefix_components` adds none, except the marker's own trailing space before a label (`[W] [idle]`); otherwise one space sits on each side of the bar.
+- `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, whole suffix by default), then suffix, no wrap. Every live row draws a bar; labels and timing yield before it. Five columns is the minimum width.
+- Row template `{spinner} {prefix} {fill} {message}` adds the separators: `render_suffix_components` joins fields with single spaces (no leading one), `render_prefix_components` adds none except the marker's trailing space before a label (`[W] [idle]`), and one space otherwise sits on each side of the bar.
 - No row wraps or empties: label, count/timing, or timing-only fallback. With client truncation, measure slot from rendered output (`settle_layout` at ceiling for client labels, markers for built-ins).
 
 ## Truncation and labels
@@ -26,9 +26,9 @@ applyTo: "src/mediapm-utils/src/progress/mod.rs, src/mediapm-utils/src/progress/
 
 ## Rendering
 
-One writer/frame; `run_frame`: resize absorb, `build_plan`, emit debug snapshot, render, `write_frame` (row diff, skip equal, resize repaint). Pre-roll fires once per `ProgressTerminal` before its first bar draws. Slots sync each frame; `StyleKey` = retention/restart; transitions once, blank one-shot. `RenderStyle`/`RowAnimation` drive spinner/fill; animate only Active/Finalizing with `set_animating(true)`, else `PARKED_GLYPH`; `StatusCount`/`format_status_list` use `{n} word`. `MEDIAPM_PROGRESS_DEBUG=1` emits that JSONL snapshot after timing sync to stderr, finalize full-fill on `Overall`/`Active` rows, drop blank slots; suppressed by `no_progress`, `ProgressScreen::disabled()`, non-TTY stderr, quiet flags.
+One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, render, `write_frame` (row diff, skip equal, resize repaint). Pre-roll fires once per `ProgressTerminal` before its first bar. Slots sync each frame; `StyleKey` = retention/restart; transitions once, blank one-shot. `RenderStyle`/`RowAnimation` drive spinner/fill; animate only Active/Finalizing via `set_animating(true)`, else `PARKED_GLYPH`; `StatusCount`/`format_status_list` use `{n} word`. `MEDIAPM_PROGRESS_DEBUG=1` emits that JSONL snapshot after timing sync on stderr, full-fills finalized `Overall`/`Active` rows, drops blank slots; suppressed by `no_progress`, disabled screens, non-TTY stderr, quiet flags.
 
-Status reflects completion, never fill: Active/Overall in progress; Finalizing = measured work done but cleanup/save/persist remains (cyan, may animate, never green, still counting time); Success = all work, finalization included (green); Warning = done with notices (yellow); Failed (red). A producer with post-progress work calls `begin_finalizing()` before it, `finish_*` after. Owners: the coordinator only finalizes the workflow overall and the conductor facade finishes it after its state save; the materializer finalizes before its flush and stale sweep and finishes after them; a phase joins its screen only after its bar is finished, and an empty hierarchy returns before the phase's own bar exists but still finishes the caller's overall row. Suffix truncation drops `custom`, eta/rate, elapsed, count/total in that order; the `…` marker survives until the fallback.
+Status reflects completion, never fill: Active/Overall in progress; Finalizing = measured work done but cleanup/save/persist remains (cyan, may animate, never green, still timing); Success = all work including finalization (green); Warning = done with notices (yellow); Failed (red). A producer with post-progress work calls `begin_finalizing()` before it and `finish_*` after. Owners: the coordinator finalizes only the workflow overall, and the conductor facade finishes it after its state save; the materializer finalizes before its flush and stale sweep, finishing after them; a phase joins its screen only after its bar finishes, and an empty hierarchy returns before the phase's bar exists yet still finishes the caller's overall row. Suffix truncation drops `custom`, eta/rate, elapsed, count/total in that order; the `…` marker survives until the fallback.
 
 ## MultiItemBudget and provider progress
 
@@ -42,5 +42,5 @@ Status reflects completion, never fill: Active/Overall in progress; Finalizing =
 
 - A terminal step failure blocks every transitive dependent before dispatch: blocked steps never run and are not failed; `blocked_step_details` names the failed ancestor.
 - A blocked step releases its dependents so the graph drains; independent branches continue. Invariant: `total_steps == executed_steps + cached_steps + failed_steps + blocked_steps`.
-- `mediapm` sync aborts before any materialization when any managed workflow step fails: the workflow phase report reaches the observer first; tool-sync hint and state save are attempted before abort (a secondary hint/save error is reported with the failure); the returned workflow error names failed and blocked step details.
+- `mediapm` sync aborts before materialization when any managed step fails: the workflow report reaches the observer first; tool-sync hint and state save are still attempted (a secondary error is reported with the failure); the workflow error names failed and blocked step details.
 - Step-output write/prune failures are conductor warnings, surfaced as `Δ` lines, never a sync failure.
