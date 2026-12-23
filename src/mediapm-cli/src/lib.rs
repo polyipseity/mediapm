@@ -156,17 +156,27 @@ pub struct Cli {
     /// its own directory.
     #[arg(long, env = "MEDIAPM_TOOL_CACHE_DIR")]
     pub tool_cache_dir: Option<PathBuf>,
-    /// Overrides the user-wide tool metadata cache TTL, in seconds: older
-    /// metadata entries are refetched, `0` makes every entry stale, and unset
-    /// keeps the 1-day default. Independent of `--recheck`, which only
-    /// decides whether a recorded deployment is reused.
-    #[arg(long, env = "MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS")]
-    pub metadata_cache_ttl_seconds: Option<u64>,
+    /// Overrides the generic user cache entry TTL, in seconds: a cache domain
+    /// without a dedicated TTL uses it, `0` makes every entry stale, and unset
+    /// keeps the user config document's value (7 days when it says nothing).
+    #[arg(long, env = "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS")]
+    pub user_cache_entry_ttl_seconds: Option<u64>,
     /// Overrides the user-wide tool content cache TTL, in seconds: older
     /// downloaded payload entries are pruned and refetched, `0` makes every
-    /// entry stale, and unset keeps the 7-day default.
-    #[arg(long, env = "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS")]
-    pub content_cache_ttl_seconds: Option<u64>,
+    /// entry stale, and unset keeps the user config document's value.
+    #[arg(long, env = "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS")]
+    pub user_tool_content_cache_ttl_seconds: Option<u64>,
+    /// Overrides the user-wide tool metadata cache TTL, in seconds: older
+    /// metadata entries are refetched, `0` makes every entry stale, and unset
+    /// keeps the user config document's value. Independent of `--recheck`,
+    /// which only decides whether a recorded deployment is reused.
+    #[arg(long, env = "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS")]
+    pub user_tool_metadata_cache_ttl_seconds: Option<u64>,
+    /// Overrides the background cache prune interval, in seconds. It schedules
+    /// the background prune loop only; a manual `global tool-cache prune`
+    /// always runs.
+    #[arg(long, env = "MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS")]
+    pub user_cache_prune_interval_seconds: Option<u64>,
     /// Overrides the workspace provisioned-tool TTL, in seconds: unused
     /// provisioned tool entries at least this old are swept, `0` expires
     /// every entry at the next sweep, and unset keeps the document's value
@@ -1251,115 +1261,156 @@ mod ttl_flag_tests {
     /// for the plain runner.)
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// Every TTL flag is a run-wide option accepted before the subcommand.
+    /// Restores one environment variable on every exit path.
+    struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+
+    impl EnvRestore {
+        fn capture(name: &'static str) -> Self {
+            Self(name, std::env::var_os(name))
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            // SAFETY: every test using this guard holds `ENV_LOCK` for its
+            // whole body, so no other test thread reads or writes env.
+            unsafe {
+                match &self.1 {
+                    Some(value) => std::env::set_var(self.0, value),
+                    None => std::env::remove_var(self.0),
+                }
+            }
+        }
+    }
+
+    /// The four user cache timing variables, in field order.
+    const USER_TTL_ENV: [(&str, &str); 4] = [
+        ("user_cache_entry_ttl_seconds", "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS"),
+        ("user_tool_content_cache_ttl_seconds", "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS"),
+        ("user_tool_metadata_cache_ttl_seconds", "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS"),
+        ("user_cache_prune_interval_seconds", "MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS"),
+    ];
+
+    /// Every user cache timing flag is a run-wide option accepted before the
+    /// subcommand.
     #[test]
     fn ttl_flags_parse_before_the_subcommand() {
         let cli = Cli::try_parse_from([
             "mediapm",
-            "--metadata-cache-ttl-seconds",
+            "--user-cache-entry-ttl-seconds",
             "60",
-            "--content-cache-ttl-seconds",
+            "--user-tool-content-cache-ttl-seconds",
             "90",
+            "--user-tool-metadata-cache-ttl-seconds",
+            "70",
+            "--user-cache-prune-interval-seconds",
+            "80",
             "--provisioned-tool-ttl-seconds",
             "120",
             "sync",
         ])
         .expect("every TTL flag parses ahead of the subcommand");
-        assert_eq!(cli.metadata_cache_ttl_seconds, Some(60));
-        assert_eq!(cli.content_cache_ttl_seconds, Some(90));
+        assert_eq!(cli.user_cache_entry_ttl_seconds, Some(60));
+        assert_eq!(cli.user_tool_content_cache_ttl_seconds, Some(90));
+        assert_eq!(cli.user_tool_metadata_cache_ttl_seconds, Some(70));
+        assert_eq!(cli.user_cache_prune_interval_seconds, Some(80));
         assert_eq!(cli.provisioned_tool_ttl_seconds, Some(120));
     }
 
-    /// Absent flags stay `None`, which the caller resolves to the built-in
-    /// defaults; they are not defaulted here, so `0` remains distinguishable.
+    /// Absent flags stay `None`, which the caller resolves to the user config
+    /// document; they are not defaulted here, so `0` remains distinguishable.
     #[test]
     fn ttl_flags_default_to_unset() {
         let _env = ENV_LOCK.lock().expect("env lock");
+        let guards: Vec<_> = USER_TTL_ENV
+            .iter()
+            .map(|(_, name)| EnvRestore::capture(name))
+            .chain(std::iter::once(EnvRestore::capture("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS")))
+            .collect();
+        // SAFETY: `ENV_LOCK` is held and every guard restores its variable.
+        unsafe {
+            for (_, name) in USER_TTL_ENV {
+                std::env::remove_var(name);
+            }
+            std::env::remove_var("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS");
+        }
         let cli = Cli::try_parse_from(["mediapm", "sync"]).expect("sync parses");
-        assert_eq!(cli.metadata_cache_ttl_seconds, None);
-        assert_eq!(cli.content_cache_ttl_seconds, None);
+        assert_eq!(cli.user_cache_entry_ttl_seconds, None);
+        assert_eq!(cli.user_tool_content_cache_ttl_seconds, None);
+        assert_eq!(cli.user_tool_metadata_cache_ttl_seconds, None);
+        assert_eq!(cli.user_cache_prune_interval_seconds, None);
         assert_eq!(cli.provisioned_tool_ttl_seconds, None);
+        drop(guards);
     }
 
-    /// The precedence table for every TTL is CLI > env > (for the two cache
-    /// TTLs) built-in default, or > the document (for the provision TTL):
-    /// clap reads the environment into the same field, and an explicit flag
-    /// wins over it; the default is applied later, never by the CLI
-    /// definition. An invalid environment value fails at parse exactly like
-    /// an invalid flag.
+    /// The precedence table for every TTL is CLI > env > (for the four cache
+    /// timings) the user config document, or > the document (for the provision
+    /// TTL): clap reads the environment into the same field, and an explicit
+    /// flag wins over it; the document is applied later, never by the CLI
+    /// definition. An invalid environment value fails at parse exactly like an
+    /// invalid flag.
     #[test]
     fn ttl_precedence_is_cli_over_env() {
-        /// Restores one variable on every exit path.
-        struct EnvRestore(&'static str, Option<std::ffi::OsString>);
-        impl Drop for EnvRestore {
-            fn drop(&mut self) {
-                // SAFETY: this test holds `ENV_LOCK` for its whole body, so no
-                // other test thread reads or writes the environment.
-                unsafe {
-                    match &self.1 {
-                        Some(value) => std::env::set_var(self.0, value),
-                        None => std::env::remove_var(self.0),
-                    }
-                }
-            }
-        }
-
         let _env = ENV_LOCK.lock().expect("env lock");
-        let metadata = EnvRestore(
-            "MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS",
-            std::env::var_os("MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS"),
-        );
-        let content = EnvRestore(
-            "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS",
-            std::env::var_os("MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS"),
-        );
-        let provision = EnvRestore(
-            "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS",
-            std::env::var_os("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS"),
-        );
+        let guards: Vec<_> = USER_TTL_ENV
+            .iter()
+            .map(|(_, name)| EnvRestore::capture(name))
+            .chain(std::iter::once(EnvRestore::capture("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS")))
+            .collect();
         // SAFETY: `ENV_LOCK` is held and the guards restore every variable.
         unsafe {
-            std::env::set_var(metadata.0, "60");
-            std::env::set_var(content.0, "90");
-            std::env::set_var(provision.0, "180");
+            std::env::set_var("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS", "60");
+            std::env::set_var("MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS", "90");
+            std::env::set_var("MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS", "70");
+            std::env::set_var("MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS", "80");
+            std::env::set_var("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS", "180");
         }
 
         let from_env = Cli::try_parse_from(["mediapm", "sync"]).expect("env-backed TTLs parse");
         assert_eq!(
             (
-                from_env.metadata_cache_ttl_seconds,
-                from_env.content_cache_ttl_seconds,
+                from_env.user_cache_entry_ttl_seconds,
+                from_env.user_tool_content_cache_ttl_seconds,
+                from_env.user_tool_metadata_cache_ttl_seconds,
+                from_env.user_cache_prune_interval_seconds,
                 from_env.provisioned_tool_ttl_seconds,
             ),
-            (Some(60), Some(90), Some(180)),
+            (Some(60), Some(90), Some(70), Some(80), Some(180)),
             "the environment supplies the value when no flag does"
         );
 
         let from_cli = Cli::try_parse_from([
             "mediapm",
-            "--metadata-cache-ttl-seconds",
+            "--user-cache-entry-ttl-seconds",
             "120",
-            "--content-cache-ttl-seconds",
+            "--user-tool-content-cache-ttl-seconds",
             "240",
-            "--provisioned-tool-ttl-seconds",
+            "--user-tool-metadata-cache-ttl-seconds",
             "360",
+            "--user-cache-prune-interval-seconds",
+            "480",
+            "--provisioned-tool-ttl-seconds",
+            "600",
             "sync",
         ])
         .expect("flags win over env");
         assert_eq!(
             (
-                from_cli.metadata_cache_ttl_seconds,
-                from_cli.content_cache_ttl_seconds,
+                from_cli.user_cache_entry_ttl_seconds,
+                from_cli.user_tool_content_cache_ttl_seconds,
+                from_cli.user_tool_metadata_cache_ttl_seconds,
+                from_cli.user_cache_prune_interval_seconds,
                 from_cli.provisioned_tool_ttl_seconds,
             ),
-            (Some(120), Some(240), Some(360)),
+            (Some(120), Some(240), Some(360), Some(480), Some(600)),
             "an explicit flag beats the environment"
         );
 
         // SAFETY: `ENV_LOCK` is still held; the guards restore the value.
-        unsafe { std::env::set_var(metadata.0, "not-a-number") };
+        unsafe { std::env::set_var("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS", "not-a-number") };
         let error = Cli::try_parse_from(["mediapm", "sync"]).expect_err("an invalid env TTL fails");
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        drop(guards);
     }
 
     /// `0` is a real TTL (every entry stale), not "unset".
@@ -1367,17 +1418,23 @@ mod ttl_flag_tests {
     fn ttl_flags_accept_zero() {
         let cli = Cli::try_parse_from([
             "mediapm",
-            "--metadata-cache-ttl-seconds",
+            "--user-cache-entry-ttl-seconds",
             "0",
-            "--content-cache-ttl-seconds",
+            "--user-tool-content-cache-ttl-seconds",
+            "0",
+            "--user-tool-metadata-cache-ttl-seconds",
+            "0",
+            "--user-cache-prune-interval-seconds",
             "0",
             "--provisioned-tool-ttl-seconds",
             "0",
             "sync",
         ])
         .expect("zero is a valid TTL");
-        assert_eq!(cli.metadata_cache_ttl_seconds, Some(0));
-        assert_eq!(cli.content_cache_ttl_seconds, Some(0));
+        assert_eq!(cli.user_cache_entry_ttl_seconds, Some(0));
+        assert_eq!(cli.user_tool_content_cache_ttl_seconds, Some(0));
+        assert_eq!(cli.user_tool_metadata_cache_ttl_seconds, Some(0));
+        assert_eq!(cli.user_cache_prune_interval_seconds, Some(0));
         assert_eq!(cli.provisioned_tool_ttl_seconds, Some(0));
     }
 
@@ -1385,8 +1442,10 @@ mod ttl_flag_tests {
     #[test]
     fn ttl_flags_reject_invalid_values() {
         for flag in [
-            "--metadata-cache-ttl-seconds",
-            "--content-cache-ttl-seconds",
+            "--user-cache-entry-ttl-seconds",
+            "--user-tool-content-cache-ttl-seconds",
+            "--user-tool-metadata-cache-ttl-seconds",
+            "--user-cache-prune-interval-seconds",
             "--provisioned-tool-ttl-seconds",
         ] {
             for bad in ["-1", "1.5", "abc", ""] {
@@ -1402,16 +1461,29 @@ mod ttl_flag_tests {
         }
     }
 
+    /// The old cache TTL flags are gone with no aliases or backcompat.
+    #[test]
+    fn the_old_cache_ttl_flags_are_rejected() {
+        for flag in ["--metadata-cache-ttl-seconds", "--content-cache-ttl-seconds"] {
+            let error = Cli::try_parse_from(["mediapm", flag, "60", "sync"])
+                .expect_err(&format!("{flag} must no longer exist"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{flag} must be an unknown argument: {error}"
+            );
+        }
+    }
+
     /// Each flag reads its documented environment variable; `clap` then ranks
     /// CLI over env, which is why the resolver receives one `Option` per TTL.
     #[test]
     fn ttl_flags_read_their_env_names() {
-        for (flag, variable) in [
-            ("metadata_cache_ttl_seconds", "MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS"),
-            ("content_cache_ttl_seconds", "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS"),
-            ("provisioned_tool_ttl_seconds", "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS"),
-        ] {
-            let command = Cli::command();
+        let command = Cli::command();
+        for (flag, variable) in USER_TTL_ENV.into_iter().chain(std::iter::once((
+            "provisioned_tool_ttl_seconds",
+            "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS",
+        ))) {
             let arg = command
                 .get_arguments()
                 .find(|candidate| candidate.get_id().as_str() == flag)

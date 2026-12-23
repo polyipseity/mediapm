@@ -25,7 +25,8 @@ use mediapm_conductor::{
     instance_key_secret::ResolvedSecretMode,
 };
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_report_block, format_rule,
+    format_example_end, format_example_section, format_example_start, format_report_block,
+    format_rule,
 };
 
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
@@ -166,6 +167,10 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     );
 
     println!("{}", format_example_start("conductor_cache_and_rematerialization"));
+    println!(
+        "{}",
+        format_example_section("start", [format!("workspace root: {}", root.display())])
+    );
     println!("{}", format_rule("workflow_a: first run"));
     let first_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
     print_run_summary(&first_run);
@@ -228,6 +233,7 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
 
     conductor.shutdown().await?;
 
+    println!("{}", format_example_section("result", ["re-materialization: converged"]));
     println!("{}", format_example_end("conductor_cache_and_rematerialization"));
 
     Ok(())

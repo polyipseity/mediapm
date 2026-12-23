@@ -19,7 +19,8 @@ use mediapm_conductor::{
     WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_report_block, format_rule,
+    format_example_end, format_example_section, format_example_start, format_report_block,
+    format_rule,
 };
 
 #[cfg(feature = "progress")]
@@ -83,6 +84,10 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     // workflow screen while the conductor still writes to it.
     let (first_options, _first_terminal) = run_options_with_progress();
     println!("{}", format_example_start("conductor_demo"));
+    println!(
+        "{}",
+        format_example_section("start", [format!("workspace root: {}", root.display())])
+    );
     println!("{}", format_rule("first run"));
     let first_summary = conductor.run_workflow("demo_workflow", first_options).await?;
     let first_failed = first_summary.failed_steps + first_summary.blocked_steps;
@@ -138,6 +143,7 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
 
     conductor.shutdown().await?;
 
+    println!("{}", format_example_section("result", ["second run: fully cached"]));
     println!("{}", format_example_end("conductor_demo"));
 
     Ok(())

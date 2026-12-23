@@ -1,0 +1,449 @@
+//! User-scope JSON configuration (`<config dir>/mediapm/config.json`).
+//!
+//! Workspace-scope settings live in `mediapm.ncl`; this document carries the
+//! settings that belong to the user rather than to one workspace, so every
+//! field name starts with `user_`. The path is
+//! `dirs::config_dir()/mediapm/config.json`: on macOS
+//! `~/Library/Application Support/mediapm/config.json`, on Linux
+//! `${XDG_CONFIG_HOME:-~/.config}/mediapm/config.json`, and on Windows
+//! `%APPDATA%\mediapm\config.json`.
+//!
+//! The document is integer-versioned JSON (version 1 today), decoded strictly:
+//! an unknown key, a missing field, malformed JSON, or a version this build
+//! does not read is an error. Only a missing file is generated, atomically and
+//! with every value written explicitly, so a reader sees the whole surface
+//! rather than a partial document whose meaning depends on defaults.
+//!
+//! ## Precedence
+//!
+//! Each setting resolves as CLI flag > `MEDIAPM_USER_*` environment variable >
+//! this JSON document > built-in default. `clap` ranks the first two into one
+//! value, and [`UserConfig::resolve`] applies the document beneath it.
+//!
+//! ## Field selection for cache domains
+//!
+//! [`UserConfig::resolve`] returns [`UserCacheTimings`]. A cache domain with a
+//! dedicated field (tool content, tool metadata) uses that field; every other
+//! domain uses the generic entry TTL as its fallback. The prune interval
+//! schedules only the background prune loop and never a domain TTL, and a
+//! manual prune is an explicit user request that runs without a cooldown.
+//!
+//! ## Versions
+//!
+//! The unversioned [`UserConfig`] is the source of truth; wire records live in
+//! `versions/`, which owns the version dispatch and the encode/decode bridge.
+
+mod versions;
+
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+/// Environment variable overriding the user-config file path.
+///
+/// The default is the platform config directory; a test or a scripted run sets
+/// this so it never reads or generates the real user document.
+pub const USER_CONFIG_FILE_ENV: &str = "MEDIAPM_USER_CONFIG_FILE";
+
+/// Default generic cache entry TTL (7 days).
+pub const DEFAULT_USER_CACHE_ENTRY_TTL_SECONDS: u64 = 604_800;
+/// Default tool content cache TTL (7 days).
+pub const DEFAULT_USER_TOOL_CONTENT_CACHE_TTL_SECONDS: u64 = 604_800;
+/// Default tool metadata cache TTL (1 day).
+pub const DEFAULT_USER_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
+/// Default background cache prune interval (1 day).
+pub const DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS: u64 = 86_400;
+
+/// Unversioned user-scope settings.
+///
+/// This is the resolved source of truth; disk bytes are versioned wire records
+/// under `versions/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserConfig {
+    /// Generic cache entry TTL in seconds.
+    pub cache_entry_ttl_seconds: u64,
+    /// Tool content cache TTL in seconds.
+    pub tool_content_cache_ttl_seconds: u64,
+    /// Tool metadata cache TTL in seconds.
+    pub tool_metadata_cache_ttl_seconds: u64,
+    /// Background cache prune interval in seconds.
+    pub cache_prune_interval_seconds: u64,
+}
+
+impl Default for UserConfig {
+    fn default() -> Self {
+        Self {
+            cache_entry_ttl_seconds: DEFAULT_USER_CACHE_ENTRY_TTL_SECONDS,
+            tool_content_cache_ttl_seconds: DEFAULT_USER_TOOL_CONTENT_CACHE_TTL_SECONDS,
+            tool_metadata_cache_ttl_seconds: DEFAULT_USER_TOOL_METADATA_CACHE_TTL_SECONDS,
+            cache_prune_interval_seconds: DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS,
+        }
+    }
+}
+
+/// Per-setting overrides from the CLI/environment layer.
+///
+/// `clap` has already ranked the CLI flag over the environment variable, so
+/// each field is the single value that won there, or `None` when neither named
+/// one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserCacheOverrides {
+    /// Override for [`UserConfig::cache_entry_ttl_seconds`].
+    pub cache_entry_ttl_seconds: Option<u64>,
+    /// Override for [`UserConfig::tool_content_cache_ttl_seconds`].
+    pub tool_content_cache_ttl_seconds: Option<u64>,
+    /// Override for [`UserConfig::tool_metadata_cache_ttl_seconds`].
+    pub tool_metadata_cache_ttl_seconds: Option<u64>,
+    /// Override for [`UserConfig::cache_prune_interval_seconds`].
+    pub cache_prune_interval_seconds: Option<u64>,
+}
+
+/// Resolved user-scope cache timings after precedence is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserCacheTimings {
+    /// Generic cache entry TTL in seconds.
+    pub cache_entry_ttl_seconds: u64,
+    /// Tool content cache TTL in seconds.
+    pub tool_content_cache_ttl_seconds: u64,
+    /// Tool metadata cache TTL in seconds.
+    pub tool_metadata_cache_ttl_seconds: u64,
+    /// Background cache prune interval in seconds.
+    pub cache_prune_interval_seconds: u64,
+}
+
+impl UserConfig {
+    /// Applies overrides over this document: an override wins, otherwise the
+    /// document's value stands.
+    #[must_use]
+    pub fn resolve(&self, overrides: UserCacheOverrides) -> UserCacheTimings {
+        UserCacheTimings {
+            cache_entry_ttl_seconds: overrides
+                .cache_entry_ttl_seconds
+                .unwrap_or(self.cache_entry_ttl_seconds),
+            tool_content_cache_ttl_seconds: overrides
+                .tool_content_cache_ttl_seconds
+                .unwrap_or(self.tool_content_cache_ttl_seconds),
+            tool_metadata_cache_ttl_seconds: overrides
+                .tool_metadata_cache_ttl_seconds
+                .unwrap_or(self.tool_metadata_cache_ttl_seconds),
+            cache_prune_interval_seconds: overrides
+                .cache_prune_interval_seconds
+                .unwrap_or(self.cache_prune_interval_seconds),
+        }
+    }
+}
+
+/// Error reading, decoding, or writing the user-scope config.
+#[derive(Debug, Error)]
+pub enum UserConfigError {
+    /// The platform exposes no config directory and no override was set.
+    #[error("no user config directory is available on this platform")]
+    NoConfigDir,
+    /// Filesystem failure with the operation and path that produced it.
+    #[error("I/O error while {operation} at '{path}': {source}")]
+    Io {
+        /// Human-readable operation label.
+        operation: &'static str,
+        /// Filesystem target.
+        path: PathBuf,
+        /// Underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The document is not valid JSON for its declared version.
+    #[error("user config at '{path}' is not valid: {detail}")]
+    Decode {
+        /// Document path.
+        path: PathBuf,
+        /// Decoder detail, including the offending key when serde names it.
+        detail: String,
+    },
+    /// The document declares a version this build does not read.
+    #[error(
+        "user config at '{path}' declares unsupported version {version}; this build reads version {supported}"
+    )]
+    UnsupportedVersion {
+        /// Document path.
+        path: PathBuf,
+        /// Version found in the document.
+        version: u32,
+        /// Version this build reads.
+        supported: u32,
+    },
+    /// The resolved document could not be serialized.
+    #[error("user config at '{path}' could not be encoded: {detail}")]
+    Encode {
+        /// Document path.
+        path: PathBuf,
+        /// Serializer detail.
+        detail: String,
+    },
+}
+
+/// Returns the user-config document path for one config base directory.
+#[must_use]
+pub fn user_config_path_in(config_dir: &Path) -> PathBuf {
+    config_dir.join("mediapm").join("config.json")
+}
+
+/// Returns the user-config document path.
+///
+/// `MEDIAPM_USER_CONFIG_FILE` wins when set; otherwise this is
+/// `dirs::config_dir()/mediapm/config.json`.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError::NoConfigDir`] when the platform exposes no
+/// config directory and no override is set.
+pub fn user_config_path() -> Result<PathBuf, UserConfigError> {
+    if let Some(path) = std::env::var_os(USER_CONFIG_FILE_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+    dirs::config_dir().map(|dir| user_config_path_in(&dir)).ok_or(UserConfigError::NoConfigDir)
+}
+
+/// Loads the user config from its default path, generating it when missing.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError`] when the path cannot be resolved, the document
+/// cannot be read or decoded, or a missing document cannot be generated.
+pub fn load_user_config() -> Result<UserConfig, UserConfigError> {
+    load_user_config_at(&user_config_path()?)
+}
+
+/// Loads the user config at `path`.
+///
+/// A missing file is written atomically with every value explicit and then
+/// returned as [`UserConfig::default`]. Any other read failure, and any
+/// malformed, unknown-key, missing-field, or unsupported-version document, is
+/// an error: the file is never silently rebuilt over.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError`] for I/O, decode, version, or generation
+/// failures.
+pub fn load_user_config_at(path: &Path) -> Result<UserConfig, UserConfigError> {
+    match std::fs::read(path) {
+        Ok(bytes) => versions::decode(path, &bytes),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            let config = UserConfig::default();
+            save_user_config_at(path, &config)?;
+            Ok(config)
+        }
+        Err(source) => Err(UserConfigError::Io {
+            operation: "read user config",
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Writes the user config at `path` atomically, creating its parent directory.
+///
+/// The document is not secret, so it keeps the ordinary config-file
+/// permissions rather than the `0600` the auth store applies to credentials.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError`] when the directory cannot be created, the
+/// document cannot be encoded, or the atomic write fails.
+pub fn save_user_config_at(path: &Path, config: &UserConfig) -> Result<(), UserConfigError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| UserConfigError::Io {
+            operation: "create user config directory",
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let bytes = versions::encode(config).map_err(|source| UserConfigError::Encode {
+        path: path.to_path_buf(),
+        detail: source.to_string(),
+    })?;
+    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| UserConfigError::Io {
+        operation: "write user config",
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Restores one environment variable on every exit path.
+    struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            // SAFETY: every test in this module holds the process env lock for
+            // its whole body, so no other test thread reads or writes env.
+            unsafe {
+                match &self.1 {
+                    Some(value) => std::env::set_var(self.0, value),
+                    None => std::env::remove_var(self.0),
+                }
+            }
+        }
+    }
+
+    fn temp_config_path() -> (mediapm_utils::temp::ManagedTempDir, PathBuf) {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("mediapm").join("config.json");
+        (dir, path)
+    }
+
+    /// A missing document is generated with every value explicit, and the
+    /// generated bytes are exactly the documented JSON.
+    #[test]
+    fn a_missing_document_is_generated_with_every_value_explicit() {
+        let (_dir, path) = temp_config_path();
+        let loaded = load_user_config_at(&path).expect("missing config generates");
+        assert_eq!(loaded, UserConfig::default());
+
+        let written = std::fs::read_to_string(&path).expect("generated file");
+        assert_eq!(
+            written,
+            concat!(
+                "{\n",
+                "  \"version\": 1,\n",
+                "  \"user_cache_entry_ttl_seconds\": 604800,\n",
+                "  \"user_tool_content_cache_ttl_seconds\": 604800,\n",
+                "  \"user_tool_metadata_cache_ttl_seconds\": 86400,\n",
+                "  \"user_cache_prune_interval_seconds\": 86400\n",
+                "}\n",
+            )
+        );
+    }
+
+    /// Explicit values round-trip through the versioned wire record.
+    #[test]
+    fn explicit_values_round_trip() {
+        let (_dir, path) = temp_config_path();
+        let config = UserConfig {
+            cache_entry_ttl_seconds: 1,
+            tool_content_cache_ttl_seconds: 2,
+            tool_metadata_cache_ttl_seconds: 3,
+            cache_prune_interval_seconds: 4,
+        };
+        save_user_config_at(&path, &config).expect("write");
+        assert_eq!(load_user_config_at(&path).expect("read"), config);
+    }
+
+    /// Malformed JSON fails fast and is never replaced by a default document.
+    #[test]
+    fn malformed_json_fails_fast_and_is_not_rebuilt() {
+        let (_dir, path) = temp_config_path();
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(&path, b"not json").expect("seed");
+
+        let error = load_user_config_at(&path).expect_err("malformed must fail");
+        assert!(matches!(error, UserConfigError::Decode { .. }), "{error:?}");
+        assert_eq!(std::fs::read(&path).expect("file survives"), b"not json");
+    }
+
+    /// An unknown key is refused rather than ignored.
+    #[test]
+    fn an_unknown_key_fails_fast() {
+        let (_dir, path) = temp_config_path();
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"user_cache_entry_ttl_seconds":1,"user_tool_content_cache_ttl_seconds":2,"user_tool_metadata_cache_ttl_seconds":3,"user_cache_prune_interval_seconds":4,"surprise":5}"#,
+        )
+        .expect("seed");
+
+        let error = load_user_config_at(&path).expect_err("unknown key must fail");
+        assert!(error.to_string().contains("surprise"), "{error}");
+    }
+
+    /// An unsupported version fails fast instead of being migrated blindly.
+    #[test]
+    fn an_unsupported_version_fails_fast() {
+        let (_dir, path) = temp_config_path();
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(
+            &path,
+            br#"{"version":2,"user_cache_entry_ttl_seconds":1,"user_tool_content_cache_ttl_seconds":2,"user_tool_metadata_cache_ttl_seconds":3,"user_cache_prune_interval_seconds":4}"#,
+        )
+        .expect("seed");
+
+        let error = load_user_config_at(&path).expect_err("v2 must fail");
+        assert!(
+            matches!(error, UserConfigError::UnsupportedVersion { version: 2, .. }),
+            "{error:?}"
+        );
+    }
+
+    /// The three documented platform layouts all end at
+    /// `<config dir>/mediapm/config.json`.
+    #[test]
+    fn documented_platform_layouts_resolve_the_same_relative_path() {
+        let cases = [
+            "/Users/example/Library/Application Support",
+            "/home/example/.config",
+            "C:/Users/example/AppData/Roaming",
+        ];
+        for base in cases {
+            assert_eq!(
+                user_config_path_in(Path::new(base)),
+                Path::new(base).join("mediapm").join("config.json"),
+                "{base}"
+            );
+        }
+    }
+
+    /// The default path is the platform config directory, and the seam
+    /// overrides it verbatim.
+    #[test]
+    fn the_path_seam_overrides_the_platform_config_directory() {
+        let _env = crate::example_isolation::lock_process_env();
+        let _restore = EnvRestore(USER_CONFIG_FILE_ENV, std::env::var_os(USER_CONFIG_FILE_ENV));
+        // SAFETY: the env lock is held and the guard restores the variable.
+        unsafe { std::env::remove_var(USER_CONFIG_FILE_ENV) };
+        let platform = user_config_path().expect("a platform config dir");
+        assert_eq!(
+            platform,
+            dirs::config_dir().expect("platform config dir").join("mediapm").join("config.json")
+        );
+
+        // SAFETY: the env lock is held and the guard restores the variable.
+        unsafe { std::env::set_var(USER_CONFIG_FILE_ENV, "/custom/config.json") };
+        assert_eq!(user_config_path().expect("seam path"), PathBuf::from("/custom/config.json"));
+    }
+
+    /// Overrides win per setting, and an explicit `0` is a value, not absence.
+    #[test]
+    fn resolve_applies_overrides_over_the_document() {
+        let document = UserConfig {
+            cache_entry_ttl_seconds: 10,
+            tool_content_cache_ttl_seconds: 20,
+            tool_metadata_cache_ttl_seconds: 30,
+            cache_prune_interval_seconds: 40,
+        };
+        assert_eq!(
+            document.resolve(UserCacheOverrides::default()),
+            UserCacheTimings {
+                cache_entry_ttl_seconds: 10,
+                tool_content_cache_ttl_seconds: 20,
+                tool_metadata_cache_ttl_seconds: 30,
+                cache_prune_interval_seconds: 40,
+            }
+        );
+        assert_eq!(
+            document.resolve(UserCacheOverrides {
+                cache_entry_ttl_seconds: Some(0),
+                tool_content_cache_ttl_seconds: Some(1),
+                tool_metadata_cache_ttl_seconds: None,
+                cache_prune_interval_seconds: Some(2),
+            }),
+            UserCacheTimings {
+                cache_entry_ttl_seconds: 0,
+                tool_content_cache_ttl_seconds: 1,
+                tool_metadata_cache_ttl_seconds: 30,
+                cache_prune_interval_seconds: 2,
+            },
+            "an override replaces only its own setting, and zero is a real TTL"
+        );
+    }
+}

@@ -3,10 +3,12 @@
 //! Both subprocess suites in this directory go through [`run_sync`] or
 //! [`run_tool_sync`], so the isolation a child process needs is stated once:
 //! `--tool-cache-dir <cache_home>` puts the tool download cache inside the
-//! test's own directory, and every ambient `MEDIAPM_*` variable is removed so a
-//! `MEDIAPM_ROOT` or `MEDIAPM_PROGRESS_DEBUG` in the test process cannot steer
-//! the child. `PATH` and the rest of the environment are left alone so the
-//! binary resolves the same tools it normally would.
+//! test's own directory, `MEDIAPM_USER_CONFIG_FILE` puts the user-scope JSON
+//! config beside it so a run never reads or generates the real user document,
+//! and every ambient `MEDIAPM_*` variable is removed so a `MEDIAPM_ROOT` or
+//! `MEDIAPM_PROGRESS_DEBUG` in the test process cannot steer the child. `PATH`
+//! and the rest of the environment are left alone so the binary resolves the
+//! same tools it normally would.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -51,6 +53,9 @@ fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: 
             command.env_remove(&key);
         }
     }
+    // Set after the sweep: the user-scope config is a real per-user document,
+    // so the child gets a throwaway one inside the test's cache directory.
+    command.env("MEDIAPM_USER_CONFIG_FILE", cache_home.join("user-config.json"));
     command.output().expect("mediapm binary should run")
 }
 

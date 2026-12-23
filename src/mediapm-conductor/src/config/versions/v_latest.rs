@@ -1312,6 +1312,69 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
     }
 }
 
+impl ConductorRuntimeConfigLatest {
+    /// Converts a resolved runtime config to its wire form with every
+    /// conductor-owned setting stated, defaults included.
+    ///
+    /// The [`From`] conversion above omits values equal to their defaults so a
+    /// hand-written user document stays minimal and an absent field keeps its
+    /// contract default. A machine-generated document is the opposite: it must
+    /// record the effective policy in full, so a later build that changes a
+    /// default cannot silently change what the document means.
+    ///
+    /// `paths.step_outputs` is written as given: the caller owns resolving an
+    /// omitted setting to the explicit path it stands for, because only the
+    /// caller knows the conductor directory and config directory it resolves
+    /// against.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the step-outputs path is not valid UTF-8: the
+    /// document is text, so a path it cannot spell is refused rather than
+    /// written lossily.
+    pub(crate) fn from_runtime_explicit(
+        rt: super::super::ConductorRuntimeConfig,
+    ) -> Result<Self, String> {
+        let step_outputs = rt
+            .paths
+            .step_outputs
+            .to_str()
+            .ok_or_else(|| {
+                format!("step outputs path {} is not valid UTF-8", rt.paths.step_outputs.display())
+            })?
+            .to_string();
+        Ok(Self {
+            environment: RuntimePlatformEnvConfigLatest {
+                platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
+            },
+            materialization: RuntimeMaterializationConfigLatest {
+                payload_staging: Some(PayloadStagingLatest::from(
+                    rt.materialization.payload_staging,
+                )),
+            },
+            paths: RuntimePathsConfigLatest { step_outputs: Some(step_outputs) },
+            lifecycle: RuntimeLifecycleConfigLatest {
+                instance_ttl: Some(rt.lifecycle.instance_ttl_seconds),
+                conductor_maintenance_interval: Some(
+                    rt.lifecycle.conductor_maintenance_interval_seconds,
+                ),
+                cas_maintenance_interval: Some(rt.lifecycle.cas_maintenance_interval_seconds),
+                provisioned_tool_ttl: Some(rt.lifecycle.provisioned_tool_ttl_seconds),
+                cas_reconstructed_cache_ttl: Some(rt.lifecycle.cas_reconstructed_cache_ttl_seconds),
+            },
+            cas: RuntimeCasConfigLatest { verify_on_read: Some(rt.cas.verify_on_read) },
+            step_outputs: Some(StepOutputPolicyLatest {
+                save: rt.step_outputs.save,
+                retention_seconds: match rt.step_outputs.retention_seconds {
+                    None => RetentionSecondsLatest::Never,
+                    Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
+                },
+            }),
+            instance_key_secret: Some(InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
+        })
+    }
+}
+
 fn output_capture_spec_from_latest(
     o: OutputCaptureSpecLatest,
 ) -> Result<OutputCaptureSpec, ConductorError> {

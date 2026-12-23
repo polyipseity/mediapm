@@ -74,6 +74,15 @@ impl ReconstructedBytesCache {
         self.ttl > Duration::ZERO
     }
 
+    /// Entry TTL this cache was created with.
+    ///
+    /// Exposed so a caller can prove which configured lifetime reached the
+    /// cache, and so `Duration::ZERO` is distinguishable from a default.
+    #[must_use]
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
     /// Return cached bytes for `hash`, or `None` on miss/expiry. Counts
     /// hits and misses.
     pub fn get(&self, hash: &Hash) -> Option<Bytes> {

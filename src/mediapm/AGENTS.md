@@ -36,7 +36,7 @@ Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; active sche
 
 ## CLI overview
 
-`mediapm [global flags] <subcommand>`: `sync`, `tool`, `media`, `hierarchy`, `cas`, `conductor`, `global`, `auth`, `completions`. Flags: CLI arg > `MEDIAPM_*` env > config > default; defs `mediapm-cli`, dispatch `main.rs`.
+`mediapm [global flags] <subcommand>`: `sync`, `tool`, `media`, `hierarchy`, `cas`, `conductor`, `global`, `auth`, `completions`. Flags: CLI arg > `MEDIAPM_*` env > config (`mediapm.ncl`, user `config.json`) > default; defs `mediapm-cli`, dispatch `main.rs`.
 
 ## Conductor integration
 

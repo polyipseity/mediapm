@@ -124,3 +124,8 @@ mod cli_gc;
 /// end to end (cli-only, for the same reason as `cli_entry_point`).
 #[cfg(feature = "cli")]
 mod cli_config_rank;
+
+/// The conductor surface's CAS open takes the merged document's runtime
+/// policy (cli-only: `open_configured_cas` lives in the CLI module).
+#[cfg(feature = "cli")]
+mod cas_open_policy;

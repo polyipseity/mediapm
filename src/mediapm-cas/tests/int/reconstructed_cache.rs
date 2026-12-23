@@ -142,3 +142,45 @@ async fn optimizer_and_read_path_share_cache() {
     assert_eq!(cas.get(target_hash).await.unwrap().len(), 4096);
     assert_eq!(cas.reconstructed_cache_stats().unwrap().hits, hits_before_get + 1);
 }
+
+/// The configured reconstructed-bytes cache TTL is the one the opened store
+/// uses; it is not replaced by the CAS library default.
+#[tokio::test]
+async fn configured_cache_ttl_reaches_the_opened_store() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let cas = mediapm_cas::FileSystemCas::open_with_strategies_and_cache_ttl(
+        dir.path(),
+        Vec::new(),
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .expect("open with configured ttl");
+    assert_eq!(cas.reconstructed_cache_ttl(), Some(std::time::Duration::from_secs(3600)));
+    cas.close().await;
+}
+
+/// A zero TTL disables the reconstructed-bytes cache, which is a different
+/// state from a default TTL and must not be coerced back to one.
+#[tokio::test]
+async fn zero_cache_ttl_disables_the_reconstructed_cache() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let cas = mediapm_cas::FileSystemCas::open_with_strategies_and_cache_ttl(
+        dir.path(),
+        Vec::new(),
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("an empty strategy list and a zero ttl are accepted");
+    assert_eq!(cas.reconstructed_cache_ttl(), None);
+    cas.close().await;
+}
+
+/// An open that states no TTL keeps the documented CAS default, so a caller
+/// without a runtime document is not silently switched to another lifetime.
+#[tokio::test]
+async fn default_open_keeps_the_cas_default_cache_ttl() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let cas = mediapm_cas::FileSystemCas::open(dir.path()).await.expect("open default");
+    assert_eq!(cas.reconstructed_cache_ttl(), Some(mediapm_cas::defaults::CACHE_TTL));
+    cas.close().await;
+}

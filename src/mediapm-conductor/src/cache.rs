@@ -225,12 +225,32 @@ pub struct Cache {
 
 /// Creates the CAS store and loads all domain index files.
 ///
-/// Used by both the public [`Cache::open`] and test-only openers to share the
-/// domain-setup logic while letting each method start its own background loop.
+/// Test-only opener for tests that are not about the reconstructed-bytes
+/// cache: it opens with the CAS library's default reconstructed-bytes cache
+/// TTL. Production callers state the TTL they resolved and go through
+/// [`open_domain_setup_with_cache_ttl`].
+#[cfg(test)]
 async fn open_domain_setup(
     root: &Path,
     domains: &[CacheDomainConfig],
     verify_strategies: Vec<VerifyTriggerStrategy>,
+) -> Result<(FileSystemCas, BTreeMap<String, DomainState>), ConductorError> {
+    open_domain_setup_with_cache_ttl(
+        root,
+        domains,
+        verify_strategies,
+        mediapm_cas::defaults::CACHE_TTL,
+    )
+    .await
+}
+
+/// Creates the CAS store with an explicit reconstructed-bytes cache TTL and
+/// loads all domain index files.
+async fn open_domain_setup_with_cache_ttl(
+    root: &Path,
+    domains: &[CacheDomainConfig],
+    verify_strategies: Vec<VerifyTriggerStrategy>,
+    cache_ttl: Duration,
 ) -> Result<(FileSystemCas, BTreeMap<String, DomainState>), ConductorError> {
     let store_dir = root.join("store");
     fs::create_dir_all(&store_dir).map_err(|source| ConductorError::Io {
@@ -238,14 +258,15 @@ async fn open_domain_setup(
         path: store_dir.clone(),
         source,
     })?;
-    let cas = FileSystemCas::open_with_strategies(&store_dir, verify_strategies).await.map_err(
-        |source| {
-            ConductorError::Workflow(format!(
-                "opening cache CAS store at '{}' failed: {source}",
-                store_dir.display()
-            ))
-        },
-    )?;
+    let cas =
+        FileSystemCas::open_with_strategies_and_cache_ttl(&store_dir, verify_strategies, cache_ttl)
+            .await
+            .map_err(|source| {
+                ConductorError::Workflow(format!(
+                    "opening cache CAS store at '{}' failed: {source}",
+                    store_dir.display()
+                ))
+            })?;
 
     let mut domains_map = BTreeMap::new();
     for config in domains {
@@ -445,7 +466,33 @@ impl Cache {
         domains: &[CacheDomainConfig],
         verify_strategies: Vec<VerifyTriggerStrategy>,
     ) -> Result<Self, ConductorError> {
-        let (cas, domains_map) = open_domain_setup(root, domains, verify_strategies).await?;
+        Self::open_with_strategies_and_cache_ttl(
+            root,
+            domains,
+            verify_strategies,
+            mediapm_cas::defaults::CACHE_TTL,
+        )
+        .await
+    }
+
+    /// Opens a loop-starting cache with explicit CAS verify strategies and
+    /// reconstructed-bytes cache TTL.
+    ///
+    /// The TTL is the resolved
+    /// `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds` policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when filesystem preparation or CAS opening
+    /// fails.
+    pub async fn open_with_strategies_and_cache_ttl(
+        root: &Path,
+        domains: &[CacheDomainConfig],
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+        cache_ttl: Duration,
+    ) -> Result<Self, ConductorError> {
+        let (cas, domains_map) =
+            open_domain_setup_with_cache_ttl(root, domains, verify_strategies, cache_ttl).await?;
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -527,7 +574,30 @@ impl Cache {
         domains: &[CacheDomainConfig],
         verify_strategies: Vec<VerifyTriggerStrategy>,
     ) -> Result<Self, ConductorError> {
-        let (cas, domains_map) = open_domain_setup(root, domains, verify_strategies).await?;
+        Self::open_without_background_with_strategies_and_cache_ttl(
+            root,
+            domains,
+            verify_strategies,
+            mediapm_cas::defaults::CACHE_TTL,
+        )
+        .await
+    }
+
+    /// Opens a short-lived cache with explicit CAS verify strategies and
+    /// reconstructed-bytes cache TTL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when filesystem preparation or CAS opening
+    /// fails.
+    pub async fn open_without_background_with_strategies_and_cache_ttl(
+        root: &Path,
+        domains: &[CacheDomainConfig],
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+        cache_ttl: Duration,
+    ) -> Result<Self, ConductorError> {
+        let (cas, domains_map) =
+            open_domain_setup_with_cache_ttl(root, domains, verify_strategies, cache_ttl).await?;
         Ok(Self {
             cas,
             domains: domains_map,

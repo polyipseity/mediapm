@@ -2,9 +2,9 @@
 //!
 //! [`env_registry`] is this crate's own slice: the provider seams, the
 //! provisioning and fetch concurrency knobs, the shared HTTP timeout and
-//! per-host concurrency limit, media-tagger's binary override, the progress
-//! debug sink and the test/example-only isolation roots and self-binary
-//! fixture hook, and the example preflight opt-out. [`composed_env_registry`]
+//! per-host concurrency limit, media-tagger's binary override, the user-config
+//! path seam, the progress debug sink and the test/example-only isolation
+//! roots and self-binary fixture hook, and the example preflight opt-out. [`composed_env_registry`]
 //! is what the runtime root renders:
 //! conductor's table first (design B1 ordering), this crate's beside it,
 //! and the `mediapm-cli` clap readers when the `cli` feature is on, all
@@ -95,6 +95,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "",
             doc: "Progress debug JSONL sink: 'auto' or a file path; unset disables it.",
             group: EnvVarGroup::DebugSeams,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_USER_CONFIG_FILE",
+            default: "",
+            doc: "User-scope JSON config path override; <config dir>/mediapm/config.json when unset.",
+            group: EnvVarGroup::CliPaths,
         },
         EnvVarEntry {
             name: "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
@@ -212,6 +218,7 @@ mod tests {
             "MEDIAPM_HTTP_TIMEOUT_SECONDS",
             "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
+            "MEDIAPM_USER_CONFIG_FILE",
             "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",

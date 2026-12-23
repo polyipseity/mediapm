@@ -70,6 +70,8 @@ pub struct CasConfig {
     pub storage_locator: CasStorageLocator,
     /// Integrity verification settings.
     pub integrity: CasIntegrityConfig,
+    /// Reconstructed-bytes cache TTL for the file-system backend.
+    pub cache_ttl: std::time::Duration,
 }
 
 impl CasConfig {
@@ -90,7 +92,11 @@ impl CasConfig {
         integrity: CasIntegrityConfig,
     ) -> Result<Self, CasError> {
         if locator == "memory" {
-            return Ok(Self { storage_locator: CasStorageLocator::InMemory, integrity });
+            return Ok(Self {
+                storage_locator: CasStorageLocator::InMemory,
+                integrity,
+                cache_ttl: crate::defaults::CACHE_TTL,
+            });
         }
 
         if opts.allow_plain_filesystem_path && !locator.is_empty() && !locator.contains("://") {
@@ -99,6 +105,7 @@ impl CasConfig {
                     path: Path::new(locator).to_path_buf(),
                 },
                 integrity,
+                cache_ttl: crate::defaults::CACHE_TTL,
             });
         }
 
@@ -127,8 +134,12 @@ impl CasConfig {
         match &self.storage_locator {
             CasStorageLocator::InMemory => Ok(ConfiguredCas::InMemory(Box::default())),
             CasStorageLocator::FileSystem { path } => Ok(ConfiguredCas::FileSystem(
-                FileSystemCas::open_with_strategies(path, self.integrity.verify_on_read.clone())
-                    .await?,
+                FileSystemCas::open_with_strategies_and_cache_ttl(
+                    path,
+                    self.integrity.verify_on_read.clone(),
+                    self.cache_ttl,
+                )
+                .await?,
             )),
         }
     }

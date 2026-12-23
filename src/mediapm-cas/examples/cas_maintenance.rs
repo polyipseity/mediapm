@@ -11,7 +11,7 @@ use mediapm_cas::api::{CasApi, CasMaintenanceApi, ConstraintApi};
 use mediapm_cas::storage::in_memory::new_in_memory_cas;
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_note_line, format_rule,
+    format_example_end, format_example_section, format_example_start, format_note_line, format_rule,
 };
 
 /// Common flags are the entire CLI surface of this demo.
@@ -35,6 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cas = new_in_memory_cas();
 
     println!("{}", format_example_start("cas_maintenance"));
+    println!("{}", format_example_section("start", ["store: in-memory"]));
 
     // --- populate with objects ---
     println!("{}", format_rule("populate"));
@@ -82,6 +83,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all = cas.list_hashes().await?;
     println!("{}", format_note_line(format!("current objects: {}", all.len())));
 
+    println!(
+        "{}",
+        format_example_section(
+            "result",
+            [String::from("maintenance cycle: completed"), format!("store objects: {}", all.len()),],
+        )
+    );
     println!("{}", format_example_end("cas_maintenance"));
 
     Ok(())

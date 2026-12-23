@@ -12,7 +12,7 @@ use mediapm_cas::storage::in_memory::new_in_memory_cas;
 use mediapm_cas::{CasError, Hash};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_note_line, format_rule,
+    format_example_end, format_example_section, format_example_start, format_note_line, format_rule,
 };
 
 /// Common flags are the entire CLI surface of this demo.
@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cas = new_in_memory_cas();
 
     println!("{}", format_example_start("cas_demo"));
+    println!("{}", format_example_section("start", ["store: in-memory"]));
 
     // --- put/get/stat/delete cycle ---
     println!("{}", format_rule("put/get/stat/delete cycle"));
@@ -57,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", format_note_line("deleted and confirmed gone"));
 
     // --- empty-content sentinel ---
+    println!("{}", format_rule("empty-content sentinel"));
     let empty = Hash::empty();
     assert!(cas.get(empty).await?.is_empty());
     println!("{}", format_note_line("empty-content sentinel: ok"));
@@ -83,6 +85,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cas.get_constraint(b).await?.into_iter().filter(|base| live.contains(base)).collect();
     println!("{}", format_note_line(format!("effective bases: {effective:?}")));
 
+    println!(
+        "{}",
+        format_example_section(
+            "result",
+            ["put/get/stat/delete: verified", "constraints: verified"],
+        )
+    );
     println!("{}", format_example_end("cas_demo"));
 
     Ok(())

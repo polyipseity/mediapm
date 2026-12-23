@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::sync::Notify;
@@ -1309,6 +1310,12 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     /// cache is disabled (zero TTL). Primarily for tests and observability.
     pub fn reconstructed_cache_stats(&self) -> Option<ReconstructedCacheStats> {
         self.reconstructed_cache.as_ref().map(|cache| cache.stats())
+    }
+
+    /// TTL of the reconstructed-bytes cache, or `None` when the cache is
+    /// disabled (zero TTL).
+    pub fn reconstructed_cache_ttl(&self) -> Option<Duration> {
+        self.reconstructed_cache.as_ref().map(|cache| cache.ttl())
     }
 
     /// Access to the shared reconstructed-bytes cache, used by

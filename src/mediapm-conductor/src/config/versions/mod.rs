@@ -182,6 +182,27 @@ pub(crate) fn into_boundary(
     document.into()
 }
 
+/// Converts a runtime config document into the latest-schema wire envelope
+/// with every conductor-owned runtime setting stated, defaults included.
+///
+/// This is the encode direction for machine-generated documents. The ordinary
+/// [`into_boundary`] keeps a user document minimal by omitting default values;
+/// a generated document records the effective policy in full, so a reader does
+/// not have to know this build's defaults to know what it asked for.
+///
+/// # Errors
+///
+/// Returns a message when a runtime path cannot be spelled in the text
+/// document (a non-UTF-8 step-outputs path).
+pub(crate) fn into_boundary_explicit(
+    document: crate::config::NickelDocument,
+) -> Result<v_latest::NickelEnvelopeLatest, String> {
+    let runtime = document.runtime.clone();
+    let mut envelope = v_latest::NickelEnvelopeLatest::from(document);
+    envelope.runtime = v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)?;
+    Ok(envelope)
+}
+
 /// Returns the schema version marker of the active boundary family.
 ///
 /// Replaces direct use of the `NICKEL_VERSION_LATEST` constant outside
@@ -207,7 +228,7 @@ pub fn latest_version() -> u32 {
 /// fails Nickel evaluation/migration, and [`ConductorError::Workflow`] when
 /// the merged documents conflict or violate the `content_map` subset
 /// `external_data` invariant.
-pub(crate) fn merge_document_sources(
+pub fn merge_document_sources(
     config_sources: &[ConfigSource],
 ) -> Result<crate::config::NickelDocument, ConductorError> {
     let sources = config_sources.iter().map(merge::load_source).collect::<Result<Vec<_>, _>>()?;
@@ -326,13 +347,44 @@ pub(crate) fn restore_readable_fields(
 /// Returns [`ConductorError`] when the document cannot be converted to the
 /// latest schema, validation fails, or Nickel rendering fails.
 pub fn encode_document(document: crate::config::NickelDocument) -> Result<Vec<u8>, ConductorError> {
+    encode_document_with(document, false)
+}
+
+/// Encodes one configuration document with every conductor-owned runtime
+/// setting stated, defaults included.
+///
+/// This is the encode path for machine-generated documents: the same validation
+/// and rendering as [`encode_document`], but the runtime block is written in
+/// full instead of omitting values equal to their defaults. Tools keep the
+/// ordinary minimal encoding, so a generated default never collides with a user
+/// document that states another value.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when the document cannot be converted to the
+/// latest schema, validation fails, or Nickel rendering fails.
+pub fn encode_document_explicit(
+    document: crate::config::NickelDocument,
+) -> Result<Vec<u8>, ConductorError> {
+    encode_document_with(document, true)
+}
+
+/// Shared body of [`encode_document`] and [`encode_document_explicit`].
+fn encode_document_with(
+    document: crate::config::NickelDocument,
+    explicit_runtime: bool,
+) -> Result<Vec<u8>, ConductorError> {
     // Validate the content_map ⊆ external_data invariant before encoding.
     // This catches missing external_data entries at encode time (first
     // save), preventing silent production of an invalid document that would
     // fail on the next decode.
     document.validate_external_data_invariant()?;
     document.validate_payload_staging_invariant()?;
-    let envelope = into_boundary(document);
+    let envelope = if explicit_runtime {
+        into_boundary_explicit(document).map_err(ConductorError::Serialization)?
+    } else {
+        into_boundary(document)
+    };
     let bytes =
         mediapm_utils::nickel::render_document_as_nickel(&envelope, "configuration document")
             .map_err(ConductorError::Serialization)?;

@@ -19,6 +19,8 @@ use mediapm::MediaPmService;
 #[cfg(feature = "cli")]
 use mediapm::ToolRecheck;
 #[cfg(feature = "cli")]
+use mediapm::config::user_config::{self, UserCacheOverrides};
+#[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
     StatusIcon, format_report_block, print_error, print_hint, print_result,
@@ -399,10 +401,15 @@ async fn main_cli() -> anyhow::Result<()> {
     // reported path, the created layout, and the opened cache must be one
     // directory, or `global path` would describe a cache the run never used.
     let cli_tool_cache_dir = cli.tool_cache_dir.clone();
-    // `clap` has already decided CLI over env for these two; resolving the
-    // pair here keeps the defaults in one place for every cache open site.
-    let cache_ttls =
-        mediapm::CacheTtls::resolve(cli.metadata_cache_ttl_seconds, cli.content_cache_ttl_seconds);
+    // `clap` has already ranked CLI over env for these four; the user JSON
+    // document is applied beneath them where a cache policy is actually
+    // needed, so a command that touches no cache never reads or generates it.
+    let user_cache_overrides = UserCacheOverrides {
+        cache_entry_ttl_seconds: cli.user_cache_entry_ttl_seconds,
+        tool_content_cache_ttl_seconds: cli.user_tool_content_cache_ttl_seconds,
+        tool_metadata_cache_ttl_seconds: cli.user_tool_metadata_cache_ttl_seconds,
+        cache_prune_interval_seconds: cli.user_cache_prune_interval_seconds,
+    };
     // The CLI wants *resolved* runtime overrides, not a wire document, so the
     // resolved model is built directly. Every knob the CLI does not expose
     // keeps its `Default` value, which is exactly what resolving a boundary
@@ -442,7 +449,7 @@ async fn main_cli() -> anyhow::Result<()> {
         Command::Sync(args) => {
             // The library entry point judges the flag combination at the start
             // of the sync; the binary only maps the flags onto the options.
-            let options = sync_library_options(&args, cache_ttls);
+            let options = sync_library_options(&args, resolve_cache_ttls(user_cache_overrides)?);
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -512,7 +519,7 @@ async fn main_cli() -> anyhow::Result<()> {
                         .sync_tools_with_tag_update_checks(
                             recheck_override,
                             no_progress,
-                            cache_ttls,
+                            resolve_cache_ttls(user_cache_overrides)?,
                         )
                         .await?;
                     print_tool_sync_summary(&summary);
@@ -790,8 +797,18 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             GlobalCommand::ToolCache { command } => match command {
                 GlobalToolCacheCommand::Status => {
-                    let status =
-                        global_tool_cache_status(cli_tool_cache_dir.as_deref(), cache_ttls).await?;
+                    let runtime =
+                        mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
+                    let status = global_tool_cache_status(
+                        cli_tool_cache_dir.as_deref(),
+                        resolve_cache_ttls(user_cache_overrides)?,
+                        &runtime,
+                    )
+                    .await?;
+                    let reconstructed_cache_ttl = status.reconstructed_cache_ttl.map_or_else(
+                        || "disabled".to_string(),
+                        |ttl| format!("{}s", ttl.as_secs()),
+                    );
                     println!(
                         "{}",
                         format_report_block(
@@ -804,15 +821,21 @@ async fn main_cli() -> anyhow::Result<()> {
                                 ("store_dir", &status.store_dir.display()),
                                 ("index", &status.index.display()),
                                 ("entry_count", &status.entry_count),
+                                ("reconstructed_cache_ttl", &reconstructed_cache_ttl),
                             ],
                         )
                     );
                     Ok(())
                 }
                 GlobalToolCacheCommand::Prune => {
-                    let summary =
-                        global_tool_cache_prune_expired(cli_tool_cache_dir.as_deref(), cache_ttls)
-                            .await?;
+                    let runtime =
+                        mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
+                    let summary = global_tool_cache_prune_expired(
+                        cli_tool_cache_dir.as_deref(),
+                        resolve_cache_ttls(user_cache_overrides)?,
+                        &runtime,
+                    )
+                    .await?;
                     print_result(
                         StatusIcon::Success,
                         "tool cache pruned",
@@ -932,6 +955,21 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
         }
     }
     steps
+}
+
+/// Resolves the user-scope cache timings and maps them onto the cache policy.
+///
+/// `clap` has already ranked the CLI flag over the environment variable for
+/// each setting; this loads the user JSON document (generating it with
+/// explicit defaults when missing) and applies it beneath those overrides.
+///
+/// # Errors
+///
+/// Returns the user-config error when the document cannot be resolved, read,
+/// decoded, or generated.
+fn resolve_cache_ttls(overrides: UserCacheOverrides) -> anyhow::Result<mediapm::CacheTtls> {
+    let document = user_config::load_user_config()?;
+    Ok(mediapm::CacheTtls::from_user_timings(document.resolve(overrides)))
 }
 
 /// Builds the library-sync options `mediapm sync` runs with.
@@ -2040,6 +2078,77 @@ mod tests {
             vec![mediapm::SyncStep::Workflow, mediapm::SyncStep::Tools],
             "the selection must reach SyncLibraryOptions::steps exactly once per step"
         );
+    }
+
+    /// The full precedence chain for a user cache timing is
+    /// CLI > environment > user JSON document.
+    ///
+    /// `clap` ranks the first two into one field, and the document is applied
+    /// beneath them, so this pins the composition rather than either half:
+    /// the entry TTL comes from the environment over the document, the tool
+    /// content TTL from the CLI over the environment, and untouched settings
+    /// from the document.
+    #[test]
+    fn user_cache_timing_precedence_is_cli_over_env_over_json() {
+        struct EnvRestore(&'static str, Option<OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: the process env lock is held for the whole test.
+                unsafe {
+                    match &self.1 {
+                        Some(value) => std::env::set_var(self.0, value),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+        }
+
+        let _lock = mediapm::example_isolation::lock_process_env();
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("mediapm").join("config.json");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"user_cache_entry_ttl_seconds":10,"user_tool_content_cache_ttl_seconds":20,"user_tool_metadata_cache_ttl_seconds":30,"user_cache_prune_interval_seconds":40}"#,
+        )
+        .expect("seed config");
+
+        let guards = [
+            EnvRestore("MEDIAPM_USER_CONFIG_FILE", std::env::var_os("MEDIAPM_USER_CONFIG_FILE")),
+            EnvRestore(
+                "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS",
+                std::env::var_os("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS"),
+            ),
+            EnvRestore(
+                "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS",
+                std::env::var_os("MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS"),
+            ),
+        ];
+        // SAFETY: the env lock is held and every guard restores its variable.
+        unsafe {
+            std::env::set_var("MEDIAPM_USER_CONFIG_FILE", &path);
+            std::env::set_var("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS", "11");
+            std::env::set_var("MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS", "21");
+        }
+
+        let cli =
+            Cli::try_parse_from(["mediapm", "--user-tool-content-cache-ttl-seconds", "22", "sync"])
+                .expect("sync parses");
+        let overrides = super::UserCacheOverrides {
+            cache_entry_ttl_seconds: cli.user_cache_entry_ttl_seconds,
+            tool_content_cache_ttl_seconds: cli.user_tool_content_cache_ttl_seconds,
+            tool_metadata_cache_ttl_seconds: cli.user_tool_metadata_cache_ttl_seconds,
+            cache_prune_interval_seconds: cli.user_cache_prune_interval_seconds,
+        };
+        let timings = mediapm::config::user_config::load_user_config()
+            .expect("user config loads")
+            .resolve(overrides);
+
+        assert_eq!(timings.cache_entry_ttl_seconds, 11, "environment beats the document");
+        assert_eq!(timings.tool_content_cache_ttl_seconds, 22, "CLI beats the environment");
+        assert_eq!(timings.tool_metadata_cache_ttl_seconds, 30, "document value with no override");
+        assert_eq!(timings.cache_prune_interval_seconds, 40, "document value with no override");
+        drop(guards);
     }
 
     /// `--repin-tools` and `--only` reach the sync options as parsed.

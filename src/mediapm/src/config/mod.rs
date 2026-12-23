@@ -14,6 +14,7 @@
 //! | [`source_types`] | Media source, step, and tool types |
 //! | [`hierarchy_types`] | Hierarchy node, path, and flattening utilities |
 //! | [`nickel_io`] | Evaluate `.ncl` files to JSON, render terms, state I/O |
+//! | [`user_config`] | User-scope JSON config: path, strict versioned load, atomic generation |
 //! | [`versions`] | The `mediapm.ncl` document model, schema version dispatch, and the `*Latest` boundary types |
 //!
 //! This module holds the resolved (option-free) types only. The wire-shaped
@@ -29,6 +30,7 @@ pub mod hierarchy_types;
 pub mod nickel_io;
 pub mod output_types;
 pub mod source_types;
+pub mod user_config;
 pub mod versions;
 
 pub use hierarchy_types::{
@@ -438,6 +440,27 @@ impl MediaRuntimeStorage {
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
         self.cas.verify_on_read.to_verify_strategies()
+    }
+
+    /// Verify strategies and reconstructed-bytes cache TTL for opening a CAS.
+    ///
+    /// The exhaustive destructure is deliberate: a field added to the CAS
+    /// policy must be classified here, so it cannot be silently dropped from
+    /// the open.
+    #[must_use]
+    pub fn cas_open_policy(
+        &self,
+    ) -> (Vec<mediapm_cas::VerifyTriggerStrategy>, std::time::Duration) {
+        let mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale } =
+            self.cas.verify_on_read;
+        let stated =
+            mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale };
+        (
+            stated.to_verify_strategies(),
+            std::time::Duration::from_secs(
+                self.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
+            ),
+        )
     }
 }
 
@@ -962,6 +985,59 @@ mod tests {
         assert_eq!(
             storage.to_verify_strategies(),
             vec![VerifyTriggerStrategy::Sample { denominator: u32::MAX }]
+        );
+    }
+
+    /// The all-false object is verification off: an empty list, not the
+    /// defaults.
+    #[test]
+    fn config_to_verify_strategies_all_false_is_empty() {
+        let storage = MediaRuntimeStorage {
+            cas: serde_json::from_value(serde_json::json!({
+                "verify_on_read": { "always": false, "modified": false, "sample": false, "stale": false },
+            }))
+            .expect("the all-false object decodes"),
+            ..MediaRuntimeStorage::default()
+        };
+
+        assert_eq!(storage.to_verify_strategies(), Vec::<VerifyTriggerStrategy>::new());
+    }
+
+    /// Every enabled strategy keeps its parameter and the lifecycle TTL
+    /// travels beside it, so neither is dropped on the way to a CAS open.
+    #[test]
+    fn cas_open_policy_keeps_strategy_parameters_and_the_ttl() {
+        let storage = MediaRuntimeStorage {
+            cas: mediapm_conductor::config::RuntimeCasConfig {
+                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
+                    always: true,
+                    modified: false,
+                    sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
+                    stale: Some(mediapm_conductor::config::StaleVerifyConfig {
+                        timeout_seconds: 42,
+                    }),
+                },
+            },
+            lifecycle: RuntimeLifecycleConfig {
+                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                    cas_reconstructed_cache_ttl_seconds: 123,
+                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+                },
+                ..RuntimeLifecycleConfig::default()
+            },
+            ..MediaRuntimeStorage::default()
+        };
+
+        assert_eq!(
+            storage.cas_open_policy(),
+            (
+                vec![
+                    VerifyTriggerStrategy::Always,
+                    VerifyTriggerStrategy::Sample { denominator: 7 },
+                    VerifyTriggerStrategy::Stale { timeout: std::time::Duration::from_secs(42) },
+                ],
+                std::time::Duration::from_secs(123),
+            )
         );
     }
 }

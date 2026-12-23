@@ -1503,6 +1503,18 @@ fn load_unified_config_from_paths(
     Ok(merged.to_unified())
 }
 
+/// Resolves the conductor runtime policy from config documents alone.
+///
+/// Used by entry points that open their CAS before any workflow state is
+/// loaded: the CAS verify strategies and the reconstructed-bytes cache TTL are
+/// runtime policy, so they must be read from the same merged document set the
+/// run itself will use rather than from a hard-coded default.
+pub(crate) fn load_runtime_config_from_paths(
+    config_paths: &[ConfigSource],
+) -> Result<crate::config::ConductorRuntimeConfig, ConductorError> {
+    Ok(load_unified_config_from_paths(config_paths)?.runtime)
+}
+
 /// Loads the unified configuration and persisted orchestration state.
 ///
 /// `config_paths` is the list the caller discovered once and also derives the

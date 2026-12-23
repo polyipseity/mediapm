@@ -61,6 +61,7 @@ rand = { workspace = true, features = ["std", "std_rng"] }
 chromaprint-next = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "std"], optional = true }
 clap_complete = { workspace = true, optional = true }
+dirs.workspace = true
 dotenvy.workspace = true
 futures-util.workspace = true
 libc.workspace = true

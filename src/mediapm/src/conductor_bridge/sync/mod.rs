@@ -2861,10 +2861,12 @@ pub(crate) async fn reconcile_desired_tools_until(
     // from here to the shutdown below — bar setup, dependency edges, the
     // pool's captured failure — is infallible, so every exit that holds a
     // handle still passes through that shutdown.
-    let cache = Cache::open_with_strategies(
+    let (verify_strategies, reconstructed_cache_ttl) = runtime.cas_open_policy();
+    let cache = Cache::open_with_strategies_and_cache_ttl(
         &cache_root,
         &[content_domain, metadata_domain],
-        generated_doc.runtime.to_verify_strategies(),
+        verify_strategies,
+        reconstructed_cache_ttl,
     )
     .await
     .map(ToolDownloadCache::from_cache)

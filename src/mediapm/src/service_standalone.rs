@@ -84,6 +84,35 @@ pub fn resolve_effective_paths_for_root(
     MediaPmPaths::from_root(root_dir).with_overrides(&overrides)
 }
 
+/// Resolves the workspace runtime policy for a root, merging the mediapm
+/// document with caller overrides exactly as the service does.
+///
+/// Standalone entry points that touch a CAS without building a service (the
+/// global tool-cache maintenance commands) use this so the verify strategies
+/// and reconstructed-bytes cache TTL they open with are the same ones a run
+/// would use.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Io`] if the document cannot be read, or
+/// [`MediaPmError::Serialization`] if it cannot be parsed.
+pub fn resolve_effective_runtime_storage_for_root(
+    root_dir: &Path,
+    runtime_storage_overrides: &MediaRuntimeStorage,
+) -> Result<MediaRuntimeStorage, MediaPmError> {
+    let effective_paths = MediaPmPaths::from_root(root_dir);
+    let doc = ensure_and_load_mediapm_document(&effective_paths)?;
+    let mut runtime = doc.runtime.clone();
+    runtime.tools = doc.tools.clone();
+    let base_paths = crate::config::RuntimeBasePaths {
+        workspace_root: root_dir.to_path_buf(),
+        mediapm_dir: effective_paths.runtime_root.clone(),
+    };
+    let resolved_document_runtime =
+        crate::config::versions::resolve_runtime_storage(&runtime, &doc.auth, &base_paths);
+    Ok(crate::merge_runtime_storage(&resolved_document_runtime, runtime_storage_overrides))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

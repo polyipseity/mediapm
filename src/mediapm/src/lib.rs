@@ -109,7 +109,10 @@ pub use materializer::progress_labels::{MaterializationBarLabel, split_entry_pat
 pub use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 pub use paths::MediaPmPaths;
 pub use service::MediaPmService;
-pub use service_standalone::{registered_builtin_ids, resolve_effective_paths_for_root};
+pub use service_standalone::{
+    registered_builtin_ids, resolve_effective_paths_for_root,
+    resolve_effective_runtime_storage_for_root,
+};
 pub use sync_report::{
     SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncPhaseTimeouts,
     SyncProgressOverrides, SyncStep,

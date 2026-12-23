@@ -2,6 +2,8 @@
 
 mod builtin_standalone;
 mod builtins;
+/// The runtime CAS policy reaches the store the service opens.
+mod cas_open_policy;
 /// Versioned config behavior, including the v6 instance-key secret policy.
 mod config_versions;
 mod demo;

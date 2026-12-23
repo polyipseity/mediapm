@@ -209,7 +209,6 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 .and_then(Clone::clone)
                 .unwrap_or_else(|| root.join(defaults::DEFAULT_CONDUCTOR_DIR_NAME));
             let paths = RuntimeStoragePaths::resolve_for(&conductor_dir, &overrides);
-            let cas = ConfiguredCas::FileSystem(FileSystemCas::open(&paths.cas_store_dir).await?);
             // Ensure runtime environment files exist; the registry this root
             // seeds and exemplifies is this crate's table first, then the
             // conductor CLI's clap readers.
@@ -230,7 +229,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 &conductor_dir,
                 crate::runtime_env::default_runtime_env_file_names(),
             )?;
-            let config_paths = crate::conductor_impl::discover_config_paths(&paths)?;
+            let (cas, config_paths) = open_configured_cas(&paths).await?;
             let boot = crate::conductor_impl::boot_secret_mode(
                 &config_paths,
                 &paths,
@@ -241,6 +240,32 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
             Ok(Conductor::new(paths, cas, boot.mode, boot.verifier))
         })
         .await
+}
+
+/// Opens the conductor CAS with the runtime policy from the merged config
+/// documents.
+///
+/// Returns the documents too, so boot-secret resolution loads the same set
+/// the CAS was opened with instead of rediscovering them.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when the config documents cannot be discovered
+/// or loaded, or when the CAS store cannot be opened.
+pub async fn open_configured_cas(
+    paths: &RuntimeStoragePaths,
+) -> Result<(ConfiguredCas, Vec<ConfigSource>), ConductorError> {
+    let config_paths = crate::conductor_impl::discover_config_paths(paths)?;
+    let runtime = crate::conductor_impl::load_runtime_config_from_paths(&config_paths)?;
+    let cas = ConfiguredCas::FileSystem(
+        FileSystemCas::open_with_strategies_and_cache_ttl(
+            &paths.cas_store_dir,
+            runtime.to_verify_strategies(),
+            std::time::Duration::from_secs(runtime.lifecycle.cas_reconstructed_cache_ttl_seconds),
+        )
+        .await?,
+    );
+    Ok((cas, config_paths))
 }
 
 async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), ConductorError> {

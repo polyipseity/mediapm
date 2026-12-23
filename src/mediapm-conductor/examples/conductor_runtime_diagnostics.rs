@@ -16,7 +16,8 @@ use mediapm_conductor::{
     WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
 use mediapm_utils::report::{
-    format_example_end, format_example_start, format_report_block, format_rule,
+    format_example_end, format_example_section, format_example_start, format_report_block,
+    format_rule,
 };
 
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
@@ -103,6 +104,10 @@ async fn run_diagnostics_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     );
 
     println!("{}", format_example_start("conductor_runtime_diagnostics"));
+    println!(
+        "{}",
+        format_example_section("start", [format!("workspace root: {}", root.display())])
+    );
     println!("{}", format_rule("run"));
     let summary = conductor.run_workflow("diagnostics_demo", RunWorkflowOptions::default()).await?;
     let failed = summary.failed_steps + summary.blocked_steps;
@@ -135,6 +140,7 @@ async fn run_diagnostics_demo(roots: &ExampleRoots) -> ExampleResult<()> {
 
     conductor.shutdown().await?;
 
+    println!("{}", format_example_section("result", ["runtime diagnostics: collected"]));
     println!("{}", format_example_end("conductor_runtime_diagnostics"));
 
     Ok(())

@@ -213,6 +213,12 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasStore<J, M, B> {
         self.bg_engine.reconstructed_cache_stats()
     }
 
+    /// TTL of the reconstructed-bytes cache, or `None` when the cache is
+    /// disabled (zero TTL).
+    pub fn reconstructed_cache_ttl(&self) -> Option<Duration> {
+        self.bg_engine.reconstructed_cache_ttl()
+    }
+
     /// Refuses a constraint whose target this store does not hold.
     ///
     /// A constraint says how to rebuild one object from other objects, so a

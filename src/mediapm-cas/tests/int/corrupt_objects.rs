@@ -331,3 +331,28 @@ async fn a_clearing_failure_on_missing_indexed_fallback_still_serves_the_verifie
         "a best-effort clearing failure must leave the on-disk corruption record for the collapse pass"
     );
 }
+
+/// An empty strategy list is verification off, not a request for defaults: a
+/// tampered payload reads back as stored instead of raising a verification
+/// error. This is the all-false runtime policy's CAS shape.
+#[tokio::test]
+async fn an_empty_strategy_list_disables_verification() {
+    let dir = common::output_dir();
+    let cas = mediapm_cas::FileSystemCas::open_with_strategies_and_cache_ttl(
+        dir.path(),
+        Vec::new(),
+        mediapm_cas::defaults::CACHE_TTL,
+    )
+    .await
+    .expect("an empty strategy list opens");
+
+    let data = Bytes::from(common::similar(b'E', b"EMPTY_POLICY"));
+    let hash = cas.put(data).await.unwrap();
+    cas.run_maintenance_cycle().await.unwrap();
+    let full = common::form_paths(&cas, hash).0;
+    common::corrupt(&full);
+
+    let read = cas.get(hash).await.expect("no strategy means no verification");
+    assert_eq!(read.as_ref(), b"not the bytes this hash names");
+    cas.close().await;
+}

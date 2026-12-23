@@ -10882,18 +10882,18 @@ mod tests {
             rows.push(format!("| {key} | {} | {url} |", sha256_hex(&stored)));
         }
         let expected = format!(
-            "# mediapm tool payload: ffmpeg\n\n## Assets\n\n\
+            "# mediapm tool payload: ffmpeg\n\n## assets\n\n\
              | path | sha256 | source |\n| --- | --- | --- |\n{}\n\n\
-             ## Provenance\n\n\
-             Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
-             serve these bytes from the content cache instead of fetching them. The source\n\
+             ## provenance\n\n\
+             provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+             serve these bytes from the content cache instead of fetching them. the source\n\
              column names each source's first declared candidate, not necessarily the\n\
-             candidate that served it. Each hash is the\n\
+             candidate that served it. each hash is the\n\
              SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
              materializes, not a file on disk, so this table is not directly consumable by\n\
-             `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
-             ## Contents\n\n\
-             Managed by mediapm. Editing this file changes the payload content map.\n",
+             `sha256sum -c`. the content map itself addresses entries by BLAKE3.\n\n\
+             ## contents\n\n\
+             managed by mediapm. editing this file changes the payload content map.\n",
             rows.join("\n")
         );
         assert_eq!(readme_text(&result, &cas).await, expected);

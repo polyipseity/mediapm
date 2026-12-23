@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
-use mediapm_conductor::cache::Cache;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
@@ -29,8 +28,7 @@ use crate::conductor_bridge::documents::{
 };
 use crate::conductor_bridge::sync::{
     MediapmSecretPolicy, ToolDeployments, apply_resolved_field_backfills,
-    mirror_secret_policy_into_generated_document,
-    mirror_step_output_policy_into_generated_document, open_workspace_cas_store,
+    mirror_runtime_into_generated_document, open_workspace_cas_store,
     reconcile_desired_tools_until,
 };
 use crate::config::ToolRecheck;
@@ -715,18 +713,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                     )
                 })?,
             };
-            let content_domain = cache_ttls.content_domain();
-            let metadata_domain = cache_ttls.metadata_domain();
             // A warning check is a point-in-time read: it resolves metadata and
             // returns, so the 24-hour background prune loop a normal open
             // starts would only hold the store's lock past this call. Opening
             // without that background loop means the cache's drop releases the
             // lock immediately, which lets the next check in the same process
             // open the same store without contending with a lingering task.
-            let cache = match Cache::open_without_background_with_strategies(
+            let cache = match crate::global::open_user_tool_cache(
                 &cache_root,
-                &[content_domain, metadata_domain],
-                effective.to_verify_strategies(),
+                cache_ttls,
+                effective,
             )
             .await
             {
@@ -1609,9 +1605,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             })
             .collect();
 
-        let platform_inherited_env_vars =
-            runtime_storage.environment.conductor.platform_inherited_env_vars.clone();
-
         // Run the reconciliation.
         // Load current state before reconciliation (needed for skip logic).
         let mut state = load_mediapm_state_document(&effective_paths.mediapm_state_json)?;
@@ -1629,20 +1622,15 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let (tool_screen, tool_overall) =
             terminal.screen().with_overall("syncing tools", 1).build();
 
-        // The merged document is the single authority for these two booleans;
-        // handing them in avoids rereading `mediapm.ncl` inside the phase.
-        let secret_policy = MediapmSecretPolicy {
-            use_secret: runtime_storage.instance_key_secret.use_secret,
-            require_generated_format: runtime_storage.instance_key_secret.require_generated_format,
-        };
+        // The merged runtime is the single authority for every conductor-owned
+        // setting; handing it in avoids rereading `mediapm.ncl` inside the
+        // phase.
         let tool_overall: Arc<dyn ProgressBarApi> = Arc::new(tool_overall);
         let outcome_result = reconcile_desired_tools_until(
             workspace_cas,
             effective_paths,
-            secret_policy,
+            runtime_storage,
             &desired_tools,
-            &platform_inherited_env_vars,
-            runtime_storage.materialization.conductor.payload_staging,
             recheck_override,
             &state,
             runtime_storage.cache_root_override.as_deref(),
@@ -1650,7 +1638,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &tool_screen,
             Some(Arc::clone(&tool_overall)),
             deadline,
-            runtime_storage.step_outputs,
             cache_ttls,
         )
         .await;
@@ -1887,11 +1874,7 @@ impl MediaPmService<FileSystemCas> {
             require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
         };
         if effective_paths.conductor_generated_ncl.exists() {
-            mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
-            mirror_step_output_policy_into_generated_document(
-                &effective_paths,
-                merged_runtime.step_outputs,
-            )?;
+            mirror_runtime_into_generated_document(&effective_paths, &merged_runtime)?;
         }
         let policy = restrict_secret_policy(*operator_policy, config_policy);
 
@@ -1902,10 +1885,14 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let strategies = runtime_storage_overrides.to_verify_strategies();
-        let cas = FileSystemCas::open_with_strategies(&conductor_cas_root, strategies)
-            .await
-            .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
+        let (strategies, cache_ttl) = merged_runtime.cas_open_policy();
+        let cas = FileSystemCas::open_with_strategies_and_cache_ttl(
+            &conductor_cas_root,
+            strategies,
+            cache_ttl,
+        )
+        .await
+        .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
 
         // Build the conductor. Wire the mediapm-managed conductor documents
         // (user + generated) and the volatile state file so `run_workflow`
@@ -2641,11 +2628,7 @@ impl MediaPmService<InMemoryCas> {
         // generated document, so no test reaches it and nothing here can change
         // a real run's policy.
         if paths.conductor_generated_ncl.exists() {
-            mirror_secret_policy_into_generated_document(&paths, config_policy)?;
-            mirror_step_output_policy_into_generated_document(
-                &paths,
-                crate::config::RuntimeStepOutputConfig::default(),
-            )?;
+            mirror_runtime_into_generated_document(&paths, &MediaRuntimeStorage::default())?;
         }
         let policy = restrict_secret_policy(default_secret_policy(), config_policy);
 
@@ -2781,6 +2764,8 @@ mod materialize_document_reloads {
 #[cfg(test)]
 mod tests {
     use indicatif::InMemoryTerm;
+    #[cfg(feature = "media-tagger")]
+    use mediapm_conductor::cache::Cache;
     use mediapm_conductor::decode_state_json;
     use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
     use mediapm_utils::progress::{TestDimensionSource, TrackStatus};
@@ -3178,6 +3163,58 @@ mod tests {
                 .await
                 .expect("fetched tool sync check"),
             "a fetched tool whose record has an empty content map still needs a sync"
+        );
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// The tool check's download-cache open applies the resolved runtime
+    /// policy: the non-default reconstructed-bytes TTL reaches the opened
+    /// cache, so an open that silently kept the CAS default fails here.
+    #[cfg(feature = "media-tagger")]
+    #[tokio::test]
+    async fn logical_tool_requires_sync_opens_with_the_runtime_policy() {
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        seed_yt_dlp_latest_metadata(cache_root.path()).await;
+
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            tools: BTreeMap::from([("yt-dlp".to_string(), ToolRequirement::default())]),
+            cas: mediapm_conductor::config::RuntimeCasConfig {
+                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
+                    always: true,
+                    ..mediapm_conductor::config::VerifyOnReadConfig::default()
+                },
+            },
+            lifecycle: crate::config::RuntimeLifecycleConfig {
+                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                    cas_reconstructed_cache_ttl_seconds: 123,
+                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+                },
+                ..crate::config::RuntimeLifecycleConfig::default()
+            },
+            ..MediaRuntimeStorage::default()
+        };
+        let service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+
+        let mut state = MediaPmState::default();
+        state.managed_tools.push(recorded_tool("yt-dlp", YT_DLP_SEEDED_COMMIT, ""));
+
+        let _ = crate::global::opened_cache_policy::take();
+        assert!(
+            service
+                .logical_tool_requires_sync("yt-dlp", &state, CacheTtls::default())
+                .await
+                .expect("fetched tool sync check"),
+            "a fetched tool whose record has an empty content map still needs a sync"
+        );
+        assert_eq!(
+            crate::global::opened_cache_policy::take(),
+            Some(123),
+            "the runtime's reconstructed-bytes cache TTL reaches the tool check's download cache",
         );
         service.shutdown().await.expect("service shutdown");
     }

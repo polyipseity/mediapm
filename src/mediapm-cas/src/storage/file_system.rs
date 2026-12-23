@@ -115,6 +115,26 @@ impl FileSystemCas {
         verify_strategies: Vec<VerifyTriggerStrategy>,
         _bg_interval: Duration,
     ) -> Result<Self, CasError> {
+        Self::open_with_strategies_and_cache_ttl(dir, verify_strategies, defaults::CACHE_TTL).await
+    }
+
+    /// Open or create a file-system CAS store at `dir` with the given verify
+    /// strategies and reconstructed-bytes cache TTL.
+    ///
+    /// `cache_ttl` is the resolved
+    /// `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds` policy; a zero
+    /// TTL disables the reconstructed-bytes cache. A caller with no runtime
+    /// document passes [`crate::defaults::CACHE_TTL`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CasError::LockContention`] if the directory is already
+    /// locked by another [`FileSystemCas`] instance.
+    pub async fn open_with_strategies_and_cache_ttl(
+        dir: &Path,
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+        cache_ttl: Duration,
+    ) -> Result<Self, CasError> {
         // One gate for the whole store: the WAL, the blob store, and the
         // metadata store (which writes through the blob store) all lease
         // against it, so closing it quiesces every file-system mutation the
@@ -135,7 +155,7 @@ impl FileSystemCas {
         .await?;
         let metadata = FileSystemMetadataStore::new(blob.clone())?;
         metadata.rebuild_from_wal(&wal).await?;
-        let store = Arc::new(CasStore::new(wal, metadata, blob, start_pos, defaults::CACHE_TTL));
+        let store = Arc::new(CasStore::new(wal, metadata, blob, start_pos, cache_ttl));
 
         // Spawn the single convergence loop. This flag belongs to the guard;
         // foreground replay and drains keep their own cancellation state.
