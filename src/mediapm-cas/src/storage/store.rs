@@ -424,6 +424,12 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasConvergenceApi for CasStore<J, M
 #[async_trait]
 impl<J: Wal, M: MetadataStore, B: BlobStore> CasMaintenanceApi for CasStore<J, M, B> {
     async fn run_maintenance_cycle(&self) -> Result<OptimizeReport, CasError> {
+        // Serialize whole foreground passes with the background loop: both use
+        // the same pass lock so they cannot overlap or duplicate a pass.
+        // `run_wal_consumer()` still takes the WAL consume lock internally,
+        // which is safe because the pass lock is held for the full call and the
+        // consume lock is only ever taken inside it.
+        let _pass_guard = self.bg_engine.maintenance_pass_lock().lock().await;
         // The old cycle is retained for callers that expect a full pass. The
         // convergence drain is the new unit of work; this wrapper keeps the
         // report shape and the full-pass semantics together.

@@ -236,6 +236,12 @@ impl FileSystemCas {
                 let requested = maintenance_clone.take_request();
                 let due = deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
                 if requested || due {
+                    // Serialize the whole pass with foreground
+                    // `run_maintenance_cycle()`: hold the pass lock across
+                    // cursor load, pass execution, and cursor/deadline
+                    // handling so a foreground pass cannot overlap. Do not hold
+                    // it across the idle wait below.
+                    let _pass_guard = store_clone.bg_engine().maintenance_pass_lock().lock().await;
                     let resume = cursor.load().await.unwrap_or_default();
                     let control = MaintenanceControl::new(
                         cursor.clone(),
@@ -469,7 +475,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::FileSystemCas;
-    use crate::api::{CasApi, CasConvergenceApi, ConstraintApi, ObjectEncoding};
+    use crate::api::{CasApi, CasConvergenceApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding};
     use crate::config::CasOpenOptions;
     use crate::hash::Hash;
     use crate::storage::maintenance::{MaintenanceCursor, MaintenancePhase, MaintenanceProgress};
@@ -898,6 +904,48 @@ mod tests {
         cas.request_maintenance();
         wait_until("fallback pass", || cas.maintenance_completed_passes() >= 1).await;
         assert_eq!(cas.get(hash).await.unwrap(), Bytes::from_static(b"corrupt-cursor"));
+    }
+
+    /// A foreground full maintenance cycle must not overlap with a background
+    /// pass. The background loop holds the shared pass lock across the whole
+    /// pass, so a foreground cycle blocks until the background pass releases it.
+    #[tokio::test(start_paused = true)]
+    async fn foreground_maintenance_cycle_does_not_run_concurrently_with_background_pass() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let cas = open_with_interval(dir.path(), Duration::from_hours(1)).await;
+        past_setup_grace().await;
+
+        let gate = cas.maintenance.arm_pass_gate();
+        cas.request_maintenance();
+        gate.entered.notified().await;
+        assert!(
+            cas.maintenance.started_passes() > cas.maintenance.finished_passes(),
+            "the gated background pass must be running"
+        );
+        assert_eq!(cas.maintenance_completed_passes(), 0, "no pass should have completed yet");
+
+        let foreground = {
+            let cas = cas.clone();
+            tokio::spawn(async move { cas.run_maintenance_cycle().await })
+        };
+
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_millis(50)).await;
+            settle().await;
+        }
+        assert!(
+            !foreground.is_finished(),
+            "foreground pass must wait while background pass holds the lock/gate"
+        );
+        assert_eq!(cas.maintenance_completed_passes(), 0, "background pass is still gated");
+
+        gate.release.notify_one();
+        let result = foreground.await.unwrap();
+        assert!(result.is_ok(), "foreground maintenance cycle should succeed: {result:?}");
+        assert!(
+            cas.maintenance_completed_passes() >= 1,
+            "at least one pass should complete after the gate is released"
+        );
     }
 
     #[tokio::test(start_paused = true)]

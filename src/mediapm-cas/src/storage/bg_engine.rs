@@ -187,6 +187,17 @@ pub struct BackgroundEngine<J: Wal, M: MetadataStore, B: BlobStore> {
     /// Shared through [`Arc`] so [`Clone`] copies participate in the same
     /// critical section rather than each running an independent replay.
     consume_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes whole maintenance passes across every consumer sharing this
+    /// store. A foreground `run_maintenance_cycle` and the background
+    /// scheduled/triggered loop must not run a pass at the same time, or they
+    /// duplicate work and race pass-level side effects. Callers hold this lock
+    /// for the full pass; `run_wal_consumer()` still takes `consume_lock` for
+    /// WAL replay, which remains safe because a pass holds both in the same
+    /// order (pass lock, then consume lock inside the pass).
+    ///
+    /// Shared through [`Arc`] so [`Clone`] copies participate in the same
+    /// critical section rather than each running an independent pass.
+    maintenance_pass_lock: Arc<tokio::sync::Mutex<()>>,
     cancelled: Arc<AtomicBool>,
     /// Shared reconstructed-bytes cache (see `reconstructed_cache` module;
     /// spec `src/mediapm-cas/AGENTS.md` §5.6). `None` when caching is
@@ -216,10 +227,18 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             read_view,
             checkpoint: AtomicU64::new(start_pos.as_u64()),
             consume_lock: Arc::new(tokio::sync::Mutex::new(())),
+            maintenance_pass_lock: Arc::new(tokio::sync::Mutex::new(())),
             cancelled: Arc::new(AtomicBool::new(false)),
             reconstructed_cache,
             work: Arc::new(ConvergenceWork::default()),
         }
+    }
+
+    /// Lock that serializes whole maintenance passes across callers sharing
+    /// this engine. Callers hold the guard for the full pass so a foreground
+    /// cycle and the background loop cannot overlap.
+    pub(crate) fn maintenance_pass_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {
+        &self.maintenance_pass_lock
     }
 
     /// Queue one hash for convergence and wake an idle loop.
@@ -1497,6 +1516,7 @@ where
             read_view: self.read_view.clone(),
             checkpoint: AtomicU64::new(self.checkpoint.load(Ordering::SeqCst)),
             consume_lock: self.consume_lock.clone(),
+            maintenance_pass_lock: self.maintenance_pass_lock.clone(),
             cancelled: self.cancelled.clone(),
             reconstructed_cache: self.reconstructed_cache.clone(),
             work: Arc::clone(&self.work),
