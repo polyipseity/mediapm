@@ -111,9 +111,13 @@ impl MediaPmPaths {
     }
 
     /// Returns the runtime-scoped cache root (`<runtime>/cache`).
+    ///
+    /// The conductor owns this layout and derives the same root for its
+    /// maintenance cursor; mediapm reuses that helper instead of joining
+    /// `cache` a second time.
     #[must_use]
     pub fn workspace_cache_dir(&self) -> PathBuf {
-        self.runtime_root.join("cache")
+        mediapm_conductor::cache::workspace_cache_root(&self.runtime_root)
     }
 
     /// Returns the runtime-scoped shared cache store (`<runtime>/cache/store`).

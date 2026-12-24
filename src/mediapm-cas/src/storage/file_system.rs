@@ -688,9 +688,11 @@ mod tests {
 
     /// A pass that spans several intervals arms the next one at completion.
     ///
-    /// The gate holds the pass open across three intervals. The next pass is
-    /// then due exactly one interval after the held pass completes: not from
-    /// its start, which already passed, and not immediately.
+    /// The pre-pass test gate holds the loop at the pass boundary (before the
+    /// pass body runs) across three interval advances. The proof is
+    /// pass-level: no second pass starts while a pass is held, and the next
+    /// scheduled pass is due one interval after the held pass completes, not
+    /// from its start and not immediately.
     #[tokio::test(start_paused = true)]
     async fn interval_starts_after_a_pass_completes() {
         const INTERVAL: Duration = Duration::from_millis(100);
@@ -838,6 +840,15 @@ mod tests {
         let extra = cas.put(Bytes::from_static(b"written during a running pass")).await.unwrap();
         cas.set_constraint(extra, [hashes[0]].into()).await.unwrap();
         hashes.push(extra);
+
+        // Pin that the background pass was still in flight after the
+        // foreground write, so the overlap is asserted rather than inferred
+        // from the target count.
+        assert_eq!(
+            cas.maintenance.finished_passes(),
+            0,
+            "the background pass must still be running during the foreground write"
+        );
 
         wait_until("the pass to finish", || cas.maintenance.finished_passes() >= 1).await;
         for hash in &hashes {

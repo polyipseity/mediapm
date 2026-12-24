@@ -160,7 +160,8 @@ mod tests {
     use super::*;
 
     fn cursor_path(dir: &Path) -> std::path::PathBuf {
-        dir.join("cache").join("conductor").join("maintenance.json")
+        let cache_root = crate::cache::workspace_cache_root(dir);
+        crate::cache::maintenance_cursor_path(&cache_root)
     }
 
     #[test]

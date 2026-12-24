@@ -55,6 +55,23 @@ impl InMemoryMetadataStore {
     }
 }
 
+/// Apply the live-target constraint edit to one set of bases.
+///
+/// Removes dead bases, keeps the empty sentinel, and re-pins `{empty}` when
+/// every non-sentinel base was dead, so a prune never widens a constraint to
+/// "any base". Returns the number of bases removed. Shared by the bulk
+/// `MetadataStore::prune_targets` walk and the single-target
+/// `MetadataStore::prune_target` edit.
+fn prune_live_bases(live_bases: &mut BTreeSet<Hash>, live: &HashSet<Hash>) -> usize {
+    let before = live_bases.len();
+    live_bases.retain(|b| *b == Hash::empty() || live.contains(b));
+    let removed = before - live_bases.len();
+    if before > 0 && live_bases.is_empty() {
+        live_bases.insert(Hash::empty());
+    }
+    removed
+}
+
 #[async_trait]
 impl MetadataStore for InMemoryMetadataStore {
     async fn put(&self, hash: Hash, entry: MetadataEntry) -> Result<(), CasError> {
@@ -130,18 +147,9 @@ impl MetadataStore for InMemoryMetadataStore {
                 targets += 1;
                 return false;
             }
-            // Keep the empty sentinel: it is a base the store answers for
-            // without holding it, and a target that named only it must stay
-            // full. A set that was non-empty and lost every live base becomes
-            // `{empty}` instead of being dropped or emptied, because an empty
-            // or absent set means "any base" and widening a constraint is not a
-            // prune's job. `{empty}` is the safe non-widening representation.
-            let before = live_bases.len();
-            live_bases.retain(|b| *b == Hash::empty() || live.contains(b));
-            bases += before - live_bases.len();
-            if before > 0 && live_bases.is_empty() {
-                live_bases.insert(Hash::empty());
-            }
+            // The live-target edit is shared with the single-target path so
+            // the sentinel and non-widening rules cannot drift.
+            bases += prune_live_bases(&mut *live_bases, live);
             true
         });
         Ok(PrunedConstraints { targets, bases })
@@ -163,12 +171,7 @@ impl MetadataStore for InMemoryMetadataStore {
         // sentinel, and pin `{empty}` when every base was dead so the prune
         // never widens a constraint to "any base".
         if let Some(mut live_bases) = self.constraints.get_mut(&target) {
-            let before = live_bases.len();
-            live_bases.retain(|b| *b == Hash::empty() || live.contains(b));
-            pruned.bases += before - live_bases.len();
-            if before > 0 && live_bases.is_empty() {
-                live_bases.insert(Hash::empty());
-            }
+            pruned.bases += prune_live_bases(&mut *live_bases, live);
         }
         Ok(pruned)
     }
