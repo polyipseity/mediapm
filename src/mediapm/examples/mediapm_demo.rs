@@ -1142,7 +1142,7 @@ async fn main() -> ExampleResult<()> {
             PreflightOptions::from_flag(cli.no_cross_build),
         )?;
     }
-    let paths = generate_demo_outputs(true, &roots).await?;
+    let paths = Box::pin(generate_demo_outputs(true, &roots)).await?;
     print_lines(&result_framing_lines(&paths.output_root, true));
     Ok(())
 }
@@ -1252,7 +1252,9 @@ mod tests {
     async fn offline_manifest_keeps_summary_and_one_anchor() {
         let _isolated = IsolatedExampleRoots::with_cache();
         let roots = test_roots();
-        let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
+        let run = Box::pin(super::generate_demo_outputs(true, &roots))
+            .await
+            .expect("demo output generation");
         let manifest_text =
             std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
         let manifest: serde_json::Value =
@@ -1306,8 +1308,9 @@ mod tests {
     async fn mediapm_ncl_records_inherited_env_vars_for_all_platforms() {
         let _isolated = IsolatedExampleRoots::with_cache();
         let roots = test_roots();
-        let run =
-            super::generate_demo_outputs(false, &roots).await.expect("configure demo outputs");
+        let run = Box::pin(super::generate_demo_outputs(false, &roots))
+            .await
+            .expect("configure demo outputs");
         let doc = mediapm::load_mediapm_document(&run.output_root.join("mediapm.ncl"))
             .expect("load mediapm.ncl");
         let envs = doc
@@ -1346,7 +1349,9 @@ mod tests {
             .with_test_writer()
             .try_init();
         let roots = test_roots();
-        let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
+        let run = Box::pin(super::generate_demo_outputs(true, &roots))
+            .await
+            .expect("demo output generation");
 
         assert!(run.output_root.join("manifest.json").exists(), "manifest should be written");
 
@@ -1564,7 +1569,8 @@ mod tests {
             .try_init();
 
         let roots = test_roots();
-        let run = super::generate_demo_outputs(true, &roots).await.expect("first demo sync");
+        let run =
+            Box::pin(super::generate_demo_outputs(true, &roots)).await.expect("first demo sync");
 
         let manifest_text =
             std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
