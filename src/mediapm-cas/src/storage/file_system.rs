@@ -571,7 +571,7 @@ mod tests {
         wait_until("the maintenance cursor to clear", || !path.exists()).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_leaves_pending_convergence_undrained() {
         let dir = mediapm_utils::temp::output_dir().unwrap();
         let cas = FileSystemCas::open_with_strategies_and_interval(
