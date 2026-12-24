@@ -4306,7 +4306,7 @@ mod tests {
     /// still collect a blob neither a record nor a declaration names, or
     /// unattended maintenance would never free anything and the cycle would be
     /// maintenance in name only.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_background_pass_keeps_declared_bytes_and_reclaims_orphans() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let paths = RuntimeStoragePaths::new(dir.path());
@@ -4331,11 +4331,12 @@ mod tests {
         write_single_workflow_config_declaring(dir.path(), "default", &[declared]);
 
         let mut conductor = Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None);
-        conductor.maintenance_interval_seconds = 1;
+        conductor.maintenance_interval_seconds = 3600;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
 
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        conductor.maintenance_wakeup.notify_one();
+        conductor.maintenance_probe.completed_notify.notified().await;
         conductor.shutdown().await.expect("shutdown");
         let swept = conductor.get_state().expect("state");
         assert!(
