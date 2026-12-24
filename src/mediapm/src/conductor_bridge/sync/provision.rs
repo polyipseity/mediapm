@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mediapm_cas::CasApi;
 use mediapm_conductor::TaskPool;
+use mediapm_conductor::cache_user_level::TOOL_CONTENT_DOMAIN;
 use mediapm_conductor::tools::provider::{
     MAX_LOOKAHEAD, ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
     process_tool_sources_with_recorded_version,
@@ -420,7 +421,9 @@ pub(super) async fn fetch_and_import_tool_payload(
     // never dropped mid-phase.
     let source_pool = TaskPool::for_source_fetch();
     let downloaded =
-        match fetch_tool_sources(&fetch, cache, "tools", fetch_progress, &source_pool).await {
+        match fetch_tool_sources(&fetch, cache, TOOL_CONTENT_DOMAIN, fetch_progress, &source_pool)
+            .await
+        {
             Ok(d) => d,
             Err(e) => {
                 finish_error_bars(&error_bars);
@@ -648,9 +651,7 @@ async fn prefetch_expected_sizes(sources: &mut [ResolvedSource]) {
 mod tests {
     use mediapm_cas::storage::in_memory::{InMemoryCas, new_in_memory_cas};
     use mediapm_conductor::cache::Cache;
-    use mediapm_conductor::cache::CacheDomainConfig;
-    use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
-    use mediapm_conductor::cache_user_level::UserLevelCache;
+    use mediapm_conductor::cache_user_level::{CacheTtls, TOOL_METADATA_DOMAIN, UserLevelCache};
     use mediapm_conductor::tools::provider::{ArchiveLayout, VersionSpec, host_arch_label};
     use mediapm_utils::progress::ProgressTerminal;
     use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
@@ -721,23 +722,8 @@ mod tests {
         let _env = lock_process_env();
         let _cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let _tracker = RecordingProgressTracker::new();
         // Resolution is now handled before fetch_and_import_tool_payload;
@@ -745,7 +731,7 @@ mod tests {
         let resolve_result = crate::tools::provider::resolve_tool_fetch(
             "nonexistent-tool",
             &VersionSpec::Latest,
-            Some((&*cache, "tool_metadata")),
+            Some((&*cache, TOOL_METADATA_DOMAIN)),
             None,
         )
         .await;
@@ -767,16 +753,9 @@ mod tests {
     async fn a_fetch_failure_does_not_fail_the_finished_resolve_bar() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[CacheDomainConfig {
-                domain: "tools".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: ENTRY_TTL_SECONDS,
-            }],
-        )
-        .await
-        .expect("cache open");
+        let cache = Cache::open(tmp.path(), &[CacheTtls::default().content_domain()])
+            .await
+            .expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
 
         let term = indicatif::InMemoryTerm::new(24, 100);
@@ -860,23 +839,8 @@ mod tests {
 
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
 
@@ -885,13 +849,13 @@ mod tests {
         let tag = "2025.07.15";
         let hash = "fdec00e0bf530dc6c3cc7b1dd780e95d9ae460e9";
         let api_key = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
-        cache.store_bytes("tool_metadata", api_key, format!("{tag}\n{hash}").as_bytes()).await;
+        cache.store_bytes(TOOL_METADATA_DOMAIN, api_key, format!("{tag}\n{hash}").as_bytes()).await;
 
         // Resolve normally — metadata cache returns the pre-seeded tag.
         let (mut fetch, metadata) = crate::tools::provider::resolve_tool_fetch(
             "yt-dlp",
             &VersionSpec::Latest,
-            Some((&*cache, "tool_metadata")),
+            Some((&*cache, TOOL_METADATA_DOMAIN)),
             None,
         )
         .await
@@ -968,23 +932,8 @@ mod tests {
 
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let hint = 4096u64;
@@ -1178,10 +1127,6 @@ mod tests {
 
     /// The `[pro]` row is green as soon as packing ends, while the CAS import
     /// is still blocked, and `[cas]` carries the import on its own row.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one provisioning scenario: fixture setup, the blocked frame, and the released frame; splitting it would duplicate the fixture"
-    )]
     #[tokio::test]
     async fn process_row_is_green_while_its_cas_import_blocks() {
         let _env = lock_process_env();
@@ -1195,23 +1140,8 @@ mod tests {
 
         let cas = BlockingCas::new();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
 
         let term = indicatif::InMemoryTerm::new(24, 100);
@@ -1328,23 +1258,8 @@ mod tests {
 
         let cas = FailingCas::new();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
 
         let term = indicatif::InMemoryTerm::new(24, 100);
@@ -1472,23 +1387,8 @@ mod tests {
     async fn fetch_leg_rewrite_reaches_payload_canonical_version() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
 
@@ -1639,23 +1539,8 @@ mod tests {
 
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
 
@@ -1708,23 +1593,8 @@ mod tests {
     async fn resolve_bar_shows_cached_when_metadata_cached() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let fetch = provider::media_tagger::sources();
@@ -1749,23 +1619,8 @@ mod tests {
     async fn resolve_bar_shows_total_two_when_metadata_fetch_count_two() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let fetch = provider::media_tagger::sources();
@@ -1791,23 +1646,8 @@ mod tests {
     async fn skip_bar_shows_skipped_cached_when_metadata_cached() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let outcome = PreResolveOutcome::Skip {
@@ -1840,23 +1680,8 @@ mod tests {
     async fn skip_bar_shows_skipped_when_metadata_not_cached() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let outcome = PreResolveOutcome::Skip {
@@ -1889,23 +1714,8 @@ mod tests {
     async fn resolve_bar_no_cached_message_when_not_cached() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let fetch = provider::media_tagger::sources();
@@ -1933,23 +1743,8 @@ mod tests {
         // disabled flag was moved out of the total==0 proxy check).
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let fetch = provider::media_tagger::sources();
@@ -1979,23 +1774,8 @@ mod tests {
         // "2 cached" status list (not bare "cached" without count).
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let fetch = provider::media_tagger::sources();
@@ -2039,23 +1819,8 @@ mod tests {
         // bar to position = total.
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let outcome = PreResolveOutcome::Skip {
@@ -2098,23 +1863,8 @@ mod tests {
         // (indeterminate bar — set_suffix_components works correctly).
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         let outcome = PreResolveOutcome::Skip {
@@ -2408,23 +2158,8 @@ mod tests {
     {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("cache open");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
         (cas, cache, tracker, tmp)
@@ -2627,16 +2362,9 @@ mod tests {
 
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache = Cache::open(
-            tmp.path(),
-            &[CacheDomainConfig {
-                domain: "tools".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: ENTRY_TTL_SECONDS,
-            }],
-        )
-        .await
-        .expect("cache open");
+        let cache = Cache::open(tmp.path(), &[CacheTtls::default().content_domain()])
+            .await
+            .expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
 
         let fetch = ResolvedToolFetch {
@@ -2743,22 +2471,13 @@ mod tests {
         }
 
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let mut metadata_domain = CacheTtls::default().metadata_domain();
+        // Zero TTL: the seeded entry is stale, and the loop-free cache never
+        // prunes it away before the resolve reads it.
+        metadata_domain.entry_ttl_seconds = 0;
         let cache = Cache::open_without_background(
             tmp.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    // Zero TTL: the seeded entry is stale, and the loop-free
-                    // cache never prunes it away before the resolve reads it.
-                    entry_ttl_seconds: 0,
-                },
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
-                },
-            ],
+            &[metadata_domain, CacheTtls::default().content_domain()],
         )
         .await
         .expect("cache open");
@@ -2767,13 +2486,13 @@ mod tests {
             crate::tools::provider::github_api_base()
         );
         cache
-            .store_bytes("tool_metadata", &api_url, format!("{tag}\ncached-hash").as_bytes())
+            .store_bytes(TOOL_METADATA_DOMAIN, &api_url, format!("{tag}\ncached-hash").as_bytes())
             .await;
 
         let (fetch, metadata) = crate::tools::provider::resolve_tool_fetch(
             "yt-dlp",
             &VersionSpec::Latest,
-            Some((&cache, "tool_metadata")),
+            Some((&cache, TOOL_METADATA_DOMAIN)),
             None,
         )
         .await

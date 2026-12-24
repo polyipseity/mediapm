@@ -820,14 +820,27 @@ fn stamped_step_outputs_resolve_against_the_outermost_conductor_document() {
     );
 }
 
+/// When the user conductor document is absent, the step-outputs base must
+/// still resolve against the outermost (user) config directory. Stamping must
+/// not depend on which config files exist at stamp time.
 #[test]
-fn stamped_step_outputs_follow_the_generated_document_without_a_user_document() {
+fn stamped_step_outputs_resolve_against_the_outermost_config_dir_when_user_document_is_absent() {
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let user_dir = tmp.path().join("user-config");
     let generated_dir = tmp.path().join("generated-config");
+    std::fs::create_dir_all(&user_dir).expect("create user config dir");
     std::fs::create_dir_all(&generated_dir).expect("create generated config dir");
     let mut paths = MediaPmPaths::from_root(tmp.path());
+    paths.conductor_user_ncl = user_dir.join("mediapm.conductor.ncl");
     paths.conductor_generated_ncl = generated_dir.join("mediapm.conductor.generated.ncl");
-    assert!(!paths.conductor_user_ncl.exists(), "no user document in this scenario");
+    assert!(
+        !paths.conductor_user_ncl.exists(),
+        "precondition: user document must be absent in this scenario"
+    );
+    assert!(
+        !paths.conductor_generated_ncl.exists(),
+        "precondition: generated document must be absent in this scenario"
+    );
 
     let mut document = NickelDocument::default();
     stamp_conductor_runtime(&mut document, &MediaRuntimeStorage::default(), &paths)
@@ -835,11 +848,11 @@ fn stamped_step_outputs_follow_the_generated_document_without_a_user_document() 
     let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
     let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
 
-    let resolved = generated_dir.join(&decoded.runtime.paths.step_outputs);
+    let resolved = user_dir.join(&decoded.runtime.paths.step_outputs);
     assert_eq!(
         normalize_path(&resolved),
         paths.runtime_root.join("outputs"),
-        "with no user document the generated document's directory is the resolution base"
+        "an absent user document must not change the outermost config dir used as the resolution base"
     );
 }
 

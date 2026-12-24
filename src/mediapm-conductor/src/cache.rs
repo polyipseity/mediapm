@@ -2972,21 +2972,50 @@ mod tests {
 
     /// A v1 index keeps its rows: the reader accepts the first format, drops
     /// the prune timestamp this build no longer writes, and the reference scan
-    /// still sees the hash so a prune cannot reclaim a live payload.
-    #[test]
-    fn legacy_index_version_keeps_entries_and_references() {
+    /// still sees the hash so a prune cannot reclaim a live payload. A
+    /// subsequent write publishes the v2 envelope.
+    #[tokio::test]
+    async fn legacy_index_version_keeps_entries_and_references() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         let index_path = root.path().join("tools.json");
-        let hash = Hash::from_bytes([9u8; 32]).to_string();
-        // Exactly the v1 shape, including the prune timestamp.
+
+        // Seed a real payload and v2-shaped index through the cache so the
+        // store contains the referenced object.
+        let seed_cache = Cache::open(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: 86_400,
+            }],
+        )
+        .await
+        .expect("open seed cache");
+        seed_cache.store_bytes("test", "key", b"legacy-payload").await;
+        seed_cache.shutdown().await;
+        drop(seed_cache);
+
+        let seeded: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&index_path).expect("read seeded index"))
+                .expect("parse seeded index");
+        let hash = seeded["entries"]["key"]["hash"].as_str().expect("seeded hash").to_string();
+
+        // Rewrite the index as the exact v1 shape, including the prune
+        // timestamp field that v2 no longer writes. Use a fresh access time so
+        // the read-path TTL check does not hide a migration failure.
+        let fresh_access = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
         std::fs::write(
             &index_path,
             format!(
-                "{{\"version\":1,\"last_prune_unix_seconds\":1000,\"entries\":{{\"key\":{{\"hash\":\"{hash}\",\"last_access_unix_seconds\":900}}}}}}"
+                "{{\"version\":1,\"last_prune_unix_seconds\":1000,\"entries\":{{\"key\":{{\"hash\":\"{hash}\",\"last_access_unix_seconds\":{fresh_access}}}}}}}"
             ),
         )
         .expect("seed v1 index");
 
+        // Sync load path (used by prune reference scans) migrates in memory.
         let loaded = super::load_index_file_sync(&index_path);
         assert_eq!(
             loaded.version,
@@ -2997,6 +3026,55 @@ mod tests {
         assert!(
             super::collect_referenced_hashes_from_indexes(root.path()).contains(&hash),
             "the prune scan must still see a legacy index's references"
+        );
+
+        // Async/real cache path: a v1 index is readable and the next write
+        // publishes v2 without the prune checkpoint field.
+        let cache = Cache::open(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: 86_400,
+            }],
+        )
+        .await
+        .expect("open cache");
+        let loaded_payload = cache
+            .lookup_bytes("test", "key")
+            .await
+            .expect("legacy entry must remain readable through the real cache path");
+        assert_eq!(
+            loaded_payload, b"legacy-payload",
+            "the migrated entry must still resolve to its payload"
+        );
+
+        cache.store_bytes("test", "fresh", b"fresh-payload").await;
+        cache.shutdown().await;
+
+        let raw = std::fs::read_to_string(&index_path).expect("read migrated index");
+        let persisted: serde_json::Value =
+            serde_json::from_str(&raw).expect("parse migrated index");
+        let keys: BTreeSet<&str> = persisted
+            .as_object()
+            .expect("index is a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["entries", "version"]),
+            "a migrated index must be rewritten without the v1 prune checkpoint field"
+        );
+        assert_eq!(persisted["version"], super::INDEX_VERSION);
+        assert_eq!(
+            persisted["entries"]["key"]["hash"].as_str(),
+            Some(hash.as_str()),
+            "the legacy row must survive the v2 rewrite"
+        );
+        assert!(
+            persisted["entries"]["fresh"]["hash"].is_string(),
+            "the write that published v2 must still persist new rows"
         );
     }
 

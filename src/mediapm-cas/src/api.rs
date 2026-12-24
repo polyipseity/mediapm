@@ -102,16 +102,25 @@ pub trait CasApi: Send + Sync {
     /// Materialize all committed WAL entries into the backing blob and
     /// metadata stores, making them visible to future `get`/`stat` calls.
     ///
-    /// Returns the number of WAL entries consumed. No-op for backends that
-    /// use write-through semantics (e.g. [`InMemoryCas`](crate::InMemoryCas)) or for callers
-    /// that never use write-back CAS stores.
+    /// Returns the number of WAL entries consumed.
+    ///
+    /// Write-through backends with nothing to materialize must return `Ok(0)`
+    /// explicitly. The default is an error so a buffered backend cannot silently
+    /// skip flushing by relying on a fallback.
     ///
     /// # Guarantees
     ///
     /// After `flush()` returns `Ok`, all `put`/`delete` calls that
     /// completed before the flush are durably materialized.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CasError::Internal`] when the backend does not implement
+    /// `flush` explicitly.
     async fn flush(&self) -> Result<u64, CasError> {
-        Ok(0)
+        Err(CasError::internal(
+            "flush is not implemented for this CAS backend; implement CasApi::flush explicitly",
+        ))
     }
 
     /// Read from an async reader, store contents, return hash.
@@ -370,4 +379,60 @@ pub trait CasConvergenceApi: Send + Sync {
     ///
     /// Propagates replay and convergence errors.
     async fn drain_convergence(&self) -> Result<ConvergenceReport, CasError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+
+    use super::CasApi;
+    use super::ObjectMeta;
+    use crate::error::CasError;
+    use crate::hash::Hash;
+
+    struct DummyCas;
+
+    #[async_trait::async_trait]
+    impl CasApi for DummyCas {
+        async fn put(&self, _data: Bytes) -> Result<Hash, CasError> {
+            unimplemented!("not used by this test")
+        }
+
+        async fn get(&self, _hash: Hash) -> Result<Bytes, CasError> {
+            unimplemented!("not used by this test")
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            _hash: Hash,
+            _writer: W,
+        ) -> Result<(), CasError> {
+            unimplemented!("not used by this test")
+        }
+
+        async fn stat(&self, _hash: Hash) -> Result<ObjectMeta, CasError> {
+            unimplemented!("not used by this test")
+        }
+
+        async fn delete(&self, _hash: Hash) -> Result<(), CasError> {
+            unimplemented!("not used by this test")
+        }
+    }
+
+    /// A backend that does not implement `flush` must get an explicit error,
+    /// not a silent `Ok(0)` that claims nothing needed flushing.
+    #[tokio::test]
+    async fn default_flush_returns_an_explicit_error_instead_of_silent_ok() {
+        let cas = DummyCas;
+        let err = cas.flush().await.expect_err("default flush must not silently succeed");
+        match err {
+            CasError::Internal(message) => {
+                assert!(
+                    message.contains("flush is not implemented"),
+                    "error must explain the missing flush implementation: {message}"
+                );
+            }
+            other => panic!("expected CasError::Internal, got {other:?}"),
+        }
+    }
 }

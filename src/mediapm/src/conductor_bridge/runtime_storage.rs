@@ -11,22 +11,12 @@ use crate::paths::MediaPmPaths;
 
 /// The directory the conductor resolves a relative runtime path against.
 ///
-/// The conductor derives it from the first document it loads, in rank order:
-/// `mediapm.conductor.ncl` then `mediapm.conductor.generated.ncl` (see
-/// [`conductor_config_sources`](crate::conductor_bridge::documents::conductor_config_sources)).
-/// Only existing documents count, so a moved
-/// conductor config directory moves the base with it. When neither document
-/// exists, this sync is about to write the generated one, so its directory is
-/// the first source the next conductor load will see; the conductor's own
-/// fallback (`conductor_dir`, the runtime root here) only applies to a load
-/// that never sees either document.
+/// The outermost conductor config document is the user config
+/// (`mediapm.conductor.ncl`, rank 0). Resolution is anchored on that document's
+/// directory regardless of whether either config file exists at stamp time, so
+/// the same layout always produces the same base.
 pub(crate) fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
-    let outermost = if paths.conductor_user_ncl.exists() {
-        &paths.conductor_user_ncl
-    } else {
-        &paths.conductor_generated_ncl
-    };
-    outermost.parent().unwrap_or(paths.root_dir.as_path()).to_path_buf()
+    paths.conductor_user_ncl.parent().unwrap_or(paths.root_dir.as_path()).to_path_buf()
 }
 
 /// Resolves the step-outputs root a mediapm document setting selects.
@@ -50,7 +40,7 @@ pub(crate) fn resolved_step_outputs_root(paths: &MediaPmPaths, stated: &Path) ->
 mod tests {
     use std::path::Path;
 
-    use super::resolved_step_outputs_root;
+    use super::{conductor_config_base_dir, resolved_step_outputs_root};
     use crate::paths::MediaPmPaths;
 
     #[test]
@@ -72,6 +62,81 @@ mod tests {
             resolved_step_outputs_root(&paths, Path::new("")),
             paths.runtime_root.join("outputs"),
             "an omitted setting keeps the runtime-root default"
+        );
+    }
+
+    /// A relative step-outputs path resolves against the outermost (user)
+    /// conductor config directory regardless of which config files exist at
+    /// stamp time.
+    #[test]
+    fn resolved_step_outputs_root_is_deterministic_independent_of_config_file_existence() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let user_dir = tmp.path().join("user-config");
+        let generated_dir = tmp.path().join("generated-config");
+        std::fs::create_dir_all(&user_dir).expect("create user config dir");
+        std::fs::create_dir_all(&generated_dir).expect("create generated config dir");
+
+        let mut paths = MediaPmPaths::from_root(tmp.path());
+        paths.conductor_user_ncl = user_dir.join("mediapm.conductor.ncl");
+        paths.conductor_generated_ncl = generated_dir.join("mediapm.conductor.generated.ncl");
+
+        let expected = user_dir.join("custom/outputs");
+
+        // Absent: neither config file exists.
+        assert!(
+            !paths.conductor_user_ncl.exists(),
+            "precondition: user config file must be absent"
+        );
+        assert!(
+            !paths.conductor_generated_ncl.exists(),
+            "precondition: generated config file must be absent"
+        );
+        assert_eq!(
+            conductor_config_base_dir(&paths),
+            user_dir,
+            "base dir must be the outermost config dir when no config files exist"
+        );
+        assert_eq!(
+            resolved_step_outputs_root(&paths, Path::new("custom/outputs")),
+            expected,
+            "a relative setting resolves against the outermost config dir when no config files exist"
+        );
+
+        // Absent user, existing generated.
+        std::fs::write(&paths.conductor_generated_ncl, "{ version = 12 }")
+            .expect("write the generated conductor document");
+        assert!(
+            !paths.conductor_user_ncl.exists(),
+            "precondition: user config file must still be absent"
+        );
+        assert!(
+            paths.conductor_generated_ncl.exists(),
+            "precondition: generated config file must exist"
+        );
+        assert_eq!(
+            conductor_config_base_dir(&paths),
+            user_dir,
+            "base dir must be the outermost config dir when only the generated config exists"
+        );
+        assert_eq!(
+            resolved_step_outputs_root(&paths, Path::new("custom/outputs")),
+            expected,
+            "a relative setting resolves against the outermost config dir when only the generated config exists"
+        );
+
+        // Both exist.
+        std::fs::write(&paths.conductor_user_ncl, "{ version = 12 }")
+            .expect("write the user conductor document");
+        assert!(paths.conductor_user_ncl.exists(), "precondition: user config file must exist");
+        assert_eq!(
+            conductor_config_base_dir(&paths),
+            user_dir,
+            "base dir must be the outermost config dir when both config files exist"
+        );
+        assert_eq!(
+            resolved_step_outputs_root(&paths, Path::new("custom/outputs")),
+            expected,
+            "a relative setting resolves against the outermost config dir when both config files exist"
         );
     }
 }

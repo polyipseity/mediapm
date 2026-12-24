@@ -259,6 +259,10 @@ impl CasApi for ConfiguredCas {
         forward!(self.delete(hash).await)
     }
 
+    async fn flush(&self) -> Result<u64, CasError> {
+        forward!(self.flush().await)
+    }
+
     async fn put_stream<R: tokio::io::AsyncRead + Send + Unpin>(
         &self,
         reader: R,
@@ -328,5 +332,21 @@ impl ConstraintApi for ConfiguredCas {
 
     async fn patch_constraint(&self, target: Hash, patch: ConstraintPatch) -> Result<(), CasError> {
         forward!(self.patch_constraint(target, patch).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConfiguredCas;
+    use crate::api::CasApi;
+
+    /// A configured CAS must forward `flush` to its inner backend instead of
+    /// hitting the trait default, which is an explicit error.
+    #[tokio::test]
+    async fn configured_cas_flush_forwards_to_the_inner_backend() {
+        let cas = ConfiguredCas::InMemory(Box::default());
+        let flushed =
+            cas.flush().await.expect("configured CAS flush must forward to the inner backend");
+        assert_eq!(flushed, 0, "an empty in-memory CAS has no WAL entries to materialize");
     }
 }

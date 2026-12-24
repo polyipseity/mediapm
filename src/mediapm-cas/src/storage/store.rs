@@ -204,6 +204,10 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasApi for CasStore<J, M, B> {
         self.bg_engine.mark_dirty(hash);
         Ok(())
     }
+
+    async fn flush(&self) -> Result<u64, CasError> {
+        self.bg_engine.run_wal_consumer().await
+    }
 }
 
 impl<J: Wal, M: MetadataStore, B: BlobStore> CasStore<J, M, B> {
