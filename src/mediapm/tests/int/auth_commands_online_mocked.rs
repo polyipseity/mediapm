@@ -445,13 +445,10 @@ impl Drop for RestoreEnv {
         unsafe {
             match &self.0 {
                 Some(value) => {
-                    std::env::set_var(
-                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                        value,
-                    );
+                    std::env::set_var(mediapm::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV, value);
                 }
                 None => {
-                    std::env::remove_var(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+                    std::env::remove_var(mediapm::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV);
                 }
             }
         }
@@ -521,17 +518,17 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
     let held_port_arg = held_port.to_string();
     assert_callback_port_reaches_bind(
         held_port,
-        &["mediapm", "auth", "login", "musicbrainz", "--callback-port", &held_port_arg],
+        &["mediapm", "auth", "login", "musicbrainz", "--oauth-callback-port", &held_port_arg],
     )
     .await;
 
     let _env_lock = mediapm::example_isolation::lock_process_env();
-    let previous = std::env::var_os(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+    let previous = std::env::var_os(mediapm::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV);
     // SAFETY: this test holds the process env lock, so no other test observes
     // a half-updated process environment.
     unsafe {
         std::env::set_var(
-            mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+            mediapm::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV,
             held_port.to_string(),
         );
     }

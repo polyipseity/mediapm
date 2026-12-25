@@ -109,9 +109,9 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
-            name: "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
-            default: "49311",
-            doc: "loopback callback port for MusicBrainz OAuth login; 49311 when unset.",
+            name: "MEDIAPM_OAUTH_CALLBACK_PORT",
+            default: "0",
+            doc: "loopback port for OAuth browser login; 0 picks an ephemeral port, and the bound port is used in the redirect.",
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
@@ -231,7 +231,7 @@ mod tests {
             "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
             "MEDIAPM_USER_CONFIG_FILE",
-            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
+            "MEDIAPM_OAUTH_CALLBACK_PORT",
             "MEDIAPM_TAGGER_CACHE_DIR",
             "MEDIAPM_AUTH_FILE",
             "MEDIAPM_UPDATE_FIXTURES",

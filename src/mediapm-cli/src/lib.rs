@@ -531,12 +531,12 @@ pub enum AuthCommand {
     Login {
         /// service to log in to.
         service: AuthService,
-        /// loopback callback port for the `MusicBrainz` browser flow.
+        /// loopback OAuth callback port for the `MusicBrainz` browser flow.
         ///
         /// honoured only for `musicbrainz`; `acoustid` and `github` reject it.
-        /// when unset, `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the
-        /// fixed default port is used.
-        #[arg(long)]
+        /// when unset, `MEDIAPM_OAUTH_CALLBACK_PORT` is read, then an ephemeral
+        /// loopback port is used.
+        #[arg(long = "oauth-callback-port")]
         callback_port: Option<u16>,
     },
     /// report whether a service, or every service, is logged in.
@@ -1013,7 +1013,7 @@ mod auth_shape_tests {
             "auth",
             "login",
             "musicbrainz",
-            "--callback-port",
+            "--oauth-callback-port",
             "49312",
         ]);
         let Command::Auth { command, .. } = cli.command else {
@@ -1032,14 +1032,14 @@ mod auth_shape_tests {
             "auth",
             "login",
             "musicbrainz",
-            "--callback-port",
+            "--oauth-callback-port",
             "not-a-port",
         ])
         .expect_err("a bad callback port must be rejected");
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
-    /// I16: clap parses `--callback-port` on the login subcommand for any
+    /// I16: clap parses `--oauth-callback-port` on the login subcommand for any
     /// service. Dispatch rejection for `AcoustID` is by-design not testable in
     /// this crate because `mediapm-cli` is a definition-only crate (no storage,
     /// no I/O, no dispatch; see the crate doc). This test pins the parse side
@@ -1050,8 +1050,14 @@ mod auth_shape_tests {
     /// `mediapm::auth::service::tests::endpoint_overrides_run_rejects_callback_port_for_acoustid_login`.
     #[test]
     fn auth_login_parses_callback_port_for_acoustid_dispatch_by_design_in_mediapm() {
-        let cli =
-            Cli::parse_from(["mediapm", "auth", "login", "acoustid", "--callback-port", "49312"]);
+        let cli = Cli::parse_from([
+            "mediapm",
+            "auth",
+            "login",
+            "acoustid",
+            "--oauth-callback-port",
+            "49312",
+        ]);
         let Command::Auth { command, .. } = cli.command else {
             panic!("auth subcommand expected");
         };

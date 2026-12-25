@@ -33,15 +33,15 @@ pub const DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL: &str = "https://musicbrainz.org";
 pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str =
     "https://musicbrainz.org/account/applications/register";
 
-/// Fixed loopback port used by production logins.
+/// Default OAuth loopback callback port used when no override is set.
 ///
-/// The callback URI includes this port, so the redirect stays stable and
-/// greppable for the installed-application flow. `MusicBrainz` registration of
-/// that callback URI is not required.
-pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
+/// `0` asks the OS for an ephemeral loopback port, so local logins do not
+/// depend on one fixed port being free. The actual bound port is read from the
+/// listener and used in the redirect URI and help text.
+pub const OAUTH_CALLBACK_PORT_DEFAULT: u16 = 0;
 
-/// Environment variable that overrides [`MUSICBRAINZ_CALLBACK_PORT`].
-pub const MUSICBRAINZ_CALLBACK_PORT_ENV: &str = "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT";
+/// Environment variable that overrides [`OAUTH_CALLBACK_PORT_DEFAULT`].
+pub const OAUTH_CALLBACK_PORT_ENV: &str = "MEDIAPM_OAUTH_CALLBACK_PORT";
 
 /// OAuth scopes mediapm requests. Each scope grants both viewing and modifying
 /// that kind of user data; mediapm only reads, but the server has no narrower
@@ -74,7 +74,7 @@ pub enum MusicBrainzAuthError {
     Authorization,
     /// The loopback server could not bind the named port.
     #[error(
-        "could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+        "could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
     )]
     BindLoopback {
         /// Loopback port that could not be bound.
@@ -768,7 +768,7 @@ fn musicbrainz_status_report(
 }
 
 fn resolve_musicbrainz_callback_port(flag: Option<u16>) -> Result<u16, AuthError> {
-    resolve_musicbrainz_callback_port_from(flag, std::env::var(MUSICBRAINZ_CALLBACK_PORT_ENV))
+    resolve_musicbrainz_callback_port_from(flag, std::env::var(OAUTH_CALLBACK_PORT_ENV))
 }
 
 fn resolve_musicbrainz_callback_port_from(
@@ -783,13 +783,13 @@ fn resolve_musicbrainz_callback_port_from(
             let value = raw.trim();
             value.parse::<u16>().map_err(|_| {
                 AuthError::Service(format!(
-                    "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                    "{OAUTH_CALLBACK_PORT_ENV} must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
                 ))
             })
         }
-        Err(std::env::VarError::NotPresent) => Ok(MUSICBRAINZ_CALLBACK_PORT),
+        Err(std::env::VarError::NotPresent) => Ok(OAUTH_CALLBACK_PORT_DEFAULT),
         Err(std::env::VarError::NotUnicode(_)) => Err(AuthError::Service(format!(
-            "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be valid UTF-8. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+            "{OAUTH_CALLBACK_PORT_ENV} must be valid UTF-8. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
         ))),
     }
 }
@@ -798,8 +798,8 @@ fn resolve_musicbrainz_callback_port_from(
 /// one save on success.
 ///
 /// `callback_port` is the CLI flag value; when it is `None`, the
-/// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` environment variable is read, then the
-/// fixed default port is used.
+/// `MEDIAPM_OAUTH_CALLBACK_PORT` environment variable is read, then the
+/// ephemeral default port `0` is used.
 ///
 /// # Errors
 ///
@@ -1163,13 +1163,13 @@ pub fn receive_loopback_callback(
     Ok(callback)
 }
 
-/// Binds the production loopback listener on the fixed loopback port.
+/// Binds the production loopback listener on the default OAuth callback port.
 ///
 /// # Errors
 ///
 /// Returns [`MusicBrainzAuthError`] when the listener cannot be bound.
 pub fn bind_loopback_listener() -> Result<TcpListener, MusicBrainzAuthError> {
-    bind_loopback_listener_on(MUSICBRAINZ_CALLBACK_PORT)
+    bind_loopback_listener_on(OAUTH_CALLBACK_PORT_DEFAULT)
 }
 
 /// Binds a loopback listener on an explicit port; `0` selects an ephemeral port.
@@ -1428,13 +1428,15 @@ mod tests {
         assert_eq!(registration.host_str(), Some("musicbrainz.org"));
     }
 
-    /// The flow binds one fixed loopback port, so the redirect is stable and
-    /// greppable. Registration is not a requirement, so nothing asserts one.
+    /// The default OAuth callback port is ephemeral (`0`), so the OS picks a
+    /// free loopback port and the redirect URI uses the actual bound port.
     #[test]
-    fn production_callback_uri_names_the_fixed_loopback_port() {
-        let listener = bind_loopback_listener().expect("production loopback listener");
+    fn default_oauth_callback_port_is_ephemeral() {
+        assert_eq!(OAUTH_CALLBACK_PORT_DEFAULT, 0);
+        let listener = bind_loopback_listener().expect("default loopback listener");
         let port = listener.local_addr().expect("bound address").port();
-        assert_eq!(callback_uri(port), "http://127.0.0.1:49311/callback");
+        assert_ne!(port, 0, "the OS must assign a concrete ephemeral port");
+        assert_eq!(callback_uri(port), format!("http://127.0.0.1:{port}/callback"));
     }
 
     /// I15 (by-design pin): the login binds the selected loopback port and holds
@@ -1475,7 +1477,7 @@ mod tests {
         assert_eq!(
             resolve_musicbrainz_callback_port_from(None, Err(std::env::VarError::NotPresent))
                 .expect("default"),
-            MUSICBRAINZ_CALLBACK_PORT
+            OAUTH_CALLBACK_PORT_DEFAULT
         );
     }
 
@@ -1485,7 +1487,7 @@ mod tests {
             .expect_err("bad env value must error");
         assert_eq!(
             error.to_string(),
-            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+            "MEDIAPM_OAUTH_CALLBACK_PORT must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
         );
     }
 

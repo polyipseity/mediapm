@@ -71,7 +71,7 @@ pub struct AuthOptions {
     pub auto_refresh: bool,
     /// Identity-cache TTL in seconds for services that cache identity.
     pub identity_cache_ttl_seconds: u64,
-    /// Loopback callback port for the `MusicBrainz` browser flow.
+    /// Loopback OAuth callback port for the `MusicBrainz` browser flow.
     ///
     /// `None` means use the env/default resolution. Rejected for `AcoustID`
     /// and `GitHub`.
@@ -109,8 +109,9 @@ pub struct AuthEndpoints {
     pub musicbrainz_base: Url,
     /// Full `AcoustID` lookup endpoint used by the key probe.
     pub acoustid_base: Url,
-    /// Callback port for test logins; `None` uses the fixed production port,
-    /// while `Some(0)` asks the OS for an ephemeral loopback port.
+    /// OAuth callback port for test logins; `None` uses the configured
+    /// env/default resolution (ephemeral by default), while `Some(0)` asks the
+    /// OS for an ephemeral loopback port.
     pub callback_port: Option<u16>,
 }
 
@@ -226,7 +227,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::AcoustId, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                        "the --oauth-callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
                             .to_owned(),
                     ));
                 }
@@ -247,7 +248,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::GitHub, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                        "the --oauth-callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
                             .to_owned(),
                     ));
                 }
@@ -502,7 +503,7 @@ pub async fn run_auth_action(
         (AuthServiceId::AcoustId, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                    "the --oauth-callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
                         .to_owned(),
                 ));
             }
@@ -517,7 +518,7 @@ pub async fn run_auth_action(
         (AuthServiceId::GitHub, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                    "the --oauth-callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
                         .to_owned(),
                 ));
             }
@@ -755,14 +756,14 @@ mod tests {
             .expect_err("AcoustID login must reject callback_port");
         assert_eq!(
             error.to_string(),
-            "the --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+            "the --oauth-callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --oauth-callback-port <PORT>`."
         );
     }
 
-    /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read only by the `MusicBrainz`
+    /// `MEDIAPM_OAUTH_CALLBACK_PORT` is read only by the `MusicBrainz`
     /// login path; `AcoustID` dispatch must not reject it.
     #[tokio::test]
-    async fn acoustid_dispatch_ignores_musicbrainz_callback_port_env() {
+    async fn acoustid_dispatch_ignores_oauth_callback_port_env() {
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -771,26 +772,23 @@ mod tests {
                 unsafe {
                     match &self.0 {
                         Some(value) => std::env::set_var(
-                            crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                            crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV,
                             value,
                         ),
-                        None => std::env::remove_var(
-                            crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                        ),
+                        None => {
+                            std::env::remove_var(crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV)
+                        }
                     }
                 }
             }
         }
 
         let _env_lock = crate::example_isolation::lock_process_env();
-        let previous = std::env::var_os(crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+        let previous = std::env::var_os(crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV);
         // SAFETY: this test holds the process env lock, so no other test
         // observes a half-updated process environment.
         unsafe {
-            std::env::set_var(
-                crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                "not-a-port",
-            );
+            std::env::set_var(crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV, "not-a-port");
         }
         let _restore = Restore(previous);
 
@@ -814,7 +812,7 @@ mod tests {
             &login_runtime,
         )
         .await
-        .expect("AcoustID login dispatch must not reject MusicBrainz callback-port env");
+        .expect("AcoustID login dispatch must not reject the OAuth callback-port env");
         let login_plain = login.render_plain();
         assert!(
             !login_plain.contains("callback-port"),
@@ -838,7 +836,7 @@ mod tests {
             &status_runtime,
         )
         .await
-        .expect("AcoustID status dispatch must not reject MusicBrainz callback-port env");
+        .expect("AcoustID status dispatch must not reject the OAuth callback-port env");
         let status_plain = status.render_plain();
         assert!(
             !status_plain.contains("callback-port"),
