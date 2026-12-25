@@ -667,9 +667,8 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 
 /// Flattens hierarchy nodes into runtime entries with resolved paths.
 ///
-/// `default_sanitize` is the document-wide policy an entry inherits when it
-/// sets `sanitize_names` to `true` (`Default`): `runtime.materialization.sanitize_paths`.
-/// A node's own `sanitize_names` still wins (`false` disables, object overrides).
+/// Each node's `sanitize_names` is carried through as declared; the
+/// materializer resolves `Default` against the global policy at commit time.
 ///
 /// # Errors
 ///
@@ -678,10 +677,9 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 /// validation.
 pub fn flatten_hierarchy_nodes_for_runtime(
     hierarchy: &[HierarchyNode],
-    default_sanitize: &SanitizeNamesConfig,
 ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
     let mut flattened = Vec::new();
-    flatten_hierarchy_nodes_inner(hierarchy, &[], default_sanitize, &mut flattened)?;
+    flatten_hierarchy_nodes_inner(hierarchy, &[], &mut flattened)?;
 
     let mut seen_paths = BTreeMap::<(String, String), Vec<usize>>::new();
     let mut seen_hierarchy_ids = BTreeMap::<String, String>::new();
@@ -828,10 +826,7 @@ struct ConsumedVariant {
 /// Returns [`MediaPmError::Workflow`] when flattening rejects the hierarchy, and
 /// when a selector resolves to nothing while no `default` variant exists.
 fn consumed_variants(document: &MediaPmDocument) -> Result<Vec<ConsumedVariant>, MediaPmError> {
-    let flattened = flatten_hierarchy_nodes_for_runtime(
-        &document.hierarchy,
-        &crate::config::versions::resolve_sanitize_paths(&document.runtime),
-    )?;
+    let flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
     let mut consumed = Vec::<ConsumedVariant>::new();
 
     for entry in &flattened {
@@ -886,7 +881,6 @@ fn selector_expansion_error(
 fn flatten_hierarchy_nodes_inner(
     nodes: &[HierarchyNode],
     parent_path: &[String],
-    _default_sanitize: &SanitizeNamesConfig,
     output: &mut Vec<FlattenedHierarchyEntry>,
 ) -> Result<(), MediaPmError> {
     for node in nodes {
@@ -904,12 +898,7 @@ fn flatten_hierarchy_nodes_inner(
 
         match node.kind {
             HierarchyNodeKind::Folder => {
-                flatten_hierarchy_nodes_inner(
-                    &node.children,
-                    &resolved_components,
-                    _default_sanitize,
-                    output,
-                )?;
+                flatten_hierarchy_nodes_inner(&node.children, &resolved_components, output)?;
             }
             HierarchyNodeKind::Media => {
                 let media_id = node.media_id.clone().ok_or_else(|| {
@@ -973,12 +962,7 @@ fn flatten_hierarchy_nodes_inner(
 
         // Recurse into children for non-folder kinds too (playlists may have children).
         if !matches!(node.kind, HierarchyNodeKind::Folder) && !node.children.is_empty() {
-            flatten_hierarchy_nodes_inner(
-                &node.children,
-                &resolved_components,
-                _default_sanitize,
-                output,
-            )?;
+            flatten_hierarchy_nodes_inner(&node.children, &resolved_components, output)?;
         }
     }
 
@@ -1356,7 +1340,7 @@ mod tests {
     fn flatten_default(
         hierarchy: &[HierarchyNode],
     ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
-        flatten_hierarchy_nodes_for_runtime(hierarchy, &SanitizeNamesConfig::Default)
+        flatten_hierarchy_nodes_for_runtime(hierarchy)
     }
 
     /// Splits a `/`-separated path into the declared component text a flattened
@@ -2207,8 +2191,7 @@ mod tests {
         assert_eq!(node.sanitize_names, SanitizeNamesConfig::Default);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Default, &mut out)
-            .unwrap();
+        flatten_hierarchy_nodes_inner(&[node], &[], &mut out).unwrap();
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Default);
     }
 
@@ -2231,8 +2214,7 @@ mod tests {
         assert_eq!(node.sanitize_names, SanitizeNamesConfig::Disabled);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Default, &mut out)
-            .unwrap();
+        flatten_hierarchy_nodes_inner(&[node], &[], &mut out).unwrap();
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
     }
 

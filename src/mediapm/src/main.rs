@@ -2054,7 +2054,7 @@ mod tests {
             panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(&args, mediapm::CacheTtls::default(), true).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
             "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
@@ -2063,8 +2063,7 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(&default_args, mediapm::CacheTtls::default(), true)
-                .repin_tools,
+            !super::sync_library_options(&default_args, mediapm::CacheTtls::default()).repin_tools,
             "a plain sync must not repin tools"
         );
 
@@ -2192,7 +2191,7 @@ mod tests {
             panic!("sync expected");
         };
         assert!(
-            super::sync_library_options(&args, mediapm::CacheTtls::default(), true).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
             "with the tools step selected, repin still reaches the options"
         );
     }

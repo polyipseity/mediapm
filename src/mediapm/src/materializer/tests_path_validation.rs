@@ -191,11 +191,7 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
 #[test]
 fn sanitize_and_validate_hierarchy_paths_returns_parsed_components() {
     let document = single_media_document("src1", HierarchyPath::simple("album"));
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(
-        &document.hierarchy,
-        &crate::config::SanitizeNamesConfig::Default,
-    )
-    .unwrap();
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
     flattened[0].path_components = vec!["AC/DC".to_string()];
 
     let validated = sanitize_and_validate_hierarchy_paths(
@@ -220,11 +216,7 @@ fn sanitize_paths_comes_from_the_document() {
         let mut document = single_media_document("src1", HierarchyPath::simple("album"));
         let global = policy.clone();
         document.runtime.materialization.sanitize_paths = Some(policy);
-        let mut flattened = flatten_hierarchy_nodes_for_runtime(
-            &document.hierarchy,
-            &crate::config::versions::resolve_sanitize_paths(&document.runtime),
-        )
-        .unwrap();
+        let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
         flattened[0].path_components = vec!["AC/DC".to_string()];
         sanitize_and_validate_hierarchy_paths(flattened, &global)
     };
@@ -251,11 +243,7 @@ fn sanitize_paths_comes_from_the_document() {
 #[test]
 fn sanitize_and_validate_hierarchy_paths_rejects_parent_traversal_component() {
     let document = single_media_document("src1", HierarchyPath::simple(".."));
-    let flattened = flatten_hierarchy_nodes_for_runtime(
-        &document.hierarchy,
-        &crate::config::SanitizeNamesConfig::Default,
-    )
-    .unwrap();
+    let flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
     let err = sanitize_and_validate_hierarchy_paths(
         flattened,
         &crate::config::SanitizeNamesConfig::Default,

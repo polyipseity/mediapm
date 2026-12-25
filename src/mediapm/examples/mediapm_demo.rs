@@ -1076,7 +1076,7 @@ async fn generate_demo_outputs(
     write_json_file(&manifest_path, &manifest)?;
     let manifest_schema = schemars::schema_for!(DemoManifest);
     let mut manifest_schema_value = serde_json::to_value(&manifest_schema)
-        .map_err(|e| anyhow::anyhow!("serialize demo manifest schema: {e}"))?;
+        .map_err(|e| format!("serialize demo manifest schema: {e}"))?;
     if let Some(object) = manifest_schema_value.as_object_mut() {
         object.insert(
             "title".to_owned(),

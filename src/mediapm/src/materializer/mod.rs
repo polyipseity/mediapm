@@ -325,7 +325,7 @@ pub(crate) async fn sync_hierarchy_until(
     }
 
     let global_sanitize = crate::config::versions::resolve_sanitize_paths(&document.runtime);
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy, &global_sanitize)?;
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
     if flattened.is_empty() {
         info!("hierarchy is empty, nothing to materialize");
         // No phase bar is ever created on this path, but the caller's overall
