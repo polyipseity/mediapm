@@ -1480,7 +1480,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Export the contract sources this document is validated against.
         export_config_contracts(
             effective_paths.schema_export_dir.as_deref(),
-            &effective_paths.conductor_schema_dir,
+            Some(&effective_paths.conductor_schema_dir),
         )?;
 
         Ok(())

@@ -1090,7 +1090,8 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
     let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
     let export_dir = dir.path().join("mediapm");
     let conductor_dir = dir.path().join("conductor");
-    mediapm::export_config_contracts(Some(&export_dir), &conductor_dir).expect("export contracts");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
 
     let mediapm_expected = [
         ("mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
@@ -1147,7 +1148,8 @@ fn regression_no_json_schema_is_exported() {
     let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
     let export_dir = dir.path().join("mediapm");
     let conductor_dir = dir.path().join("conductor");
-    mediapm::export_config_contracts(Some(&export_dir), &conductor_dir).expect("export contracts");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
 
     for directory in [&export_dir, &conductor_dir] {
         let entries = std::fs::read_dir(directory).expect("read export dir");
@@ -1169,6 +1171,38 @@ fn regression_no_json_schema_is_exported() {
             );
         }
     }
+}
+
+/// A partial export writes only the requested side and leaves the omitted side
+/// untouched. This is the path used when `runtime.paths.mediapm_schema_dir`
+/// is disabled (`null`) but the conductor schema export still runs.
+#[test]
+fn partial_export_writes_only_the_requested_contract_set() {
+    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
+
+    let conductor_only = dir.path().join("conductor-only");
+    let omitted_mediapm = dir.path().join("mediapm-omitted");
+    mediapm::export_config_contracts(None, Some(&conductor_only)).expect("export conductor only");
+    assert!(
+        conductor_only.join("mod.ncl").is_file(),
+        "the requested conductor contract must be exported"
+    );
+    assert!(
+        !omitted_mediapm.exists(),
+        "a disabled mediapm export must not create the mediapm directory"
+    );
+
+    let mediapm_only = dir.path().join("mediapm-only");
+    let omitted_conductor = dir.path().join("conductor-omitted");
+    mediapm::export_config_contracts(Some(&mediapm_only), None).expect("export mediapm only");
+    assert!(
+        mediapm_only.join("mod.ncl").is_file(),
+        "the requested mediapm contract must be exported"
+    );
+    assert!(
+        !omitted_conductor.exists(),
+        "an omitted conductor export must not create the conductor directory"
+    );
 }
 
 // ---------------------------------------------------------------------------

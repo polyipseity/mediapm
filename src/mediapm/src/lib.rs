@@ -420,21 +420,27 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// contract cannot describe a rule the process does not enforce and a schema
 /// change reaches the export directory unchanged.
 ///
+/// Either side may be `None` to skip that export. This keeps partial export
+/// explicit: callers that only have one target (or intentionally disable one)
+/// export that target without creating or mutating the other directory.
+///
 /// # Errors
 ///
-/// Returns [`MediaPmError::Io`] when a directory or file cannot be written. A
-/// `schema_export_dir` of `None` disables the mediapm half rather than failing.
+/// Returns [`MediaPmError::Io`] when a directory or file cannot be written.
 pub fn export_config_contracts(
     schema_export_dir: Option<&Path>,
-    conductor_schema_dir: &Path,
+    conductor_schema_dir: Option<&Path>,
 ) -> Result<(), MediaPmError> {
     if let Some(export_dir) = schema_export_dir {
         write_contract_sources(export_dir, crate::config::versions::CONTRACT_SOURCES)?;
     }
-    write_contract_sources(
-        conductor_schema_dir,
-        mediapm_conductor::config::versions::contract_sources(),
-    )
+    if let Some(export_dir) = conductor_schema_dir {
+        write_contract_sources(
+            export_dir,
+            mediapm_conductor::config::versions::contract_sources(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Writes one set of contract sources into `dir`, creating it first.
