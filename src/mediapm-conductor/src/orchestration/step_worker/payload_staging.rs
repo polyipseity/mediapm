@@ -457,8 +457,12 @@ async fn a_step_using_a_generated_env_path_has_its_payload_materialized_first() 
         ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
     )]);
     std::fs::create_dir_all(&fixture.runtime_root).expect("create the runtime root");
-    write_generated_dotenv(&fixture.runtime_root, &fixture.tools_root, &runtimes)
-        .expect("write the generated dotenv");
+    write_generated_dotenv(
+        &fixture.runtime_root.join(crate::runtime_env::RUNTIME_DOTENV_GENERATED_FILE_NAME),
+        &fixture.tools_root,
+        &runtimes,
+    )
+    .expect("write the generated dotenv");
     let env_name = format!("MEDIAPM_SCRIPT_{}", host_platform_dir().to_uppercase());
     let env_path = generated_env_value(
         &fixture.runtime_root.join(crate::runtime_env::RUNTIME_DOTENV_GENERATED_FILE_NAME),
