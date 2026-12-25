@@ -4754,6 +4754,102 @@ mod tests {
         );
     }
 
+    /// Boot re-imposes top-level generated-document coverage when the file is
+    /// present but has lost explicit top-level fields.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn ensure_config_documents_reimposes_top_level_generated_coverage() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+        ensure_config_documents(&paths).expect("create initial documents");
+
+        let generated = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
+        // Simulate a stale/partial generated file that still decodes but no
+        // longer states the full explicit top-level/runtime surface.
+        std::fs::write(&generated, versions::encode_user_document().expect("encode minimal doc"))
+            .expect("write partial generated document");
+
+        ensure_config_documents(&paths).expect("re-impose generated coverage");
+
+        let bytes = std::fs::read(&generated).expect("read generated");
+        let source = String::from_utf8(bytes.clone()).expect("generated is utf-8");
+        for field in ["version", "tools", "workflows", "external_data", "runtime"] {
+            assert!(
+                source.contains(&format!("{field} =")) || source.contains(&format!("{field}=")),
+                "top-level field `{field}` must be re-imposed: {source}"
+            );
+        }
+        for group in [
+            "environment",
+            "materialization",
+            "paths",
+            "lifecycle",
+            "cas",
+            "step_outputs",
+            "instance_key_secret",
+        ] {
+            assert!(source.contains(&format!("{group} =")), "{group} must be re-imposed: {source}");
+        }
+        versions::decode_document(&bytes).expect("re-imposed generated document decodes");
+    }
+
+    /// A tool import edits the rank-0 user document immediately. The
+    /// rank-1 generated snapshot is machine-owned and is refreshed only by the
+    /// next `ensure_config_documents` call (boot), not by the import itself.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn add_tool_config_updates_user_document_while_generated_snapshot_waits_for_next_boot() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = dir.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+        ensure_config_documents(&paths).expect("create initial documents");
+
+        let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
+        let generated = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
+        let generated_before = std::fs::read(&generated).expect("read generated before import");
+
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(&conductor_dir),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.add_tool_config("acme", Some("acme"), BTreeMap::new()).expect("add tool");
+
+        let user_doc = versions::decode_document(&std::fs::read(&user).expect("read user"))
+            .expect("decode user");
+        assert!(
+            user_doc.tools.contains_key("acme"),
+            "the tool lands in the rank-0 user document immediately"
+        );
+
+        let generated_doc =
+            versions::decode_document(&std::fs::read(&generated).expect("read generated"))
+                .expect("decode generated");
+        assert!(
+            !generated_doc.tools.contains_key("acme"),
+            "add_tool_config does not rewrite the rank-1 generated snapshot; that refresh belongs to boot"
+        );
+        assert_eq!(
+            std::fs::read(&generated).expect("read generated after import"),
+            generated_before,
+            "the generated snapshot bytes stay unchanged until the next ensure_config_documents call"
+        );
+
+        ensure_config_documents(&paths).expect("next boot refreshes generated snapshot");
+        let refreshed = versions::decode_document(
+            &std::fs::read(&generated).expect("read refreshed generated"),
+        )
+        .expect("decode refreshed generated");
+        assert!(
+            refreshed.tools.contains_key("acme"),
+            "next ensure_config_documents refreshes the rank-1 generated snapshot from user policy"
+        );
+    }
+
     /// A missing standalone configuration creates a minimal unbannered user
     /// document and an explicit generated one, and a second call rewrites
     /// neither.
@@ -4830,6 +4926,12 @@ mod tests {
 
     /// The generated document is the explicit snapshot of the user
     /// document's policy, and it never reads itself back in.
+    ///
+    /// The deletion case is the discriminating no-feedback check: after the
+    /// owner removes a value from the user document, the generated snapshot must
+    /// fall back to the default, not resurrect the old generated value. A buggy
+    /// implementation that merged the generated file back in would keep the old
+    /// value because the user no longer states it.
     #[cfg(feature = "cli")]
     #[test]
     fn ensure_config_documents_snapshots_user_policy_without_feedback() {
@@ -4890,6 +4992,23 @@ mod tests {
             read_generated().runtime.lifecycle.instance_ttl_seconds,
             42,
             "the generated file is not an input to its own rewrite"
+        );
+
+        // Deleting the user value must not resurrect the old generated value.
+        // This is discriminating: if ensure_config_documents merged the
+        // generated file back in, the removed user field would be reintroduced
+        // from the generated snapshot (rank-1) instead of falling back to the
+        // default.
+        std::fs::write(
+            &user,
+            versions::encode_user_document().expect("encode minimal user document"),
+        )
+        .expect("remove the user override");
+        ensure_config_documents(&paths).expect("refresh after the user deletion");
+        assert_eq!(
+            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
+            "a value deleted from the user document must fall back to the default, not be resurrected from the generated file"
         );
     }
 

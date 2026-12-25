@@ -2813,6 +2813,75 @@ mod tests {
         );
     }
 
+    /// The user-document exception list is the only place a schema-field
+    /// omission is allowed, and its declared mechanism is the minimal
+    /// `{ version = <latest> }` document.
+    ///
+    /// `*` means the whole user-owned document is intentionally minimal (no
+    /// generated-file banner, no tool/workflow/external-data/runtime fields)
+    /// because a rank-0 all-explicit footing would outrank generated defaults.
+    #[test]
+    fn user_document_explicit_exception_list_matches_the_minimal_mechanism() {
+        assert!(
+            !CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS.is_empty(),
+            "the user document must declare its whole-document exception explicitly"
+        );
+        for exception in CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS {
+            assert!(
+                !exception.field.trim().is_empty(),
+                "user-document exception field must be non-empty"
+            );
+            assert!(
+                !exception.reason.trim().is_empty(),
+                "user-document exception '{}' needs an owner justification",
+                exception.field
+            );
+        }
+        assert_eq!(
+            CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS,
+            &[ExplicitFieldException {
+                field: "*",
+                reason: "user-owned intent: a missing file is created as the minimal schema-valid \
+                         document, because an all-explicit user footing would outrank the generated \
+                         document in the ranked merge for values the owner never chose",
+            }],
+            "the user document's only exception is the whole-document minimal-doc mechanism"
+        );
+
+        // Declared mechanism for `*`: encode_user_document() emits the minimal
+        // schema-valid document (version only) with no generated-file banner and
+        // no other schema fields. Nickel serializes omitted-optional fields, so
+        // the mechanism is proven by the encoded source stating only `version`
+        // (and by the decoded document resolving to pure defaults).
+        let bytes = encode_user_document().expect("encode the user document");
+        let source = std::str::from_utf8(&bytes).expect("nickel source is utf-8");
+        assert!(
+            !source.contains("GENERATED FILE"),
+            "the minimal user document mechanism must not stamp a generated-file banner: {source}"
+        );
+        let version_key = format!("version = {}", latest_version());
+        assert!(
+            source.contains(&version_key),
+            "the minimal user document must pin the latest version: {source}"
+        );
+        for forbidden in ["tools", "workflows", "external_data", "runtime"] {
+            assert!(
+                !source.contains(&format!("{forbidden} ="))
+                    && !source.contains(&format!("{forbidden}=")),
+                "the minimal user document must not state `{forbidden}`; it states only version: {source}"
+            );
+        }
+        let decoded = decode_document(&bytes).expect("minimal user document decodes");
+        let default_doc = NickelDocument::default();
+        assert_eq!(
+            decoded.runtime, default_doc.runtime,
+            "minimal user document resolves to the default runtime"
+        );
+        assert!(decoded.tools.is_empty(), "minimal user document has no tools");
+        assert!(decoded.workflows.is_empty(), "minimal user document has no workflows");
+        assert!(decoded.external_data.is_empty(), "minimal user document has no external_data");
+    }
+
     /// The generated document loads back through the contract with the same
     /// resolved runtime it was written from.
     #[test]
