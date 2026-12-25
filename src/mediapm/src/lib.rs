@@ -72,6 +72,7 @@ pub(crate) mod util;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use url::Url;
 
@@ -137,8 +138,9 @@ pub struct MediaPackage {
 /// when a namespace, a counter, or a field is added, removed, or renamed, or
 /// when a counter's meaning changes. Version 8 is the file-count meaning of the
 /// materialization counters: they used to count hierarchy entries, and a
-/// folder entry is one entry that writes many files.
-pub const SYNC_REPORT_VERSION: u32 = 8;
+/// folder entry is one entry that writes many files. Version 9 adds measured
+/// per-phase elapsed time to the report and phase summaries.
+pub const SYNC_REPORT_VERSION: u32 = 9;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -164,6 +166,8 @@ pub struct ToolsStep {
     /// that reaches a caller carries zero. The field exists so the step's `✗`
     /// glyph reads a count of shortfall instead of inferring one from warnings.
     pub failed: usize,
+    /// Wall-clock time the tool phase took.
+    pub elapsed: Duration,
 }
 
 /// Managed-workflow counters in a [`SyncSummary`].
@@ -182,6 +186,8 @@ pub struct WorkflowStep {
     pub failed: usize,
     /// Steps that never ran because an ancestor failed.
     pub blocked: usize,
+    /// Wall-clock time the workflow phase took.
+    pub elapsed: Duration,
 }
 
 /// Materialization counters in a [`SyncSummary`].
@@ -207,6 +213,8 @@ pub struct MaterializeStep {
     /// removed paths left empty, so it can be nonzero while `removed` is zero
     /// only when an earlier run removed the files.
     pub removed_empty: usize,
+    /// Wall-clock time the materialization phase took.
+    pub elapsed: Duration,
 }
 
 /// Summary of one complete `mediapm sync` execution.
@@ -284,6 +292,8 @@ pub struct WorkflowSyncSummary {
     /// Terminal step failures, one `✗` line each at the phase printer. A
     /// detail here also reaches the final [`SyncSummary::warnings`].
     pub errors: Vec<String>,
+    /// Wall-clock time the workflow phase took.
+    pub elapsed: Duration,
 }
 
 /// Aggregate result of the materialization phase.
@@ -315,6 +325,8 @@ pub struct MaterializationSyncSummary {
     pub warnings: Vec<String>,
     /// Files the phase could not write, one `✗` line at the phase printer.
     pub errors: Vec<String>,
+    /// Wall-clock time the materialization phase took.
+    pub elapsed: Duration,
 }
 
 /// Summary of tool sync operations.
@@ -352,6 +364,8 @@ pub struct ToolsSyncSummary {
     /// [`ToolSyncOutcome::Warning`](crate::output::ToolSyncOutcome::Warning)
     /// unless a tool failed, in which case the failed count outranks them.
     pub warnings: Vec<String>,
+    /// Wall-clock time the tool phase took.
+    pub elapsed: Duration,
 }
 
 /// Summary of one media step marker request.

@@ -1766,6 +1766,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 unchanged_tools: report.tools_skipped,
                 failed_tools: report.tools_failed,
                 warnings: report.warnings,
+                elapsed: std::time::Duration::default(),
             },
             generated_doc,
         })
@@ -2182,8 +2183,9 @@ impl MediaPmService<FileSystemCas> {
             // pool, so the download cache the phase opens is always shut down
             // before a timeout returns. Cancelling the phase from outside would
             // drop an open loop-starting cache, whose `Drop` panics.
-            Some(
-                self.sync_tools_from_document(
+            let tools_started = std::time::Instant::now();
+            let mut outcome = self
+                .sync_tools_from_document(
                     &effective_paths,
                     &merged,
                     &document,
@@ -2193,8 +2195,9 @@ impl MediaPmService<FileSystemCas> {
                     tools_deadline,
                     cache_ttls,
                 )
-                .await?,
-            )
+                .await?;
+            outcome.summary.elapsed = tools_started.elapsed();
+            Some(outcome)
         } else {
             None
         };
@@ -2217,7 +2220,9 @@ impl MediaPmService<FileSystemCas> {
 
         // Tool sync rewrites `.env.generated`; reload dotenv so workflow
         // unified-config env inheritance captures fresh tool paths.
-        load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
+        if run_tools {
+            load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
+        }
 
         // The generated document's bytes as the workflow phase receives them:
         // a step is a separate process and can rewrite the file, so
@@ -2238,6 +2243,7 @@ impl MediaPmService<FileSystemCas> {
         let mut cached_steps: usize = 0;
         let mut workflow_failed_steps: usize = 0;
         let mut workflow_blocked_steps: usize = 0;
+        let mut workflow_elapsed = std::time::Duration::default();
         let mut workflow_failed_step_details = Vec::new();
         let mut workflow_blocked_step_details = Vec::new();
         // Conductor-prepared output directories, one per managed workflow.
@@ -2257,6 +2263,7 @@ impl MediaPmService<FileSystemCas> {
             .map_err(|e| MediaPmError::Workflow(format!("failed to load conductor state: {e}")))?;
 
         if run_workflow {
+            let workflow_started = std::time::Instant::now();
             // One deadline for the whole phase, not one per workflow: the
             // budget the caller set bounds the phase, and every managed
             // workflow runs inside it.
@@ -2394,6 +2401,7 @@ impl MediaPmService<FileSystemCas> {
             }
 
             // Notify observer: workflow phase complete.
+            workflow_elapsed = workflow_started.elapsed();
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Workflow(crate::WorkflowSyncSummary {
                     executed_steps,
@@ -2402,6 +2410,7 @@ impl MediaPmService<FileSystemCas> {
                     blocked_steps: workflow_blocked_steps,
                     warnings: workflow_warnings.clone(),
                     errors: workflow_errors.clone(),
+                    elapsed: workflow_elapsed,
                 }));
             }
             // Materialization reuses this carried value only after a byte check
@@ -2486,6 +2495,7 @@ impl MediaPmService<FileSystemCas> {
 
         let mut materialize_step = MaterializeStep::default();
         if run_materialize {
+            let materialize_started = std::time::Instant::now();
             // `mediapm.ncl` is reloaded only when a workflow step changed it:
             // the fingerprint compares the bytes on disk with the ones this
             // sync evaluated, so an untouched file reuses the parsed document
@@ -2568,6 +2578,7 @@ impl MediaPmService<FileSystemCas> {
             )?;
 
             // Notify observer: materialization phase complete.
+            let materialize_elapsed = materialize_started.elapsed();
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Materialization(
                     crate::MaterializationSyncSummary {
@@ -2585,6 +2596,7 @@ impl MediaPmService<FileSystemCas> {
                         } else {
                             Vec::new()
                         },
+                        elapsed: materialize_elapsed,
                     },
                 ));
             }
@@ -2599,6 +2611,7 @@ impl MediaPmService<FileSystemCas> {
                 removed: materialize_report.removed_paths,
                 missing: materialize_report.missing_paths,
                 removed_empty: materialize_report.removed_empty_dirs,
+                elapsed: materialize_elapsed,
             };
         }
 
@@ -2610,6 +2623,7 @@ impl MediaPmService<FileSystemCas> {
                 removed: report.removed_tools,
                 unchanged: report.unchanged_tools,
                 failed: report.failed_tools,
+                elapsed: report.elapsed,
             });
 
         Ok(SyncSummary {
@@ -2621,6 +2635,7 @@ impl MediaPmService<FileSystemCas> {
                 cached: cached_steps,
                 failed: workflow_failed_steps,
                 blocked: workflow_blocked_steps,
+                elapsed: workflow_elapsed,
             },
             materialize: materialize_step,
             step_outputs_dirs,
@@ -3299,6 +3314,7 @@ mod tests {
                 unchanged_tools: unchanged,
                 failed_tools: failed,
                 warnings: Vec::new(),
+                elapsed: std::time::Duration::default(),
             };
         assert!(
             !MediaPmService::<FileSystemCas>::tool_phase_leaves_sync_hint_work(&summary(

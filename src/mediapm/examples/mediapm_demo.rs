@@ -622,7 +622,7 @@ fn configure_document_for_local_tool_chain(
         rename_files: Vec::new(),
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: vec![HierarchyNode {
             path: HierarchyPath::from(
                 "${media.metadata.artist} - ${media.metadata.title} [${media.id}].untagged${media.metadata.video_ext_untagged}",
@@ -635,7 +635,7 @@ fn configure_document_for_local_tool_chain(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
     }];
@@ -651,7 +651,7 @@ fn configure_document_for_local_tool_chain(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: media_hierarchy_children,
         },
         HierarchyNode {
@@ -664,7 +664,7 @@ fn configure_document_for_local_tool_chain(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: vec![HierarchyNode {
                 path: HierarchyPath::from("local-demo.m3u8"),
                 kind: HierarchyNodeKind::Playlist,
@@ -691,7 +691,7 @@ fn configure_document_for_local_tool_chain(
                         path: Some(PlaylistOutputMode::Relative),
                     },
                 ],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: Vec::new(),
             }],
         },
@@ -968,8 +968,7 @@ async fn generate_demo_outputs(
     }
 
     let maybe_summary = if run_sync {
-        let options =
-            mediapm::SyncLibraryOptions { verify_materialization: false, ..Default::default() };
+        let options = mediapm::SyncLibraryOptions { ..Default::default() };
         // The observer is the CLI boundary's phase hook; it renders no text,
         // because the run summary owns the step lines.
         let options = mediapm::SyncLibraryOptions {
@@ -1074,28 +1073,25 @@ async fn generate_demo_outputs(
     Ok(DemoRunPaths { output_root: root })
 }
 
-/// The opening block: identity and the state before any sync.
-///
-/// `sync executed: pending` is a state a reader can compare with the closing
-/// block: a transcript that ends while still pending never claims the syncs ran.
-fn start_framing_lines() -> [String; 2] {
+/// The opening block: identity and where this run puts its artifacts.
+fn start_framing_lines(output_root: &Path) -> [String; 2] {
     [
         format_example_start(DEMO_EXAMPLE_NAME),
-        format_example_section("start", ["sync executed: pending"]),
+        format_example_section(
+            "start",
+            [format!("generated outputs root: {}", output_root.display())],
+        ),
     ]
 }
 
-/// The closing block: where this run put its artifacts and the state after it.
-///
-/// `sync_executed` is `false` when the run did not sync, so a transcript that
-/// ends after a failed or skipped sync does not claim it ran.
-fn result_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 2] {
+/// The closing block: result facts and the elapsed time for the whole run.
+fn result_framing_lines(output_root: &Path, elapsed: std::time::Duration) -> [String; 2] {
     [
         format_example_section(
             "result",
             [
                 format!("generated outputs root: {}", output_root.display()),
-                format!("sync executed: {sync_executed}"),
+                format!("elapsed: {:.3} s", elapsed.as_secs_f64()),
             ],
         ),
         format_example_end(DEMO_EXAMPLE_NAME),
@@ -1126,8 +1122,9 @@ async fn main() -> ExampleResult<()> {
     let cli = if cfg!(test) { DemoCli::default() } else { DemoCli::parse() };
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    let started = std::time::Instant::now();
 
-    print_lines(&start_framing_lines());
+    print_lines(&start_framing_lines(&roots.workspace_root));
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -1143,7 +1140,7 @@ async fn main() -> ExampleResult<()> {
         )?;
     }
     let paths = Box::pin(generate_demo_outputs(true, &roots)).await?;
-    print_lines(&result_framing_lines(&paths.output_root, true));
+    print_lines(&result_framing_lines(&paths.output_root, started.elapsed()));
     Ok(())
 }
 
@@ -1216,16 +1213,52 @@ mod tests {
 
         let framing: Vec<String> = super::FRAMING_LINES
             .with(|buffer| buffer.borrow().iter().map(|line| plain(line)).collect());
-        let expected: Vec<String> = super::start_framing_lines()
-            .into_iter()
-            .chain([
-                mediapm_utils::report::format_rule("first sync"),
-                mediapm_utils::report::format_rule("second sync (idempotency)"),
-            ])
-            .chain(super::result_framing_lines(&output_root, true))
-            .map(|line| plain(&line))
-            .collect();
-        assert_eq!(framing, expected, "the run frames both syncs between start and result");
+        assert_eq!(framing.len(), 6, "start + 2 sync rules + result + end: {framing:?}");
+        let start = super::start_framing_lines(&roots.workspace_root);
+        assert_eq!(framing[0], plain(&start[0]), "start banner");
+        assert_eq!(framing[1], plain(&start[1]), "start section names the workspace root");
+        assert_eq!(framing[2], plain(&mediapm_utils::report::format_rule("first sync")));
+        assert_eq!(
+            framing[3],
+            plain(&mediapm_utils::report::format_rule("second sync (idempotency)"))
+        );
+        let result = &framing[4];
+        assert!(result.contains("── result ──"), "result section: {result}");
+        assert!(
+            result.contains(&format!("→ generated outputs root: {}", output_root.display())),
+            "result names the output root: {result}"
+        );
+        let elapsed = result
+            .lines()
+            .find(|line| line.contains("→ elapsed:"))
+            .expect("result section contains an elapsed line");
+        assert!(
+            elapsed.trim_end().ends_with(" s"),
+            "elapsed is seconds with a space before the unit: {elapsed}"
+        );
+        let seconds: f64 = elapsed
+            .split("elapsed:")
+            .nth(1)
+            .expect("elapsed value")
+            .trim()
+            .trim_end_matches(" s")
+            .parse()
+            .expect("elapsed seconds parse as f64");
+        assert!(seconds >= 0.0, "elapsed is non-negative: {seconds}");
+        let millis = elapsed
+            .split("elapsed:")
+            .nth(1)
+            .expect("elapsed value")
+            .trim()
+            .trim_end_matches(" s")
+            .split('.')
+            .nth(1)
+            .expect("decimal part");
+        assert_eq!(millis.len(), 3, "elapsed renders with 3 decimals: {elapsed}");
+        assert_eq!(
+            framing[5],
+            plain(&mediapm_utils::report::format_example_end(super::DEMO_EXAMPLE_NAME))
+        );
     }
 
     /// Both demo entry points announce auth through the mediapm-owned printer

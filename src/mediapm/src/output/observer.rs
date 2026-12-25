@@ -37,6 +37,7 @@ fn workflow_step(s: &WorkflowSyncSummary) -> WorkflowStep {
         cached: s.cached_steps,
         failed: s.failed_steps,
         blocked: s.blocked_steps,
+        elapsed: s.elapsed,
     }
 }
 
@@ -48,6 +49,7 @@ fn materialize_step(s: &MaterializationSyncSummary) -> MaterializeStep {
         removed: s.removed_paths,
         missing: s.missing_paths,
         removed_empty: s.removed_empty_dirs,
+        elapsed: s.elapsed,
     }
 }
 

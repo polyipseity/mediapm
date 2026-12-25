@@ -322,6 +322,24 @@ pub fn render_diagnostics(
     rendered
 }
 
+/// Formats a phase duration for sync summary lines as seconds with one decimal.
+///
+/// The phase summary lines use this compact shape so the duration sits after the
+/// step label without changing the counter layout: `12.3s`.
+#[must_use]
+pub fn format_phase_duration(d: Duration) -> String {
+    format!("{:.1}s", d.as_secs_f64())
+}
+
+/// Renders the demo result elapsed note: `→ elapsed: 12.345 s` (seconds, 3 decimals).
+///
+/// The value is a note line so the arrow comes from the shared note renderer,
+/// not from a hand-written glyph at the call site.
+#[must_use]
+pub fn format_elapsed_note(d: Duration) -> String {
+    format_note_line(format!("elapsed: {:.3} s", d.as_secs_f64()))
+}
+
 /// Format a duration in a human-friendly compact form.
 ///
 /// Ranges: `< 1s` → `0.01s` precision; `1-9s` → `1.00s` precision;

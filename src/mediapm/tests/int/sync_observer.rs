@@ -331,6 +331,7 @@ mod tests {
             unchanged_tools: 0,
             failed_tools: 0,
             warnings,
+            elapsed: std::time::Duration::from_secs(0),
         }
     }
 
@@ -921,6 +922,7 @@ mod tests {
             unchanged_tools: 0,
             failed_tools: 0,
             warnings: vec![],
+            elapsed: std::time::Duration::from_secs(0),
         }));
         obs.on_phase(SyncPhaseReport::Workflow(WorkflowSyncSummary {
             executed_steps: 2,

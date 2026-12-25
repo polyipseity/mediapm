@@ -551,34 +551,25 @@ struct DemoRunPaths {
     output_root: PathBuf,
 }
 
-/// The opening block: identity, artifact root, and state before any sync.
-///
-/// `sync executed: pending` is a state a reader can compare with the closing
-/// block: a transcript that ends while still pending never claims the syncs ran.
+/// The opening block: identity and the artifact root before any sync.
 fn start_framing_lines(output_root: &Path) -> [String; 2] {
     [
         format_example_start(DEMO_EXAMPLE_NAME),
         format_example_section(
             "start",
-            [
-                format!("generated outputs root: {}", output_root.display()),
-                "sync executed: pending".to_string(),
-            ],
+            [format!("generated outputs root: {}", output_root.display())],
         ),
     ]
 }
 
-/// The closing block: the same root and state facts after the run.
-///
-/// `sync_executed` is `false` when the run failed, so a failed transcript ends
-/// in an honest state instead of a bare error.
-fn end_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 2] {
+/// The closing block: the same root and the total elapsed time for the run.
+fn end_framing_lines(output_root: &Path, elapsed: std::time::Duration) -> [String; 2] {
     [
         format_example_section(
             "result",
             [
                 format!("generated outputs root: {}", output_root.display()),
-                format!("sync executed: {sync_executed}"),
+                format!("elapsed: {:.3} s", elapsed.as_secs_f64()),
             ],
         ),
         format_example_end(DEMO_EXAMPLE_NAME),
@@ -811,7 +802,6 @@ impl mediapm::SyncPhaseObserver for RecordingObserver {
 /// phase timeouts" structural instead of a copy that can drift.
 fn demo_sync_options(timeouts: DemoTimeouts, no_progress: bool) -> mediapm::SyncLibraryOptions {
     mediapm::SyncLibraryOptions {
-        verify_materialization: true,
         no_progress,
         phase_timeouts: mediapm::SyncPhaseTimeouts {
             tools: Some(timeouts.tool_sync),
@@ -1810,7 +1800,7 @@ fn configure_document_for_online_demo(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         },
         HierarchyNode {
@@ -1823,7 +1813,7 @@ fn configure_document_for_online_demo(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         },
     ];
@@ -1851,7 +1841,7 @@ fn configure_document_for_online_demo(
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: Vec::new(),
             });
         } else {
@@ -1865,7 +1855,7 @@ fn configure_document_for_online_demo(
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: Vec::new(),
             });
         }
@@ -1884,7 +1874,7 @@ fn configure_document_for_online_demo(
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: sidecar_folder_children,
             },
         );
@@ -1910,7 +1900,7 @@ fn configure_document_for_online_demo(
         }],
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
 
@@ -1928,7 +1918,7 @@ fn configure_document_for_online_demo(
         }],
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
 
@@ -1947,7 +1937,7 @@ fn configure_document_for_online_demo(
         }],
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
 
@@ -1967,7 +1957,7 @@ fn configure_document_for_online_demo(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: vec![HierarchyNode {
                 path: HierarchyPath::from(DEMO_HIERARCHY_MEDIA_ROOT_TEMPLATE),
                 kind: HierarchyNodeKind::Folder,
@@ -1978,7 +1968,7 @@ fn configure_document_for_online_demo(
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: media_root_children,
             }],
         },
@@ -1992,7 +1982,7 @@ fn configure_document_for_online_demo(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: vec![HierarchyNode {
                 path: HierarchyPath::from("rickroll.m3u8"),
                 kind: HierarchyNodeKind::Playlist,
@@ -2012,7 +2002,7 @@ fn configure_document_for_online_demo(
                         path: Some(PlaylistOutputMode::Absolute),
                     },
                 ],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: Vec::new(),
             }],
         },
@@ -4422,6 +4412,7 @@ async fn run_online_demo(
     auth_file_flag: Option<&Path>,
     user_supplied_workspace: bool,
 ) -> ExampleResult<DemoRunPaths> {
+    let started = Instant::now();
     debug_assert_eq!(
         route.is_online(),
         offline.is_none(),
@@ -4618,7 +4609,7 @@ async fn run_online_demo(
         Ok(values) => values,
         Err(error) => {
             report_failure_output_root(&output_root, &mut fallback_output);
-            print_lines(&end_framing_lines(&output_root, false));
+            print_lines(&end_framing_lines(&output_root, started.elapsed()));
             return Err(error);
         }
     };
@@ -4634,7 +4625,7 @@ async fn run_online_demo(
     // host's online.
     if !probe_cache_file.is_file() {
         report_failure_output_root(&output_root, &mut fallback_output);
-        print_lines(&end_framing_lines(&output_root, false));
+        print_lines(&end_framing_lines(&output_root, started.elapsed()));
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -4643,7 +4634,7 @@ async fn run_online_demo(
         .into());
     }
 
-    print_lines(&end_framing_lines(&output_root, true));
+    print_lines(&end_framing_lines(&output_root, started.elapsed()));
     Ok(paths)
 }
 
@@ -5005,6 +4996,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
         )
     };
 
+    let run_started = std::time::Instant::now();
     let outcome = match route {
         ToolRoute::RealUpstream => {
             run_online_demo(
@@ -5044,7 +5036,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
                 }
                 Err(error) => {
                     print_lines(&start_framing_lines(&roots.workspace_root));
-                    print_lines(&end_framing_lines(&roots.workspace_root, false));
+                    print_lines(&end_framing_lines(&roots.workspace_root, run_started.elapsed()));
                     Err(error)
                 }
             }
@@ -5267,14 +5259,19 @@ mod tests {
                 // closing block alone.
                 let framing: Vec<String> = super::FRAMING_LINES
                     .with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
-                let expected_framing: Vec<String> = super::start_framing_lines(&durable_root)
-                    .iter()
-                    .chain(super::end_framing_lines(&durable_root, false).iter())
-                    .map(|line| plain(line))
-                    .collect();
+                assert_eq!(framing.len(), 4, "start block + closing block: {framing:?}");
+                let start = super::start_framing_lines(&durable_root);
+                assert_eq!(framing[0], plain(&start[0]));
+                assert_eq!(framing[1], plain(&start[1]));
+                assert!(framing[2].contains("── result ──"), "result section: {}", framing[2]);
+                assert!(
+                    framing[2]
+                        .contains(&format!("→ generated outputs root: {}", durable_root.display()))
+                );
+                assert!(framing[2].contains("→ elapsed:"), "elapsed present: {}", framing[2]);
                 assert_eq!(
-                    framing, expected_framing,
-                    "a failing run prints the start block and a closing block with the honest state"
+                    framing[3],
+                    plain(&mediapm_utils::report::format_example_end(super::DEMO_EXAMPLE_NAME))
                 );
             });
     }
@@ -5319,13 +5316,20 @@ mod tests {
 
                 let framing: Vec<String> = super::FRAMING_LINES
                     .with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
-                let expected: Vec<String> = super::end_framing_lines(&blocked_root, false)
-                    .iter()
-                    .map(|line| plain(line))
-                    .collect();
                 assert_eq!(
-                    framing, expected,
-                    "a reset failure prints the closing block once, from the shared error arm"
+                    framing.len(),
+                    2,
+                    "reset failure prints only the closing block: {framing:?}"
+                );
+                assert!(framing[0].contains("── result ──"), "result section: {}", framing[0]);
+                assert!(
+                    framing[0]
+                        .contains(&format!("→ generated outputs root: {}", blocked_root.display()))
+                );
+                assert!(framing[0].contains("→ elapsed:"), "elapsed present: {}", framing[0]);
+                assert_eq!(
+                    framing[1],
+                    plain(&mediapm_utils::report::format_example_end(super::DEMO_EXAMPLE_NAME))
                 );
             });
     }
@@ -5347,29 +5351,30 @@ mod tests {
             [
                 format!("\u{2500}\u{2500} example: mediapm_demo_online {}", "\u{2500}".repeat(40)),
                 format!(
-                    "\u{2500}\u{2500} start {}\n\u{2192} generated outputs root: demo root\n\u{2192} sync executed: pending",
+                    "\u{2500}\u{2500} start {}\n\u{2192} generated outputs root: demo root",
                     "\u{2500}".repeat(63)
                 ),
             ]
         );
 
-        for (executed, state) in [(true, "sync executed: true"), (false, "sync executed: false")] {
-            let end: Vec<String> =
-                super::end_framing_lines(root, executed).iter().map(|line| plain(line)).collect();
-            assert_eq!(
-                end,
-                [
-                    format!(
-                        "\u{2500}\u{2500} result {}\n\u{2192} generated outputs root: demo root\n\u{2192} {state}",
-                        "\u{2500}".repeat(62)
-                    ),
-                    format!(
-                        "\u{2500}\u{2500} example: mediapm_demo_online: done {}",
-                        "\u{2500}".repeat(34)
-                    ),
-                ]
-            );
-        }
+        let end: Vec<String> =
+            super::end_framing_lines(root, std::time::Duration::from_millis(12_345))
+                .iter()
+                .map(|line| plain(line))
+                .collect();
+        assert_eq!(
+            end,
+            [
+                format!(
+                    "\u{2500}\u{2500} result {}\n\u{2192} generated outputs root: demo root\n\u{2192} elapsed: 12.345 s",
+                    "\u{2500}".repeat(62)
+                ),
+                format!(
+                    "\u{2500}\u{2500} example: mediapm_demo_online: done {}",
+                    "\u{2500}".repeat(34)
+                ),
+            ]
+        );
     }
 
     /// Strips terminal styling so a framing assertion pins text, not colour.
@@ -7432,17 +7437,49 @@ mod tests {
         // removing any `print_lines` call in `run_online_demo` fails here.
         let framing: Vec<String> =
             super::FRAMING_LINES.with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
-        let expected_framing: Vec<String> = super::start_framing_lines(roots.output_root())
-            .iter()
-            .cloned()
-            .chain([
-                mediapm_utils::report::format_rule("first sync"),
-                mediapm_utils::report::format_rule("second sync (idempotency)"),
-            ])
-            .chain(super::end_framing_lines(roots.output_root(), true))
-            .map(|line| plain(&line))
-            .collect();
-        assert_eq!(framing, expected_framing, "the run frames both syncs between start and end");
+        assert_eq!(framing.len(), 6, "start + 2 sync rules + result + end: {framing:?}");
+        let start = super::start_framing_lines(roots.output_root());
+        assert_eq!(framing[0], plain(&start[0]), "start banner");
+        assert_eq!(framing[1], plain(&start[1]), "start section");
+        assert_eq!(framing[2], plain(&mediapm_utils::report::format_rule("first sync")));
+        assert_eq!(
+            framing[3],
+            plain(&mediapm_utils::report::format_rule("second sync (idempotency)"))
+        );
+        let result = &framing[4];
+        assert!(result.contains("── result ──"), "result section: {result}");
+        assert!(
+            result
+                .contains(&format!("→ generated outputs root: {}", roots.output_root().display())),
+            "result root: {result}"
+        );
+        let elapsed = result
+            .lines()
+            .find(|line| line.contains("→ elapsed:"))
+            .expect("result section contains an elapsed line");
+        let seconds: f64 = elapsed
+            .split("elapsed:")
+            .nth(1)
+            .expect("elapsed value")
+            .trim()
+            .trim_end_matches(" s")
+            .parse()
+            .expect("elapsed seconds parse as f64");
+        let millis = elapsed
+            .split("elapsed:")
+            .nth(1)
+            .expect("elapsed value")
+            .trim()
+            .trim_end_matches(" s")
+            .split('.')
+            .nth(1)
+            .expect("decimal part");
+        assert_eq!(millis.len(), 3, "elapsed renders with 3 decimals: {elapsed}");
+        assert!(seconds >= 0.0, "elapsed is non-negative: {seconds}");
+        assert_eq!(
+            framing[5],
+            plain(&mediapm_utils::report::format_example_end(super::DEMO_EXAMPLE_NAME))
+        );
 
         let phases: Vec<&str> = super::OBSERVED_PHASES.with(|reports| {
             reports
@@ -7492,9 +7529,8 @@ mod tests {
         super::assert_offline_demo_tagger_generated_inputs(&generated)
             .expect("the generated document keeps the offline tagger pins");
 
-        // The default path ran a full sync, which is what the run prints as
-        // `sync executed: true`. The manifest records the idempotency re-run's
-        // tally, which is written by that path alone.
+        // The default path ran a full sync. The manifest records the
+        // idempotency re-run's tally, which is written by that path alone.
         let manifest_path = roots.output_root().join("manifest.json");
         let manifest: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&manifest_path).expect("the offline run should write a manifest.json"),

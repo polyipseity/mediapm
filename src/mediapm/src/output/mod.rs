@@ -398,18 +398,17 @@ pub(crate) fn materialize_step_counters(step: &MaterializeStep) -> [SummaryCount
     ]
 }
 
-/// Width of the step label column.
-///
-/// Every label is padded to the longest one, so the counters of the three lines
-/// start at one column. The longest label is the source of the width; no
-/// hand-counted number can drift from it.
-const STEP_LABEL_WIDTH: usize = "materialize".len();
-
-/// Renders one step line: icon, padded label, then every counter as `k=v`.
-fn render_step_line(icon: StatusIcon, label: &str, counters: &[(&str, usize)]) -> String {
-    let mut line = format!("{} {label:<STEP_LABEL_WIDTH$}", icon.styled_glyph());
+/// Renders one step line: icon, label, measured phase duration, then every counter as `k=v`.
+fn render_step_line(
+    icon: StatusIcon,
+    label: &str,
+    elapsed: std::time::Duration,
+    counters: &[(&str, usize)],
+) -> String {
+    let duration = mediapm_utils::report::format_phase_duration(elapsed);
+    let mut line = format!("{} {label} {duration}", icon.styled_glyph());
     for (index, (name, value)) in counters.iter().enumerate() {
-        line.push_str(if index == 0 { "  " } else { " " });
+        line.push_str(if index == 0 { " " } else { " " });
         write!(line, "{name}={value}").expect("writing to a String cannot fail");
     }
     line.push('\n');
@@ -424,10 +423,11 @@ fn render_step(
     selected: &[SyncStep],
     icon: StatusIcon,
     label: &str,
+    elapsed: std::time::Duration,
     counters: &[(&str, usize)],
 ) -> String {
     if step.is_selected(selected) {
-        render_step_line(icon, label, counters)
+        render_step_line(icon, label, elapsed, counters)
     } else {
         render_skipped_step_line(label)
     }
@@ -572,6 +572,7 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         selected,
         tools_step_icon(tools),
         "tools",
+        tools.elapsed,
         &tools_step_counters(tools),
     ));
     rendered.push_str(&render_step(
@@ -579,6 +580,7 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         selected,
         workflow_step_icon(workflow),
         "workflow",
+        workflow.elapsed,
         &workflow_step_counters(workflow),
     ));
     rendered.push_str(&render_step(
@@ -586,6 +588,7 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         selected,
         materialize_step_icon(materialize),
         "materialize",
+        materialize.elapsed,
         &materialize_step_counters(materialize),
     ));
     rendered
@@ -631,6 +634,7 @@ mod tests {
                 removed: 0,
                 unchanged: 6,
                 failed: 0,
+                elapsed: std::time::Duration::from_millis(12_300),
             },
             ..SyncSummary::default()
         };
@@ -640,11 +644,11 @@ mod tests {
         assert_eq!(
             rendered,
             concat!(
-                "\u{2713} tools        added=2 updated=0 unchanged=6 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+                "\u{2713} tools 12.3s added=2 updated=0 unchanged=6 removed=0\n",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
             ),
-            "the report is three aligned lines with every bucket"
+            "the report is three lines with phase durations and every bucket"
         );
         assert!(
             !rendered.contains("sync complete"),
@@ -662,9 +666,9 @@ mod tests {
         assert_eq!(
             render_sync_report(&SyncSummary::default()),
             concat!(
-                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
             ),
             "an empty summary is three zero lines, not an empty report"
         );
@@ -689,9 +693,9 @@ mod tests {
         assert_eq!(
             render_sync_report(&summary),
             concat!(
-                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
             ),
             "the run folders are announced before their runs, never at the end of the report"
         );
@@ -727,34 +731,58 @@ mod tests {
     fn sync_report_pins_the_owner_preview() {
         let first = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
-            tools: ToolsStep { added: 8, ..ToolsStep::default() },
-            workflow: WorkflowStep { executed: 18, ..WorkflowStep::default() },
-            materialize: MaterializeStep { paths: 16, ..MaterializeStep::default() },
+            tools: ToolsStep {
+                added: 8,
+                elapsed: std::time::Duration::from_millis(12_300),
+                ..ToolsStep::default()
+            },
+            workflow: WorkflowStep {
+                executed: 18,
+                elapsed: std::time::Duration::from_secs(45),
+                ..WorkflowStep::default()
+            },
+            materialize: MaterializeStep {
+                paths: 16,
+                elapsed: std::time::Duration::from_millis(1_500),
+                ..MaterializeStep::default()
+            },
             ..SyncSummary::default()
         };
         assert_eq!(
             render_sync_report(&first),
             concat!(
-                "\u{2713} tools        added=8 updated=0 unchanged=0 removed=0\n",
-                "\u{2713} workflow     executed=18 cached=0 failed=0\n",
-                "\u{2713} materialize  written=16 unchanged=0 removed=0\n",
+                "\u{2713} tools 12.3s added=8 updated=0 unchanged=0 removed=0\n",
+                "\u{2713} workflow 45.0s executed=18 cached=0 failed=0\n",
+                "\u{2713} materialize 1.5s written=16 unchanged=0 removed=0\n",
             ),
             "a sync that did work shows success on every line"
         );
 
         let second = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
-            tools: ToolsStep { unchanged: 8, ..ToolsStep::default() },
-            workflow: WorkflowStep { cached: 18, ..WorkflowStep::default() },
-            materialize: MaterializeStep { skipped: 16, ..MaterializeStep::default() },
+            tools: ToolsStep {
+                unchanged: 8,
+                elapsed: std::time::Duration::from_millis(200),
+                ..ToolsStep::default()
+            },
+            workflow: WorkflowStep {
+                cached: 18,
+                elapsed: std::time::Duration::from_millis(50),
+                ..WorkflowStep::default()
+            },
+            materialize: MaterializeStep {
+                skipped: 16,
+                elapsed: std::time::Duration::from_millis(30),
+                ..MaterializeStep::default()
+            },
             ..SyncSummary::default()
         };
         assert_eq!(
             render_sync_report(&second),
             concat!(
-                "\u{2013} tools        added=0 updated=0 unchanged=8 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=18 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=16 removed=0\n",
+                "\u{2013} tools 0.2s added=0 updated=0 unchanged=8 removed=0\n",
+                "\u{2013} workflow 0.1s executed=0 cached=18 failed=0\n",
+                "\u{2013} materialize 0.0s written=0 unchanged=16 removed=0\n",
             ),
             "a sync that changed nothing is the dash, cache hits included"
         );
@@ -784,9 +812,9 @@ mod tests {
         assert_eq!(
             render_sync_report(&summary),
             concat!(
-                "\u{2713} tools        added=0 updated=1 unchanged=0 removed=0\n",
-                "\u{2717} workflow     executed=0 cached=0 failed=3\n",
-                "\u{2713} materialize  written=0 unchanged=0 removed=3\n",
+                "\u{2713} tools 0.0s added=0 updated=1 unchanged=0 removed=0\n",
+                "\u{2717} workflow 0.0s executed=0 cached=0 failed=3\n",
+                "\u{2713} materialize 0.0s written=0 unchanged=0 removed=3\n",
             ),
             "each folded bucket is one number and the glyphs follow them"
         );
@@ -812,7 +840,7 @@ mod tests {
         assert_eq!(tools_step_icon(&summary.tools), StatusIcon::Success);
         let rendered = render_sync_report(&summary);
         assert!(
-            rendered.starts_with("\u{2713} tools        added=0 updated=0 unchanged=0 removed=0\n"),
+            rendered.starts_with("\u{2713} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n"),
             "the prune-only line keeps the four buckets: {rendered}"
         );
         assert!(!rendered.contains("pruned="), "pruning has no column of its own: {rendered}");
@@ -910,9 +938,9 @@ mod tests {
         assert_eq!(
             render_sync_report(&summary),
             concat!(
-                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
             ),
             "the report is the three step lines and nothing else"
         );
@@ -1268,7 +1296,13 @@ mod tests {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             steps: vec![crate::SyncStep::Workflow],
-            workflow: WorkflowStep { executed: 2, cached: 1, failed: 0, blocked: 0 },
+            workflow: WorkflowStep {
+                executed: 2,
+                cached: 1,
+                failed: 0,
+                blocked: 0,
+                elapsed: std::time::Duration::from_millis(1_200),
+            },
             ..SyncSummary::default()
         };
 
@@ -1276,7 +1310,7 @@ mod tests {
             render_sync_report(&summary),
             concat!(
                 "\u{2013} tools  skipped\n",
-                "\u{2713} workflow     executed=2 cached=1 failed=0\n",
+                "\u{2713} workflow 1.2s executed=2 cached=1 failed=0\n",
                 "\u{2013} materialize  skipped\n",
             ),
             "only the selected step carries counters"
@@ -1302,6 +1336,7 @@ mod tests {
             unchanged_tools: 7,
             failed_tools: 0,
             warnings: Vec::new(),
+            elapsed: std::time::Duration::from_millis(200),
         };
         assert_eq!(
             tool_sync_outcome(&unchanged),
