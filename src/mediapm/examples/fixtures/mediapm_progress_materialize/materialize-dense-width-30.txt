@@ -1,15 +1,15 @@
-·             █ Telepathy.flac
-·             █ 02 - Olson.wav
-·             █ the Flesh?.m4a
-⠸             █ e Thin Ice.m4a
-⠸             █ 02 - Xtal.m4a
-⠸             █ e.dQw4w9WgXcQ]
-·     mbnails █ cover.jpg
-·     mbnails █ cover.webp
-·     [links] █ video.url
-⠸     [links] █ video.webloc
-·             █ rickroll.m3u8
-⠸             █ na Give You Up
-·     mbnails █ cover.jpg
-⠸     mbnails █ cover.webp
-⠸     alizing █ 4/14 4/m 2m26s
+·         █ 2s Telepathy.flac
+·         █ 3s 02 - Olson.wav
+·         █ 4s the Flesh?.m4a
+⠸         █ 19s e Thin Ice.m4a
+⠸         █ 17s 02 - Xtal.m4a
+⠸         █ 16s e.dQw4w9WgXcQ]
+·     [s] █ 0s cover.jpg
+·     [s] █ 0s cover.webp
+·     [s] █ 0s video.url
+⠸     [s] █ 10s video.webloc
+·         █ 2s rickroll.m3u8
+⠸         █ 3s nna Give You Up
+·     [s] █ 0s cover.jpg
+⠸     [s] █ 3s cover.webp
+⠸     ing █ 4/14 37s 4/m 2m26s

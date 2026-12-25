@@ -1,10 +1,10 @@
-·          [W] █ m4a
-·              █ lac
-⠧              █ m4a
-⠧              █ cQ]
-·     umbnails █ jpg
-·     umbnails █ ebp
-·      [links] █ url
-⠧      [links] █ loc
-·          [F] █ 3u8
-·     ializing █ 3/9
+·      [W] █ 2s .m4a
+·          █ 5s flac
+⠧          █ 12s m4a
+⠧          █ 11s cQ]
+·     [ls] █ 0s .jpg
+·     [ls] █ 0s webp
+·     [ks] █ 0s .url
+⠧     [ks] █ 5s bloc
+·      [F] █ 1s m3u8
+·     zing █ 3/9 21s

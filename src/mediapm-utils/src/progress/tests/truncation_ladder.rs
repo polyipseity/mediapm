@@ -220,7 +220,7 @@ fn elastic_tool_name_shrinks_before_anything_is_dropped() {
 
     let shrunk = fit_segments(&segments, 40);
     assert_eq!(
-        shrunk, "[wf] [F] 1/4 9.9.9 default s5 in-archive",
+        shrunk, "[wf] [F] 1/4 9.9.9 default s5 (-archive)",
         "elastic segment not shortened to its tail"
     );
 }
@@ -261,11 +261,9 @@ fn narrow_width_keeps_the_leading_head_whole() {
 
 /// A clipped tool name never leaves its closing parenthesis behind.
 ///
-/// The parentheses used to be formatted into the segment's text, so they
-/// were part of what the clip cut: one column short of the whole name, a row
-/// read `)`. The name is the segment's content and the parentheses are its
-/// decoration now, and a decoration is rendered only when the content is
-/// rendered whole.
+/// The name is the segment's content and the parentheses are its decoration.
+/// A single-member bracketed segment keeps its brackets around shortened
+/// content, so a clip never produces a stray `)` or `(`.
 #[test]
 fn a_clipped_tool_name_leaves_no_stray_parenthesis() {
     let segs = vec![
@@ -273,15 +271,14 @@ fn a_clipped_tool_name_leaves_no_stray_parenthesis() {
         Segment::elastic("ffmpeg").brackets(Brackets::Round),
     ];
     assert_eq!(fit_segments(&segs, 13), "[wf] (ffmpeg)");
-    // One column less than the bracketed name is wide, so the name is cut
-    // and takes its decoration with it.
-    assert_eq!(fit_segments(&segs, 12), "[wf] ffmpeg");
+    // One column less than the bracketed name is wide, so the name is clipped
+    // inside its brackets rather than losing them.
+    assert_eq!(fit_segments(&segs, 12), "[wf] (fmpeg)");
     for width in 4..=13 {
         let out = fit_segments(&segs, width);
-        assert!(
-            !out.contains(')') || out.contains("(ffmpeg)"),
-            "stray parenthesis at width {width}: {out:?}"
-        );
+        let opens = out.chars().filter(|&ch| ch == '(').count();
+        let closes = out.chars().filter(|&ch| ch == ')').count();
+        assert_eq!(opens, closes, "stray parenthesis at width {width}: {out:?}");
     }
 }
 

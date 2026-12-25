@@ -1,15 +1,15 @@
-·                   ███████████ 01 - Telepathy.flac
-·                   ███████████ 02 - Olson.wav
-·                   ███████████ 01 - In the Flesh?.m4a
-⠸                   ███████████ 02 - The Thin Ice.m4a
-⠸                   ███████████ 02 - Xtal.m4a
-⠸                   ███████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]
-·      [thumbnails] ███████████ cover.jpg
-·      [thumbnails] ███████████ cover.webp
-·           [links] ███████████ video.url
-⠸           [links] ███████████ video.webloc
-·                   ███████████ rickroll.m3u8
-⠸                   ███████████ Never Gonna Give You Up
-·      [thumbnails] ███████████ cover.jpg
-⠸      [thumbnails] ███████████ cover.webp
-⠸     materializing ███████████ 4/14 4/m 2m26s
+·                   ███████ 2s 01 - Telepathy.flac
+·                   ███████ 3s 02 - Olson.wav
+·                   ███████ 4s 01 - In the Flesh?.m4a
+⠸                   ███████ 19s 02 - The Thin Ice.m4a
+⠸                   ███████ 17s 02 - Xtal.m4a
+⠸                   ███████ 16s …Gonna Give You Up [youtube.dQw4w9WgXcQ]
+·      [thumbnails] ███████ 0s cover.jpg
+·      [thumbnails] ███████ 0s cover.webp
+·           [links] ███████ 0s video.url
+⠸           [links] ███████ 10s video.webloc
+·                   ███████ 2s rickroll.m3u8
+⠸                   ███████ 3s Never Gonna Give You Up
+·      [thumbnails] ███████ 0s cover.jpg
+⠸      [thumbnails] ███████ 3s cover.webp
+⠸     materializing ███████ 4/14 37s 4/m 2m26s

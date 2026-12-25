@@ -802,8 +802,8 @@ impl mediapm::SyncPhaseObserver for RecordingObserver {
     }
 }
 
-/// The options both demo syncs use: the three phase budgets, materialization
-/// verification, the CLI observer, and `no_progress` for the idempotency re-run.
+/// The options both demo syncs use: the three phase budgets, the CLI observer,
+/// and `no_progress` for the idempotency re-run.
 ///
 /// One constructor for both calls is what makes "the second sync passes the same
 /// phase timeouts" structural instead of a copy that can drift.
@@ -8089,7 +8089,6 @@ mod tests {
                 materialize: Some(std::time::Duration::from_secs(30)),
             }
         );
-        assert!(options.verify_materialization, "the demo verifies what it materialized");
         assert!(!options.no_progress, "the first sync draws the progress screens");
         assert!(options.observer.is_some(), "the demo observes its phases");
         let second = super::demo_sync_options(timeouts, true);

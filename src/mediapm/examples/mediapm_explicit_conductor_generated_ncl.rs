@@ -142,7 +142,9 @@ mod tests {
 
         let value = evaluate_nickel_source_to_json(&path).expect("the document evaluates");
         let runtime = value["runtime"].as_object().expect("runtime is an object");
-        for group in ["paths", "lifecycle", "cas", "environment", "materialization"] {
+        for group in
+            ["paths", "lifecycle", "cas", "environment", "conductor", "instance_key_secret"]
+        {
             assert!(runtime.contains_key(group), "runtime.{group} must be stated: {runtime:?}");
         }
         assert!(runtime.contains_key("step_outputs"), "the step-output policy must be stated");

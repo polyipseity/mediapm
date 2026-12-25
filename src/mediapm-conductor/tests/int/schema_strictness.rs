@@ -582,15 +582,15 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v12_migration.validate_document_v12"),
+        mod_source.contains("validate_document = v13_migration.validate_document_v13"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v12_migration.envelope_contract_v12"),
+        mod_source.contains("envelope_contract = v13_migration.envelope_contract_v13"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"),
+        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]"),
         "mod.ncl must name every version the build carries a contract for"
     );
 }

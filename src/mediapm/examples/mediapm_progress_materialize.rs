@@ -277,8 +277,9 @@ mod tests {
     /// `[youtube.dQw4w9WgXcQ]` on those rows is part of the folder's own name,
     /// not a separate identity segment.
     ///
-    /// The overall row keeps `materializing` on the left and the count, rate
-    /// and ETA on the right. No child row draws timing or a phase tag.
+    /// The overall row keeps `materializing` on the left and the count, elapsed,
+    /// rate and ETA on the right. Each child row carries its elapsed time; no
+    /// child row draws a phase tag.
     ///
     /// The widest label sets the uniform prefix slot, capped at
     /// `MAX_PREFIX_WIDTH`. Once the child prefix shrank, the bar gained the
@@ -296,12 +297,12 @@ mod tests {
         assert_eq!(
             grid,
             concat!(
-                "·                   ███████████████████ 01 - Telepathy.flac\n",
-                "⠧                   ███████████████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
-                "·           [links] ███████████████████ video.url\n",
-                "⠧           [links] ███████████████████ video.webloc\n",
-                "⠧                   ███████████████████ 01 - In the Flesh?.m4a\n",
-                "⠧     materializing ███████████████████ 1/5 1/m 4m"
+                "·                   ████████████████ 6s 01 - Telepathy.flac\n",
+                "⠧                   ████████████████ 8s …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "·           [links] ████████████████ 0s video.url\n",
+                "⠧           [links] ████████████████ 6s video.webloc\n",
+                "⠧                   ████████████████ 2s 01 - In the Flesh?.m4a\n",
+                "⠧     materializing ████████████████ 1/5 15s 1/m 4m"
             )
         );
     }
@@ -391,15 +392,15 @@ mod tests {
         assert_eq!(
             rows[0],
             concat!(
-                "·               \x1b[33m[W]\x1b[m \x1b[33m███████████████████████████████████████\x1b[m ",
-                "02 - The Thin Ice.m4a                   \x1b[m"
+                "·               \x1b[33m[W]\x1b[m \x1b[33m███████████████████████████████████\x1b[m ",
+                "2s 02 - The Thin Ice.m4a                    \x1b[m"
             )
         );
         assert_eq!(
             rows[8],
             concat!(
-                "·               \x1b[31m[F]\x1b[m \x1b[31m███████████████████████████████████████\x1b[m ",
-                "rickroll.m3u8                           \x1b[m"
+                "·               \x1b[31m[F]\x1b[m \x1b[31m███████████████████████████████████\x1b[m ",
+                "1s rickroll.m3u8                            \x1b[m"
             )
         );
     }

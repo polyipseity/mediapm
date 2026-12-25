@@ -203,14 +203,15 @@ pub(crate) fn read_generated_doc(
 ///
 /// # Panics
 ///
-/// Panics when `state.json` is missing or does not deserialize. Every caller
-/// runs it on a service that just completed a sync, which writes the file.
+/// Panics when `state.json` is missing or does not decode. Every caller runs it
+/// on a service that just completed a sync, which writes the file.
 ///
 /// Production reads this file through [`mediapm::load_mediapm_state_document`].
-/// This stays a direct parse so that a caller asserts the file's own shape
-/// rather than the loader's fallbacks, and so that a malformed file fails with
-/// the parse error rather than a loader-level one.
+/// This decodes through the versioned wire format, so a malformed file fails
+/// with the decode error rather than a loader-level fallback.
 pub(crate) fn read_state(service: &MediaPmService<mediapm_cas::FileSystemCas>) -> MediaPmState {
     let bytes = std::fs::read(&service.paths().mediapm_state_json).expect("state.json after sync");
-    serde_json::from_slice(&bytes).expect("state.json deserializes")
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("state.json is valid JSON");
+    mediapm::state::ser::from_json_value(value).expect("state.json deserializes")
 }

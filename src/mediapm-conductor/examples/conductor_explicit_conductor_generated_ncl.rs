@@ -134,7 +134,7 @@ mod tests {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        let step_outputs_root = conductor.step_outputs_root();
+        let step_outputs_root = conductor.step_outputs_root().expect("step outputs root resolves");
         assert_eq!(
             step_outputs_root,
             roots.workspace_root.join("outputs"),

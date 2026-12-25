@@ -173,7 +173,8 @@ fn no_fitted_row_carries_an_unmatched_bracket() {
 /// A property that holds because nothing ever renders would pass just as
 /// quietly as the fault it is meant to catch. Every case here asserts a width
 /// where the pair is drawn and, where the case is about losing one, a width
-/// where it is gone.
+/// where it is gone. A single-member group keeps its brackets around clipped
+/// content, so "gone" applies only to a multi-member group.
 #[test]
 fn each_case_renders_the_shape_the_sweep_relies_on() {
     let cases = decoration_cases();
@@ -182,13 +183,13 @@ fn each_case_renders_the_shape_the_sweep_relies_on() {
         fit_segments(&one_member_round_group(), 40),
         "[wf] (mediapm-conductor-builtin-archive)"
     );
-    assert_eq!(fit_segments(&one_member_round_group(), 12), "[wf] archive");
+    assert_eq!(fit_segments(&one_member_round_group(), 12), "[wf] (chive)");
 
     assert_eq!(
         fit_segments(&one_member_square_group(), 40),
         "[wf] [mediapm-conductor-builtin-archive]"
     );
-    assert_eq!(fit_segments(&one_member_square_group(), 12), "[wf] archive");
+    assert_eq!(fit_segments(&one_member_square_group(), 12), "[wf] [chive]");
 
     assert_eq!(fit_segments(&group_with_every_member_whole(), 20), "[wf] (ffmpeg v7.1)");
     assert_eq!(fit_segments(&group_with_a_shortened_member(), 30), "[wf] (ffmpeg v7.1.100)");
