@@ -82,7 +82,7 @@ fn node(
         rename_files,
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children,
     }
 }
@@ -584,7 +584,7 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
         })?;
     }
 
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
     assert!(summary.materialize.paths > 0, "expected hierarchy materialization to write files");
 
     let hierarchy_root = service.resolve_effective_paths()?.hierarchy_root_dir;

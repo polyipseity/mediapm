@@ -1030,7 +1030,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
             mediapm_dir: "/m".into(),
         },
     );
-    assert_eq!(resolved.materialization.conductor.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(resolved.conductor.provisioned_tool_payload_staging, PayloadStaging::HardLink);
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
 }

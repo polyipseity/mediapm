@@ -185,8 +185,8 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
 }
 
 /// A document value survives the merge when the caller states no override,
-/// for the path, boolean, staging, and sanitization knobs whose default
-/// sentinel used to win by accident.
+/// for path and sanitization knobs whose default sentinel used to win by
+/// accident.
 #[test]
 fn document_values_survive_an_empty_override() {
     let document = MediaRuntimeStorage {
@@ -195,11 +195,7 @@ fn document_values_survive_an_empty_override() {
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: mediapm::PayloadStaging::Copy,
-            },
-            verify_materialization: true,
-            path_sanitization: mediapm::config::SanitizeNamesConfig::Disabled,
+            sanitize_paths: mediapm::config::SanitizeNamesConfig::Disabled,
             ..Default::default()
         },
         ..MediaRuntimeStorage::default()
@@ -211,17 +207,8 @@ fn document_values_survive_an_empty_override() {
         PathBuf::from("state/custom.json"),
         "an unset override must not blank the document's state path"
     );
-    assert!(
-        merged.materialization.verify_materialization,
-        "an unset override must not flip the document's verify policy off"
-    );
     assert_eq!(
-        merged.materialization.conductor.payload_staging,
-        mediapm::PayloadStaging::Copy,
-        "an unset override must not replace the document's staging strategy"
-    );
-    assert_eq!(
-        merged.materialization.path_sanitization,
+        merged.materialization.sanitize_paths,
         mediapm::config::SanitizeNamesConfig::Disabled,
         "an unset override must not drop the document's sanitization policy"
     );
@@ -232,10 +219,9 @@ fn document_values_survive_an_empty_override() {
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: mediapm::PayloadStaging::HardLink,
-            },
-            path_sanitization: mediapm::config::SanitizeNamesConfig::Enabled,
+            sanitize_paths: mediapm::config::SanitizeNamesConfig::Custom(
+                std::collections::BTreeMap::from([('/', '_')]),
+            ),
             ..Default::default()
         },
         ..MediaRuntimeStorage::default()
@@ -247,13 +233,10 @@ fn document_values_survive_an_empty_override() {
         "a stated override still wins"
     );
     assert_eq!(
-        merged.materialization.conductor.payload_staging,
-        mediapm::PayloadStaging::HardLink,
-        "a stated staging override still wins"
-    );
-    assert_eq!(
-        merged.materialization.path_sanitization,
-        mediapm::config::SanitizeNamesConfig::Enabled,
+        merged.materialization.sanitize_paths,
+        mediapm::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([(
+            '/', '_',
+        )])),
         "a stated sanitization override still wins"
     );
 }

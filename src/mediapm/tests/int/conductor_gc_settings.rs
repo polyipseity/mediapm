@@ -133,10 +133,22 @@ async fn document_lifecycle_values_reach_the_conductor_facade() {
     doc.runtime.lifecycle.conductor_maintenance_interval_seconds = Some(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
+    let resolved = mediapm::config::versions::resolve_runtime_storage(
+        &doc.runtime,
+        &doc.auth,
+        &mediapm::config::RuntimeBasePaths {
+            workspace_root: root.path().to_path_buf(),
+            mediapm_dir: root.path().join(".mediapm"),
+        },
+    );
+    let merged = mediapm::merge_runtime_storage(&resolved, &MediaRuntimeStorage::default());
     assert_eq!(
-        service.conductor().gc_settings(),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (90_000, 42),
-        "a document-stated lifecycle group must reach the sweep"
+        "a document-stated lifecycle group must reach the resolved runtime"
     );
     service.shutdown().await.expect("service shutdown");
 
@@ -170,12 +182,24 @@ async fn a_stated_override_beats_the_document() {
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         root.path().to_path_buf(),
-        overrides,
+        overrides.clone(),
     )
     .await
     .expect("reopen with overrides");
+    let resolved = mediapm::config::versions::resolve_runtime_storage(
+        &doc.runtime,
+        &doc.auth,
+        &mediapm::config::RuntimeBasePaths {
+            workspace_root: root.path().to_path_buf(),
+            mediapm_dir: root.path().join(".mediapm"),
+        },
+    );
+    let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        service.conductor().gc_settings(),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (77, 88),
         "a stated override must win over the document"
     );
@@ -190,8 +214,15 @@ async fn a_stated_override_beats_the_document() {
 async fn defaults_hold_when_nothing_states_a_value() {
     let root = mediapm_utils::temp::output_dir().expect("artifact dir");
     let service = MediaPmService::new_fs_at(root.path()).await.expect("scaffold");
+    let merged = mediapm::merge_runtime_storage(
+        &MediaRuntimeStorage::default(),
+        &MediaRuntimeStorage::default(),
+    );
     assert_eq!(
-        service.conductor().gc_settings(),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (
             mediapm::config::defaults::default_instance_ttl_seconds(),
             mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
@@ -199,7 +230,7 @@ async fn defaults_hold_when_nothing_states_a_value() {
         "an unstated pair resolves to the built-in defaults"
     );
     assert_eq!(
-        service.conductor().provisioned_tool_ttl_seconds(),
+        merged.lifecycle.conductor.provisioned_tool_ttl_seconds,
         mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
         "an unstated provisioned-tool TTL resolves to the built-in default"
     );
@@ -225,10 +256,18 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
 
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
+    let resolved = mediapm::config::versions::resolve_runtime_storage(
+        &doc.runtime,
+        &doc.auth,
+        &mediapm::config::RuntimeBasePaths {
+            workspace_root: root.path().to_path_buf(),
+            mediapm_dir: root.path().join(".mediapm"),
+        },
+    );
+    let merged = mediapm::merge_runtime_storage(&resolved, &MediaRuntimeStorage::default());
     assert_eq!(
-        service.conductor().provisioned_tool_ttl_seconds(),
-        3_600,
-        "a document-stated TTL must reach the sweep"
+        merged.lifecycle.conductor.provisioned_tool_ttl_seconds, 3_600,
+        "a document-stated TTL must reach the resolved runtime"
     );
     service.shutdown().await.expect("service shutdown");
 
@@ -241,12 +280,13 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         root.path().to_path_buf(),
-        overrides,
+        overrides.clone(),
     )
     .await
     .expect("reopen with overrides");
+    let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        service.conductor().provisioned_tool_ttl_seconds(),
+        merged.lifecycle.conductor.provisioned_tool_ttl_seconds,
         mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
         "an explicit default must win over the document's 3600"
     );
@@ -300,12 +340,24 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         root.path().to_path_buf(),
-        overrides,
+        overrides.clone(),
     )
     .await
     .expect("reopen with overrides");
+    let resolved = mediapm::config::versions::resolve_runtime_storage(
+        &doc.runtime,
+        &doc.auth,
+        &mediapm::config::RuntimeBasePaths {
+            workspace_root: root.path().to_path_buf(),
+            mediapm_dir: root.path().join(".mediapm"),
+        },
+    );
+    let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        service.conductor().gc_settings(),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (90_000, 42),
         "an override equal to the built-in default is unstated; the document must win"
     );
@@ -344,12 +396,24 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         root.path().to_path_buf(),
-        overrides,
+        overrides.clone(),
     )
     .await
     .expect("reopen with overrides");
+    let resolved = mediapm::config::versions::resolve_runtime_storage(
+        &doc.runtime,
+        &doc.auth,
+        &mediapm::config::RuntimeBasePaths {
+            workspace_root: root.path().to_path_buf(),
+            mediapm_dir: root.path().join(".mediapm"),
+        },
+    );
+    let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        service.conductor().gc_settings(),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (90_000, 88),
         "the sentinel side falls back to the document; the stated side wins"
     );

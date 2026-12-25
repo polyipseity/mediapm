@@ -259,6 +259,7 @@ mod tests {
             unchanged_tools: 3,
             failed_tools: 0,
             warnings: vec![],
+            elapsed: std::time::Duration::ZERO,
         };
         let counters = tool_sync_counters(&s);
         let fields: Vec<(&str, &dyn std::fmt::Display)> =
@@ -403,6 +404,7 @@ mod tests {
                 cached: 0,
                 failed: failed_steps,
                 blocked: 0,
+                elapsed: std::time::Duration::ZERO,
             },
             materialize: mediapm::MaterializeStep {
                 paths: materialized,
@@ -410,6 +412,7 @@ mod tests {
                 removed: 0,
                 missing,
                 removed_empty: 0,
+                elapsed: std::time::Duration::ZERO,
             },
             step_outputs_dirs: vec![],
             warnings: vec![],
@@ -849,7 +852,7 @@ mod tests {
         std::fs::create_dir_all(paths.tools_dir.join("stale-tool-payload"))
             .expect("an entry directory without its lock file");
 
-        let summary = sync_library_with_test_terminal(&mut service, false)
+        let summary = sync_library_with_test_terminal(&mut service)
             .await
             .expect("a sync over a workspace with nothing to materialize");
 
@@ -895,7 +898,7 @@ mod tests {
         std::fs::create_dir_all(paths.tools_dir.join("stale-tool-payload"))
             .expect("an entry directory without its lock file");
 
-        let error = sync_library_with_test_terminal(&mut service, false)
+        let error = sync_library_with_test_terminal(&mut service)
             .await
             .expect_err("a failed workflow must abort sync");
 
@@ -950,7 +953,6 @@ mod tests {
     #[test]
     fn sync_library_options_default() {
         let opts = SyncLibraryOptions::default();
-        assert!(!opts.verify_materialization);
         assert!(opts.recheck_override.is_none());
         assert!(!opts.no_progress);
         assert!(opts.observer.is_none());

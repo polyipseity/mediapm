@@ -38,8 +38,8 @@ use bytes::Bytes;
 use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmDocument, MediaPmPaths, MediaPmService,
     MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool, OutputVariantValue,
-    PlaylistFormat, TransformInputValue, YtDlpOutputVariantConfig, media_id_from_uri,
-    save_mediapm_document,
+    PlaylistFormat, SanitizeNamesConfig, TransformInputValue, YtDlpOutputVariantConfig,
+    media_id_from_uri, save_mediapm_document,
 };
 use url::Url;
 
@@ -135,7 +135,7 @@ fn document_naming(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: None,
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()

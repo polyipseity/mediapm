@@ -36,10 +36,10 @@ async fn a_synced_import_source_declares_its_payload_hash() {
     let uri = Url::parse(SOURCE_URI).expect("source URI parses");
     seed_probe_workspace(&mut service, &uri).await.expect("seed workspace");
 
-    sync_library_with_test_terminal(&mut service, false).await.expect("first sync");
+    sync_library_with_test_terminal(&mut service).await.expect("first sync");
     assert_every_hash_reference_is_declared(&service);
 
-    sync_library_with_test_terminal(&mut service, false).await.expect("second sync");
+    sync_library_with_test_terminal(&mut service).await.expect("second sync");
     assert_every_hash_reference_is_declared(&service);
     service.shutdown().await.expect("service shutdown");
 }

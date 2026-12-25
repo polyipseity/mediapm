@@ -73,7 +73,7 @@ fn document_with_zip_variant(
             rename_files,
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()
@@ -104,7 +104,7 @@ async fn sync_with_zip_members(
 
     let document = document_with_zip_variant(&hash.to_string(), rename_files);
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service, false).await;
+    let outcome = sync_library_with_test_terminal(&mut service).await;
     // Release the CAS `store/lock` before the caller inspects the tree.
     service.shutdown().await.expect("service shutdown");
     drop(service);

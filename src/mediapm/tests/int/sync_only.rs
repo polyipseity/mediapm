@@ -81,7 +81,7 @@ async fn only_workflow_runs_no_tool_sync_and_materializes_nothing() -> Result<()
     // Populate the generated document and the instance cache once, so the
     // workflow-only run has a managed workflow to serve and a path that a
     // materializing run would restore.
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the reference run must execute a step: {first:?}");
     let materialized = root.path().join(HIERARCHY_PATH);
     assert!(materialized.is_file(), "the reference run must materialize the path");
@@ -131,7 +131,7 @@ async fn only_materialize_runs_no_tools_or_workflow() -> Result<(), MediaPmError
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the reference run must execute a step: {first:?}");
     let materialized = root.path().join(HIERARCHY_PATH);
     assert!(materialized.is_file(), "the reference run must materialize the path");

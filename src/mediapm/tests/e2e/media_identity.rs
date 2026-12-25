@@ -84,7 +84,7 @@ fn document_with_media_id(
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(sanitize_names),
+            sanitize_names,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()
@@ -114,7 +114,7 @@ async fn sync_media_id(
 
     let document = document_with_media_id(media_id, &hash.to_string(), sanitize_names);
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service, false).await;
+    let outcome = sync_library_with_test_terminal(&mut service).await;
     // Release the CAS `store/lock` before the caller inspects the tree.
     service.shutdown().await.expect("service shutdown");
     drop(service);
@@ -144,7 +144,7 @@ fn read_synced_state(
 async fn sync_rejects_media_id_with_splitting_shape_and_writes_nothing()
 -> Result<(), mediapm::MediaPmError> {
     for (media_id, rule, sanitized_spelling) in SPLITTING_MEDIA_IDS {
-        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Enabled).await?;
+        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Default).await?;
 
         let error = outcome
             .as_ref()
@@ -184,7 +184,7 @@ async fn sync_rejects_media_id_with_splitting_shape_and_writes_nothing()
 async fn refused_media_id_leaves_no_state_row_under_either_spelling()
 -> Result<(), mediapm::MediaPmError> {
     for (media_id, _rule, sanitized_spelling) in SPLITTING_MEDIA_IDS {
-        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Enabled).await?;
+        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Default).await?;
         assert!(
             outcome.is_err(),
             "the splitting media id '{media_id}' must be refused, got {outcome:?}"
@@ -238,7 +238,7 @@ async fn sync_unreferenced_media_id(
     })?;
 
     let mut document =
-        document_with_media_id(MEDIA_ID, &hash.to_string(), SanitizeNamesConfig::Enabled);
+        document_with_media_id(MEDIA_ID, &hash.to_string(), SanitizeNamesConfig::Default);
     document.media.insert(
         unreferenced_id.to_string(),
         MediaSourceSpec {
@@ -249,7 +249,7 @@ async fn sync_unreferenced_media_id(
         },
     );
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service, false).await;
+    let outcome = sync_library_with_test_terminal(&mut service).await;
     service.shutdown().await.expect("service shutdown");
     drop(service);
     Ok((outcome, root))
@@ -298,7 +298,7 @@ async fn sync_rejects_unreferenced_media_id_with_splitting_shape()
 /// are refused, so the ids the tree already uses keep working.
 #[tokio::test]
 async fn sync_accepts_plain_media_id() -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Inherit).await?;
+    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default).await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
     assert!(
@@ -321,7 +321,7 @@ async fn sync_accepts_plain_media_id() -> Result<(), mediapm::MediaPmError> {
 #[tokio::test]
 async fn state_key_and_materialized_path_share_one_media_id_spelling()
 -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Enabled).await?;
+    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default).await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
 

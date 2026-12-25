@@ -139,7 +139,7 @@ async fn seed_three_step_workspace(
         rename_files: Vec::new(),
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
@@ -213,13 +213,13 @@ async fn a_step_option_change_re_executes_only_the_changed_step_when_bytes_are_u
     let tools = sync_tools(&mut service).await?;
     assert!(tools.added_tools >= 1, "ffmpeg must be provisioned: {tools:?}");
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         first.workflow.executed, 3,
         "the first sync must execute all three steps: {first:?}"
     );
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(second.workflow.executed, 0, "an unchanged rerun must be fully cached: {second:?}");
     assert_eq!(second.workflow.cached, 3, "all three steps must hit cache: {second:?}");
 
@@ -239,7 +239,7 @@ async fn a_step_option_change_re_executes_only_the_changed_step_when_bytes_are_u
         step3_options,
     )?;
 
-    let third = sync_library_with_test_terminal(&mut service, false).await?;
+    let third = sync_library_with_test_terminal(&mut service).await?;
     // The stub copies bytes verbatim, so changing step 2's options re-executes
     // step 2 but produces identical output bytes. Step 3's resolved inputs are
     // therefore unchanged and it remains cached — correct incrementality:
@@ -286,9 +286,9 @@ async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPm
     let tools_first = sync_tools(&mut service).await?;
     assert!(tools_first.added_tools >= 1, "ffmpeg must be provisioned: {tools_first:?}");
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.workflow.executed, 3, "first run must execute all steps: {first:?}");
-    let cached = sync_library_with_test_terminal(&mut service, false).await?;
+    let cached = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         cached.workflow.executed, 0,
         "steps must be cached before the tool update: {cached:?}"
@@ -320,7 +320,7 @@ async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPm
         "a different payload must be reported as a tool update: {tools_second:?}"
     );
 
-    let after_update = sync_library_with_test_terminal(&mut service, false).await?;
+    let after_update = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         after_update.workflow.executed, 0,
         "step identity must not depend on tool payload bytes, so no workflow step may re-execute: {after_update:?}"
@@ -439,9 +439,9 @@ async fn invalidating_the_last_step_preserves_the_import_output_in_cas() -> Resu
     let tools = sync_tools(&mut service).await?;
     assert!(tools.added_tools >= 1, "ffmpeg must be provisioned: {tools:?}");
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.workflow.executed, 3, "first run must execute all steps: {first:?}");
-    let cached = sync_library_with_test_terminal(&mut service, false).await?;
+    let cached = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(cached.workflow.executed, 0, "steps must be cached before invalidation: {cached:?}");
 
     let state_before = conductor_state_on_disk(service.paths());
@@ -467,7 +467,7 @@ async fn invalidating_the_last_step_preserves_the_import_output_in_cas() -> Resu
         "invalidating the last step must mark its instance: {invalidation:?}"
     );
 
-    let rerun = sync_library_with_test_terminal(&mut service, false).await?;
+    let rerun = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         rerun.workflow.executed, 1,
         "only the invalidated last step must re-execute: {rerun:?}"
@@ -527,9 +527,9 @@ async fn changing_upstream_bytes_re_executes_dependents_and_resolves_the_new_ins
     let tools = sync_tools(&mut service).await?;
     assert!(tools.added_tools >= 1, "ffmpeg must be provisioned: {tools:?}");
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.workflow.executed, 3, "first run must execute all steps: {first:?}");
-    let cached = sync_library_with_test_terminal(&mut service, false).await?;
+    let cached = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(cached.workflow.executed, 0, "steps must be cached before the change: {cached:?}");
 
     // Replace the ingested payload with different bytes so the import step's
@@ -547,7 +547,7 @@ async fn changing_upstream_bytes_re_executes_dependents_and_resolves_the_new_ins
         step3_options,
     )?;
 
-    let rerun = sync_library_with_test_terminal(&mut service, false).await?;
+    let rerun = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         rerun.workflow.executed, 3,
         "changed upstream bytes must re-execute the import and every dependent step: {rerun:?}"

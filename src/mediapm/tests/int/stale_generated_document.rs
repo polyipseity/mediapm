@@ -18,7 +18,7 @@
 use bytes::Bytes;
 use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmDocument, MediaRuntimeStorage,
-    MediaSourceSpec, save_mediapm_document,
+    MediaSourceSpec, SanitizeNamesConfig, save_mediapm_document,
 };
 
 use crate::common::{
@@ -67,7 +67,7 @@ fn document_with_one_media_entry(variant_hash: &str) -> MediaPmDocument {
             rename_files: Vec::new(),
             format: mediapm::PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: None,
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()
@@ -131,7 +131,7 @@ async fn a_stale_generated_document_is_regenerated() -> Result<(), mediapm::Medi
         "the stale shape must be refused by the external-data invariant: {decode_error}"
     );
 
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (summary.materialize.paths, summary.materialize.missing),
         (1, 0),
@@ -176,7 +176,7 @@ async fn a_stale_user_document_stops_the_sync() -> Result<(), mediapm::MediaPmEr
         .expect("the stale user document should be writable");
     let before = std::fs::read(&user_path).expect("the stale user document should be readable");
 
-    let error = sync_library_with_test_terminal(&mut service, false)
+    let error = sync_library_with_test_terminal(&mut service)
         .await
         .expect_err("a user document this build refuses must fail the sync");
     assert!(

@@ -132,7 +132,7 @@ async fn invalidating_marks_the_instances_and_leaves_recorded_progress_alone()
     let media_id = media_id_from_uri(&uri);
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the first sync must execute the workflow: {first:?}");
 
     // Capture the records the sync wrote, so "untouched" is an assertion about a
@@ -193,12 +193,12 @@ async fn invalidating_one_workflow_leaves_the_other_cached() -> Result<(), Media
     seed_probe_workspace(&mut service, &uri).await?;
     let other_media_id = seed_other_workspace(&mut service, "secondary").await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         first.workflow.executed, 2,
         "two media sources must execute one step each: {first:?}"
     );
-    let cached = sync_library_with_test_terminal(&mut service, false).await?;
+    let cached = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         cached.workflow.executed, 0,
         "an unchanged re-run must be served from cache before invalidation: {cached:?}"
@@ -208,7 +208,7 @@ async fn invalidating_one_workflow_leaves_the_other_cached() -> Result<(), Media
     let summary = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
     assert_eq!(summary.changed_instances, 1, "only the targeted media is marked: {summary:?}");
 
-    let forced = sync_library_with_test_terminal(&mut service, false).await?;
+    let forced = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         forced.workflow.executed, 1,
         "exactly the invalidated workflow must re-execute: {forced:?}",
@@ -224,7 +224,7 @@ async fn invalidating_one_workflow_leaves_the_other_cached() -> Result<(), Media
     let after = conductor_state_on_disk(&service.paths().clone());
     assert_step_instances_marked(&after, &summary.targeted_step_ids[0], false, "after re-run");
 
-    let free = sync_library_with_test_terminal(&mut service, false).await?;
+    let free = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         free.workflow.executed, 0,
         "the sync after the re-run must be cache-first again: {free:?}"
@@ -246,9 +246,9 @@ async fn undo_clears_the_marker_so_the_next_sync_is_free() -> Result<(), MediaPm
     let media_id = media_id_from_uri(&uri);
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the first sync must execute: {first:?}");
-    let cached = sync_library_with_test_terminal(&mut service, false).await?;
+    let cached = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(cached.workflow.executed, 0, "the step must be cached: {cached:?}");
 
     let marked = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
@@ -266,7 +266,7 @@ async fn undo_clears_the_marker_so_the_next_sync_is_free() -> Result<(), MediaPm
         "a repeated undo must report what it found instead of failing: {repeated:?}"
     );
 
-    let free = sync_library_with_test_terminal(&mut service, false).await?;
+    let free = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         free.workflow.executed, 0,
         "undoing before the sync must let the recorded instance serve the run: {free:?}"
@@ -289,7 +289,7 @@ async fn a_failed_run_leaves_the_marker_set() -> Result<(), MediaPmError> {
     let media_id = media_id_from_uri(&uri);
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the first sync must execute: {first:?}");
 
     let summary = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
@@ -309,7 +309,7 @@ async fn a_failed_run_leaves_the_marker_set() -> Result<(), MediaPmError> {
         true,
     )?;
 
-    let failed = sync_library_with_test_terminal(&mut service, false)
+    let failed = sync_library_with_test_terminal(&mut service)
         .await
         .expect_err("the run must fail on the payload the store cannot resolve");
     let message = failed.to_string();
@@ -342,7 +342,7 @@ async fn marking_a_shared_step_leaves_another_media_that_reuses_it_alone()
     seed_probe_workspace(&mut service, &uri).await?;
     seed_other_workspace(&mut service, "primary").await?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.workflow.executed, 2, "both sources must execute: {first:?}");
 
     let summary = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
@@ -371,7 +371,7 @@ async fn marking_a_shared_step_leaves_another_media_that_reuses_it_alone()
         );
     }
 
-    let forced = sync_library_with_test_terminal(&mut service, false).await?;
+    let forced = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         forced.workflow.executed, 1,
         "the named media re-executes while the other is served from cache: {forced:?}",
@@ -411,7 +411,7 @@ async fn unknown_media_and_absent_step_indexes_are_errors() -> Result<(), MediaP
         "the diagnostic must point at the missing sync: {error}"
     );
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(first.workflow.executed >= 1, "the first sync must execute: {first:?}");
 
     let absent = service.invalidate_media_step_tool_calls(&media_id, 7).await;
@@ -481,7 +481,7 @@ async fn invalidating_a_fan_out_step_marks_every_id_it_wrote() -> Result<(), Med
     let other_media_id = seed_other_workspace(&mut service, "secondary").await?;
     assert_ne!(other_media_id, media_id, "the isolation check needs two different media");
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert!(
         first.workflow.executed >= 3,
         "the fixture must run the fan-out pair, the neighbour and the other media: {first:?}",

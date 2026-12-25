@@ -125,12 +125,12 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
         rename_files: Vec::new(),
         format: PlaylistFormat::M3u8,
         ids: Vec::new(),
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         summary.materialize.missing, 0,
         "the probe-bound entry must be produced by the sync: {summary:?}"

@@ -65,7 +65,7 @@ fn document_with_nfc_metadata(variant_hash: &str) -> MediaPmDocument {
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()
@@ -91,7 +91,7 @@ async fn sync_hierarchy_normalizes_nfc_metadata_to_nfd_materialized_path()
     let document = document_with_nfc_metadata(&hash.to_string());
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
 
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
     assert!(summary.materialize.paths > 0, "expected the entry to materialize: {summary:?}");
 
     let hierarchy_root = service.resolve_effective_paths()?.hierarchy_root_dir;

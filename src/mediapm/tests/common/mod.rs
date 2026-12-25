@@ -52,22 +52,17 @@ pub(crate) fn test_sync_progress_overrides() -> mediapm::SyncProgressOverrides {
     mediapm::SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false }
 }
 
-/// Runs a library sync with the given verification flag through an injected
-/// in-memory terminal.
+/// Runs a library sync through an injected in-memory terminal.
 ///
 /// Equivalent to [`MediaPmService::sync_library`] (same options, no observer)
 /// except that the sync renders into a memory grid instead of the real stderr,
 /// so its frames never reach the test log. The sync still runs every phase.
 pub(crate) async fn sync_library_with_test_terminal(
     service: &mut MediaPmService<mediapm_cas::FileSystemCas>,
-    verify_materialization: bool,
 ) -> Result<mediapm::SyncSummary, mediapm::MediaPmError> {
     service
         .sync_library_with_progress_overrides(
-            mediapm::SyncLibraryOptions {
-                verify_materialization,
-                ..mediapm::SyncLibraryOptions::default()
-            },
+            mediapm::SyncLibraryOptions::default(),
             mediapm::SyncProgressOverrides {
                 terminal: Some(test_progress_terminal()),
                 no_progress: false,

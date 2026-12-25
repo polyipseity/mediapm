@@ -434,7 +434,7 @@ fn state_json_always_writes_to_disk() {
         MediaPmState { version: 2, managed_files: BTreeMap::new(), managed_tools: Vec::new() };
 
     // First save: create the file.
-    save_mediapm_state_document(&path, &state).expect("first save should succeed");
+    save_mediapm_state_document(&path, &state, None).expect("first save should succeed");
     let meta1 = std::fs::metadata(&path).expect("state.json metadata after first save");
     let mtime1 = meta1.modified().expect("mtime after first save");
 
@@ -444,7 +444,7 @@ fn state_json_always_writes_to_disk() {
     // short sleeps instead of relying on a single fixed sleep.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mtime2 = loop {
-        save_mediapm_state_document(&path, &state).expect("repeated save should succeed");
+        save_mediapm_state_document(&path, &state, None).expect("repeated save should succeed");
         let meta2 = std::fs::metadata(&path).expect("state.json metadata after repeated save");
         let mtime2 = meta2.modified().expect("mtime after repeated save");
         if mtime2 > mtime1 {

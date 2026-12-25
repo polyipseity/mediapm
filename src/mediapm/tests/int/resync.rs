@@ -38,7 +38,7 @@ use crate::common::{seed_cas, service_with_cache, sync_library_with_test_termina
 use bytes::Bytes;
 use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmDocument, MediaRuntimeStorage,
-    MediaSourceSpec, PlaylistFormat, save_mediapm_document,
+    MediaSourceSpec, PlaylistFormat, SanitizeNamesConfig, save_mediapm_document,
 };
 
 /// Media id of the single source, and the directory its id materializes as.
@@ -122,7 +122,7 @@ fn document_with_declared_variants(variants: &[(&str, &str)]) -> MediaPmDocument
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: None,
+            sanitize_names: SanitizeNamesConfig::Default,
             children: Vec::new(),
         }],
         ..MediaPmDocument::default()
@@ -168,7 +168,7 @@ async fn resync_over_an_unchanged_library_skips_the_entry_and_writes_nothing()
         &document_with_one_media_entry(&hash.to_string()),
     )?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (1, 0, 0),
@@ -183,7 +183,7 @@ async fn resync_over_an_unchanged_library_skips_the_entry_and_writes_nothing()
 
     let before = read_witness(&materialized)?;
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.skipped, second.materialize.paths, second.materialize.missing),
         (1, 0, 0),
@@ -235,7 +235,7 @@ async fn resync_over_an_unchanged_media_folder_skips_the_entry_and_writes_nothin
         &document_with_one_media_folder(&hash.to_string()),
     )?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (1, 0, 0),
@@ -250,7 +250,7 @@ async fn resync_over_an_unchanged_media_folder_skips_the_entry_and_writes_nothin
 
     let before = read_witness(&member)?;
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.paths, second.materialize.skipped, second.materialize.missing),
         (0, 1, 0),
@@ -303,7 +303,7 @@ fn document_with_one_playlist(variant_hash: &str) -> MediaPmDocument {
         rename_files: Vec::new(),
         format: PlaylistFormat::M3u8,
         ids: vec![mediapm::PlaylistItemRef::Shorthand(PLAYLISTED_HIERARCHY_ID.to_string())],
-        sanitize_names: None,
+        sanitize_names: SanitizeNamesConfig::Default,
         children: Vec::new(),
     });
     document
@@ -336,7 +336,7 @@ async fn resync_over_an_unchanged_playlist_skips_the_entry_and_writes_nothing()
         &document_with_one_playlist(&hash.to_string()),
     )?;
 
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (2, 0, 0),
@@ -353,7 +353,7 @@ async fn resync_over_an_unchanged_playlist_skips_the_entry_and_writes_nothing()
     let before_bytes = std::fs::read(&body)
         .map_err(|source| io_error("reading the playlist body", &body, source))?;
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.paths, second.materialize.skipped, second.materialize.missing),
         (0, 2, 0),
@@ -408,14 +408,14 @@ async fn resync_after_a_changed_hash_rewrites_the_entry() -> Result<(), mediapm:
             (SPARE_VARIANT, second_hash.to_string().as_str()),
         ]),
     )?;
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     save_mediapm_document(
         &service.paths().mediapm_ncl,
         &document_with_one_media_entry(&second_hash.to_string()),
     )?;
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.paths, second.materialize.skipped),
         (1, 0),
@@ -450,7 +450,7 @@ async fn resync_after_the_file_was_deleted_rewrites_the_entry() -> Result<(), me
         &service.paths().mediapm_ncl,
         &document_with_one_media_entry(&hash.to_string()),
     )?;
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     let materialized = root.path().join(MEDIA_ID).join("track.mp4");
@@ -461,7 +461,7 @@ async fn resync_after_the_file_was_deleted_rewrites_the_entry() -> Result<(), me
         "the deletion has to have happened, or the second run has nothing to restore"
     );
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.paths, second.materialize.skipped),
         (1, 0),
@@ -505,7 +505,7 @@ async fn resync_after_an_external_write_rewrites_the_entry() -> Result<(), media
         &service.paths().mediapm_ncl,
         &document_with_one_media_entry(&hash.to_string()),
     )?;
-    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    let first = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     let materialized = root.path().join(MEDIA_ID).join("track.mp4");
@@ -514,7 +514,7 @@ async fn resync_after_an_external_write_rewrites_the_entry() -> Result<(), media
     std::fs::write(&materialized, EXTERNAL_WRITE)
         .map_err(|source| io_error("writing over the materialized entry", &materialized, source))?;
 
-    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    let second = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         (second.materialize.paths, second.materialize.skipped),
         (1, 0),

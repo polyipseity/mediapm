@@ -158,7 +158,7 @@ async fn sync_executes_import_workflow() -> Result<(), mediapm::MediaPmError> {
     seed_and_add_import_source(&mut service, &uri, b"phase2 conductor execution fixture").await?;
     let media_id = media_id_from_uri(&uri);
 
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
 
     // The managed import workflow executed: at least one workflow step.
     assert!(
@@ -222,7 +222,7 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
         let uri = Url::parse("local:phase2-import").expect("url must parse");
         seed_and_add_import_source(&mut service, &uri, b"phase2 conductor execution fixture")
             .await?;
-        let summary = sync_library_with_test_terminal(&mut service, false).await?;
+        let summary = sync_library_with_test_terminal(&mut service).await?;
         assert!(summary.workflow.executed >= 1, "first sync should execute the import workflow");
         first_executed = summary.workflow.executed;
         state_path = service.paths().conductor_state_config.clone();
@@ -236,7 +236,7 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
     // persist across service instances; the re-run is served entirely from
     // the persisted instances.
     let mut service = service_at(root.path(), None).await?;
-    let second_summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let second_summary = sync_library_with_test_terminal(&mut service).await?;
     assert_eq!(
         second_summary.workflow.executed, 0,
         "the second sync must be served from the persisted instance state: {second_summary:?}"
@@ -284,7 +284,7 @@ async fn sync_with_failed_step_then_shutdown_succeeds() -> Result<(), mediapm::M
         let media_id = media_id_from_uri(&uri);
         service.add_media_source(&import_source_spec("x"), media_id.clone(), &uri, None, None)?;
 
-        let err = sync_library_with_test_terminal(&mut service, false)
+        let err = sync_library_with_test_terminal(&mut service)
             .await
             .expect_err("a failed workflow must abort sync before materialization (R53)");
         let message = err.to_string();
@@ -341,12 +341,12 @@ async fn sync_populates_managed_files_from_conductor_state() -> Result<(), media
         rename_files: vec![],
         format: PlaylistFormat::M3u8,
         ids: vec![],
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: SanitizeNamesConfig::Default,
         children: vec![],
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
-    sync_library_with_test_terminal(&mut service, false).await?;
+    sync_library_with_test_terminal(&mut service).await?;
 
     let state = load_mediapm_state_document(&paths.mediapm_state_json)?;
     assert!(
@@ -617,7 +617,7 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 
     let uri = Url::parse("local:step-output-disabled").expect("url must parse");
     seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
     assert!(
         summary.workflow.executed >= 1,
         "the workflow must run for this test to prove anything: {summary:?}"
@@ -671,7 +671,7 @@ async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory(
     let mut service = service_at(root.path(), None).await?;
     let uri = Url::parse("local:step-output-default").expect("url must parse");
     seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
-    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let summary = sync_library_with_test_terminal(&mut service).await?;
 
     let generated = read_generated_doc(&service);
     assert_eq!(
@@ -876,7 +876,7 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
     let mut unkeyed =
         MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, false)).await?;
     seed_and_add_import_source(&mut unkeyed, &uri, b"unkeyed instance fixture").await?;
-    let first = sync_library_with_test_terminal(&mut unkeyed, false).await?;
+    let first = sync_library_with_test_terminal(&mut unkeyed).await?;
     assert!(first.workflow.executed >= 1, "the unkeyed run must record instances");
     unkeyed.shutdown().await.expect("unkeyed shutdown");
     drop(unkeyed);
@@ -887,7 +887,7 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
         matches!(keyed.conductor().instance_key_mode(), ResolvedSecretMode::Keyed(_)),
         "force generation must produce a keyed boot"
     );
-    let second = sync_library_with_test_terminal(&mut keyed, false).await?;
+    let second = sync_library_with_test_terminal(&mut keyed).await?;
     assert!(
         second.workflow.executed >= 1,
         "keyed mode must miss the unkeyed instances: {second:?}"

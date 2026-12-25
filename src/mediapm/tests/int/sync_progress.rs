@@ -246,7 +246,7 @@ mod tests {
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: SanitizeNamesConfig::Default,
                 children: Vec::new(),
             });
             save_mediapm_document(&paths.mediapm_ncl, &document).expect("save document");
