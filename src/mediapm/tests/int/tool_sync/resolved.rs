@@ -34,8 +34,8 @@ fn managed_tool_entry(
     service: &MediaPmService<mediapm_cas::FileSystemCas>,
     tool_id: &str,
 ) -> ToolRegistryEntry {
-    let bytes = std::fs::read(&service.paths().mediapm_state_json).expect("state.json after sync");
-    let state: MediaPmState = serde_json::from_slice(&bytes).expect("state.json deserializes");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json deserializes");
     state
         .managed_tools
         .into_iter()
@@ -57,9 +57,8 @@ async fn sync_populates_resolved_fields_in_state() -> Result<(), mediapm::MediaP
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
-    let bytes = std::fs::read(&service.paths().mediapm_state_json).expect("state.json after sync");
-    let state: MediaPmState =
-        serde_json::from_slice(&bytes).expect("state.json should deserialize");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json should deserialize");
     let entry = state
         .managed_tools
         .iter()
@@ -157,9 +156,8 @@ async fn sync_skip_backfills_resolved_fields() -> Result<(), mediapm::MediaPmErr
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let state_path = service.paths().mediapm_state_json.clone();
-    let bytes = std::fs::read(&state_path).expect("state.json after provision");
-    let provisioned_state: MediaPmState =
-        serde_json::from_slice(&bytes).expect("state.json should deserialize");
+    let provisioned_state =
+        mediapm::load_mediapm_state_document(&state_path).expect("state.json should deserialize");
     let provisioned = provisioned_state
         .managed_tools
         .iter()
@@ -183,9 +181,8 @@ async fn sync_skip_backfills_resolved_fields() -> Result<(), mediapm::MediaPmErr
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
-    let bytes = std::fs::read(&service.paths().mediapm_state_json).expect("state.json after sync");
-    let state: MediaPmState =
-        serde_json::from_slice(&bytes).expect("state.json should deserialize");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json should deserialize");
     let entry = state
         .managed_tools
         .iter()
@@ -307,9 +304,8 @@ async fn sync_exact_version_spec_skips_when_stored_fields_match()
         summary.added_tools, 0,
         "exact spec matching stored fields must skip, not re-provision"
     );
-    let bytes = std::fs::read(&service.paths().mediapm_state_json).expect("state.json after sync");
-    let state: MediaPmState =
-        serde_json::from_slice(&bytes).expect("state.json should deserialize");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json should deserialize");
     let entry = state
         .managed_tools
         .iter()

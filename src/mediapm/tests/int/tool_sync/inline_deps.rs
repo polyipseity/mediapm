@@ -96,10 +96,8 @@ async fn sync_skip_preserves_inlined_deps() -> Result<(), mediapm::MediaPmError>
     );
 
     // State entries are preserved unchanged on the skip path.
-    let state_bytes =
-        std::fs::read(&service.paths().mediapm_state_json).expect("state.json readable");
-    let state: MediaPmState =
-        serde_json::from_slice(&state_bytes).expect("state.json should deserialize");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json should deserialize");
     let entry =
         state.managed_tools.iter().find(|e| e.tool_id == "yt-dlp").expect("yt-dlp entry in state");
     assert_eq!(

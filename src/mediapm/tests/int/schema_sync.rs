@@ -137,7 +137,7 @@ fn parity_mediapm_document_serialization_invariants() {
         "a default document is written at the active schema version"
     );
     assert_eq!(
-        obj["runtime"]["materialization"]["payload_staging"],
+        obj["runtime"]["conductor"]["provisioned_tool_payload_staging"],
         serde_json::json!("in_place"),
         "the effective staging strategy is written explicitly"
     );

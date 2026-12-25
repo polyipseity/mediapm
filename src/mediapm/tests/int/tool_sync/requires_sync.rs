@@ -151,10 +151,8 @@ async fn sync_tool_registry_entry_version_matches_canonical() -> Result<(), medi
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
-    let bytes = std::fs::read(&service.paths().mediapm_state_json)
-        .expect("state.json should exist after sync");
-    let state: MediaPmState =
-        serde_json::from_slice(&bytes).expect("state.json should deserialize");
+    let state = mediapm::load_mediapm_state_document(&service.paths().mediapm_state_json)
+        .expect("state.json should deserialize");
 
     let entry = state
         .managed_tools

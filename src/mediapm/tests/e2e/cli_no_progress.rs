@@ -32,12 +32,11 @@ const MINIMAL_CONFIG: &str = "{ version = 2 }\n";
 
 /// Step-line prefixes of the three-line post-sync report.
 ///
-/// Matched with their column padding so a phase line (`tools synced`) cannot
-/// stand in for a report line. All three appearing proves the run reached the
-/// end of the pipeline rather than failing before the phases that would have
+/// Each marker is a field unique to that phase's report line, so a different
+/// phase line cannot stand in for it. All three appearing proves the run reached
+/// the end of the pipeline rather than failing before the phases that would have
 /// drawn.
-const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
-    ["tools        added=", "workflow     executed=", "materialize  written="];
+const SYNC_REPORT_STEP_MARKERS: [&str; 3] = [" added=", " executed=", " written="];
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
 ///

@@ -1140,9 +1140,8 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
     }
 }
 
-/// Nothing in the export directory is a JSON schema: the export publishes
-/// Nickel contract sources and no second, hand-maintained description of the
-/// same document survives beside them.
+/// The export publishes Nickel contract sources and generated JSON schema
+/// companions; no other file kind survives beside them.
 #[test]
 fn regression_no_json_schema_is_exported() {
     let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
@@ -1151,23 +1150,28 @@ fn regression_no_json_schema_is_exported() {
     mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
         .expect("export contracts");
 
-    for directory in [&export_dir, &conductor_dir] {
-        let entries = std::fs::read_dir(directory).expect("read export dir");
-        for entry in entries {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read export dir") {
             let path = entry.expect("export dir entry").path();
-            let name = path
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .expect("exported file name is UTF-8")
-                .to_string();
-            let extension = path.extension().and_then(std::ffi::OsStr::to_str);
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    for directory in [&export_dir, &conductor_dir] {
+        let mut files = Vec::new();
+        walk(directory, &mut files);
+        assert!(!files.is_empty(), "export must write files into {}", directory.display());
+        for path in files {
+            let name = path.strip_prefix(directory).unwrap_or(&path).to_string_lossy().to_string();
+            let is_ncl = name.ends_with(".ncl");
+            let is_json_schema = name.ends_with(".schema.json");
             assert!(
-                extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ncl")),
-                "every exported contract is a Nickel source, found {name}"
-            );
-            assert!(
-                !name.contains(".json"),
-                "export must publish Nickel contract sources, found {name}"
+                is_ncl || is_json_schema,
+                "export must publish only Nickel contracts and JSON schemas, found {name}"
             );
         }
     }

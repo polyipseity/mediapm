@@ -295,7 +295,7 @@ pub fn resolve_runtime_storage(
         step_outputs: latest.step_outputs.unwrap_or_default(),
         auth: resolve_auth_config(auth),
         instance_key_secret: latest.instance_key_secret,
-        tools: BTreeMap::new(),
+        tools: latest.tools.clone(),
         cache_root_override: None,
         provisioned_tool_ttl_override: None,
         self_binary_dir_override: None,

@@ -67,11 +67,10 @@ const UNRESOLVABLE_HASH: &str =
 
 /// Step-line prefixes of the three-line post-sync report.
 ///
-/// Matched with their column padding so a phase line (`tools synced`) cannot
-/// stand in for a report line. All three appearing proves the run reached the
-/// report rather than stopping inside a phase.
-const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
-    ["tools        added=", "workflow     executed=", "materialize  written="];
+/// Each marker is a field unique to that phase's report line, so a different
+/// phase line cannot stand in for it. All three appearing proves the run reached
+/// the report rather than stopping inside a phase.
+const SYNC_REPORT_STEP_MARKERS: [&str; 3] = [" added=", " executed=", " written="];
 
 /// Reads the integer printed after `name` on `step`'s report line.
 ///

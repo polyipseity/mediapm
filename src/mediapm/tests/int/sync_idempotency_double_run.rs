@@ -357,12 +357,15 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         0,
         "an all-cached re-run writes no file into its prepared folder"
     );
+    let tools_dur = mediapm_utils::report::format_phase_duration(second.tools.elapsed);
+    let workflow_dur = mediapm_utils::report::format_phase_duration(second.workflow.elapsed);
+    let materialize_dur = mediapm_utils::report::format_phase_duration(second.materialize.elapsed);
     assert_eq!(
         render_sync_report(second),
         format!(
-            "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n\
-             \u{2013} workflow     executed=0 cached={} failed=0\n\
-             \u{2013} materialize  written=0 unchanged={} removed=0\n",
+            "\u{2013} tools {tools_dur} added=0 updated=0 unchanged=0 removed=0\n\
+             \u{2013} workflow {workflow_dur} executed=0 cached={} failed=0\n\
+             \u{2013} materialize {materialize_dur} written=0 unchanged={} removed=0\n",
             first.workflow.executed, first.materialize.paths,
         ),
         "the second sync is exactly three no-change step lines and no path line"

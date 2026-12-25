@@ -1267,13 +1267,13 @@ mod tests {
     ///
     /// A report is a persisted artifact read by machines, so the number is
     /// pinned rather than compared to itself: a counter whose meaning changes
-    /// without a bump would let an old report parse as a current one. Task 9
-    /// changed the materialization counters from hierarchy entries to managed
-    /// files, which is why this is 8.
+    /// without a bump would let an old report parse as a current one. Version 9
+    /// added wall-clock `elapsed` durations to the tool, workflow, and
+    /// materialization phase summaries.
     #[test]
     fn sync_report_version_is_pinned() {
         assert_eq!(
-            SYNC_REPORT_VERSION, 8,
+            SYNC_REPORT_VERSION, 9,
             "bump this pin with the version when the report shape or a counter's meaning changes"
         );
     }
