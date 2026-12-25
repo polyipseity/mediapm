@@ -34,18 +34,15 @@ hooks = [
   ] },
 ]
 
-# Commit message linting using commitlint (Node.js). This uses
-# the commitlint-pre-commit-hook bridge so it runs as a commit-msg hook.
-# Note: Node.js must be available on developer machines to run this hook.
+# Commit message linting using commitlint. The local hook runs commitlint in a
+# throwaway temp dir (no JS manifests/node_modules in the repo) and reads the
+# commit message from the commit-msg hook filename argument.
 [[repos]]
-repo = "https://github.com/alessandrojcm/commitlint-pre-commit-hook.git"
-rev = "1d7031e6d0bbfce76e5a625b0cec24fb22e517a0"
+repo = "local"
 hooks = [
-  { id = "commitlint", stages = [
+  { id = "commitlint", name = "commitlint", entry = "bash scripts/commitlint-msg.sh", language = "system", stages = [
     "commit-msg",
-  ], additional_dependencies = [
-    "@commitlint/config-conventional",
-  ] },
+  ], pass_filenames = true },
 ]
 
 [[repos]]
