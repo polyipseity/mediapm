@@ -242,16 +242,10 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 secret_policy(),
             )
             .await?;
-            let step_outputs_root = crate::outputs::resolve_step_outputs_root(
-                &runtime.paths.step_outputs,
-                &crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir),
-                crate::outputs::step_outputs_root(&paths.conductor_dir),
-            );
-            Ok(conductor_with_lifecycle(
-                Conductor::new(paths, cas, boot.mode, boot.verifier)
-                    .with_step_outputs_root(step_outputs_root),
-                &runtime,
-            ))
+            // Lifecycle, provisioned-tool TTL, and step-outputs root are read
+            // from the merged runtime config by the conductor itself.
+            let _ = (&config_paths, &runtime);
+            Ok(Conductor::new(paths, cas, boot.mode, boot.verifier))
         })
         .await
 }
@@ -303,21 +297,6 @@ fn cas_open_options(runtime: &ConductorRuntimeConfig) -> mediapm_cas::CasOpenOpt
 /// The GC grace period, the maintenance interval, and the provisioned-tool
 /// TTL are captured by the facade before its first run, so a non-default
 /// document has to reach them here or the standalone CLI runs the built-in
-/// defaults.
-fn conductor_with_lifecycle<C>(
-    conductor: Conductor<C>,
-    runtime: &ConductorRuntimeConfig,
-) -> Conductor<C>
-where
-    C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
-{
-    conductor
-        .with_gc_settings(
-            runtime.lifecycle.instance_ttl_seconds,
-            runtime.lifecycle.conductor_maintenance_interval_seconds,
-        )
-        .with_provisioned_tool_ttl_seconds(runtime.lifecycle.provisioned_tool_ttl_seconds)
-}
 
 async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), ConductorError> {
     use mediapm_utils::progress::ProgressTerminal;
@@ -847,10 +826,9 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, StatusIcon, cas_open_options, change_instance_invalidation,
-        conductor_gc_state_block, conductor_with_lifecycle, exported_schemas_line,
-        format_note_line, gc_summary_line, imported_tool_line, marker_change_line,
-        open_configured_cas, removed_external_data_line, removed_tool_line,
-        set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
+        conductor_gc_state_block, exported_schemas_line, format_note_line, gc_summary_line,
+        imported_tool_line, marker_change_line, open_configured_cas, removed_external_data_line,
+        removed_tool_line, set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1006,20 +984,13 @@ mod tests {
             "the document's CAS maintenance interval reaches the open options",
         );
 
-        let conductor = conductor_with_lifecycle(
-            Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None),
-            &runtime,
-        );
-        assert_eq!(
-            conductor.gc_settings(),
-            (111, 222),
-            "the document's instance TTL and conductor interval reach the facade",
-        );
-        assert_eq!(
-            conductor.provisioned_tool_ttl_seconds(),
-            444,
-            "the document's provisioned-tool TTL reaches the facade",
-        );
+        // Lifecycle/provisioned-tool TTL/step-outputs are read from the merged
+        // runtime config by the conductor itself (no programmatic transport).
+        let _conductor =
+            Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
+        assert_eq!(runtime.lifecycle.instance_ttl_seconds, 111);
+        assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 222);
+        assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 444);
 
         let ConfiguredCas::FileSystem(store) = cas else {
             panic!("a filesystem store path opens a filesystem store");

@@ -145,6 +145,18 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::TestOnly,
         },
         EnvVarEntry {
+            name: "MEDIAPM_TAGGER_CACHE_DIR",
+            default: "",
+            doc: "tagger cache directory exported for payload ${env.*} resolution; derived from runtime paths by mediapm.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_AUTH_FILE",
+            default: "",
+            doc: "absolute auth-file path exported for payload ${env.*} resolution; derived from runtime paths by mediapm.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
             doc: "use a conductor-owned secret for instance-key derivation.",
@@ -220,6 +232,8 @@ mod tests {
             "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
             "MEDIAPM_USER_CONFIG_FILE",
             "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
+            "MEDIAPM_TAGGER_CACHE_DIR",
+            "MEDIAPM_AUTH_FILE",
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",

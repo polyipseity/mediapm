@@ -392,25 +392,36 @@ impl MediaRuntimeStorage {
         self.cas.verify_on_read.to_verify_strategies()
     }
 
-    /// Verify strategies and reconstructed-bytes cache TTL for opening a CAS.
+    /// Full CAS open options derived from merged runtime config.
     ///
-    /// The exhaustive destructure is deliberate: a field added to the CAS
-    /// policy must be classified here, so it cannot be silently dropped from
-    /// the open.
+    /// This is the single resolution path for CAS open policy: verify
+    /// strategies, reconstructed-bytes cache TTL, and maintenance interval are
+    /// all derived from the same runtime config.
     #[must_use]
-    pub fn cas_open_policy(
-        &self,
-    ) -> (Vec<mediapm_cas::VerifyTriggerStrategy>, std::time::Duration) {
+    pub fn cas_open_options(&self) -> mediapm_cas::CasOpenOptions {
         let mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale } =
             self.cas.verify_on_read;
         let stated =
             mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale };
-        (
-            stated.to_verify_strategies(),
-            std::time::Duration::from_secs(
+        mediapm_cas::CasOpenOptions {
+            verify_strategies: stated.to_verify_strategies(),
+            cache_ttl: std::time::Duration::from_secs(
                 self.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
             ),
-        )
+            maintenance_interval: std::time::Duration::from_secs(
+                self.lifecycle.conductor.cas_maintenance_interval_seconds,
+            ),
+        }
+    }
+
+    /// Verify strategies and reconstructed-bytes cache TTL for opening a CAS
+    /// cache (no maintenance-interval consumer).
+    #[must_use]
+    pub fn cas_open_policy(
+        &self,
+    ) -> (Vec<mediapm_cas::VerifyTriggerStrategy>, std::time::Duration) {
+        let options = self.cas_open_options();
+        (options.verify_strategies, options.cache_ttl)
     }
 }
 

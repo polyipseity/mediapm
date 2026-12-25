@@ -54,9 +54,9 @@ pub fn runtime_generated_dotenv_path(conductor_dir: &Path) -> PathBuf {
 /// change-detected, so a refresh regenerates the reference file from the
 /// registry instead of leaving a stale one behind.
 ///
-/// Each seed is published through a sibling temporary, so a reader of the
-/// conductor runtime root never opens half a template. A seed happens only
-/// when its file is absent, so an existing user file is never replaced.
+/// Each seed is published through a sibling temporary, so a reader never opens
+/// half a template. A seed happens only when its file is absent, so an existing
+/// user file is never replaced.
 ///
 /// # Errors
 ///
@@ -66,39 +66,66 @@ pub fn ensure_runtime_env_files(
     conductor_dir: &Path,
     registry: &[EnvVarEntry],
 ) -> Result<(), ConductorError> {
-    fs::create_dir_all(conductor_dir).map_err(|source| ConductorError::Io {
-        operation: "creating conductor runtime environment directory".to_string(),
-        path: conductor_dir.to_path_buf(),
-        source,
-    })?;
+    ensure_runtime_env_files_at(
+        &runtime_dotenv_path(conductor_dir),
+        &runtime_generated_dotenv_path(conductor_dir),
+        &conductor_dir.join(RUNTIME_DOTENV_EXAMPLE_FILE_NAME),
+        registry,
+    )
+}
 
-    let dotenv_path = runtime_dotenv_path(conductor_dir);
+/// Ensures runtime dotenv files exist at explicit paths and refreshes the
+/// reference example.
+///
+/// This honors configured `env_file`/`env_generated_file` paths instead of
+/// deriving them from a runtime root.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when directory creation, file reads, or file
+/// writes fail.
+pub fn ensure_runtime_env_files_at(
+    dotenv_path: &Path,
+    generated_dotenv_path: &Path,
+    example_path: &Path,
+    registry: &[EnvVarEntry],
+) -> Result<(), ConductorError> {
+    for parent in [dotenv_path.parent(), generated_dotenv_path.parent(), example_path.parent()]
+        .into_iter()
+        .flatten()
+    {
+        fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+            operation: "creating conductor runtime environment directory".to_string(),
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+
     if !dotenv_path.exists() {
         mediapm_utils::fs::write_bytes_atomically(
-            &dotenv_path,
+            dotenv_path,
             render_env_seed(registry).as_bytes(),
         )
         .map_err(|source| ConductorError::Io {
             operation: "writing conductor runtime .env template".to_string(),
-            path: dotenv_path.clone(),
+            path: dotenv_path.to_path_buf(),
             source,
         })?;
     }
 
-    let generated_dotenv_path = runtime_generated_dotenv_path(conductor_dir);
     if !generated_dotenv_path.exists() {
         mediapm_utils::fs::write_bytes_atomically(
-            &generated_dotenv_path,
+            generated_dotenv_path,
             RUNTIME_DOTENV_GENERATED_TEMPLATE.as_bytes(),
         )
         .map_err(|source| ConductorError::Io {
             operation: "writing conductor runtime .env.generated template".to_string(),
-            path: generated_dotenv_path.clone(),
+            path: generated_dotenv_path.to_path_buf(),
             source,
         })?;
     }
 
-    write_env_example(conductor_dir, registry)?;
+    write_env_example_at(example_path, registry)?;
 
     Ok(())
 }
@@ -117,13 +144,6 @@ const ENV_EXAMPLE_BANNER: &str = concat!(
 
 /// Writes the reference `.env.example` for one runtime root.
 ///
-/// The file is comments only: the `ENV_EXAMPLE_BANNER` banner, a blank line, then
-/// one `# ── <group> ──` section per [`EnvVarGroup`] in declaration order
-/// with each registry entry rendered as `# NAME=default` and its doc on the
-/// next line, so a reader can copy a default without editing the file. The
-/// write is change-detected: identical bytes are left untouched, so a
-/// refresh on an unchanged registry causes no filesystem churn.
-///
 /// # Errors
 ///
 /// Returns [`ConductorError`] when directory creation, the change-detection
@@ -132,29 +152,48 @@ pub fn write_env_example(
     conductor_dir: &Path,
     registry: &[EnvVarEntry],
 ) -> Result<(), ConductorError> {
-    fs::create_dir_all(conductor_dir).map_err(|source| ConductorError::Io {
-        operation: "creating conductor runtime environment directory".to_string(),
-        path: conductor_dir.to_path_buf(),
-        source,
-    })?;
-    let example_path = conductor_dir.join(RUNTIME_DOTENV_EXAMPLE_FILE_NAME);
+    write_env_example_at(&conductor_dir.join(RUNTIME_DOTENV_EXAMPLE_FILE_NAME), registry)
+}
+
+/// Writes the reference `.env.example` to an explicit path.
+///
+/// The file is comments only: the `ENV_EXAMPLE_BANNER` banner, a blank line, then
+/// one `# ── <group> ──` section per [`EnvVarGroup`] in declaration order
+/// with each registry entry rendered as `# NAME=default` and its doc on the
+/// next line. The write is change-detected: identical bytes are left untouched.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when directory creation, the change-detection
+/// read, or the atomic write fails.
+pub fn write_env_example_at(
+    example_path: &Path,
+    registry: &[EnvVarEntry],
+) -> Result<(), ConductorError> {
+    if let Some(parent) = example_path.parent() {
+        fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+            operation: "creating conductor runtime environment directory".to_string(),
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
     let content = render_env_example(registry);
-    match fs::read(&example_path) {
+    match fs::read(example_path) {
         Ok(existing) if existing == content.as_bytes() => return Ok(()),
         Ok(_) => {}
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(ConductorError::Io {
                 operation: "reading conductor runtime .env.example".to_string(),
-                path: example_path.clone(),
+                path: example_path.to_path_buf(),
                 source,
             });
         }
     }
-    mediapm_utils::fs::write_bytes_atomically(&example_path, content.as_bytes()).map_err(
+    mediapm_utils::fs::write_bytes_atomically(example_path, content.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "writing conductor runtime .env.example".to_string(),
-            path: example_path,
+            path: example_path.to_path_buf(),
             source,
         },
     )?;
@@ -430,11 +469,18 @@ pub fn provisioned_payload_dir(tools_base_dir: &Path, conductor_tool_id: &str) -
 ///
 /// Returns [`ConductorError`] when path resolution or file writes fail.
 pub fn write_generated_dotenv(
-    conductor_dir: &Path,
+    generated_dotenv_path: &Path,
     tools_base_dir: &Path,
     tool_runtimes: &BTreeMap<String, ToolRuntime>,
 ) -> Result<(), ConductorError> {
-    let generated_path = runtime_generated_dotenv_path(conductor_dir);
+    if let Some(parent) = generated_dotenv_path.parent() {
+        fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+            operation: "creating generated runtime dotenv directory".to_string(),
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let generated_path = generated_dotenv_path.to_path_buf();
     let mut content = String::from(RUNTIME_DOTENV_GENERATED_HEADER);
 
     for (tool_id, runtime) in tool_runtimes {
@@ -1094,7 +1140,8 @@ mod tests {
     fn write_generated_dotenv_header_only() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let runtimes = BTreeMap::new();
-        write_generated_dotenv(dir.path(), dir.path(), &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), dir.path(), &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
         assert_eq!(content, RUNTIME_DOTENV_GENERATED_HEADER);
@@ -1111,7 +1158,8 @@ mod tests {
             "yt-dlp@blake3:abc123".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1152,7 +1200,8 @@ mod tests {
             "ffmpeg@blake3:def456".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1174,7 +1223,8 @@ mod tests {
             "ffmpeg@blake3:def456".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1208,7 +1258,8 @@ mod tests {
             "yt-dlp@blake3:abc".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1262,7 +1313,8 @@ mod tests {
             "yt-dlp@blake3:abc".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1304,7 +1356,7 @@ mod tests {
                 "yt-dlp@blake3:abc123".to_string(),
                 ToolRuntime { content_map, ..ToolRuntime::default() },
             );
-            write_generated_dotenv(dir.path(), &tools_dir, &runtimes)
+            write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
                 .expect("write should succeed");
             std::fs::read_to_string(dir.path().join(".env.generated")).expect("read .env.generated")
         };
@@ -1335,7 +1387,8 @@ mod tests {
             "sd@blake3:abc?x*y".to_string(),
             ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 
@@ -1376,7 +1429,8 @@ mod tests {
             "yt-dlp@blake3:abc123".to_string(),
             ToolRuntime { content_map, ..ToolRuntime::default() },
         );
-        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
+            .expect("write should succeed");
         let content = std::fs::read_to_string(dir.path().join(".env.generated"))
             .expect("env file should be readable");
 

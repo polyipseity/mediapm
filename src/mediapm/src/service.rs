@@ -17,7 +17,7 @@ use mediapm_conductor::cache_user_level::{
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 use mediapm_conductor::keyed_hash::KeyedHash;
-use mediapm_conductor::runtime_env::{ensure_runtime_env_files, extend_runtime_gitignore};
+use mediapm_conductor::runtime_env::extend_runtime_gitignore;
 use mediapm_conductor::state::versions::decode_state_json_with_cas;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::{
@@ -1474,12 +1474,21 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
 
         // Ensure conductor runtime env files exist.
-        ensure_runtime_env_files(
-            &effective_paths.runtime_root,
+        let env_example = effective_paths
+            .env_file
+            .parent()
+            .unwrap_or(&effective_paths.runtime_root)
+            .join(".env.example");
+        mediapm_conductor::runtime_env::ensure_runtime_env_files_at(
+            &effective_paths.env_file,
+            &effective_paths.env_generated_file,
+            &env_example,
             &crate::env_registry::composed_env_registry(),
         )
         .map_err(MediaPmError::Conductor)?;
-        extend_runtime_gitignore(&effective_paths.runtime_root, MEDIAPM_EXTRA_GITIGNORE)?;
+        let gitignore_root =
+            effective_paths.env_file.parent().unwrap_or(&effective_paths.runtime_root);
+        extend_runtime_gitignore(gitignore_root, MEDIAPM_EXTRA_GITIGNORE)?;
 
         // Export the contract sources this document is validated against.
         export_config_contracts(
@@ -1858,12 +1867,21 @@ impl MediaPmService<FileSystemCas> {
             path: effective_paths.runtime_root.clone(),
             source: e,
         })?;
-        ensure_runtime_env_files(
-            &effective_paths.runtime_root,
+        let env_example = effective_paths
+            .env_file
+            .parent()
+            .unwrap_or(&effective_paths.runtime_root)
+            .join(".env.example");
+        mediapm_conductor::runtime_env::ensure_runtime_env_files_at(
+            &effective_paths.env_file,
+            &effective_paths.env_generated_file,
+            &env_example,
             &crate::env_registry::composed_env_registry(),
         )
         .map_err(MediaPmError::Conductor)?;
-        extend_runtime_gitignore(&effective_paths.runtime_root, MEDIAPM_EXTRA_GITIGNORE)?;
+        let gitignore_root =
+            effective_paths.env_file.parent().unwrap_or(&effective_paths.runtime_root);
+        extend_runtime_gitignore(gitignore_root, MEDIAPM_EXTRA_GITIGNORE)?;
 
         // Bootstrap the mediapm document so a fresh workspace has an explicit
         // default `mediapm.ncl` on disk. Reconstructed workspaces keep their
@@ -1909,16 +1927,9 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let (strategies, cache_ttl) = merged_runtime.cas_open_policy();
         let cas = FileSystemCas::open_with_options(
             &conductor_cas_root,
-            &mediapm_cas::CasOpenOptions {
-                verify_strategies: strategies,
-                cache_ttl,
-                maintenance_interval: std::time::Duration::from_secs(
-                    merged_runtime.lifecycle.conductor.cas_maintenance_interval_seconds,
-                ),
-            },
+            &merged_runtime.cas_open_options(),
         )
         .await
         .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
@@ -1935,6 +1946,7 @@ impl MediaPmService<FileSystemCas> {
             // roots under the OS temp dir, and `MediaPmPaths` is the one
             // source of that path.
             conductor_tmp_dir: effective_paths.conductor_tmp_dir.clone(),
+            conductor_schema_dir: effective_paths.conductor_schema_dir.clone(),
             ..RuntimeStoragePaths::new(&effective_paths.runtime_root).with_config_paths(
                 conductor_config_sources(&effective_paths),
                 effective_paths.conductor_state_config.clone(),
@@ -1948,21 +1960,11 @@ impl MediaPmService<FileSystemCas> {
             .collect::<Vec<_>>();
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
         persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        // Lifecycle, provisioned-tool TTL, and step-outputs root are read by the
+        // conductor from the merged runtime config document (stamped above), so no
+        // programmatic transport duplicates them here.
         let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
-            .with_gc_settings(
-                merged_runtime.lifecycle.conductor.instance_ttl_seconds,
-                merged_runtime.lifecycle.conductor.conductor_maintenance_interval_seconds,
-            )
-            .with_cas_maintenance_handoff(move || cas_maintenance.request_maintenance())
-            .with_provisioned_tool_ttl_seconds(
-                merged_runtime.lifecycle.conductor.provisioned_tool_ttl_seconds,
-            )
-            .with_step_outputs_root(
-                crate::conductor_bridge::runtime_storage::resolved_step_outputs_root(
-                    &effective_paths,
-                    &merged_runtime.paths.conductor.step_outputs,
-                ),
-            );
+            .with_cas_maintenance_handoff(move || cas_maintenance.request_maintenance());
 
         Ok(Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
@@ -2668,20 +2670,17 @@ impl MediaPmService<InMemoryCas> {
             .into_iter()
             .filter(|config_source| config_source.path().exists())
             .collect::<Vec<_>>();
-        let runtime_storage = RuntimeStoragePaths::new(&paths.runtime_root)
-            .with_config_paths(config_paths.clone(), paths.conductor_state_config.clone());
+        let runtime_storage = RuntimeStoragePaths {
+            conductor_schema_dir: paths.conductor_schema_dir.clone(),
+            ..RuntimeStoragePaths::new(&paths.runtime_root)
+                .with_config_paths(config_paths.clone(), paths.conductor_state_config.clone())
+        };
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
         persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
 
-        // No document exists at this root, so the built-in lifecycle defaults
-        // are the only input for the sweep.
-        let lifecycle = MediaRuntimeStorage::default().lifecycle;
-        let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
-            .with_gc_settings(
-                lifecycle.conductor.instance_ttl_seconds,
-                lifecycle.conductor.conductor_maintenance_interval_seconds,
-            )
-            .with_provisioned_tool_ttl_seconds(lifecycle.conductor.provisioned_tool_ttl_seconds);
+        // Lifecycle/provisioned TTL come from the merged runtime config (defaults
+        // when no document exists).
+        let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier);
         Ok(Self::new(conductor, paths))
     }
 }

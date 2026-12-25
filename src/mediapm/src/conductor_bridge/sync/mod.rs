@@ -3276,7 +3276,7 @@ pub(crate) async fn reconcile_desired_tools_until(
                 )
             })
             .collect();
-        write_generated_dotenv(&paths.runtime_root, &paths.tools_dir, &runtimes)?;
+        write_generated_dotenv(&paths.env_generated_file, &paths.tools_dir, &runtimes)?;
 
         // 5. Save generated document.
         //

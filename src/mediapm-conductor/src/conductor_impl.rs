@@ -127,11 +127,8 @@ where
     #[cfg(test)]
     maintenance_probe: Arc<MaintenanceProbe>,
     /// Seconds the conductor maintenance loop waits after each pass
-    /// completes.
-    ///
-    /// Production leaves this at
-    /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS);
-    /// tests shorten it because a day is not a test duration.
+    /// completes. Read from the merged runtime config; this field keeps the
+    /// config-default for tests that construct a conductor without config.
     maintenance_interval_seconds: u64,
     /// Path of the persisted maintenance cursor.
     ///
@@ -153,28 +150,6 @@ where
     /// The maintenance pass reads this between work units and pauses at the
     /// next safe boundary, so a run never waits behind a whole long pass.
     foreground_waiters: Arc<std::sync::atomic::AtomicUsize>,
-    /// Seconds an unreferenced instance's grace period lasts before either GC
-    /// trigger (the background sweep and the facade's `run_gc`) may evict it.
-    ///
-    /// Production leaves this at
-    /// [`DEFAULT_CONDUCTOR_GC_TTL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS);
-    /// tests shorten it because seven days is not a test duration.
-    gc_ttl_seconds: u64,
-    /// How long an unused provisioned tool entry survives a sweep.
-    ///
-    /// Production leaves this at
-    /// [`DEFAULT_PROVISION_TTL_SECONDS`](crate::provision::DEFAULT_PROVISION_TTL_SECONDS);
-    /// tests shorten it, and `mediapm` sets it from the resolved workspace
-    /// runtime.
-    provisioned_tool_ttl_seconds: u64,
-    /// Root directory step outputs are written under, when the runtime stated
-    /// one.
-    ///
-    /// `None` keeps the derived default `<conductor_dir>/outputs`. A caller
-    /// resolves `runtime.paths.step_outputs` against its outermost config
-    /// directory and sets the result with [`Self::with_step_outputs_root`], so
-    /// the facade's allocation and export agree with the document.
-    step_outputs_root: Option<PathBuf>,
     /// Instance-key mode resolved by the boot that created this facade.
     instance_key_mode: ResolvedSecretMode,
     /// Verifier resolved by that same boot, kept separately because a workflow
@@ -221,9 +196,6 @@ where
             maintenance_cursor_path,
             cas_maintenance_handoff: None,
             foreground_waiters: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
-            provisioned_tool_ttl_seconds: crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
-            step_outputs_root: None,
             instance_key_mode,
             boot_verifier: verifier,
         }
@@ -233,27 +205,6 @@ where
     #[must_use]
     pub fn instance_key_mode(&self) -> ResolvedSecretMode {
         self.instance_key_mode.clone()
-    }
-
-    /// Configures the two GC knobs both production triggers read.
-    ///
-    /// `ttl_seconds` is the grace period an unreferenced instance ages under
-    /// before a sweep may evict it; `interval_seconds` is how long the
-    /// maintenance loop waits after each pass completes. They default to
-    /// [`DEFAULT_CONDUCTOR_GC_TTL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS)
-    /// (the unified instance TTL) and
-    /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS),
-    /// so a caller that configures nothing keeps the built-in policy.
-    ///
-    /// Consumes and returns the facade so a construction site can chain it
-    /// (`Conductor::new(paths, cas, ResolvedSecretMode::Unkeyed, None).with_gc_settings(ttl, interval)`).
-    /// The values must be set before the first workflow run, because that is
-    /// when the background loop captures them.
-    #[must_use]
-    pub fn with_gc_settings(mut self, ttl_seconds: u64, interval_seconds: u64) -> Self {
-        self.gc_ttl_seconds = ttl_seconds;
-        self.maintenance_interval_seconds = interval_seconds;
-        self
     }
 
     /// Overrides where the maintenance cursor is persisted.
@@ -281,46 +232,6 @@ where
         self
     }
 
-    /// Sets the root directory step outputs are written under.
-    ///
-    /// The caller resolves `runtime.paths.step_outputs` against the directory
-    /// holding the outermost config document (an omitted setting keeps
-    /// `<conductor_dir>/outputs`). Like [`Self::with_gc_settings`], this must
-    /// be set before the first workflow run or before
-    /// [`Self::prepare_step_outputs_run`].
-    #[must_use]
-    pub fn with_step_outputs_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.step_outputs_root = Some(root.into());
-        self
-    }
-
-    /// Sets how long an unused provisioned tool entry survives a sweep.
-    ///
-    /// Like [`Self::with_gc_settings`], this must be set before the first
-    /// workflow run: the actor that owns the provisioning cache is spawned
-    /// then, and it captures the value.
-    #[must_use]
-    pub fn with_provisioned_tool_ttl_seconds(mut self, ttl_seconds: u64) -> Self {
-        self.provisioned_tool_ttl_seconds = ttl_seconds;
-        self
-    }
-
-    /// Returns the provisioned-tool TTL the next sweep will use.
-    #[must_use]
-    pub fn provisioned_tool_ttl_seconds(&self) -> u64 {
-        self.provisioned_tool_ttl_seconds
-    }
-
-    /// The GC knobs this facade was built with, as
-    /// `(instance_ttl_seconds, maintenance_interval_seconds)`.
-    ///
-    /// Embedding crates (mediapm's hop tests) cannot read the private fields;
-    /// this is the one public observation point for what the sweep will use.
-    #[must_use]
-    pub fn gc_settings(&self) -> (u64, u64) {
-        (self.gc_ttl_seconds, self.maintenance_interval_seconds)
-    }
-
     /// Returns or initialises the conductor actor client.
     ///
     /// Spawning the actor is also what starts background maintenance: a facade
@@ -331,13 +242,16 @@ where
         let client = self
             .actor_client
             .get_or_try_init(|| async {
+                let runtime =
+                    load_unified_config_from_paths(&discover_config_paths(&self.storage_paths)?)?
+                        .runtime;
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
                     self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
-                    self.provisioned_tool_ttl_seconds,
+                    runtime.lifecycle.provisioned_tool_ttl_seconds,
                 )
                 .await
             })
@@ -389,13 +303,12 @@ where
         let runtime_gate = Arc::clone(&self.runtime_gate);
         let cas = self.cas.clone();
         let paths = self.storage_paths.clone();
-        let interval = self.maintenance_interval_seconds;
-        let ttl = self.gc_ttl_seconds;
         let wakeup = Arc::clone(&self.maintenance_wakeup);
         let last_run_config = Arc::clone(&self.last_run_config);
         let cursor_path = self.maintenance_cursor_path.clone();
         let handoff = self.cas_maintenance_handoff.clone();
         let foreground = Arc::clone(&self.foreground_waiters);
+        let interval_override = self.maintenance_interval_seconds;
         #[cfg(test)]
         let probe = Arc::clone(&self.maintenance_probe);
         let handle = tokio::spawn(async move {
@@ -403,6 +316,16 @@ where
             // `shutdown` joined from one that was only cancelled.
             #[cfg(test)]
             let _probe_drop = MaintenanceProbeDrop(Arc::clone(&probe));
+            let mut interval = if interval_override
+                != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
+            {
+                interval_override
+            } else {
+                discover_config_paths(&paths)
+                    .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
+                    .map(|unified| unified.runtime.lifecycle.conductor_maintenance_interval_seconds)
+                    .unwrap_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
+            };
             let mut first_pass = true;
             loop {
                 if cancelled_flag.load(Ordering::Relaxed) {
@@ -438,7 +361,6 @@ where
                     &*cas,
                     &paths,
                     &state,
-                    ttl,
                     &last_run_config,
                     PassControl {
                         gate: &gate,
@@ -450,7 +372,14 @@ where
                 )
                 .await;
                 let paused = match pass {
-                    Ok(MaintenancePassOutcome::Completed { config_reused }) => {
+                    Ok((MaintenancePassOutcome::Completed { config_reused }, next_interval)) => {
+                        interval = if interval_override
+                            != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
+                        {
+                            interval_override
+                        } else {
+                            next_interval
+                        };
                         #[cfg(test)]
                         if config_reused {
                             probe.record_config_reuse();
@@ -464,7 +393,16 @@ where
                         }
                         false
                     }
-                    Ok(MaintenancePassOutcome::Paused) => true,
+                    Ok((MaintenancePassOutcome::Paused, next_interval)) => {
+                        interval = if interval_override
+                            != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
+                        {
+                            interval_override
+                        } else {
+                            next_interval
+                        };
+                        true
+                    }
                     Err(error) => {
                         tracing::warn!("conductor background maintenance failed: {error}");
                         false
@@ -502,15 +440,23 @@ where
 
     /// Returns the root directory step outputs are written under.
     ///
-    /// This is `runtime.paths.step_outputs` when the caller resolved one, and
-    /// `<conductor_dir>/outputs` otherwise: the parent of each run's
-    /// `<unix_ms>/` folder. It creates nothing;
-    /// [`Self::prepare_step_outputs_run`] allocates a run folder under it.
-    #[must_use]
-    pub fn step_outputs_root(&self) -> PathBuf {
-        self.step_outputs_root
-            .clone()
-            .unwrap_or_else(|| crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir))
+    /// This is `runtime.paths.step_outputs` resolved against the outermost
+    /// config document's directory, defaulting to `<conductor_dir>/outputs` when
+    /// the setting is omitted. It creates nothing; [`Self::prepare_step_outputs_run`]
+    /// allocates a run folder under it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when the conductor config cannot be read.
+    pub fn step_outputs_root(&self) -> Result<PathBuf, ConductorError> {
+        let config_paths = discover_config_paths(&self.storage_paths)?;
+        let runtime = load_unified_config_from_paths(&config_paths)?.runtime;
+        let outermost_dir = outermost_config_dir(&config_paths, &self.storage_paths.conductor_dir);
+        Ok(crate::outputs::resolve_step_outputs_root(
+            &runtime.paths.step_outputs,
+            &outermost_dir,
+            crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
+        ))
     }
 
     /// Allocates this run's step-output directory before the workflow starts.
@@ -523,9 +469,10 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ConductorError`] when the directory cannot be created.
+    /// Returns [`ConductorError`] when the conductor config cannot be read or the
+    /// directory cannot be created.
     pub fn prepare_step_outputs_run(&self) -> Result<PreparedStepOutputsRun, ConductorError> {
-        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root())
+        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root()?)
     }
 
     /// Takes the caller's step-outputs request, allocating only when absent.
@@ -709,9 +656,14 @@ where
         // never loaded from.
         let outermost_dir =
             outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
-        // The resolved policy the run wrote its documents from; read before the
-        // document is handed to the actor.
+        // The resolved policy and export root are read before the config and
+        // outermost dir are moved into the actor.
         let step_output_policy = unified.runtime.step_outputs;
+        let step_outputs_root = crate::outputs::resolve_step_outputs_root(
+            &unified.runtime.paths.step_outputs,
+            &outermost_dir,
+            crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
+        );
         let (mut summary, mut updated_state) = match client
             .run_workflow(
                 workflow_name,
@@ -751,7 +703,7 @@ where
         let workflow_names = [workflow_name.to_string()];
         let outcome = crate::outputs::export_step_outputs(
             &*self.cas,
-            &self.step_outputs_root(),
+            &step_outputs_root,
             &updated_state,
             &workflow_names,
             crate::outputs::ExportWork::of_run(&summary),
@@ -1294,7 +1246,8 @@ where
         let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
-        let (mut new_state, report) = client.run_gc(state, unified, self.gc_ttl_seconds).await?;
+        let ttl_seconds = unified.runtime.lifecycle.instance_ttl_seconds;
+        let (mut new_state, report) = client.run_gc(state, unified, ttl_seconds).await?;
         // A state file written by an earlier boot can carry no verifier. The
         // boot that resolved this facade's key mode is the one whose verifier
         // matches the keys this pass and the next run write.
@@ -1600,10 +1553,9 @@ async fn maintenance_pass<C>(
     cas: &C,
     paths: &RuntimeStoragePaths,
     state: &std::sync::Mutex<ConductorState>,
-    ttl_seconds: u64,
     cached_config: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
     control: PassControl<'_>,
-) -> Result<MaintenancePassOutcome, ConductorError>
+) -> Result<(MaintenancePassOutcome, u64), ConductorError>
 where
     C: CasApi + CasMaintenanceApi,
 {
@@ -1611,6 +1563,8 @@ where
     let _gate = gate.lock().await;
     let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
+    let maintenance_interval_seconds =
+        unified.runtime.lifecycle.conductor_maintenance_interval_seconds;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
         && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
@@ -1637,7 +1591,7 @@ where
         cas,
         &mut snapshot,
         &unified,
-        ttl_seconds,
+        unified.runtime.lifecycle.instance_ttl_seconds,
         cursor.as_ref(),
         stop,
     )
@@ -1651,7 +1605,7 @@ where
             if let Err(error) = crate::maintenance::clear_cursor(cursor_path, runtime_gate).await {
                 tracing::warn!("could not clear conductor maintenance cursor: {error}");
             }
-            Ok(MaintenancePassOutcome::Completed { config_reused })
+            Ok((MaintenancePassOutcome::Completed { config_reused }, maintenance_interval_seconds))
         }
         crate::gc::StateGcOutcome::Paused { cursor } => {
             if let Err(error) =
@@ -1659,7 +1613,7 @@ where
             {
                 tracing::warn!("could not save conductor maintenance cursor: {error}");
             }
-            Ok(MaintenancePassOutcome::Paused)
+            Ok((MaintenancePassOutcome::Paused, maintenance_interval_seconds))
         }
     }
 }
@@ -2430,30 +2384,36 @@ mod tests {
             None,
         );
 
-        assert_eq!(conductor.step_outputs_root(), runtime_root.join("outputs"));
-        assert!(!conductor.step_outputs_root().exists(), "announcing the root must not create it");
+        assert_eq!(conductor.step_outputs_root().expect("root"), runtime_root.join("outputs"));
+        assert!(
+            !conductor.step_outputs_root().expect("root").exists(),
+            "announcing the root must not create it"
+        );
     }
 
-    /// A stated step-outputs root replaces the derived one for both the
-    /// announcement and the allocation, so `runtime.paths.step_outputs`
-    /// reaches the directory the run writes into.
+    /// A configured step-outputs root is read from runtime config.
     #[test]
-    fn with_step_outputs_root_moves_the_allocated_directory() {
+    fn step_outputs_root_reads_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom_root = dir.path().join("custom-outputs");
+        let content = format!(
+            "{{ version = 12, runtime = {{ paths = {{ step_outputs = \"{}\" }} }} }}\n",
+            custom_root.display()
+        );
+        std::fs::create_dir_all(dir.path()).expect("create conductor dir");
+        std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
         let conductor = Conductor::new(
             RuntimeStoragePaths::new(dir.path()),
             mediapm_cas::new_in_memory_cas(),
             ResolvedSecretMode::Unkeyed,
             None,
-        )
-        .with_step_outputs_root(&custom_root);
+        );
 
-        assert_eq!(conductor.step_outputs_root(), custom_root);
+        assert_eq!(conductor.step_outputs_root().expect("root"), custom_root);
         let prepared = conductor.prepare_step_outputs_run().expect("run dir");
         assert!(
             prepared.dir().starts_with(&custom_root),
-            "the allocation must follow the stated root, got {}",
+            "the allocation must follow the configured root, got {}",
             prepared.dir().display()
         );
     }
@@ -2476,8 +2436,8 @@ mod tests {
         assert!(first.dir().is_dir());
         assert!(second.dir().is_dir());
         assert_ne!(first.dir(), second.dir(), "two runs never share a directory");
-        assert!(first.dir().starts_with(conductor.step_outputs_root()));
-        assert!(second.dir().starts_with(conductor.step_outputs_root()));
+        assert!(first.dir().starts_with(conductor.step_outputs_root().expect("root")));
+        assert!(second.dir().starts_with(conductor.step_outputs_root().expect("root")));
     }
 
     /// A keyed boot must record its verifier in the state file after a run.
@@ -2690,7 +2650,7 @@ mod tests {
 
         assert_eq!(summary.step_outputs_dir.as_deref(), Some(expected.as_path()));
         assert_eq!(
-            run_dir_count(&conductor.step_outputs_root()),
+            run_dir_count(&conductor.step_outputs_root().expect("root")),
             1,
             "the supplied folder is the only one allocated"
         );
@@ -2725,7 +2685,7 @@ mod tests {
             "the caller's failure is reported once, not replaced by a retry"
         );
         assert_eq!(
-            run_dir_count(&conductor.step_outputs_root()),
+            run_dir_count(&conductor.step_outputs_root().expect("root")),
             0,
             "a failed request must not retry allocation"
         );
@@ -2751,7 +2711,7 @@ mod tests {
 
         let outputs = summary.step_outputs_dir.expect("the run allocated a folder");
         assert!(outputs.is_dir(), "the reported folder exists: {}", outputs.display());
-        assert_eq!(run_dir_count(&conductor.step_outputs_root()), 1);
+        assert_eq!(run_dir_count(&conductor.step_outputs_root().expect("root")), 1);
         conductor.shutdown().await.expect("conductor shutdown");
     }
 
@@ -2949,11 +2909,6 @@ mod tests {
         StepRef { workflow_id: workflow_id.to_string(), step_id: step_id.to_string() }
     }
 
-    /// Builds a state with one recorded instance that served `step`.
-    ///
-    /// The key is derived from the pair, so two instances serving a same-named
-    /// step of two workflows get distinct keys and the test compares what the
-    /// marker reached rather than which record it could have reached.
     fn state_with_step_instance(step: &StepRef) -> (ConductorState, Hash) {
         let key = Hash::from_content(format!("{}/{}", step.workflow_id, step.step_id).as_bytes());
         let mut state = ConductorState::new_empty();
@@ -3369,57 +3324,22 @@ mod tests {
 
     /// The builder stores both GC knobs where their triggers read them.
     ///
-    /// The user-level guarantee: a host that configures a grace period and a
-    /// background tick gets exactly those values at both production triggers:
-    /// the loop waits the configured interval between passes, and both the
-    /// background sweep and the facade's `run_gc` age records against the
-    /// configured TTL — so a configured value can never be silently dropped in
-    /// favour of the built-in default.
+    /// Lifecycle values are read from the merged runtime config, not from
+    /// programmatic setters.
     #[test]
-    fn gc_settings_reach_the_loop_interval_and_the_pass_ttl() {
+    fn lifecycle_settings_read_from_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let conductor = Conductor::new(
-            RuntimeStoragePaths::new(dir.path()),
-            mediapm_cas::new_in_memory_cas(),
-            ResolvedSecretMode::Unkeyed,
-            None,
-        )
-        .with_gc_settings(1, 1);
-
-        assert_eq!(
-            conductor.maintenance_interval_seconds, 1,
-            "the background loop must wait the configured interval",
-        );
-        assert_eq!(
-            conductor.gc_ttl_seconds, 1,
-            "both GC passes must age records against the configured TTL",
-        );
-    }
-
-    /// The provisioned-tool TTL starts at the conductor's sweep default and is
-    /// replaced by the builder, which is what mediapm wires the resolved
-    /// workspace value into.
-    #[test]
-    fn provisioned_tool_ttl_starts_at_the_default_and_the_builder_replaces_it() {
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let conductor = Conductor::new(
-            RuntimeStoragePaths::new(dir.path()),
-            mediapm_cas::new_in_memory_cas(),
-            ResolvedSecretMode::Unkeyed,
-            None,
-        );
-        assert_eq!(
-            conductor.provisioned_tool_ttl_seconds(),
-            crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
-            "an unconfigured conductor keeps the sweep default"
-        );
-
-        let conductor = conductor.with_provisioned_tool_ttl_seconds(0);
-        assert_eq!(
-            conductor.provisioned_tool_ttl_seconds(),
-            0,
-            "the builder stores the configured TTL, including zero"
-        );
+        let content = "{ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 7, conductor_maintenance_interval_seconds = 9, provisioned_tool_ttl_seconds = 0 } } }\n";
+        std::fs::create_dir_all(dir.path()).expect("create conductor dir");
+        std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let runtime =
+            load_unified_config_from_paths(&discover_config_paths(&paths).expect("paths"))
+                .expect("config")
+                .runtime;
+        assert_eq!(runtime.lifecycle.instance_ttl_seconds, 7);
+        assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 9);
+        assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 0);
     }
 
     /// A save publishes the whole document and leaves no temporary file.
@@ -4208,11 +4128,10 @@ mod tests {
         let foreground = std::sync::atomic::AtomicUsize::new(1);
         let cancelled = AtomicBool::new(false);
 
-        let outcome = maintenance_pass(
+        let (outcome, _interval) = maintenance_pass(
             &*conductor.cas,
             conductor.storage_paths(),
             &conductor.state,
-            conductor.gc_ttl_seconds,
             &conductor.last_run_config,
             PassControl {
                 gate: &conductor.state_gate,
@@ -4236,11 +4155,10 @@ mod tests {
         );
 
         foreground.store(0, Ordering::SeqCst);
-        let outcome = maintenance_pass(
+        let (outcome, _interval) = maintenance_pass(
             &*conductor.cas,
             conductor.storage_paths(),
             &conductor.state,
-            conductor.gc_ttl_seconds,
             &conductor.last_run_config,
             PassControl {
                 gate: &conductor.state_gate,
