@@ -67,12 +67,8 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
 /// here.
 fn default_step_outputs(workspace_root: &Path) -> ExampleResult<PathBuf> {
     let explicit = explicit_document(&MediaPmDocument::default(), workspace_root)?;
-    let step_outputs = explicit
-        .runtime
-        .paths
-        .step_outputs
-        .ok_or("the explicit document must state the step-outputs path")?;
-    Ok(PathBuf::from(step_outputs))
+    let step_outputs = explicit.runtime.paths.conductor.step_outputs;
+    Ok(step_outputs)
 }
 
 fn main() -> ExampleResult<()> {
