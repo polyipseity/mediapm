@@ -105,23 +105,6 @@ impl RuntimeStoragePaths {
                 .unwrap_or_else(|| conductor_dir.join(defaults::DEFAULT_CONDUCTOR_STATE_FILE_NAME)),
         }
     }
-
-    /// Attaches explicit ranked config-document sources and a state-file path.
-    ///
-    /// Explicit sources bypass standalone discovery entirely: the conductor
-    /// loads exactly these documents (existing files only) in the order given.
-    /// The merge orders them by rank, so the order affects only which
-    /// document is read as the outermost one.
-    #[must_use]
-    pub fn with_config_paths(
-        mut self,
-        config_doc_paths: Vec<crate::config::source::ConfigSource>,
-        state_file_path: PathBuf,
-    ) -> Self {
-        self.config_doc_paths = config_doc_paths;
-        self.state_file_path = state_file_path;
-        self
-    }
 }
 
 /// Optional overrides for runtime storage paths.

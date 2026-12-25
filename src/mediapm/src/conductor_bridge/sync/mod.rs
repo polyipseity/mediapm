@@ -2464,9 +2464,10 @@ pub(crate) fn runtime_with(
 /// purpose -- they belong to `mediapm.ncl`, and this document is the
 /// conductor's own input.
 ///
-/// `paths.step_outputs` is the one value not copied verbatim: an omitted
-/// setting means `<conductor dir>/outputs`, so it is resolved to the explicit
-/// path it stands for (see [`effective_step_outputs_path`]).
+/// Conductor-owned runtime paths are stamped explicitly: a stated (non-empty)
+/// value is preserved as-is, and an omitted value is resolved to the effective
+/// path relative to the outermost conductor config directory (portable,
+/// no host-path leak when trees share a root).
 ///
 /// # Errors
 ///
@@ -2495,12 +2496,36 @@ pub(crate) fn stamp_conductor_runtime(
         conductor: runtime.conductor.clone(),
         paths: mediapm_conductor::config::RuntimePathsConfig {
             step_outputs: step_outputs.into(),
-            conductor_config: std::path::PathBuf::new(),
-            conductor_generated_config: std::path::PathBuf::new(),
-            conductor_state_config: std::path::PathBuf::new(),
-            conductor_schema_dir: std::path::PathBuf::new(),
-            env_file: std::path::PathBuf::new(),
-            env_generated_file: std::path::PathBuf::new(),
+            conductor_config: effective_config_path(
+                &runtime.paths.conductor.conductor_config,
+                &config_dir,
+                &paths.conductor_user_ncl,
+            ),
+            conductor_generated_config: effective_config_path(
+                &runtime.paths.conductor.conductor_generated_config,
+                &config_dir,
+                &paths.conductor_generated_ncl,
+            ),
+            conductor_state_config: effective_config_path(
+                &runtime.paths.conductor.conductor_state_config,
+                &config_dir,
+                &paths.conductor_state_config,
+            ),
+            conductor_schema_dir: effective_config_path(
+                &runtime.paths.conductor.conductor_schema_dir,
+                &config_dir,
+                &paths.conductor_schema_dir,
+            ),
+            env_file: effective_config_path(
+                &runtime.paths.conductor.env_file,
+                &config_dir,
+                &paths.env_file,
+            ),
+            env_generated_file: effective_config_path(
+                &runtime.paths.conductor.env_generated_file,
+                &config_dir,
+                &paths.env_generated_file,
+            ),
         },
         lifecycle: runtime.lifecycle.conductor,
         cas: runtime.cas,
@@ -2520,6 +2545,20 @@ pub(crate) fn stamp_conductor_runtime(
 fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: &Path) -> PathBuf {
     if stated.as_os_str().is_empty() {
         relative_path_from(config_dir, &conductor_dir.join("outputs"))
+    } else {
+        stated.to_path_buf()
+    }
+}
+
+/// Resolves a conductor-owned config path for stamping into the generated
+/// document.
+///
+/// A stated (non-empty) value is preserved as-is. An omitted value is
+/// expressed relative to the outermost conductor config directory so the
+/// generated document stays portable while still naming the effective path.
+fn effective_config_path(stated: &Path, config_dir: &Path, effective: &Path) -> PathBuf {
+    if stated.as_os_str().is_empty() {
+        relative_path_from(config_dir, effective)
     } else {
         stated.to_path_buf()
     }

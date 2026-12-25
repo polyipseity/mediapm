@@ -553,12 +553,12 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "      provisioned_tool_ttl_seconds = 86400,\n",
         "    },\n",
         "    paths = {\n",
-        "      conductor_config = \"\",\n",
-        "      conductor_generated_config = \"\",\n",
-        "      conductor_schema_dir = \"\",\n",
-        "      conductor_state_config = \"\",\n",
-        "      env_file = \"\",\n",
-        "      env_generated_file = \"\",\n",
+        "      conductor_config = \"mediapm.conductor.ncl\",\n",
+        "      conductor_generated_config = \"mediapm.conductor.generated.ncl\",\n",
+        "      conductor_schema_dir = \".mediapm/config/conductor\",\n",
+        "      conductor_state_config = \".mediapm/state.conductor.json\",\n",
+        "      env_file = \".mediapm/.env\",\n",
+        "      env_generated_file = \".mediapm/.env.generated\",\n",
         "      step_outputs = \".mediapm/outputs\",\n",
         "    },\n",
         "    step_outputs = {\n",
@@ -595,6 +595,27 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     assert_eq!(decoded.runtime.environment, runtime.environment.conductor);
     assert_eq!(decoded.runtime.conductor, runtime.conductor);
     assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from(".mediapm/outputs"));
+    assert_eq!(
+        decoded.runtime.paths.conductor_config,
+        std::path::PathBuf::from("mediapm.conductor.ncl")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_generated_config,
+        std::path::PathBuf::from("mediapm.conductor.generated.ncl")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_state_config,
+        std::path::PathBuf::from(".mediapm/state.conductor.json")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_schema_dir,
+        std::path::PathBuf::from(".mediapm/config/conductor")
+    );
+    assert_eq!(decoded.runtime.paths.env_file, std::path::PathBuf::from(".mediapm/.env"));
+    assert_eq!(
+        decoded.runtime.paths.env_generated_file,
+        std::path::PathBuf::from(".mediapm/.env.generated")
+    );
     assert_eq!(decoded.runtime.lifecycle, runtime.lifecycle.conductor);
     assert_eq!(decoded.runtime.cas, runtime.cas);
     assert_eq!(decoded.runtime.step_outputs, runtime.step_outputs);
@@ -757,7 +778,20 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
         assert!(lifecycle.contains_key(field), "generated lifecycle omits {field}: {lifecycle:?}");
     }
     assert!(runtime["cas"].get("verify_on_read").is_some(), "verify-on-read is stated");
-    assert!(runtime["paths"].get("step_outputs").is_some(), "step outputs are stated");
+    let paths = runtime["paths"].as_object().expect("paths is an object");
+    for field in [
+        "step_outputs",
+        "conductor_config",
+        "conductor_generated_config",
+        "conductor_state_config",
+        "conductor_schema_dir",
+        "env_file",
+        "env_generated_file",
+    ] {
+        assert!(paths.contains_key(field), "generated paths omits {field}: {paths:?}");
+        let value = paths[field].as_str().expect("path is a string");
+        assert!(!value.is_empty(), "generated path {field} must not be empty");
+    }
     assert!(
         runtime["environment"].get("platform_inherited_env_vars").is_some(),
         "the platform environment group is stated"
@@ -765,6 +799,59 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
     assert!(
         runtime["conductor"].get("provisioned_tool_payload_staging").is_some(),
         "provisioned tool payload staging is stated"
+    );
+}
+
+/// Stated conductor-owned path values are preserved in the generated config
+/// (same rule as step_outputs), so generated-config values reach conductor
+/// behavior without programmatic path duplication.
+#[test]
+fn stamped_runtime_preserves_stated_conductor_paths() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let mut paths = MediaPmPaths::from_root(tmp.path());
+    // Effective paths differ from the stated config values; stamping must keep
+    // the stated values when they are non-empty.
+    paths.conductor_schema_dir = tmp.path().join("effective-schemas");
+
+    let runtime = MediaRuntimeStorage {
+        paths: crate::config::RuntimePathsConfig {
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: std::path::PathBuf::from("custom-outputs"),
+                conductor_config: std::path::PathBuf::from("cfg/conductor.ncl"),
+                conductor_generated_config: std::path::PathBuf::from("cfg/conductor.generated.ncl"),
+                conductor_state_config: std::path::PathBuf::from("state/conductor.json"),
+                conductor_schema_dir: std::path::PathBuf::from("cfg/schemas"),
+                env_file: std::path::PathBuf::from("cfg/.env"),
+                env_generated_file: std::path::PathBuf::from("cfg/.env.generated"),
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &runtime, &paths).expect("stamp runtime");
+    let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
+    let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
+
+    assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from("custom-outputs"));
+    assert_eq!(
+        decoded.runtime.paths.conductor_config,
+        std::path::PathBuf::from("cfg/conductor.ncl")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_generated_config,
+        std::path::PathBuf::from("cfg/conductor.generated.ncl")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_state_config,
+        std::path::PathBuf::from("state/conductor.json")
+    );
+    assert_eq!(decoded.runtime.paths.conductor_schema_dir, std::path::PathBuf::from("cfg/schemas"));
+    assert_eq!(decoded.runtime.paths.env_file, std::path::PathBuf::from("cfg/.env"));
+    assert_eq!(
+        decoded.runtime.paths.env_generated_file,
+        std::path::PathBuf::from("cfg/.env.generated")
     );
 }
 

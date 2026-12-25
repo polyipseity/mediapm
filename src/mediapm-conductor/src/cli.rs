@@ -210,31 +210,46 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 .and_then(Clone::clone)
                 .unwrap_or_else(|| root.join(defaults::DEFAULT_CONDUCTOR_DIR_NAME));
             let paths = RuntimeStoragePaths::resolve_for(&conductor_dir, &overrides);
-            // Ensure runtime environment files exist; the registry this root
-            // seeds and exemplifies is this crate's table first, then the
-            // conductor CLI's clap readers.
-            let env_registry = crate::env_registry::compose_env_registry(&[
-                crate::env_registry::env_registry(),
-                mediapm_conductor_cli::env_registry::env_registry(),
-            ]);
-            crate::runtime_env::ensure_runtime_env_files(&conductor_dir, &env_registry)?;
-            crate::runtime_env::extend_runtime_gitignore(
-                &conductor_dir,
-                crate::runtime_env::CONDUCTOR_GITIGNORE_CONTENT,
-            )?;
-            // Load the just-seeded pair so user-authored `.env` values reach
-            // this process before any workflow step is dispatched; the
-            // returned names are the boot's own record and nothing else in
-            // this binary needs them.
-            crate::runtime_env::load_runtime_env_files(
-                &conductor_dir,
-                crate::runtime_env::default_runtime_env_file_names(),
-            )?;
             // Seed the standalone config documents before discovery reads
             // them: a missing user document gets its minimal default, and the
             // generated document is refreshed from the user-owned policy.
             crate::conductor_impl::ensure_config_documents(&paths)?;
             let (cas, config_paths, runtime) = open_configured_cas(&paths).await?;
+            // Honor config-specified env file paths (no runtime_root fallback bypass).
+            let config_dir =
+                crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir);
+            let effective_env = crate::outputs::resolve_step_outputs_root(
+                &runtime.paths.env_file,
+                &config_dir,
+                crate::runtime_env::runtime_dotenv_path(&paths.conductor_dir),
+            );
+            let effective_env_generated = crate::outputs::resolve_step_outputs_root(
+                &runtime.paths.env_generated_file,
+                &config_dir,
+                crate::runtime_env::runtime_generated_dotenv_path(&paths.conductor_dir),
+            );
+            let env_example = effective_env
+                .parent()
+                .unwrap_or(paths.conductor_dir.as_path())
+                .join(crate::runtime_env::RUNTIME_DOTENV_EXAMPLE_FILE_NAME);
+            let env_registry = crate::env_registry::compose_env_registry(&[
+                crate::env_registry::env_registry(),
+                mediapm_conductor_cli::env_registry::env_registry(),
+            ]);
+            crate::runtime_env::ensure_runtime_env_files_at(
+                &effective_env,
+                &effective_env_generated,
+                &env_example,
+                &env_registry,
+            )?;
+            crate::runtime_env::extend_runtime_gitignore(
+                effective_env.parent().unwrap_or(paths.conductor_dir.as_path()),
+                crate::runtime_env::CONDUCTOR_GITIGNORE_CONTENT,
+            )?;
+            // Load the just-seeded pair so user-authored `.env` values reach
+            // this process before any workflow step is dispatched.
+            crate::runtime_env::load_runtime_dotenv(&effective_env)?;
+            crate::runtime_env::load_runtime_dotenv(&effective_env_generated)?;
             let boot = crate::conductor_impl::boot_secret_mode(
                 &config_paths,
                 &paths,

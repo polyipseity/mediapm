@@ -2720,17 +2720,16 @@ mod tests {
     fn discover_config_paths_uses_explicit_paths_in_order() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let conductor_dir = tmp.path().join("conductor_dir");
-        let paths = RuntimeStoragePaths::new(&conductor_dir);
+        let mut paths = RuntimeStoragePaths::new(&conductor_dir);
 
         let user = tmp.path().join("user.ncl");
         let generated = tmp.path().join("generated.ncl");
         std::fs::write(&user, "{}").expect("write user.ncl");
         std::fs::write(&generated, "{}").expect("write generated.ncl");
 
-        let paths = paths.with_config_paths(
-            vec![ConfigSource::user(user.clone()), ConfigSource::generated(generated.clone())],
-            tmp.path().join("state.json"),
-        );
+        paths.config_doc_paths =
+            vec![ConfigSource::user(user.clone()), ConfigSource::generated(generated.clone())];
+        paths.state_file_path = tmp.path().join("state.json");
         assert_eq!(
             discover_config_paths(&paths).expect("existing explicit paths load"),
             vec![ConfigSource::user(user), ConfigSource::generated(generated)]
@@ -2753,10 +2752,10 @@ mod tests {
         let missing = tmp.path().join("missing.ncl");
         std::fs::write(&present, "{}").expect("write present.ncl");
 
-        let required = paths.clone().with_config_paths(
-            vec![ConfigSource::user(present.clone()), ConfigSource::generated(missing.clone())],
-            tmp.path().join("state.json"),
-        );
+        let mut required = paths.clone();
+        required.config_doc_paths =
+            vec![ConfigSource::user(present.clone()), ConfigSource::generated(missing.clone())];
+        required.state_file_path = tmp.path().join("state.json");
         let error = discover_config_paths(&required)
             .expect_err("a missing required explicit path must fail");
         assert!(
@@ -2764,13 +2763,12 @@ mod tests {
             "the error must name the missing path: {error}"
         );
 
-        let optional = paths.with_config_paths(
-            vec![
-                ConfigSource::user(present.clone()),
-                ConfigSource::generated(missing).with_optional(true),
-            ],
-            tmp.path().join("state.json"),
-        );
+        let mut optional = paths;
+        optional.config_doc_paths = vec![
+            ConfigSource::user(present.clone()),
+            ConfigSource::generated(missing).with_optional(true),
+        ];
+        optional.state_file_path = tmp.path().join("state.json");
         assert_eq!(
             discover_config_paths(&optional).expect("an optional missing path is skipped"),
             vec![ConfigSource::user(present)]
@@ -4349,7 +4347,7 @@ mod tests {
         );
     }
 
-    /// `with_config_paths` relocates the state file to the custom path.
+    /// The configured state file path relocates the state file.
     ///
     /// The custom path's directory is the root, so it is created the way a
     /// foreground entry point creates it before the save that needs it.
@@ -4357,8 +4355,9 @@ mod tests {
     async fn state_file_path_is_configurable() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom = tmp.path().join("custom").join("state.json");
-        let paths = RuntimeStoragePaths::new(&tmp.path().join("conductor_dir"))
-            .with_config_paths(Vec::new(), custom.clone());
+        let mut paths = RuntimeStoragePaths::new(&tmp.path().join("conductor_dir"));
+        paths.config_doc_paths = Vec::new();
+        paths.state_file_path = custom.clone();
         let gate = Arc::new(DirGate::new());
         ensure_runtime_root(&paths, &gate).await.expect("create runtime root");
 
@@ -5053,10 +5052,9 @@ mod tests {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let conductor_dir = tmp.path().join(".conductor");
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
-        let paths = RuntimeStoragePaths::new(&conductor_dir).with_config_paths(
-            vec![ConfigSource::user(conductor_dir.join("wired.ncl"))],
-            conductor_dir.join("state.json"),
-        );
+        let mut paths = RuntimeStoragePaths::new(&conductor_dir);
+        paths.config_doc_paths = vec![ConfigSource::user(conductor_dir.join("wired.ncl"))];
+        paths.state_file_path = conductor_dir.join("state.json");
 
         ensure_config_documents(&paths).expect("nothing to do for explicit documents");
 

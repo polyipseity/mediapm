@@ -270,6 +270,26 @@ fn render_env_seed(registry: &[EnvVarEntry]) -> String {
     content
 }
 
+/// Loads one dotenv file into the process environment when it exists.
+///
+/// Existing process env values are overridden by values from the file.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when the file cannot be read or parsed.
+pub fn load_runtime_dotenv(path: &Path) -> Result<Vec<String>, ConductorError> {
+    let names = read_dotenv_variable_names(path)?;
+    if path.exists() {
+        dotenvy::from_path_override(path).map_err(|source| {
+            ConductorError::Workflow(format!(
+                "loading conductor runtime dotenv file '{}' failed: {source}",
+                path.display()
+            ))
+        })?;
+    }
+    Ok(names)
+}
+
 /// Loads conductor runtime dotenv files in specified order.
 ///
 /// Each file name is resolved relative to `conductor_dir`. Later files

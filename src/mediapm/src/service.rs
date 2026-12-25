@@ -21,7 +21,8 @@ use mediapm_conductor::runtime_env::extend_runtime_gitignore;
 use mediapm_conductor::state::versions::decode_state_json_with_cas;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::{
-    Conductor, ConductorState, NickelDocument, RuntimeStoragePaths, StepRef, encode_state_json,
+    Conductor, ConductorState, NickelDocument, PathOverrides, RuntimeStoragePaths, StepRef,
+    encode_state_json,
 };
 use url::Url;
 
@@ -1939,19 +1940,18 @@ impl MediaPmService<FileSystemCas> {
 
         // Build the conductor. Wire the mediapm-managed conductor documents
         // (user + generated) and the volatile state file so `run_workflow`
-        // loads the merged config and persists state across syncs.
-        let runtime_storage = RuntimeStoragePaths {
-            // The sandbox tmp root is the workspace's OS-temp runtime dir, not
-            // a `tmp/` under the runtime root: the janitor sweeps `mediapm-*`
-            // roots under the OS temp dir, and `MediaPmPaths` is the one
-            // source of that path.
-            conductor_tmp_dir: effective_paths.conductor_tmp_dir.clone(),
-            conductor_schema_dir: effective_paths.conductor_schema_dir.clone(),
-            ..RuntimeStoragePaths::new(&effective_paths.runtime_root).with_config_paths(
-                conductor_config_sources(&effective_paths),
-                effective_paths.conductor_state_config.clone(),
-            )
-        };
+        // loads the merged config and persists state across syncs. Host wiring
+        // uses the CLI-equivalent path overrides (no bespoke setter).
+        let runtime_storage = RuntimeStoragePaths::resolve_for(
+            &effective_paths.runtime_root,
+            &PathOverrides {
+                tmp: Some(effective_paths.conductor_tmp_dir.clone()),
+                schemas: Some(effective_paths.conductor_schema_dir.clone()),
+                config_docs: Some(conductor_config_sources(&effective_paths)),
+                state_file: Some(effective_paths.conductor_state_config.clone()),
+                ..PathOverrides::default()
+            },
+        );
         // The conductor's own discovery skips missing optional user docs, so
         // the boot does the same here instead of failing a fresh workspace.
         let config_paths = conductor_config_sources(&effective_paths)
@@ -2670,11 +2670,16 @@ impl MediaPmService<InMemoryCas> {
             .into_iter()
             .filter(|config_source| config_source.path().exists())
             .collect::<Vec<_>>();
-        let runtime_storage = RuntimeStoragePaths {
-            conductor_schema_dir: paths.conductor_schema_dir.clone(),
-            ..RuntimeStoragePaths::new(&paths.runtime_root)
-                .with_config_paths(config_paths.clone(), paths.conductor_state_config.clone())
-        };
+        let runtime_storage = RuntimeStoragePaths::resolve_for(
+            &paths.runtime_root,
+            &PathOverrides {
+                tmp: Some(paths.conductor_tmp_dir.clone()),
+                schemas: Some(paths.conductor_schema_dir.clone()),
+                config_docs: Some(config_paths.clone()),
+                state_file: Some(paths.conductor_state_config.clone()),
+                ..PathOverrides::default()
+            },
+        );
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
         persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
 
