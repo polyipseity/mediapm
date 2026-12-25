@@ -189,6 +189,9 @@ struct SyncSharedState {
     hierarchy_root: PathBuf,
     /// CAS store reference.
     cas: FileSystemCas,
+    /// Whether CAS read verification is enabled. Linked-to-CAS outputs may
+    /// trust the blob hash identity only when CAS reads are verified.
+    cas_read_verifies: bool,
     /// Flattened hierarchy for stale-path scanning, in validated form.
     ///
     /// Only the validated shape is stored, so the playlist index built from it
@@ -385,9 +388,13 @@ pub(crate) async fn sync_hierarchy_until(
     // The phase runs live work from entry (Task 6); `pb`'s finish parks it.
     pb.set_animating(true);
 
+    let cas_read_verifies = document.runtime.cas.as_ref().is_none_or(|cas| {
+        cas.verify_on_read != mediapm_conductor::config::VerifyOnReadConfig::DISABLED
+    });
     let shared = Arc::new(SyncSharedState {
         hierarchy_root: hierarchy_root.clone(),
         cas: cas.clone(),
+        cas_read_verifies,
         flattened: validated.clone(),
         materialization_order,
         notices: std::sync::Mutex::new(Vec::new()),
@@ -1115,17 +1122,7 @@ async fn prepare_hierarchy_entry(
             .await?;
 
             if let Some(hash) = hash {
-                // A variant bound to a ZIP member writes one member extracted
-                // out of the pack `hash` names, so the bytes the target has to
-                // hold are not the object's. Resolving the binding before the
-                // skip check is what lets a single extraction answer both
-                // questions: whether the target already holds the member, and
-                // what to write when it does not. The cost is paid on every run
-                // of such a variant, skipped or not — the pack is read from the
-                // store and inflated before the decision — and it is the price
-                // of the decision being right: the member's own hash and length
-                // are what a skip has to compare, and neither is knowable from
-                // the pack's hash.
+                // Resolve variant binding to detect ZIP member outputs.
                 let binding = resolve_media_variant_output_binding_with_limits(
                     source,
                     &effective_variant,
@@ -1133,146 +1130,116 @@ async fn prepare_hierarchy_entry(
                     lookup.ffmpeg_slot_limits.max_output_slots,
                 )?;
                 let zip_member = binding.as_ref().and_then(|binding| binding.zip_member.as_deref());
-                // A record an earlier run wrote names the pack and member it
-                // came from. When both are unchanged the member's bytes cannot
-                // differ, so the target is judged against the recorded hash,
-                // length and time without reading the pack at all. A filesystem
-                // that reports no modification time has no record to trust and
-                // falls through to extraction.
-                let target_metadata = tokio::fs::metadata(&target_path).await.ok();
-                let recorded_member_hash = match (zip_member, &target_metadata) {
-                    (Some(zip_member), Some(metadata)) if metadata.is_file() => {
-                        let len = metadata.len();
-                        let mtime_nanos = outputs::mtime_nanos(metadata);
-                        let source = format!("{hash}:{zip_member}");
-                        let hit = shared.outputs.current_zip_member(
-                            &relative_path,
-                            &source,
-                            len,
-                            mtime_nanos,
-                        );
-                        if let Some(member_hash) = hit {
-                            // Re-confirm the record the hit answered from, as
-                            // the non-member skip path does: the flush drops
-                            // paths this run never confirmed.
-                            shared.outputs.confirm(&relative_path, &member_hash, len, mtime_nanos);
+
+                let planned = if let Some(zip_member) = zip_member {
+                    let provenance =
+                        ZipProvenance { pack_hash: hash, member: zip_member.to_string() };
+                    let source_key = provenance.source_key();
+                    // Provenance cache hit: skip without inflating pack.
+                    let target_metadata = tokio::fs::metadata(&target_path).await.ok();
+                    let cached_hash = match &target_metadata {
+                        Some(metadata) if metadata.is_file() => {
+                            let mtime_nanos = outputs::mtime_nanos(metadata);
+                            shared.outputs.current_zip_member(
+                                &relative_path,
+                                &source_key,
+                                metadata.len(),
+                                mtime_nanos,
+                            )
                         }
-                        hit
-                    }
-                    _ => None,
-                };
-                let extracted_bytes = if recorded_member_hash.is_some() {
-                    None
-                } else {
-                    match zip_member {
-                        Some(zip_member) => {
-                            let zip_bytes = shared.cas.get(hash).await.map_err(|source| {
+                        _ => None,
+                    };
+                    if let Some(expected_hash) = cached_hash {
+                        let metadata = target_metadata.as_ref().expect("metadata present");
+                        PlannedFile {
+                            relative: relative_path.clone(),
+                            target: target_path.clone(),
+                            expected_hash,
+                            expected_len: metadata.len(),
+                            record: record_for(media_id, &effective_variant, &expected_hash),
+                            source: FileSource::ZipMember {
+                                pack_hash: hash,
+                                member: zip_member.to_string(),
+                            },
+                            zip_provenance: Some(provenance),
+                        }
+                    } else {
+                        // Resolve source: read/extract (error on missing/unreadable source).
+                        let zip_bytes = shared.cas.get(hash).await.map_err(|source| {
+                            MediaPmError::Workflow(format!(
+                                "reading ZIP variant '{hash}' for media '{media_id}' \
+                                 variant '{effective_variant}' member extraction: {source}"
+                            ))
+                        })?;
+                        let bytes =
+                            extract_zip_member_bytes(&zip_bytes, zip_member).map_err(|error| {
                                 MediaPmError::Workflow(format!(
-                                    "reading ZIP variant '{hash}' for media '{media_id}' \
-                                     variant '{effective_variant}' member extraction: {source}"
+                                    "extracting ZIP member '{zip_member}' for media \
+                                     '{media_id}' variant '{effective_variant}': {error}"
                                 ))
                             })?;
-                            Some(extract_zip_member_bytes(&zip_bytes, zip_member).map_err(
-                                |error| {
-                                    MediaPmError::Workflow(format!(
-                                        "extracting ZIP member '{zip_member}' for media \
-                                             '{media_id}' variant '{effective_variant}': {error}"
-                                    ))
-                                },
-                            )?)
+                        let expected_hash = Hash::from_content(&bytes);
+                        PlannedFile {
+                            relative: relative_path.clone(),
+                            target: target_path.clone(),
+                            expected_hash,
+                            expected_len: bytes.len() as u64,
+                            record: record_for(media_id, &effective_variant, &expected_hash),
+                            source: FileSource::GeneratedBytes { bytes },
+                            zip_provenance: Some(provenance),
                         }
-                        None => None,
                     }
-                };
-                // The hash and length the target must hold: the recorded
-                // member's for a proven-unchanged zip-member variant, the
-                // member's for a fresh extraction, the store object's
-                // otherwise.
-                let expected_hash = match (&recorded_member_hash, extracted_bytes.as_deref()) {
-                    (Some(member_hash), _) => *member_hash,
-                    (None, Some(bytes)) => Hash::from_content(bytes),
-                    (None, None) => hash,
-                };
-
-                let already_correct = if recorded_member_hash.is_some() {
-                    true
                 } else {
-                    match extracted_bytes.as_deref() {
-                        Some(bytes) => {
-                            shared
-                                .target_already_holds_with_len(
-                                    &relative_path,
-                                    &expected_hash,
-                                    &target_path,
-                                    bytes.len() as u64,
-                                )
-                                .await
-                        }
-                        None => {
-                            shared.target_already_holds(&relative_path, &hash, &target_path).await
-                        }
+                    // Resolve source: CAS blob must exist/readable.
+                    let stat = shared.cas.stat(hash).await.map_err(|source| {
+                        MediaPmError::Workflow(format!(
+                            "reading CAS object '{hash}' for media '{media_id}' variant \
+                             '{effective_variant}': {source}"
+                        ))
+                    })?;
+                    PlannedFile {
+                        relative: relative_path.clone(),
+                        target: target_path.clone(),
+                        expected_hash: hash,
+                        expected_len: stat.len,
+                        record: record_for(media_id, &effective_variant, &hash),
+                        source: FileSource::CasBlob { hash },
+                        zip_provenance: None,
                     }
                 };
 
-                if already_correct {
-                    // Nothing is written on this path, so the row finishes
-                    // full: it measured the target against the resolved
-                    // content and had nothing to commit.
+                if shared.planned_file_is_current(&planned).await {
+                    // For a provenance-cached ZIP member, re-confirm provenance (flush keeps confirmed only).
+                    if let Some(provenance) = &planned.zip_provenance {
+                        if let Ok(metadata) = tokio::fs::metadata(&planned.target).await {
+                            if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
+                                shared.outputs.confirm_zip_member(
+                                    &planned.relative,
+                                    &planned.expected_hash,
+                                    planned.expected_len,
+                                    Some(mtime_nanos),
+                                    &provenance.source_key(),
+                                );
+                            }
+                        }
+                    }
                     entry_bar.advance(1);
                     entry_bar.finish_success();
                     return Ok(PreparedHierarchyEntryResult {
                         outcome: EntryOutcome::AlreadyCorrect,
                         managed_files: BTreeMap::from([(
                             relative_path.clone(),
-                            record_for(media_id, &effective_variant, &expected_hash),
+                            planned.record.clone(),
                         )]),
                     });
                 }
 
-                let materialized_hash = if let Some(extracted_bytes) = extracted_bytes {
-                    if let Some(parent) = target_path.parent() {
-                        tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                            MediaPmError::Io {
-                                operation: "creating parent directory for extracted variant"
-                                    .to_string(),
-                                path: parent.to_path_buf(),
-                                source,
-                            }
-                        })?;
-                    }
-                    // An output this library already wrote is read-only, so the
-                    // member replaces it the way a store object does: remove
-                    // first, then write.
-                    file_ops::remove_existing_destination_path(&target_path).await?;
-                    tokio::fs::write(&target_path, &extracted_bytes).await.map_err(|source| {
-                        MediaPmError::Io {
-                            operation: "writing extracted ZIP member".to_string(),
-                            path: target_path.clone(),
-                            source,
-                        }
-                    })?;
-                    crate::materializer::commit::ensure_managed_path_readonly(&target_path)?;
-                    shared
-                        .confirm_zip_member(
-                            &relative_path,
-                            &target_path,
-                            &expected_hash,
-                            &hash,
-                            zip_member,
-                        )
-                        .await;
-                    expected_hash
-                } else {
-                    materialize_file_entry(&target_path, &relative_path, &hash, shared).await?;
-                    hash
-                };
-
-                let record = record_for(media_id, &effective_variant, &materialized_hash);
+                shared.materialize_planned_file(&planned).await?;
                 entry_bar.advance(1);
                 entry_bar.finish_success();
                 Ok(PreparedHierarchyEntryResult {
                     outcome: EntryOutcome::Materialized,
-                    managed_files: BTreeMap::from([(relative_path.clone(), record)]),
+                    managed_files: BTreeMap::from([(relative_path.clone(), planned.record)]),
                 })
             } else {
                 // The document declared an output and nothing resolved to
@@ -1400,78 +1367,42 @@ async fn refuse_occupied_directory(path: &Path, detail: String) -> Result<(), Me
     Ok(())
 }
 
-/// Materialises one file entry from CAS directly to the target path.
-///
-/// The method order comes from the document through [`SyncSharedState`], and a
-/// method that falls through to a later one is recorded as a notice there, so
-/// the run can report which method actually wrote the file.
-async fn materialize_file_entry(
-    target_path: &Path,
-    relative_path: &str,
-    hash: &Hash,
-    shared: &SyncSharedState,
-) -> Result<(), MediaPmError> {
-    use crate::materializer::file_ops::materialize_file_from_cas_with_order;
-
-    // Ensure parent directory exists.
-    if let Some(parent) = target_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|source| MediaPmError::Io {
-            operation: "creating parent directory for materialized output".to_string(),
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-
-    let mut notices = Vec::new();
-    materialize_file_from_cas_with_order(
-        &shared.cas,
-        *hash,
-        target_path,
-        relative_path,
-        &shared.materialization_order,
-        &mut notices,
-    )
-    .await?;
-    shared.record_notices(notices);
-
-    // Mark output as read-only.
-    crate::materializer::commit::ensure_managed_path_readonly(target_path)?;
-    shared.confirm(relative_path, target_path, hash).await;
-
-    Ok(())
+/// Where a planned file's bytes come from.
+#[derive(Debug, Clone)]
+enum FileSource {
+    /// A content-addressed blob stored in CAS.
+    CasBlob { hash: Hash },
+    /// Bytes already resolved in memory.
+    GeneratedBytes { bytes: Vec<u8> },
+    /// A ZIP member extracted from a CAS pack. Extraction is deferred so the
+    /// provenance cache can skip without inflating the pack when the target is
+    /// already proven unchanged.
+    ZipMember { pack_hash: Hash, member: String },
 }
 
-/// One file an entry's document resolves to.
-///
-/// The folder arm and the playlist arm both build these from the document and
-/// never from a directory listing, because a listing cannot tell a file the
-/// document still asks for from one it stopped asking for. That difference is
-/// the whole reason the set is derived rather than read: an output removed from
-/// the document has to leave the expected set, and a listing would have kept
-/// it.
-///
-/// Both arms record their files: a folder records each member in
-/// `state.managed_files` and a playlist records its rendered body, so an
-/// absent `record` is no longer a way for an arm to say it stores none. The
-/// field stays optional because a caller may check a file it has no record for,
-/// and then the bytes are the only statement there is.
+/// ZIP provenance for an output extracted from a pack member.
 #[derive(Debug, Clone)]
-struct ExpectedOutput {
-    /// Key this entry's records carry for the file, which is the hierarchy
-    /// path joined with the path below the folder, or the entry's own path.
+struct ZipProvenance {
+    pack_hash: Hash,
+    member: String,
+}
+
+impl ZipProvenance {
+    fn source_key(&self) -> String {
+        format!("{}:{}", self.pack_hash, self.member)
+    }
+}
+
+/// One file an entry resolves to (unified planner output).
+#[derive(Debug, Clone)]
+struct PlannedFile {
     relative: String,
-    /// Record the entry stores for the file once it has written it, or `None`
-    /// for an entry that stores none. Carried on the output rather than looked
-    /// up so a declined entry returns the records the write path would have
-    /// built, and so the check knows whether there is a recorded statement to
-    /// consult at all.
-    record: Option<ManagedFileRecord>,
-    /// Where the file sits in the library.
     target: PathBuf,
-    /// Hash of the bytes this run resolved for it.
-    hash: Hash,
-    /// Length of those bytes, which settles the common case in one stat.
-    len: u64,
+    expected_hash: Hash,
+    expected_len: u64,
+    record: ManagedFileRecord,
+    source: FileSource,
+    zip_provenance: Option<ZipProvenance>,
 }
 
 /// One selected folder variant's resolved payload.
@@ -1526,21 +1457,24 @@ fn expected_folder_members(
     relative_path: &str,
     media_id: &str,
     rename_rules: &[CompiledFolderRenameRule],
-) -> Result<Vec<ExpectedOutput>, MediaPmError> {
+) -> Result<Vec<PlannedFile>, MediaPmError> {
     let mut members = Vec::new();
     for variant in variants {
         if !is_zip_content(&variant.data) {
             let hash = variant.source_hash.unwrap_or_else(|| Hash::from_content(&variant.data));
-            members.push(ExpectedOutput {
+            let bytes = variant.data.clone();
+            members.push(PlannedFile {
                 relative: format!("{relative_path}/{variant_name}", variant_name = variant.name),
-                record: Some(ManagedFileRecord {
+                target: variant.variant_path.clone(),
+                expected_hash: hash,
+                expected_len: bytes.len() as u64,
+                record: ManagedFileRecord {
                     media_id: media_id.to_string(),
                     variant: variant.name.clone(),
                     hash: hash.to_string(),
-                }),
-                target: variant.variant_path.clone(),
-                hash,
-                len: variant.data.len() as u64,
+                },
+                source: FileSource::GeneratedBytes { bytes },
+                zip_provenance: None,
             });
             continue;
         }
@@ -1554,45 +1488,22 @@ fn expected_folder_members(
             let target = target_path.join(&file_rel_path);
             let content = rewrite_extracted_member_content(&target, content);
             let hash = Hash::from_content(&content);
-            members.push(ExpectedOutput {
+            members.push(PlannedFile {
                 relative: extracted_member_relative(relative_path, &file_rel_path),
-                record: Some(ManagedFileRecord {
+                target,
+                expected_hash: hash,
+                expected_len: content.len() as u64,
+                record: ManagedFileRecord {
                     media_id: media_id.to_string(),
                     variant: variant.name.clone(),
                     hash: hash.to_string(),
-                }),
-                target,
-                hash,
-                len: content.len() as u64,
+                },
+                source: FileSource::GeneratedBytes { bytes: content },
+                zip_provenance: None,
             });
         }
     }
     Ok(members)
-}
-
-/// Writes one file from bytes this run resolved rather than from the store,
-/// replacing whatever is already at `target`.
-///
-/// A folder member and a playlist body are both written this way, and both are
-/// marked read-only once the write lands, so neither arm can open the file for
-/// writing again. The single-file arm clears the way through `file_ops` before
-/// each method it tries; this is the same step for the two arms that write
-/// resolved bytes, and it is what lets a folder whose member drifted, or a
-/// playlist whose body changed, be written at all.
-///
-/// It clears whatever is in the way, a directory among it. Every caller whose
-/// path the document declares refuses an occupied directory before it reaches
-/// here, because clearing one would delete something the run does not own, and
-/// so does the ZIP member loop, one level below the folder arm.
-async fn write_generated_file(target: &Path, content: &[u8]) -> Result<(), MediaPmError> {
-    if tokio::fs::symlink_metadata(target).await.is_ok() {
-        commit::remove_path(target)?;
-    }
-    tokio::fs::write(target, content).await.map_err(|source| MediaPmError::Io {
-        operation: "writing a resolved entry file".to_string(),
-        path: target.to_path_buf(),
-        source,
-    })
 }
 
 /// Record key for an extracted member, which the folder's own hierarchy path
@@ -1601,16 +1512,9 @@ fn extracted_member_relative(folder_relative: &str, member_path: &Path) -> Strin
     format!("{folder_relative}/{}", member_path.to_string_lossy().replace('\\', "/"))
 }
 
-/// The records of the resolved members that carry one, keyed by their path.
-///
-/// The progress tally and the returned `managed_files` both derive from this
-/// one set, so a member that holds its output but has no record cannot make
-/// progress claim a file the report and the state do not hold.
-fn recorded_outputs(members: &[ExpectedOutput]) -> BTreeMap<String, ManagedFileRecord> {
-    members
-        .iter()
-        .filter_map(|member| Some((member.relative.clone(), member.record.clone()?)))
-        .collect()
+/// The records of the resolved planned files, keyed by their path.
+fn recorded_outputs(files: &[PlannedFile]) -> BTreeMap<String, ManagedFileRecord> {
+    files.iter().map(|file| (file.relative.clone(), file.record.clone())).collect()
 }
 
 /// Normalises and parses one extracted ZIP member's path.
@@ -1645,111 +1549,58 @@ fn rewrite_extracted_member_content(target: &Path, content: Vec<u8>) -> Vec<u8> 
     content
 }
 
-/// Writes one variant whose payload is a ZIP archive, extracting every member
-/// under `target_path`. Answers whether the variant produced a file.
-///
-/// One row is opened per extracted member, totalling one, and advanced when
-/// that member lands: a member is a managed file, so the screen counts files
-/// rather than showing one variant row that stands for all of them. An
-/// archive holding no extractable file leaves the variant unwritten, because
-/// the folder is then short of what the document resolved it to.
-///
-/// A member whose path is a directory raises, because clearing it would
-/// delete a tree this run does not own. A member whose directory cannot be
-/// made because a file sits where it belongs is recorded as a notice and the
-/// other members are still written; a failure neither case explains raises,
-/// so a library that cannot be written does not pass for a member that
-/// declined.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the extracted-member loop needs the folder's naming context and the two writers it feeds"
-)]
-async fn write_zip_folder_variant(
-    variant: &ResolvedFolderVariant,
-    target_path: &Path,
-    relative_path: &str,
+/// Writes planned folder members (ZIP or plain) with per-member progress rows.
+#[expect(clippy::too_many_arguments, reason = "folder member writes need naming/progress context")]
+async fn write_folder_planned_members(
+    members: Vec<PlannedFile>,
     media_id: &str,
-    rename_rules: &[CompiledFolderRenameRule],
+    variant_name: &str,
     shared: &SyncSharedState,
     progress_group: Option<&Arc<dyn ProgressScreenApi + Send + Sync>>,
     managed_files: &mut BTreeMap<String, ManagedFileRecord>,
 ) -> Result<bool, MediaPmError> {
-    let extracted = extract_zip_folder_variant_bytes(&variant.data, rename_rules)?;
-    if extracted.is_empty() {
-        shared.missing_reason(format!(
-            "media '{media_id}' variant '{}': ZIP archive contained zero extractable files",
-            variant.name
-        ));
-        return Ok(false);
-    }
-    let mut wrote_member = true;
-    for (file_rel_path, content) in extracted {
-        let file_rel_path = resolve_extracted_member_path(&file_rel_path, media_id, &variant.name)?;
-        let file_target = target_path.join(&file_rel_path);
-        let content = rewrite_extracted_member_content(&file_target, content);
-        let member_relative = extracted_member_relative(relative_path, &file_rel_path);
+    let mut wrote_all = true;
+    for file in members {
         let member_bar = EntryRowBar::create(
             progress_group.cloned(),
             &shared.tally,
-            &member_relative,
+            &file.relative,
             media_id,
-            &variant.name,
+            variant_name,
             1,
         );
-        // The same refusal `write_plain_folder_variant` makes, one level down.
-        // The member name is archive data rather than a path the document
-        // declared, so the arm has no claim on what is already there, and the
-        // shared writer clearing a directory would delete something the run
-        // does not own.
         refuse_occupied_directory(
-            &file_target,
-            format!("media '{media_id}' variant '{}'", variant.name),
+            &file.target,
+            format!("media '{media_id}' variant '{variant_name}'"),
         )
         .await?;
-        if let Some(parent) = file_target.parent()
-            && let Err(source) = tokio::fs::create_dir_all(parent).await
-        {
-            // The forward order of the collision: an earlier member wrote a
-            // file where this one needs a directory. `create_dir_all` reports
-            // it like any other I/O failure, so the ancestors are read first:
-            // a file in the way becomes the refusal the other order already
-            // gets, and any other failure still stops the run, because a
-            // library that cannot be written must not read as a member that
-            // declined.
-            let Some(blocking) = existing_non_directory_ancestor(parent).await else {
-                return Err(MediaPmError::Io {
-                    operation: "creating extracted-file parent directory".to_string(),
-                    path: parent.to_path_buf(),
-                    source,
-                });
-            };
-            shared.missing_reason(format!(
-                "media '{media_id}' variant '{}': not writing '{}' because '{}' is a file",
-                variant.name,
-                file_target.display(),
-                blocking.display()
-            ));
-            member_bar.finish("W");
-            member_bar.finish_warning();
-            wrote_member = false;
-            continue;
+        // Preserve ancestor-collision notice behavior for extracted members.
+        if let Some(parent) = file.target.parent() {
+            if let Err(source) = tokio::fs::create_dir_all(parent).await {
+                let Some(blocking) = existing_non_directory_ancestor(parent).await else {
+                    return Err(MediaPmError::Io {
+                        operation: "creating extracted-file parent directory".to_string(),
+                        path: parent.to_path_buf(),
+                        source,
+                    });
+                };
+                shared.missing_reason(format!(
+                    "media '{media_id}' variant '{variant_name}': not writing '{}' because '{}' is a file",
+                    file.target.display(),
+                    blocking.display()
+                ));
+                member_bar.finish("W");
+                member_bar.finish_warning();
+                wrote_all = false;
+                continue;
+            }
         }
-        write_generated_file(&file_target, &content).await?;
-        commit::ensure_managed_path_readonly(&file_target)?;
-        let member_hash = Hash::from_content(&content);
-        shared.confirm(&member_relative, &file_target, &member_hash).await;
-        managed_files.insert(
-            member_relative.clone(),
-            ManagedFileRecord {
-                media_id: media_id.to_string(),
-                variant: variant.name.clone(),
-                hash: member_hash.to_string(),
-            },
-        );
+        shared.materialize_planned_file(&file).await?;
+        managed_files.insert(file.relative.clone(), file.record.clone());
         member_bar.advance(1);
         member_bar.finish_success();
     }
-    Ok(wrote_member)
+    Ok(wrote_all)
 }
 
 /// The first existing path at or above `path` that is not a directory, or
@@ -1772,53 +1623,6 @@ async fn existing_non_directory_ancestor(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Writes one variant whose payload is not an archive, as one file at the
-/// variant's own path. Answers whether the variant produced a file.
-///
-/// The variant is one managed file, so it opens one row totalling one and
-/// advances it when the file lands. A directory already sitting on that path
-/// is an error: a managed output is materialized from the store, and clearing
-/// the directory would remove a tree this run does not own. Counting the
-/// variant as written would also hide the conflict from the caller.
-async fn write_plain_folder_variant(
-    variant: &ResolvedFolderVariant,
-    relative_path: &str,
-    media_id: &str,
-    shared: &SyncSharedState,
-    progress_group: Option<&Arc<dyn ProgressScreenApi + Send + Sync>>,
-    managed_files: &mut BTreeMap<String, ManagedFileRecord>,
-) -> Result<bool, MediaPmError> {
-    let member_relative = format!("{relative_path}/{variant_name}", variant_name = variant.name);
-    let member_bar = EntryRowBar::create(
-        progress_group.cloned(),
-        &shared.tally,
-        &member_relative,
-        media_id,
-        &variant.name,
-        1,
-    );
-    refuse_occupied_directory(
-        &variant.variant_path,
-        format!("media '{media_id}' variant '{}'", variant.name),
-    )
-    .await?;
-    write_generated_file(&variant.variant_path, &variant.data).await?;
-    commit::ensure_managed_path_readonly(&variant.variant_path)?;
-    let hash = variant.source_hash.unwrap_or_else(|| Hash::from_content(&variant.data));
-    shared.confirm(&member_relative, &variant.variant_path, &hash).await;
-    managed_files.insert(
-        member_relative.clone(),
-        ManagedFileRecord {
-            media_id: media_id.to_string(),
-            variant: variant.name.clone(),
-            hash: hash.to_string(),
-        },
-    );
-    member_bar.advance(1);
-    member_bar.finish_success();
-    Ok(true)
-}
-
 /// Materialises a media-folder (multi-variant or ZIP-folder) entry.
 #[expect(
     clippy::too_many_lines,
@@ -1838,7 +1642,6 @@ async fn materialize_media_folder_entry(
     // Resolve variant selectors.
     let available = source.available_variants();
     let selected_variants = if entry.entry.variants.is_empty() {
-        // No selectors means every available variant.
         available.iter().cloned().collect::<Vec<_>>()
     } else {
         expand_variant_selectors(&entry.entry.variants, &available).map_err(|e| {
@@ -1848,13 +1651,6 @@ async fn materialize_media_folder_entry(
         })?
     };
 
-    // The variant name is a second untrusted join on this path: it reaches
-    // `target_path.join(...)` and then a write, and it can carry a separator
-    // or `..` because it is a free-form key in the source's `variant_hashes`
-    // map rather than a validated hierarchy component. Parsing it through
-    // `PathComponent` closes the same class of write-outside-the-target-folder
-    // bug the ZIP member path had. Whether the name parses does not depend on
-    // the payload, so it is settled before the arm reads a byte.
     let mut parsed_variants = Vec::with_capacity(selected_variants.len());
     for variant_name in &selected_variants {
         let components = commit::parse_relative_path_components(
@@ -1878,17 +1674,6 @@ async fn materialize_media_folder_entry(
     .await?;
     let rename_rules = compile_hierarchy_folder_rename_rules(&interpolated_rename_rules)?;
 
-    // Whether any variant ended the run without a file. The counters count
-    // managed files, and a folder is one entry writing many, so one blocked
-    // variant leaves the library short a file: the entry's outcome stays a
-    // notice rather than materialized, because reporting it as written would
-    // claim a library the document did not ask for. The files the other
-    // variants did write are recorded in `managed_files` either way.
-    //
-    // An entry with no variants starts out unwritten, because the loop below
-    // runs zero times and reaches none of the arms that set this. That is the
-    // one shape in which the loop leaves the flag false without having
-    // written anything.
     let mut unwritten_variant = parsed_variants.is_empty();
     if parsed_variants.is_empty() {
         shared.missing_reason(format!(
@@ -1896,11 +1681,7 @@ async fn materialize_media_folder_entry(
         ));
     }
 
-    // Resolve every variant before deciding anything, so a folder is never
-    // declared correct on the strength of the variants that happened to
-    // resolve. A variant that cannot be resolved sets the flag above and is
-    // absent from the list, which is what keeps a folder short a file out of
-    // the skipped counter.
+    // Resolve every variant before deciding anything.
     let mut resolved_variants: Vec<ResolvedFolderVariant> =
         Vec::with_capacity(parsed_variants.len());
     for (variant_name, variant_path) in selected_variants.iter().zip(parsed_variants) {
@@ -1914,11 +1695,6 @@ async fn materialize_media_folder_entry(
         .await
         {
             Ok(payload) => payload,
-            // The folder declared this variant and nothing named bytes for
-            // it. Leaving it out would still be a library the document did
-            // not ask for, so the arm fails instead of counting a miss.
-            // Bytes the store lost are not something a later run repairs by
-            // itself, and the recording already promised them.
             Err(
                 VariantResolveFailure::NotProduced(error) | VariantResolveFailure::Fatal(error),
             ) => {
@@ -1936,11 +1712,8 @@ async fn materialize_media_folder_entry(
         });
     }
 
-    // Where the expected members come from: the document and the store, read
-    // through the same two rules the write pass applies. Nothing here looks at
-    // the library directory, so a member the document dropped is absent from
-    // the set rather than confirmed by the file it used to write.
-    let expected_members = expected_folder_members(
+    // Plan: one Vec<PlannedFile> for the whole folder (all variants/members).
+    let planned_members = expected_folder_members(
         &resolved_variants,
         target_path,
         relative_path,
@@ -1949,18 +1722,10 @@ async fn materialize_media_folder_entry(
     )?;
 
     if !unwritten_variant
-        && !expected_members.is_empty()
-        && shared.every_output_holds(&expected_members).await
+        && !planned_members.is_empty()
+        && shared.every_planned_file_is_current(&planned_members).await
     {
-        // Nothing was written, so no file row was opened; the folder matched
-        // what the document resolves and has nothing to commit, the way the
-        // media arm declines an entry without advancing a row. The overall row
-        // still has to count these files: a skip is a file the run resolved
-        // and did not have to write, and leaving it out would make the total
-        // disagree with the library. One set feeds both the tally and the
-        // records: a member without a record is not a managed file, and
-        // counting it would put the total above the report and the state.
-        let recorded_members = recorded_outputs(&expected_members);
+        let recorded_members = recorded_outputs(&planned_members);
         shared.tally.declare(recorded_members.len() as u64);
         shared.tally.complete(recorded_members.len() as u64);
         return Ok(PreparedHierarchyEntryResult {
@@ -1976,31 +1741,75 @@ async fn materialize_media_folder_entry(
     })?;
 
     let mut managed_files = BTreeMap::new();
+    // Write by variant to preserve per-variant empty-zip notice semantics.
     for variant in &resolved_variants {
-        let wrote_variant = if is_zip_content(&variant.data) {
-            write_zip_folder_variant(
-                variant,
-                target_path,
-                relative_path,
+        if is_zip_content(&variant.data) {
+            let extracted = extract_zip_folder_variant_bytes(&variant.data, &rename_rules)?;
+            if extracted.is_empty() {
+                shared.missing_reason(format!(
+                    "media '{media_id}' variant '{}': ZIP archive contained zero extractable files",
+                    variant.name
+                ));
+                unwritten_variant = true;
+                continue;
+            }
+            let mut members_for_variant = Vec::new();
+            for (file_rel_path, content) in extracted {
+                let file_rel_path =
+                    resolve_extracted_member_path(&file_rel_path, media_id, &variant.name)?;
+                let file_target = target_path.join(&file_rel_path);
+                let content = rewrite_extracted_member_content(&file_target, content);
+                let hash = Hash::from_content(&content);
+                members_for_variant.push(PlannedFile {
+                    relative: extracted_member_relative(relative_path, &file_rel_path),
+                    target: file_target,
+                    expected_hash: hash,
+                    expected_len: content.len() as u64,
+                    record: ManagedFileRecord {
+                        media_id: media_id.to_string(),
+                        variant: variant.name.clone(),
+                        hash: hash.to_string(),
+                    },
+                    source: FileSource::GeneratedBytes { bytes: content },
+                    zip_provenance: None,
+                });
+            }
+            let wrote_all = write_folder_planned_members(
+                members_for_variant,
                 media_id,
-                &rename_rules,
+                &variant.name,
                 shared,
                 progress_group.as_ref(),
                 &mut managed_files,
             )
-            .await?
+            .await?;
+            unwritten_variant |= !wrote_all;
         } else {
-            write_plain_folder_variant(
-                variant,
-                relative_path,
+            let hash = variant.source_hash.unwrap_or_else(|| Hash::from_content(&variant.data));
+            let planned = PlannedFile {
+                relative: format!("{relative_path}/{variant_name}", variant_name = variant.name),
+                target: variant.variant_path.clone(),
+                expected_hash: hash,
+                expected_len: variant.data.len() as u64,
+                record: ManagedFileRecord {
+                    media_id: media_id.to_string(),
+                    variant: variant.name.clone(),
+                    hash: hash.to_string(),
+                },
+                source: FileSource::GeneratedBytes { bytes: variant.data.clone() },
+                zip_provenance: None,
+            };
+            let wrote_all = write_folder_planned_members(
+                vec![planned],
                 media_id,
+                &variant.name,
                 shared,
                 progress_group.as_ref(),
                 &mut managed_files,
             )
-            .await?
-        };
-        unwritten_variant |= !wrote_variant;
+            .await?;
+            unwritten_variant |= !wrote_all;
+        }
     }
 
     Ok(PreparedHierarchyEntryResult {
@@ -2018,18 +1827,12 @@ async fn materialize_playlist_entry(
     relative_path: &str,
     shared: &SyncSharedState,
 ) -> Result<PreparedHierarchyEntryResult, MediaPmError> {
-    // Build playlist entries from the media ids referenced by this playlist
-    // node. The references are carried on `entry.entry.ids` as
-    // `PlaylistItemRef` values whose `id` is a hierarchy id; the media index
-    // maps each hierarchy id to its flattened path components.
     let media_index = collect_playlist_media_index(&shared.flattened).map_err(|e| {
         MediaPmError::Workflow(format!("collecting playlist media index failed: {e}"))
     })?;
 
     let mut rendered_entries = Vec::new();
-
     for item_ref in &entry.entry.ids {
-        // Resolve the referenced hierarchy id to its flattened path.
         let (hierarchy_id, path_mode) = match item_ref {
             PlaylistItemRef::Shorthand(id) => (id.as_str(), PlaylistEntryPathMode::Relative),
             PlaylistItemRef::Object { id, path } => {
@@ -2040,13 +1843,11 @@ async fn materialize_playlist_entry(
                 (id.as_str(), mode)
             }
         };
-
         let Some(path_components) = media_index.get(hierarchy_id) else {
             return Err(MediaPmError::Workflow(format!(
                 "playlist references unknown hierarchy id '{hierarchy_id}'"
             )));
         };
-
         let media_relative_path = render_relative_path(path_components);
         let resolved =
             resolve_playlist_target_relative_path(relative_path, &media_relative_path, path_mode);
@@ -2054,24 +1855,8 @@ async fn materialize_playlist_entry(
             .push(RenderedPlaylistEntry { id: hierarchy_id.to_string(), path: resolved });
     }
 
-    // Where the expected body comes from: the document's references rendered
-    // into the format it asks for. Nothing here reads the library directory,
-    // so the file on disk can never confirm itself, and a playlist whose
-    // references dropped is measured against the shorter body this run renders
-    // rather than against the longer one it used to write.
-    //
-    // The set has one member because a playlist renders to one file. That is
-    // not a weaker check than a folder's. It is the same check with one fewer
-    // question: the member is the rendered body, and its record states the same
-    // bytes so a later run can rule out an unchanged playlist before reading
-    // them.
     let bytes = generate_playlist_bytes(&rendered_entries, entry.entry.format);
     let hash = Hash::from_content(&bytes);
-    // A playlist has no media source, so its record names the hierarchy id it
-    // declares; a node without one falls back to its own path, which is the
-    // only identity the file has. The variant is the synthetic marker rather
-    // than an empty string, because an empty variant is what an unrecorded
-    // file looks like and this one is recorded.
     let playlist_identity = entry
         .hierarchy_id
         .as_deref()
@@ -2082,43 +1867,24 @@ async fn materialize_playlist_entry(
         variant: PLAYLIST_VARIANT.to_string(),
         hash: hash.to_string(),
     };
-    let body = ExpectedOutput {
+    let planned = PlannedFile {
         relative: relative_path.to_string(),
-        record: Some(record.clone()),
         target: target_path.to_path_buf(),
-        hash,
-        len: bytes.len() as u64,
+        expected_hash: hash,
+        expected_len: bytes.len() as u64,
+        record: record.clone(),
+        source: FileSource::GeneratedBytes { bytes },
+        zip_provenance: None,
     };
-    if shared.every_output_holds(&[body]).await {
-        // Nothing to commit: the row rendered the body and matched what was
-        // already on disk, so the entry is already correct and no file changed
+
+    if shared.planned_file_is_current(&planned).await {
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
             managed_files: BTreeMap::from([(relative_path.to_string(), record)]),
         });
     }
 
-    // Ensure parent directory exists.
-    if let Some(parent) = target_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|source| MediaPmError::Io {
-            operation: "creating playlist parent directory".to_string(),
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-
-    // A directory already sitting on this path is refused rather than cleared.
-    // The shared writer removes whatever is in the way so a body this run
-    // marked read-only can be replaced, and here what is in the way is the
-    // entry's own declared path, so removing it would delete a directory
-    // something else put there. A folder makes the same refusal for a variant
-    // whose path is occupied.
-    refuse_occupied_directory(target_path, format!("playlist '{relative_path}'")).await?;
-    write_generated_file(target_path, &bytes).await?;
-
-    crate::materializer::commit::ensure_managed_path_readonly(target_path)?;
-    shared.confirm(relative_path, target_path, &hash).await;
-
+    shared.materialize_planned_file(&planned).await?;
     Ok(PreparedHierarchyEntryResult {
         outcome: EntryOutcome::Materialized,
         managed_files: BTreeMap::from([(relative_path.to_string(), record)]),
@@ -2386,294 +2152,238 @@ impl SyncSharedState {
         self.record_notices(vec![message]);
     }
 
-    /// Whether `target_path` still holds what `hash` names, closely enough
-    /// that writing it again would reproduce the file the run already has.
-    ///
-    /// A recorded hash answers "what did an earlier run put here". It says
-    /// nothing about what the file holds now, and a managed library is a
-    /// directory something else can write into. A user editing a file in place,
-    /// a tool writing through the library, and a restore from backup all leave
-    /// the record untouched while the bytes change, so the record has to name
-    /// this hash and the file's own content has to be established separately.
-    ///
-    /// How the content gets established depends on the relationship between
-    /// the output and the CAS object, because two of the four methods leave a
-    /// relationship that answers the question outright.
-    ///
-    /// - A hardlink and the object are one inode. Comparing device and inode
-    ///   is the whole check: two stat calls, no bytes read, and nothing that
-    ///   can be wrong about what the output holds.
-    /// - A symlink names the object's path. Reading the link and comparing it
-    ///   to that path is the whole check: one syscall, no bytes read. A link
-    ///   naming anywhere else is wrong whatever it resolves to, because a
-    ///   managed output is materialized from the store.
-    /// - A reflink and a copy are separate inodes by construction, and the
-    ///   blocks a reflink shares say nothing about the bytes in the file. The
-    ///   length decides first, and a matching length is followed by hashing
-    ///   the target, so an edit that kept the number of bytes is caught at
-    ///   the cost of reading the outputs this run declined to write.
-    ///
-    /// The check reads which relationship is present rather than being told
-    /// which method ran, because no record of that survives to the next run:
-    /// the write path tries the four methods in order and falls back whenever
-    /// one fails, and nothing persisted says which one succeeded. Probing for
-    /// the relationship reports what is on disk whichever method put it there.
-    ///
-    /// # What each branch assumes
-    ///
-    /// Both link branches assume the store is intact, and detecting a store
-    /// that is not is the store's job. A hardlink's content is the object's
-    /// content by construction, so an edit written through the library path
-    /// edits the object with it. That is a corrupted store rather than a stale
-    /// library, and rehashing the object here would answer a question this
-    /// layer has no standing to answer.
-    ///
-    /// A path no record names, a path that is not a regular file, and a CAS
-    /// that cannot answer for the hash all decline the skip. Declining costs a
-    /// rewrite that reproduces the file the target should have held.
-    ///
-    /// This asks the store for the object's length, so it is the wrong question
-    /// for a variant bound to a ZIP member: the target holds the extracted
-    /// member, not the archive. Those variants go through
-    /// [`Self::target_already_holds_with_len`] with the member's own hash and
-    /// length.
-    async fn target_already_holds(
-        &self,
-        relative_path: &str,
-        hash: &Hash,
-        target_path: &Path,
-    ) -> bool {
-        let Ok(expected) = self.cas.stat(*hash).await else {
-            // A CAS that cannot answer for this hash holds nothing this run
-            // could write either, so declining the skip costs one failed
-            // write and reports the cause with the path it failed on.
-            return false;
-        };
-        self.target_already_holds_with_len(relative_path, hash, target_path, expected.len).await
-    }
-
-    /// Whether `relative_path` is recorded as, and still holds, `hash` over
-    /// `expected_len` bytes.
-    ///
-    /// The length is the caller's because not every managed file is a store
-    /// object: a variant bound to a ZIP member writes bytes derived from the
-    /// archive, so `cas.stat` cannot answer for it, and the caller that
-    /// extracted the member is the only one holding its length.
-    async fn target_already_holds_with_len(
-        &self,
-        relative_path: &str,
-        hash: &Hash,
-        target_path: &Path,
-        expected_len: u64,
-    ) -> bool {
-        self.record_matches(relative_path, hash)
-            && self.output_holds(relative_path, target_path, hash, expected_len).await
-    }
-
-    /// Whether `state.managed_files` records `hash` under `relative_path`.
-    ///
-    /// Cheap, and it is the only statement about a target that survives
-    /// between runs, so every check consults it before it reads a byte. An
-    /// entry that records nothing for a file has no such statement to consult
-    /// and skips this step, which is what an absent `ExpectedOutput::record`
-    /// says.
+    /// Whether the state record names the expected hash for this path.
     fn record_matches(&self, relative_path: &str, hash: &Hash) -> bool {
         self.recorded_hashes.get(relative_path) == Some(&hash.to_string())
     }
 
-    /// Whether the file at `target_path` holds `hash` over `expected_len`
-    /// bytes.
+    /// Unified rematerialization decision chain for one planned file.
     ///
-    /// The file-level half of what [`Self::target_already_holds`] documents,
-    /// shared with the arms that resolve their content from the document rather
-    /// than from a single store object. A folder member and a playlist body are
-    /// both written from resolved bytes and so share no inode with any object,
-    /// which puts both on the content branch.
-    async fn output_holds(
-        &self,
-        relative_path: &str,
-        target_path: &Path,
-        hash: &Hash,
-        expected_len: u64,
-    ) -> bool {
-        // A blob the store holds as a WAL entry or as a delta is not a file on
-        // disk, so no link can point at it and the content branch answers on
-        // its own.
-        if let Some(object_path) =
-            self.cas.object_path_for_hash(*hash).filter(|path| path.is_file())
+    /// Chain: state record names expected hash -> destination exists regular
+    /// file with exact expected length -> metadata cache hit (mtime+length)
+    /// skips without reading -> otherwise hash destination bytes and compare.
+    /// Linked-to-CAS targets trust blob hash identity only when CAS read
+    /// verification is enabled (`runtime.cas.verify_on_read`).
+    async fn planned_file_is_current(&self, file: &PlannedFile) -> bool {
+        if !self.record_matches(&file.relative, &file.expected_hash) {
+            return false;
+        }
+
+        // Linked-to-CAS fast path: trust blob hash identity only when CAS read
+        // verification is enabled. Checked before length/mtime/hash because a
+        // hardlink/symlink to the CAS object is the object.
+        if let FileSource::CasBlob { hash } = &file.source
+            && self.cas_read_verifies
+            && let Some(object_path) = self.cas.object_path_for_hash(*hash).filter(|p| p.is_file())
         {
-            match file_ops::output_relationship(target_path, &object_path).await {
+            match file_ops::output_relationship(&file.target, &object_path).await {
                 file_ops::OutputRelationship::Linked => {
-                    // The output is the object for the expected hash - one
-                    // inode, or a symlink naming it - which is a per-path
-                    // proof of these bytes standing at this path (R-28-04).
-                    // The run verified it, so the record reaches the file the
-                    // flush publishes: without it, a hardlink entry (the
-                    // demo's dominant path) loses its record on every re-run
-                    // that confirms any other path. A target whose metadata
-                    // cannot be read answers true without a record, exactly
-                    // as the write path declines to stamp what it cannot read.
-                    if let Ok(metadata) = tokio::fs::metadata(target_path).await {
+                    if let Ok(metadata) = tokio::fs::metadata(&file.target).await {
                         let mtime_nanos = outputs::mtime_nanos(&metadata);
-                        self.outputs.confirm(relative_path, hash, metadata.len(), mtime_nanos);
+                        self.outputs.confirm(
+                            &file.relative,
+                            &file.expected_hash,
+                            metadata.len(),
+                            mtime_nanos,
+                        );
                     }
                     return true;
                 }
-                // A mislink proves the output does NOT hold the object, so
-                // there is nothing to record: this run rewrites it.
                 file_ops::OutputRelationship::Mislinked => return false,
                 file_ops::OutputRelationship::Separate => {}
             }
         }
-        self.separate_output_holds(relative_path, target_path, hash, expected_len).await
-    }
 
-    /// Whether the bytes at `target_path` are `hash` over `expected_len` bytes,
-    /// asking a record an earlier run left before reading anything.
-    ///
-    /// This is the branch a reflink and a copy land in, and the branch every
-    /// output an arm resolved from the document lands in, since a folder member
-    /// and a playlist body share no inode with any object. It is the only
-    /// branch that can consult a record at all. A hardlink and a symlink answer
-    /// from the relationship above, and they have to: a hardlink rewrite
-    /// relinks the same inode with the same bytes and the same modification
-    /// time, so a modification time cannot tell one from a no-op and a stamp
-    /// read there would be decoration. The linked arm still *records* its
-    /// proof for the file's truthfulness (the run verified those bytes at that
-    /// path), it just never decides from it.
-    ///
-    /// The length decides before anything else, because one stat settles the
-    /// common case of a file something else replaced, and only a file that
-    /// survives it reaches the record.
-    ///
-    /// A miss reads the target and, when the bytes hash to `hash`, confirms a
-    /// fresh record from that same read. A hit re-confirms the record it
-    /// matched, so the proof this run just made reaches the file the flush
-    /// publishes. Confirming a miss rather than only a hit is what keeps a
-    /// library restored from a backup, or written by a build without this
-    /// cache, from paying for two consecutive runs.
-    async fn separate_output_holds(
-        &self,
-        relative_path: &str,
-        target_path: &Path,
-        hash: &Hash,
-        expected_len: u64,
-    ) -> bool {
-        // Metadata follows symlinks, so a link whose target is gone reads as
-        // absent and gets rewritten instead of standing in for the file it
-        // once named.
-        let Ok(metadata) = tokio::fs::metadata(target_path).await else {
+        let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
             return false;
         };
-        if !metadata.is_file() || metadata.len() != expected_len {
+        if !metadata.is_file() || metadata.len() != file.expected_len {
             return false;
         }
         let mtime_nanos = outputs::mtime_nanos(&metadata);
-        if self.outputs.is_current(relative_path, hash, expected_len, mtime_nanos) {
-            // The run just proved the record still describes the file, so the
-            // proof is recorded like any other confirmation. Re-confirming
-            // with the same numbers `is_current` matched keeps the published
-            // record identical to the one the hit answered from, and it is
-            // what stops a mixed run (one path rewritten, the rest standing
-            // still) from dropping the standing-still paths at the flush.
-            self.outputs.confirm(relative_path, hash, expected_len, mtime_nanos);
+
+        if self.outputs.is_current(
+            &file.relative,
+            &file.expected_hash,
+            file.expected_len,
+            mtime_nanos,
+        ) {
+            self.confirm_planned_output(file, mtime_nanos);
             return true;
         }
-        if !file_ops::file_content_matches_hash(target_path, hash).await {
+
+        if !file_ops::file_content_matches_hash(&file.target, &file.expected_hash).await {
             return false;
         }
-        self.confirm(relative_path, target_path, hash).await;
+        // Confirm from the verified bytes/metadata.
+        self.confirm_planned_output(file, mtime_nanos);
         true
     }
 
-    /// Record that `target_path` was just written from, or just read as, the
-    /// bytes `hash` names.
+    /// Whether every planned file is already current.
+    async fn every_planned_file_is_current(&self, files: &[PlannedFile]) -> bool {
+        if files.is_empty() {
+            return false;
+        }
+        for file in files {
+            if !self.planned_file_is_current(file).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Unified write/finalize routine for one planned file.
     ///
-    /// The write path knows what the file holds without reading it, which is
-    /// what makes a stamp here sound rather than a guess. The modification time
-    /// is read here, after the write landed and after the read-only bit was
-    /// set, because that is the time the next run will stat; setting the
-    /// permission moves the change time and not the modification time, so the
-    /// two orders give the same number.
-    ///
-    /// A file whose metadata cannot be read is not stamped. The alternative, a
-    /// stamp comparing equal against anything, would turn a filesystem that
-    /// reports no modification time into a library that is never checked again.
+    /// Refuses an occupied directory, ensures parent, materializes by source
+    /// (CAS blob with fallback order, or generated/deferred ZIP bytes), marks
+    /// read-only, confirms output cache. No post-write readback.
+    async fn materialize_planned_file(&self, file: &PlannedFile) -> Result<(), MediaPmError> {
+        // Occupied directory refusal.
+        if tokio::fs::metadata(&file.target).await.is_ok_and(|m| m.is_dir()) {
+            return Err(MediaPmError::Workflow(format!(
+                "refusing to overwrite directory with managed file '{}': '{}' is already a directory",
+                file.relative,
+                file.target.display()
+            )));
+        }
+        // Ensure parent.
+        if let Some(parent) = file.target.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|source| MediaPmError::Io {
+                operation: "creating parent directory for materialized output".to_string(),
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+
+        match &file.source {
+            FileSource::CasBlob { hash } => {
+                let mut notices = Vec::new();
+                file_ops::materialize_file_from_cas_with_order(
+                    &self.cas,
+                    *hash,
+                    &file.target,
+                    &file.relative,
+                    &self.materialization_order,
+                    &mut notices,
+                )
+                .await?;
+                self.record_notices(notices);
+                commit::ensure_managed_path_readonly(&file.target)?;
+                self.confirm(&file.relative, &file.target, &file.expected_hash).await;
+            }
+            FileSource::GeneratedBytes { bytes } => {
+                file_ops::remove_existing_destination_path(&file.target).await?;
+                tokio::fs::write(&file.target, bytes).await.map_err(|source| MediaPmError::Io {
+                    operation: "writing generated materialized file".to_string(),
+                    path: file.target.clone(),
+                    source,
+                })?;
+                commit::ensure_managed_path_readonly(&file.target)?;
+                let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
+                    return Ok(());
+                };
+                if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
+                    if let Some(provenance) = &file.zip_provenance {
+                        self.outputs.confirm_zip_member(
+                            &file.relative,
+                            &file.expected_hash,
+                            file.expected_len,
+                            Some(mtime_nanos),
+                            &provenance.source_key(),
+                        );
+                    } else {
+                        self.outputs.confirm(
+                            &file.relative,
+                            &file.expected_hash,
+                            file.expected_len,
+                            Some(mtime_nanos),
+                        );
+                    }
+                }
+            }
+            FileSource::ZipMember { pack_hash, member } => {
+                let zip_bytes = self.cas.get(*pack_hash).await.map_err(|source| {
+                    MediaPmError::Workflow(format!(
+                        "reading ZIP variant '{pack_hash}' for '{}' member extraction: {source}",
+                        file.relative
+                    ))
+                })?;
+                let bytes = extract_zip_member_bytes(&zip_bytes, member).map_err(|error| {
+                    MediaPmError::Workflow(format!(
+                        "extracting ZIP member '{member}' for '{}': {error}",
+                        file.relative
+                    ))
+                })?;
+                let actual_hash = Hash::from_content(&bytes);
+                if actual_hash != file.expected_hash || bytes.len() as u64 != file.expected_len {
+                    return Err(MediaPmError::Workflow(format!(
+                        "ZIP member '{}' for '{}' resolved to unexpected content (expected {}, got {})",
+                        member, file.relative, file.expected_hash, actual_hash
+                    )));
+                }
+                file_ops::remove_existing_destination_path(&file.target).await?;
+                tokio::fs::write(&file.target, &bytes).await.map_err(|source| {
+                    MediaPmError::Io {
+                        operation: "writing extracted ZIP member".to_string(),
+                        path: file.target.clone(),
+                        source,
+                    }
+                })?;
+                commit::ensure_managed_path_readonly(&file.target)?;
+                let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
+                    return Ok(());
+                };
+                if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
+                    if let Some(provenance) = &file.zip_provenance {
+                        self.outputs.confirm_zip_member(
+                            &file.relative,
+                            &file.expected_hash,
+                            file.expected_len,
+                            Some(mtime_nanos),
+                            &provenance.source_key(),
+                        );
+                    } else {
+                        self.outputs.confirm(
+                            &file.relative,
+                            &file.expected_hash,
+                            file.expected_len,
+                            Some(mtime_nanos),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Confirm a planned output, preserving ZIP provenance when present.
+    fn confirm_planned_output(&self, file: &PlannedFile, mtime_nanos: Option<u64>) {
+        if let Some(provenance) = &file.zip_provenance {
+            self.outputs.confirm_zip_member(
+                &file.relative,
+                &file.expected_hash,
+                file.expected_len,
+                mtime_nanos,
+                &provenance.source_key(),
+            );
+        } else {
+            self.outputs.confirm(
+                &file.relative,
+                &file.expected_hash,
+                file.expected_len,
+                mtime_nanos,
+            );
+        }
+    }
+
+    /// Compatibility wrapper: confirm output hash/mtime after a verified write.
     async fn confirm(&self, relative_path: &str, target_path: &Path, hash: &Hash) {
         let Ok(metadata) = tokio::fs::metadata(target_path).await else {
             return;
         };
         let mtime_nanos = outputs::mtime_nanos(&metadata);
         self.outputs.confirm(relative_path, hash, metadata.len(), mtime_nanos);
-    }
-
-    /// Record that `target_path` was just written from `zip_member` of the pack
-    /// `pack_hash` names, or from `hash` directly when `zip_member` is `None`.
-    ///
-    /// The provenance is what a later run needs to decide the target without
-    /// inflating the pack, so it is recorded here rather than left to a caller.
-    /// Metadata is read after the write landed, for the reason
-    /// [`Self::confirm`] gives.
-    async fn confirm_zip_member(
-        &self,
-        relative_path: &str,
-        target_path: &Path,
-        hash: &Hash,
-        pack_hash: &Hash,
-        zip_member: Option<&str>,
-    ) {
-        let Ok(metadata) = tokio::fs::metadata(target_path).await else {
-            return;
-        };
-        let mtime_nanos = outputs::mtime_nanos(&metadata);
-        match zip_member {
-            Some(zip_member) => self.outputs.confirm_zip_member(
-                relative_path,
-                hash,
-                metadata.len(),
-                mtime_nanos,
-                &format!("{pack_hash}:{zip_member}"),
-            ),
-            None => self.outputs.confirm(relative_path, hash, metadata.len(), mtime_nanos),
-        }
-    }
-
-    /// Whether every file an entry resolves to is already on disk holding what
-    /// this run resolved.
-    ///
-    /// "Every" is the whole of `outputs`, which the caller derived from the
-    /// document rather than from a directory listing, and every one of them has
-    /// to answer `true`. A check that looked at the outputs it could and
-    /// declined the entry on those would pass a folder holding a drifted
-    /// member, which is the error `31c9ee5e` removed one level up. An entry
-    /// that produced nothing at all is not here to be checked, so the caller
-    /// keeps it out of the skipped counter on its own flag.
-    ///
-    /// # What this does not establish
-    ///
-    /// It says nothing about files in the directory that `outputs` does not
-    /// name. Nothing mediapm writes sits beside an entry's output without
-    /// being one of its outputs, and where the stale scan protects every path
-    /// under a declared folder path, a file a user or another tool put there
-    /// survives. Counting one as drift would make such an entry rewrite for
-    /// ever, since neither arm nor the stale scan removes it.
-    async fn every_output_holds(&self, outputs: &[ExpectedOutput]) -> bool {
-        // An empty set is an entry nothing resolved to rather than an entry
-        // with nothing in it, and the caller keeps such an entry out of the
-        // skipped counter on its own flag.
-        if outputs.is_empty() {
-            return false;
-        }
-        for output in outputs {
-            if output.record.is_some() && !self.record_matches(&output.relative, &output.hash) {
-                return false;
-            }
-            if !self.output_holds(&output.relative, &output.target, &output.hash, output.len).await
-            {
-                return false;
-            }
-        }
-        true
     }
 }
 

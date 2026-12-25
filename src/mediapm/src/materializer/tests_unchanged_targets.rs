@@ -535,6 +535,7 @@ async fn an_untouched_output_skips_whatever_method_produced_it() {
     let shared = SyncSharedState {
         hierarchy_root: root.path().to_path_buf(),
         cas,
+        cas_read_verifies: true,
         flattened: Vec::new(),
         materialization_order: defaults::default_strategy_order(),
         notices: std::sync::Mutex::new(Vec::new()),
@@ -546,8 +547,22 @@ async fn an_untouched_output_skips_whatever_method_produced_it() {
         tally: FileTally::new(None),
     };
     for (relative_path, target, label) in &outputs {
+        let metadata = std::fs::metadata(target).unwrap();
+        let planned = PlannedFile {
+            relative: relative_path.clone(),
+            target: target.clone(),
+            expected_hash: hash,
+            expected_len: metadata.len(),
+            record: ManagedFileRecord {
+                media_id: "m".to_string(),
+                variant: "default".to_string(),
+                hash: hash.to_string(),
+            },
+            source: FileSource::CasBlob { hash },
+            zip_provenance: None,
+        };
         assert!(
-            shared.target_already_holds(relative_path, &hash, target).await,
+            shared.planned_file_is_current(&planned).await,
             "an output '{label}' left untouched holds the content the document resolves, so the \
              run must decline to rewrite it"
         );
