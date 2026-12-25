@@ -555,7 +555,11 @@ fn write_contract_schema_tree(
             write_contract_file(&dir.join(name), source)?;
             continue;
         }
-        if name.starts_with('v') && name.ends_with(".ncl") {
+        if name.starts_with('v')
+            && std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"))
+        {
             write_contract_file(&dir.join("versions").join(name), source)?;
             latest_version_name = Some(*name);
             latest_version_source = Some(*source);
@@ -570,7 +574,12 @@ fn write_contract_schema_tree(
 
     // Remove stale flat-layout version files left by the previous exporter.
     for (name, _) in sources {
-        if *name == "mod.ncl" || !(name.starts_with('v') && name.ends_with(".ncl")) {
+        if *name == "mod.ncl"
+            || !(name.starts_with('v')
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl")))
+        {
             continue;
         }
         let stale = dir.join(name);

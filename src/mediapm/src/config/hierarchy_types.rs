@@ -886,7 +886,7 @@ fn selector_expansion_error(
 fn flatten_hierarchy_nodes_inner(
     nodes: &[HierarchyNode],
     parent_path: &[String],
-    default_sanitize: &SanitizeNamesConfig,
+    _default_sanitize: &SanitizeNamesConfig,
     output: &mut Vec<FlattenedHierarchyEntry>,
 ) -> Result<(), MediaPmError> {
     for node in nodes {
@@ -907,7 +907,7 @@ fn flatten_hierarchy_nodes_inner(
                 flatten_hierarchy_nodes_inner(
                     &node.children,
                     &resolved_components,
-                    default_sanitize,
+                    _default_sanitize,
                     output,
                 )?;
             }
@@ -976,7 +976,7 @@ fn flatten_hierarchy_nodes_inner(
             flatten_hierarchy_nodes_inner(
                 &node.children,
                 &resolved_components,
-                default_sanitize,
+                _default_sanitize,
                 output,
             )?;
         }

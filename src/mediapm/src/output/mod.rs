@@ -407,8 +407,8 @@ fn render_step_line(
 ) -> String {
     let duration = mediapm_utils::report::format_phase_duration(elapsed);
     let mut line = format!("{} {label} {duration}", icon.styled_glyph());
-    for (index, (name, value)) in counters.iter().enumerate() {
-        line.push_str(if index == 0 { " " } else { " " });
+    for (name, value) in counters {
+        line.push(' ');
         write!(line, "{name}={value}").expect("writing to a String cannot fail");
     }
     line.push('\n');

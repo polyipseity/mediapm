@@ -125,22 +125,21 @@ async fn default_runtime_tmp_is_removed_after_a_failed_workflow() {
     let quiescent_wait = Duration::from_secs(3);
 
     let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-    crate::write_conductor_config(
-        dir.path(),
-        crate::doc_with_workflows(
-            BTreeMap::new(),
-            vec![crate::workflow_with_steps(
-                "default",
-                vec![crate::bare_step("s1", "no-such-tool", &[])],
-            )],
-        ),
+    let mut doc = crate::doc_with_workflows(
+        BTreeMap::new(),
+        vec![crate::workflow_with_steps(
+            "default",
+            vec![crate::bare_step("s1", "no-such-tool", &[])],
+        )],
     );
+    doc.runtime.lifecycle.instance_ttl_seconds = 86_400;
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = interval_secs;
+    crate::write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());
     let state_file = paths.state_file_path.clone();
     write_seeded_state(&paths);
     let conductor =
-        Conductor::new(paths, mediapm_cas::InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None)
-            .with_gc_settings(86_400, interval_secs);
+        Conductor::new(paths, mediapm_cas::InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
 
     let error = conductor
         .run_workflow("default", RunWorkflowOptions::default())

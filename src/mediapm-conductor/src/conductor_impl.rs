@@ -57,6 +57,134 @@ impl Drop for ForegroundWaiter {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
+struct BackgroundMaintenanceLoopCtx<C> {
+    cancelled_flag: Arc<AtomicBool>,
+    state: Arc<std::sync::Mutex<ConductorState>>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    runtime_gate: Arc<DirGate>,
+    cas: Arc<C>,
+    paths: RuntimeStoragePaths,
+    wakeup: Arc<Notify>,
+    last_run_config: Arc<std::sync::Mutex<Option<CachedUnifiedConfig>>>,
+    cursor_path: PathBuf,
+    handoff: Option<Arc<dyn Fn() + Send + Sync>>,
+    foreground: Arc<std::sync::atomic::AtomicUsize>,
+    interval_override: u64,
+    #[cfg(test)]
+    probe: Arc<MaintenanceProbe>,
+}
+
+async fn run_background_maintenance_loop<C>(ctx: BackgroundMaintenanceLoopCtx<C>)
+where
+    C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
+{
+    #[cfg(test)]
+    let _probe_drop = MaintenanceProbeDrop(Arc::clone(&ctx.probe));
+    let mut interval = effective_maintenance_interval(
+        ctx.interval_override,
+        configured_maintenance_interval_seconds(&ctx.paths),
+    );
+    let mut first_pass = true;
+    loop {
+        if ctx.cancelled_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if runtime_root_is_gone(&ctx.paths) {
+            break;
+        }
+        if first_pass {
+            first_pass = false;
+            #[cfg(test)]
+            ctx.probe.waiting.notify_one();
+            // Whichever comes first: the first workflow run finishing,
+            // or one interval. The permit a run leaves is what makes
+            // this wake immediately when the run finished before the
+            // loop reached this wait.
+            tokio::select! {
+                () = ctx.wakeup.notified() => {}
+                () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            }
+            if ctx.cancelled_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if runtime_root_is_gone(&ctx.paths) {
+                break;
+            }
+        }
+        #[cfg(test)]
+        ctx.probe.record_pass();
+        #[cfg(test)]
+        ctx.probe.hold_if_armed().await;
+        let pass = maintenance_pass(
+            &*ctx.cas,
+            &ctx.paths,
+            &ctx.state,
+            &ctx.last_run_config,
+            PassControl {
+                gate: &ctx.gate,
+                runtime_gate: &ctx.runtime_gate,
+                cursor_path: &ctx.cursor_path,
+                foreground: &ctx.foreground,
+                cancelled: &ctx.cancelled_flag,
+            },
+        )
+        .await;
+        let paused = match pass {
+            Ok((MaintenancePassOutcome::Completed { config_reused }, next_interval)) => {
+                interval = effective_maintenance_interval(ctx.interval_override, next_interval);
+                #[cfg(test)]
+                if config_reused {
+                    ctx.probe.record_config_reuse();
+                }
+                #[cfg(not(test))]
+                let _ = config_reused;
+                // The gate is released: hand CAS maintenance to the
+                // loop that owns it instead of running it here.
+                if let Some(handoff) = &ctx.handoff {
+                    handoff();
+                }
+                false
+            }
+            Ok((MaintenancePassOutcome::Paused, next_interval)) => {
+                interval = effective_maintenance_interval(ctx.interval_override, next_interval);
+                true
+            }
+            Err(error) => {
+                tracing::warn!("conductor background maintenance failed: {error}");
+                false
+            }
+        };
+        #[cfg(test)]
+        ctx.probe.record_completed();
+        if ctx.cancelled_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if paused {
+            // Resume immediately: the foreground operation that asked
+            // for the gate is queued in front of the next lock, so this
+            // pass waits behind it rather than sleeping a whole
+            // interval with the work half done.
+            continue;
+        }
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+    }
+}
+
+fn effective_maintenance_interval(override_seconds: u64, fallback_seconds: u64) -> u64 {
+    if override_seconds == crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS {
+        fallback_seconds
+    } else {
+        override_seconds
+    }
+}
+
+fn configured_maintenance_interval_seconds(paths: &RuntimeStoragePaths) -> u64 {
+    discover_config_paths(paths)
+        .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
+        .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |unified| {
+            unified.runtime.lifecycle.conductor_maintenance_interval_seconds
+        })
+}
 
 /// Concrete facade over the conductor orchestration runtime.
 ///
@@ -297,132 +425,23 @@ where
             return;
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_flag = cancelled.clone();
-        let state = self.state.clone();
-        let gate = self.state_gate.clone();
-        let runtime_gate = Arc::clone(&self.runtime_gate);
-        let cas = self.cas.clone();
-        let paths = self.storage_paths.clone();
-        let wakeup = Arc::clone(&self.maintenance_wakeup);
-        let last_run_config = Arc::clone(&self.last_run_config);
-        let cursor_path = self.maintenance_cursor_path.clone();
-        let handoff = self.cas_maintenance_handoff.clone();
-        let foreground = Arc::clone(&self.foreground_waiters);
-        let interval_override = self.maintenance_interval_seconds;
-        #[cfg(test)]
-        let probe = Arc::clone(&self.maintenance_probe);
-        let handle = tokio::spawn(async move {
-            // Set `stopped` when this task is dropped, so a test can tell a task
-            // `shutdown` joined from one that was only cancelled.
+        let ctx = BackgroundMaintenanceLoopCtx {
+            cancelled_flag: Arc::clone(&cancelled),
+            state: Arc::clone(&self.state),
+            gate: Arc::clone(&self.state_gate),
+            runtime_gate: Arc::clone(&self.runtime_gate),
+            cas: Arc::clone(&self.cas),
+            paths: self.storage_paths.clone(),
+            wakeup: Arc::clone(&self.maintenance_wakeup),
+            last_run_config: Arc::clone(&self.last_run_config),
+            cursor_path: self.maintenance_cursor_path.clone(),
+            handoff: self.cas_maintenance_handoff.clone(),
+            foreground: Arc::clone(&self.foreground_waiters),
+            interval_override: self.maintenance_interval_seconds,
             #[cfg(test)]
-            let _probe_drop = MaintenanceProbeDrop(Arc::clone(&probe));
-            let mut interval = if interval_override
-                != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
-            {
-                interval_override
-            } else {
-                discover_config_paths(&paths)
-                    .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
-                    .map(|unified| unified.runtime.lifecycle.conductor_maintenance_interval_seconds)
-                    .unwrap_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
-            };
-            let mut first_pass = true;
-            loop {
-                if cancelled_flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                if runtime_root_is_gone(&paths) {
-                    break;
-                }
-                if first_pass {
-                    first_pass = false;
-                    #[cfg(test)]
-                    probe.waiting.notify_one();
-                    // Whichever comes first: the first workflow run finishing,
-                    // or one interval. The permit a run leaves is what makes
-                    // this wake immediately when the run finished before the
-                    // loop reached this wait.
-                    tokio::select! {
-                        () = wakeup.notified() => {}
-                        () = tokio::time::sleep(Duration::from_secs(interval)) => {}
-                    }
-                    if cancelled_flag.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if runtime_root_is_gone(&paths) {
-                        break;
-                    }
-                }
-                #[cfg(test)]
-                probe.record_pass();
-                #[cfg(test)]
-                probe.hold_if_armed().await;
-                let pass = maintenance_pass(
-                    &*cas,
-                    &paths,
-                    &state,
-                    &last_run_config,
-                    PassControl {
-                        gate: &gate,
-                        runtime_gate: &runtime_gate,
-                        cursor_path: &cursor_path,
-                        foreground: &foreground,
-                        cancelled: &cancelled_flag,
-                    },
-                )
-                .await;
-                let paused = match pass {
-                    Ok((MaintenancePassOutcome::Completed { config_reused }, next_interval)) => {
-                        interval = if interval_override
-                            != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
-                        {
-                            interval_override
-                        } else {
-                            next_interval
-                        };
-                        #[cfg(test)]
-                        if config_reused {
-                            probe.record_config_reuse();
-                        }
-                        #[cfg(not(test))]
-                        let _ = config_reused;
-                        // The gate is released: hand CAS maintenance to the
-                        // loop that owns it instead of running it here.
-                        if let Some(handoff) = &handoff {
-                            handoff();
-                        }
-                        false
-                    }
-                    Ok((MaintenancePassOutcome::Paused, next_interval)) => {
-                        interval = if interval_override
-                            != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
-                        {
-                            interval_override
-                        } else {
-                            next_interval
-                        };
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!("conductor background maintenance failed: {error}");
-                        false
-                    }
-                };
-                #[cfg(test)]
-                probe.record_completed();
-                if cancelled_flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                if paused {
-                    // Resume immediately: the foreground operation that asked
-                    // for the gate is queued in front of the next lock, so this
-                    // pass waits behind it rather than sleeping a whole
-                    // interval with the work half done.
-                    continue;
-                }
-                tokio::time::sleep(Duration::from_secs(interval)).await;
-            }
-        });
+            probe: Arc::clone(&self.maintenance_probe),
+        };
+        let handle = tokio::spawn(run_background_maintenance_loop(ctx));
         *slot = Some(BackgroundMaintenanceGuard::new(cancelled, handle));
     }
 

@@ -171,7 +171,7 @@ impl MetadataStore for InMemoryMetadataStore {
         // sentinel, and pin `{empty}` when every base was dead so the prune
         // never widens a constraint to "any base".
         if let Some(mut live_bases) = self.constraints.get_mut(&target) {
-            pruned.bases += prune_live_bases(&mut *live_bases, live);
+            pruned.bases += prune_live_bases(&mut live_bases, live);
         }
         Ok(pruned)
     }

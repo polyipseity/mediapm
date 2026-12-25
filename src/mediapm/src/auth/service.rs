@@ -776,7 +776,7 @@ mod tests {
                             value,
                         ),
                         None => {
-                            std::env::remove_var(crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV)
+                            std::env::remove_var(crate::auth::musicbrainz::OAUTH_CALLBACK_PORT_ENV);
                         }
                     }
                 }

@@ -358,21 +358,20 @@ async fn the_seed_reaches_the_file_and_a_pass_classifies_with_it() {
 #[tokio::test]
 async fn an_unreferenced_instance_is_recoverable_until_its_ttl_passes() {
     let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-    write_conductor_config(
-        dir.path(),
-        doc_with_workflows(
-            BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
-            vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload")])],
-        ),
+    let mut doc = doc_with_workflows(
+        BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
+        vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload")])],
     );
+    doc.runtime.lifecycle.instance_ttl_seconds = 86_400;
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = 86_400;
+    write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());
 
     // The configured TTL is one day; the built-in default is seven. Every
     // judgement below is written so only the configured value produces the
     // asserted outcome.
     let conductor =
-        Conductor::new(paths.clone(), InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None)
-            .with_gc_settings(86_400, 86_400);
+        Conductor::new(paths.clone(), InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
 
     // A run records the seed a pass classifies against.
     let summary = conductor

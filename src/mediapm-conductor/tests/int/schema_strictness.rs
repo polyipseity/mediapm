@@ -735,7 +735,7 @@ fn regression_a_payload_carrying_tool_needs_no_recorded_root() {
             doc.tools["t"]
                 .runtime
                 .payload_staging
-                .resolve(doc.runtime.materialization.payload_staging),
+                .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
             if strategy == "in_place" { PayloadStaging::InPlace } else { PayloadStaging::HardLink },
             "the strategy the document names still applies",
         );
@@ -1015,12 +1015,12 @@ fn regression_a_document_naming_no_staging_decision_decodes_as_inheriting_in_pla
     let runtime = &doc.tools["t"].runtime;
     assert_eq!(runtime.payload_staging, ConfigPayloadStaging::Inherit);
     assert_eq!(
-        doc.runtime.materialization.payload_staging,
+        doc.runtime.conductor.provisioned_tool_payload_staging,
         PayloadStaging::InPlace,
         "a document naming no default stages in place",
     );
     assert_eq!(
-        runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
+        runtime.payload_staging.resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::InPlace,
         "a tool that names nothing stages the way an absent default stages",
     );
@@ -1041,14 +1041,17 @@ fn parity_the_document_level_staging_default_round_trips() {
         runtime = { payload_staging = "hard_link" },
     }"#;
     let doc = decode_document(source.as_bytes()).expect("a document-level default must decode");
-    assert_eq!(doc.runtime.materialization.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(doc.runtime.conductor.provisioned_tool_payload_staging, PayloadStaging::HardLink);
     assert_eq!(
         doc.tools["t"].runtime.payload_staging,
         ConfigPayloadStaging::Inherit,
         "the tool names no strategy of its own, so it inherits",
     );
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
+        doc.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::HardLink,
         "the strategy that applies is the document's",
     );
@@ -1066,7 +1069,7 @@ fn parity_the_document_level_staging_default_round_trips() {
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.runtime.materialization.payload_staging,
+        reread.runtime.conductor.provisioned_tool_payload_staging,
         PayloadStaging::HardLink,
         "the encoded document has to read back as the default it was encoded from",
     );
@@ -1074,7 +1077,7 @@ fn parity_the_document_level_staging_default_round_trips() {
         reread.tools["t"]
             .runtime
             .payload_staging
-            .resolve(reread.runtime.materialization.payload_staging),
+            .resolve(reread.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::HardLink,
         "the encoded document has to read back as the strategy that applied",
     );
@@ -1105,7 +1108,7 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
         doc.tools["inherits"]
             .runtime
             .payload_staging
-            .resolve(doc.runtime.materialization.payload_staging),
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::HardLink,
         "a tool that names no strategy takes the document default"
     );
@@ -1113,7 +1116,7 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
         doc.tools["overrides"]
             .runtime
             .payload_staging
-            .resolve(doc.runtime.materialization.payload_staging),
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::Copy,
         "a tool that names a strategy keeps it against the default"
     );
@@ -1130,7 +1133,7 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
         doc.tools["inherits"]
             .runtime
             .payload_staging
-            .resolve(doc.runtime.materialization.payload_staging),
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::InPlace,
         "a document that names neither stages in place"
     );
@@ -1202,7 +1205,10 @@ fn regression_an_inherited_in_place_tool_derives_its_payload_directory() {
     )
     .expect("an inherited in-place tool derives its payload directory");
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
+        doc.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::InPlace,
     );
 }
@@ -1227,7 +1233,10 @@ fn regression_a_tool_inheriting_copy_needs_no_payload_root() {
     )
     .expect("a tool inheriting copy needs no payload root");
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
+        doc.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::Copy,
         "the strategy that applies is the document's, which needs no root"
     );
@@ -1273,7 +1282,7 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
         reread.tools["t"]
             .runtime
             .payload_staging
-            .resolve(reread.runtime.materialization.payload_staging),
+            .resolve(reread.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::HardLink,
         "the strategy that applies survives the omission"
     );
@@ -1319,7 +1328,7 @@ fn regression_a_generated_document_without_any_staging_decision_encodes_no_stagi
         reread.tools["t"]
             .runtime
             .payload_staging
-            .resolve(reread.runtime.materialization.payload_staging),
+            .resolve(reread.runtime.conductor.provisioned_tool_payload_staging),
         PayloadStaging::InPlace,
         "the strategy that applies is the one the document staged by"
     );
@@ -1831,7 +1840,7 @@ fn strict_v12_runtime_groups_carry_their_values() {
         runtime.environment.platform_inherited_env_vars.macos.contains(&"PATH".to_string()),
         "the environment group keeps its platform list"
     );
-    assert_eq!(runtime.materialization.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(runtime.conductor.provisioned_tool_payload_staging, PayloadStaging::HardLink);
     assert_eq!(runtime.paths.step_outputs, std::path::PathBuf::from("custom/outputs"));
     assert_eq!(runtime.lifecycle.instance_ttl_seconds, 17);
     assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 18);

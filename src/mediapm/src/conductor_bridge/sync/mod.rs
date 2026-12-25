@@ -2493,7 +2493,7 @@ pub(crate) fn stamp_conductor_runtime(
     })?;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
         environment: runtime.environment.conductor.clone(),
-        conductor: runtime.conductor.clone(),
+        conductor: runtime.conductor,
         paths: mediapm_conductor::config::RuntimePathsConfig {
             step_outputs: step_outputs.into(),
             conductor_config: effective_config_path(

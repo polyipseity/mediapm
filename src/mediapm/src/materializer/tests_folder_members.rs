@@ -88,7 +88,7 @@ async fn a_folder_whose_every_member_is_correct_is_skipped() {
     }
 }
 
-/// Planned folder members carry records; recorded_outputs maps every one.
+/// Planned folder members carry records; `recorded_outputs` maps every one.
 #[test]
 fn recorded_outputs_returns_records_for_planned_files() {
     let hash = Hash::from_content(b"member payload");

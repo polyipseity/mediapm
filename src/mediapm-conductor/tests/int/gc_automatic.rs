@@ -172,6 +172,8 @@ async fn complicated(background_interval_secs: u64) -> AutomaticGc {
         declared,
         ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
     );
+    document.runtime.lifecycle.instance_ttl_seconds = TTL_SECONDS;
+    document.runtime.lifecycle.conductor_maintenance_interval_seconds = background_interval_secs;
     write_conductor_config(dir.path(), document);
 
     let conductor = Conductor::new(
@@ -179,8 +181,7 @@ async fn complicated(background_interval_secs: u64) -> AutomaticGc {
         InMemoryCas::new(),
         ResolvedSecretMode::Unkeyed,
         None,
-    )
-    .with_gc_settings(TTL_SECONDS, background_interval_secs);
+    );
     conductor
         .cas()
         .put(Bytes::from_static(declared_bytes))
@@ -363,8 +364,7 @@ async fn the_background_pass_keeps_what_is_live_and_what_is_declared() {
         InMemoryCas::new(),
         ResolvedSecretMode::Unkeyed,
         None,
-    )
-    .with_gc_settings(TTL_SECONDS, 1);
+    );
     reopened.ensure_persisted_state_loaded().await.expect("load persisted state");
     let second_pass = reopened.run_gc().await.expect("a pass over the restarted facade");
     assert!(

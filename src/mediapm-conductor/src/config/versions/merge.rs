@@ -516,70 +516,8 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        for (field, slot, value) in [
-            ("paths.step_outputs", &mut self.runtime_step_outputs_path, &rt.paths.step_outputs),
-            (
-                "paths.conductor_config",
-                &mut self.runtime_conductor_config_path,
-                &rt.paths.conductor_config,
-            ),
-            (
-                "paths.conductor_generated_config",
-                &mut self.runtime_conductor_generated_config_path,
-                &rt.paths.conductor_generated_config,
-            ),
-            (
-                "paths.conductor_state_config",
-                &mut self.runtime_conductor_state_config_path,
-                &rt.paths.conductor_state_config,
-            ),
-            (
-                "paths.conductor_schema_dir",
-                &mut self.runtime_conductor_schema_dir_path,
-                &rt.paths.conductor_schema_dir,
-            ),
-            ("paths.env_file", &mut self.runtime_env_file_path, &rt.paths.env_file),
-            (
-                "paths.env_generated_file",
-                &mut self.runtime_env_generated_file_path,
-                &rt.paths.env_generated_file,
-            ),
-        ] {
-            if let Some(value) = value {
-                fold_runtime(slot, field, rank, path, value.clone(), &mut self.conflicts);
-            }
-        }
-        for (field, slot, value) in [
-            (
-                "lifecycle.instance_ttl_seconds",
-                &mut self.runtime_instance_ttl,
-                rt.lifecycle.instance_ttl,
-            ),
-            (
-                "lifecycle.conductor_maintenance_interval_seconds",
-                &mut self.runtime_conductor_maintenance_interval,
-                rt.lifecycle.conductor_maintenance_interval,
-            ),
-            (
-                "lifecycle.cas_maintenance_interval_seconds",
-                &mut self.runtime_cas_maintenance_interval,
-                rt.lifecycle.cas_maintenance_interval,
-            ),
-            (
-                "lifecycle.provisioned_tool_ttl_seconds",
-                &mut self.runtime_provisioned_tool_ttl,
-                rt.lifecycle.provisioned_tool_ttl,
-            ),
-            (
-                "lifecycle.cas_reconstructed_cache_ttl_seconds",
-                &mut self.runtime_cas_reconstructed_cache_ttl,
-                rt.lifecycle.cas_reconstructed_cache_ttl,
-            ),
-        ] {
-            if let Some(value) = value {
-                fold_runtime(slot, field, rank, path, value, &mut self.conflicts);
-            }
-        }
+        self.merge_runtime_path_fields(source);
+        self.merge_runtime_lifecycle_fields(source);
         if let Some(value) = rt.cas.verify_on_read {
             fold_runtime(
                 &mut self.runtime_verify_on_read,
@@ -616,6 +554,82 @@ impl MergeState {
         };
         self.merged.runtime.instance_key_secret =
             (merged_secret != InstanceKeySecretConfigLatest::default()).then_some(merged_secret);
+    }
+
+    fn merge_runtime_path_fields(&mut self, source: &SourceDocument) {
+        let rank = source.rank();
+        let path = source.path();
+        let rt = &source.envelope.runtime;
+        for (field, slot, value) in [
+            ("paths.step_outputs", &mut self.runtime_step_outputs_path, &rt.paths.step_outputs),
+            (
+                "paths.conductor_config",
+                &mut self.runtime_conductor_config_path,
+                &rt.paths.conductor_config,
+            ),
+            (
+                "paths.conductor_generated_config",
+                &mut self.runtime_conductor_generated_config_path,
+                &rt.paths.conductor_generated_config,
+            ),
+            (
+                "paths.conductor_state_config",
+                &mut self.runtime_conductor_state_config_path,
+                &rt.paths.conductor_state_config,
+            ),
+            (
+                "paths.conductor_schema_dir",
+                &mut self.runtime_conductor_schema_dir_path,
+                &rt.paths.conductor_schema_dir,
+            ),
+            ("paths.env_file", &mut self.runtime_env_file_path, &rt.paths.env_file),
+            (
+                "paths.env_generated_file",
+                &mut self.runtime_env_generated_file_path,
+                &rt.paths.env_generated_file,
+            ),
+        ] {
+            if let Some(value) = value {
+                fold_runtime(slot, field, rank, path, value.clone(), &mut self.conflicts);
+            }
+        }
+    }
+
+    fn merge_runtime_lifecycle_fields(&mut self, source: &SourceDocument) {
+        let rank = source.rank();
+        let path = source.path();
+        let rt = &source.envelope.runtime;
+        for (field, slot, value) in [
+            (
+                "lifecycle.instance_ttl_seconds",
+                &mut self.runtime_instance_ttl,
+                rt.lifecycle.instance_ttl,
+            ),
+            (
+                "lifecycle.conductor_maintenance_interval_seconds",
+                &mut self.runtime_conductor_maintenance_interval,
+                rt.lifecycle.conductor_maintenance_interval,
+            ),
+            (
+                "lifecycle.cas_maintenance_interval_seconds",
+                &mut self.runtime_cas_maintenance_interval,
+                rt.lifecycle.cas_maintenance_interval,
+            ),
+            (
+                "lifecycle.provisioned_tool_ttl_seconds",
+                &mut self.runtime_provisioned_tool_ttl,
+                rt.lifecycle.provisioned_tool_ttl,
+            ),
+            (
+                "lifecycle.cas_reconstructed_cache_ttl_seconds",
+                &mut self.runtime_cas_reconstructed_cache_ttl,
+                rt.lifecycle.cas_reconstructed_cache_ttl,
+            ),
+        ] {
+            if let Some(value) = value {
+                fold_runtime(slot, field, rank, path, value, &mut self.conflicts);
+            }
+        }
     }
 
     /// Applies boundary defaults once and returns the merged live document.

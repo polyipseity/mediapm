@@ -1210,18 +1210,17 @@ async fn prepare_hierarchy_entry(
 
                 if shared.planned_file_is_current(&planned).await {
                     // For a provenance-cached ZIP member, re-confirm provenance (flush keeps confirmed only).
-                    if let Some(provenance) = &planned.zip_provenance {
-                        if let Ok(metadata) = tokio::fs::metadata(&planned.target).await {
-                            if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
-                                shared.outputs.confirm_zip_member(
-                                    &planned.relative,
-                                    &planned.expected_hash,
-                                    planned.expected_len,
-                                    Some(mtime_nanos),
-                                    &provenance.source_key(),
-                                );
-                            }
-                        }
+                    if let Some(provenance) = &planned.zip_provenance
+                        && let Ok(metadata) = tokio::fs::metadata(&planned.target).await
+                        && let Some(mtime_nanos) = outputs::mtime_nanos(&metadata)
+                    {
+                        shared.outputs.confirm_zip_member(
+                            &planned.relative,
+                            &planned.expected_hash,
+                            planned.expected_len,
+                            Some(mtime_nanos),
+                            &provenance.source_key(),
+                        );
                     }
                     entry_bar.advance(1);
                     entry_bar.finish_success();
@@ -1550,7 +1549,6 @@ fn rewrite_extracted_member_content(target: &Path, content: Vec<u8>) -> Vec<u8> 
 }
 
 /// Writes planned folder members (ZIP or plain) with per-member progress rows.
-#[expect(clippy::too_many_arguments, reason = "folder member writes need naming/progress context")]
 async fn write_folder_planned_members(
     members: Vec<PlannedFile>,
     media_id: &str,
@@ -1575,25 +1573,25 @@ async fn write_folder_planned_members(
         )
         .await?;
         // Preserve ancestor-collision notice behavior for extracted members.
-        if let Some(parent) = file.target.parent() {
-            if let Err(source) = tokio::fs::create_dir_all(parent).await {
-                let Some(blocking) = existing_non_directory_ancestor(parent).await else {
-                    return Err(MediaPmError::Io {
-                        operation: "creating extracted-file parent directory".to_string(),
-                        path: parent.to_path_buf(),
-                        source,
-                    });
-                };
-                shared.missing_reason(format!(
-                    "media '{media_id}' variant '{variant_name}': not writing '{}' because '{}' is a file",
-                    file.target.display(),
-                    blocking.display()
-                ));
-                member_bar.finish("W");
-                member_bar.finish_warning();
-                wrote_all = false;
-                continue;
-            }
+        if let Some(parent) = file.target.parent()
+            && let Err(source) = tokio::fs::create_dir_all(parent).await
+        {
+            let Some(blocking) = existing_non_directory_ancestor(parent).await else {
+                return Err(MediaPmError::Io {
+                    operation: "creating extracted-file parent directory".to_string(),
+                    path: parent.to_path_buf(),
+                    source,
+                });
+            };
+            shared.missing_reason(format!(
+                "media '{media_id}' variant '{variant_name}': not writing '{}' because '{}' is a file",
+                file.target.display(),
+                blocking.display()
+            ));
+            member_bar.finish("W");
+            member_bar.finish_warning();
+            wrote_all = false;
+            continue;
         }
         shared.materialize_planned_file(&file).await?;
         managed_files.insert(file.relative.clone(), file.record.clone());
@@ -2280,27 +2278,7 @@ impl SyncSharedState {
                     source,
                 })?;
                 commit::ensure_managed_path_readonly(&file.target)?;
-                let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
-                    return Ok(());
-                };
-                if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
-                    if let Some(provenance) = &file.zip_provenance {
-                        self.outputs.confirm_zip_member(
-                            &file.relative,
-                            &file.expected_hash,
-                            file.expected_len,
-                            Some(mtime_nanos),
-                            &provenance.source_key(),
-                        );
-                    } else {
-                        self.outputs.confirm(
-                            &file.relative,
-                            &file.expected_hash,
-                            file.expected_len,
-                            Some(mtime_nanos),
-                        );
-                    }
-                }
+                self.confirm_planned_file(file).await;
             }
             FileSource::ZipMember { pack_hash, member } => {
                 let zip_bytes = self.cas.get(*pack_hash).await.map_err(|source| {
@@ -2331,30 +2309,21 @@ impl SyncSharedState {
                     }
                 })?;
                 commit::ensure_managed_path_readonly(&file.target)?;
-                let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
-                    return Ok(());
-                };
-                if let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) {
-                    if let Some(provenance) = &file.zip_provenance {
-                        self.outputs.confirm_zip_member(
-                            &file.relative,
-                            &file.expected_hash,
-                            file.expected_len,
-                            Some(mtime_nanos),
-                            &provenance.source_key(),
-                        );
-                    } else {
-                        self.outputs.confirm(
-                            &file.relative,
-                            &file.expected_hash,
-                            file.expected_len,
-                            Some(mtime_nanos),
-                        );
-                    }
-                }
+                self.confirm_planned_file(file).await;
             }
         }
         Ok(())
+    }
+
+    /// Confirms a planned file from on-disk metadata when mtime is available.
+    async fn confirm_planned_file(&self, file: &PlannedFile) {
+        let Ok(metadata) = tokio::fs::metadata(&file.target).await else {
+            return;
+        };
+        let Some(mtime_nanos) = outputs::mtime_nanos(&metadata) else {
+            return;
+        };
+        self.confirm_planned_output(file, Some(mtime_nanos));
     }
 
     /// Confirm a planned output, preserving ZIP provenance when present.

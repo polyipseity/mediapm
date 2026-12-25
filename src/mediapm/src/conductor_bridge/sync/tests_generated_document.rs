@@ -803,7 +803,7 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
 }
 
 /// Stated conductor-owned path values are preserved in the generated config
-/// (same rule as step_outputs), so generated-config values reach conductor
+/// (same rule as `step_outputs`), so generated-config values reach conductor
 /// behavior without programmatic path duplication.
 #[test]
 fn stamped_runtime_preserves_stated_conductor_paths() {

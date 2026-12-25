@@ -197,10 +197,6 @@ pub fn resolve_auth_config(auth: &AuthConfigLatest) -> super::super::AuthConfig 
 /// Resolves a boundary [`MediaRuntimeStorageLatest`] into the resolved
 /// [`MediaRuntimeStorage`] model.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the body is a single field-by-field mapping of the boundary model onto the resolved model; splitting it would scatter one mapping table across helpers and hide which boundary field feeds which resolved field"
-)]
 pub fn resolve_runtime_storage(
     latest: &MediaRuntimeStorageLatest,
     auth: &AuthConfigLatest,
@@ -294,11 +290,11 @@ pub fn resolve_runtime_storage(
                     .unwrap_or_default(),
             },
         },
-        conductor: latest.conductor.clone(),
-        cas: latest.cas.clone().unwrap_or_default(),
-        step_outputs: latest.step_outputs.clone().unwrap_or_default(),
+        conductor: latest.conductor,
+        cas: latest.cas.unwrap_or_default(),
+        step_outputs: latest.step_outputs.unwrap_or_default(),
         auth: resolve_auth_config(auth),
-        instance_key_secret: latest.instance_key_secret.clone(),
+        instance_key_secret: latest.instance_key_secret,
         tools: BTreeMap::new(),
         cache_root_override: None,
         provisioned_tool_ttl_override: None,

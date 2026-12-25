@@ -566,10 +566,10 @@ pub fn explicit_document(
                 resolved.environment.conductor.platform_inherited_env_vars.clone(),
             ),
         },
-        conductor: resolved.conductor.clone(),
-        cas: Some(resolved.cas.clone()),
-        step_outputs: Some(resolved.step_outputs.clone()),
-        instance_key_secret: resolved.instance_key_secret.clone(),
+        conductor: resolved.conductor,
+        cas: Some(resolved.cas),
+        step_outputs: Some(resolved.step_outputs),
+        instance_key_secret: resolved.instance_key_secret,
         tools: BTreeMap::new(),
     };
 

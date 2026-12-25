@@ -203,111 +203,13 @@ impl FileSystemCas {
         let store_clone = store.clone();
         let cancelled_clone = Arc::clone(&cancelled);
         let maintenance_clone = maintenance.clone();
-        let handle = tokio::spawn(async move {
-            // Brief setup grace period, not an interval: once the loop starts
-            // it waits on work, and a wake during this window is retained.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            // Sweep legacy metadata snapshots before the first convergence
-            // pass: a store last written by a build that used the old format
-            // keeps those files until something rewrites them, and until then
-            // both formats coexist on disk.
-            if cancelled_clone.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Err(error) = store_clone.metadata_store().migrate_legacy_snapshots().await {
-                tracing::warn!(error = %error, "legacy metadata snapshot sweep failed");
-            }
-            // An interrupted pass left a cursor, and its remaining work is
-            // already overdue: resume it after the grace period instead of
-            // waiting a whole interval. A corrupt cursor loads as absent and
-            // simply waits for the interval, which is its safe fallback. A zero
-            // interval schedules nothing at all, resume included: the caller
-            // opted out of automatic passes and can still request one.
-            let mut deadline = if interval.is_zero() {
-                None
-            } else if cursor.load().await.is_some() {
-                Some(tokio::time::Instant::now())
-            } else {
-                Some(tokio::time::Instant::now() + interval)
-            };
-            loop {
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
-                }
-                let requested = maintenance_clone.take_request();
-                let due = deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
-                if requested || due {
-                    // Serialize the whole pass with foreground
-                    // `run_maintenance_cycle()`: hold the pass lock across
-                    // cursor load, pass execution, and cursor/deadline
-                    // handling so a foreground pass cannot overlap. Do not hold
-                    // it across the idle wait below.
-                    let _pass_guard = store_clone.bg_engine().maintenance_pass_lock().lock().await;
-                    let resume = cursor.load().await.unwrap_or_default();
-                    let control = MaintenanceControl::new(
-                        cursor.clone(),
-                        maintenance_clone.pause_flag(),
-                        Arc::clone(&cancelled_clone),
-                        resume,
-                    );
-                    #[cfg(test)]
-                    maintenance_clone.record_started_pass();
-                    #[cfg(test)]
-                    maintenance_clone.hold_at_pass_gate().await;
-                    let pass = store_clone.bg_engine().run_maintenance_pass(&control).await;
-                    #[cfg(test)]
-                    maintenance_clone.record_finished_pass();
-                    match pass {
-                        Ok(outcome) if outcome.completed => {
-                            cursor.clear().await;
-                            maintenance_clone.record_completed_pass();
-                            // The interval is rest between passes, so it is
-                            // measured from this pass's completion, not from
-                            // its start.
-                            deadline = next_maintenance_deadline(interval);
-                        }
-                        Ok(_paused) => {
-                            // The cursor holds the resume point. A trigger
-                            // continues it, and the next open resumes it
-                            // immediately, so no interval is armed here:
-                            // restarting one would delay the resume and, while
-                            // the pause holds, launch a pass per interval.
-                            deadline = None;
-                        }
-                        Err(error) => {
-                            if cancelled_clone.load(Ordering::Relaxed) {
-                                // Orderly teardown interrupted this pass (for
-                                // example a queued mutation cancelled while the
-                                // store is being dropped). The cursor keeps the
-                                // resume point; this is not a failed pass.
-                                tracing::debug!(
-                                    error = %error,
-                                    "CAS maintenance pass interrupted by shutdown"
-                                );
-                                break;
-                            }
-                            // Non-fatal: the store stays usable and the
-                            // cursor keeps the resume point for the next
-                            // attempt. Retried at the next interval rather
-                            // than immediately so a persistent error cannot
-                            // spin.
-                            tracing::error!(error = %error, "CAS maintenance pass failed");
-                            deadline = next_maintenance_deadline(interval);
-                        }
-                    }
-                    continue;
-                }
-                if store_clone.bg_engine().has_pending_work().await {
-                    let _ = store_clone.bg_engine().converge_once().await;
-                    continue;
-                }
-                tokio::select! {
-                    () = store_clone.bg_engine().wait_for_work() => {}
-                    () = maintenance_clone.wait_for_wake() => {}
-                    () = sleep_until_deadline(deadline) => {}
-                }
-            }
-        });
+        let handle = tokio::spawn(Self::run_background_maintenance_loop(
+            store_clone,
+            Arc::clone(&cancelled_clone),
+            maintenance_clone,
+            cursor,
+            interval,
+        ));
         let guard = BackgroundMaintenanceGuard::new(cancelled, handle);
 
         // Acquire exclusive directory lock (intra-process then inter-process).
@@ -322,6 +224,145 @@ impl FileSystemCas {
             handles: Arc::new(HandleToken),
             maintenance,
         })
+    }
+
+    /// Runs the background maintenance loop until cancelled.
+    async fn run_background_maintenance_loop(
+        store_clone: Arc<CasStore<FileWal, FileSystemMetadataStore, FileSystemBlobStore>>,
+        cancelled_clone: Arc<AtomicBool>,
+        maintenance_clone: MaintenanceHandle,
+        cursor: MaintenanceCursor,
+        interval: Duration,
+    ) {
+        // Brief setup grace period, not an interval: once the loop starts
+        // it waits on work, and a wake during this window is retained.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Sweep legacy metadata snapshots before the first convergence
+        // pass: a store last written by a build that used the old format
+        // keeps those files until something rewrites them, and until then
+        // both formats coexist on disk.
+        if cancelled_clone.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Err(error) = store_clone.metadata_store().migrate_legacy_snapshots().await {
+            tracing::warn!(error = %error, "legacy metadata snapshot sweep failed");
+        }
+        // An interrupted pass left a cursor, and its remaining work is
+        // already overdue: resume it after the grace period instead of
+        // waiting a whole interval. A corrupt cursor loads as absent and
+        // simply waits for the interval, which is its safe fallback. A zero
+        // interval schedules nothing at all, resume included: the caller
+        // opted out of automatic passes and can still request one.
+        let mut deadline = if interval.is_zero() {
+            None
+        } else if cursor.load().await.is_some() {
+            Some(tokio::time::Instant::now())
+        } else {
+            Some(tokio::time::Instant::now() + interval)
+        };
+        loop {
+            if cancelled_clone.load(Ordering::Relaxed) {
+                break;
+            }
+            let requested = maintenance_clone.take_request();
+            let due = deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+            if requested || due {
+                let should_break = Self::run_one_background_maintenance_pass(
+                    &store_clone,
+                    &cancelled_clone,
+                    &maintenance_clone,
+                    &cursor,
+                    interval,
+                    &mut deadline,
+                )
+                .await;
+                if should_break {
+                    break;
+                }
+                continue;
+            }
+            if store_clone.bg_engine().has_pending_work().await {
+                let _ = store_clone.bg_engine().converge_once().await;
+                continue;
+            }
+            tokio::select! {
+                () = store_clone.bg_engine().wait_for_work() => {}
+                () = maintenance_clone.wait_for_wake() => {}
+                () = sleep_until_deadline(deadline) => {}
+            }
+        }
+    }
+
+    /// Runs one background maintenance pass and updates the next deadline.
+    ///
+    /// Returns `true` when the loop must stop.
+    async fn run_one_background_maintenance_pass(
+        store_clone: &Arc<CasStore<FileWal, FileSystemMetadataStore, FileSystemBlobStore>>,
+        cancelled_clone: &Arc<AtomicBool>,
+        maintenance_clone: &MaintenanceHandle,
+        cursor: &MaintenanceCursor,
+        interval: Duration,
+        deadline: &mut Option<tokio::time::Instant>,
+    ) -> bool {
+        // Serialize the whole pass with foreground
+        // `run_maintenance_cycle()`: hold the pass lock across
+        // cursor load, pass execution, and cursor/deadline
+        // handling so a foreground pass cannot overlap. Do not hold
+        // it across the idle wait below.
+        let _pass_guard = store_clone.bg_engine().maintenance_pass_lock().lock().await;
+        let resume = cursor.load().await.unwrap_or_default();
+        let control = MaintenanceControl::new(
+            cursor.clone(),
+            maintenance_clone.pause_flag(),
+            Arc::clone(cancelled_clone),
+            resume,
+        );
+        #[cfg(test)]
+        maintenance_clone.record_started_pass();
+        #[cfg(test)]
+        maintenance_clone.hold_at_pass_gate().await;
+        let pass = store_clone.bg_engine().run_maintenance_pass(&control).await;
+        #[cfg(test)]
+        maintenance_clone.record_finished_pass();
+        match pass {
+            Ok(outcome) if outcome.completed => {
+                cursor.clear().await;
+                maintenance_clone.record_completed_pass();
+                // The interval is rest between passes, so it is
+                // measured from this pass's completion, not from
+                // its start.
+                *deadline = next_maintenance_deadline(interval);
+            }
+            Ok(_paused) => {
+                // The cursor holds the resume point. A trigger
+                // continues it, and the next open resumes it
+                // immediately, so no interval is armed here:
+                // restarting one would delay the resume and, while
+                // the pause holds, launch a pass per interval.
+                *deadline = None;
+            }
+            Err(error) => {
+                if cancelled_clone.load(Ordering::Relaxed) {
+                    // Orderly teardown interrupted this pass (for
+                    // example a queued mutation cancelled while the
+                    // store is being dropped). The cursor keeps the
+                    // resume point; this is not a failed pass.
+                    tracing::debug!(
+                        error = %error,
+                        "CAS maintenance pass interrupted by shutdown"
+                    );
+                    return true;
+                }
+                // Non-fatal: the store stays usable and the
+                // cursor keeps the resume point for the next
+                // attempt. Retried at the next interval rather
+                // than immediately so a persistent error cannot
+                // spin.
+                tracing::error!(error = %error, "CAS maintenance pass failed");
+                *deadline = next_maintenance_deadline(interval);
+            }
+        }
+        false
     }
 
     /// Request one full maintenance pass now.
@@ -673,7 +714,7 @@ mod tests {
         }
 
         let logs = CapturedLogs::default();
-        let _log_guard = tracing::subscriber::set_default(logs.clone());
+        let log_guard = tracing::subscriber::set_default(logs.clone());
 
         // Mark teardown first (the real drop path sets this flag), then close
         // the I/O gate so the in-flight pass returns an interruption error
@@ -685,7 +726,7 @@ mod tests {
 
         wait_until("background maintenance loop to stop", || cas.bg_guard.is_finished()).await;
 
-        drop(_log_guard);
+        drop(log_guard);
 
         assert!(
             !logs.contains_message("CAS maintenance pass failed"),
