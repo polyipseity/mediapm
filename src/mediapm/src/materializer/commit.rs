@@ -336,45 +336,60 @@ fn clear_directory_writable(path: &Path) -> Result<(), MediaPmError> {
 /// Reserved characters rewritten by [`default_sanitize_replacements`].
 ///
 /// Mirrors the character set rejected by `is_rejected_char`, so
-/// [`SanitizeNamesConfig::Enabled`] rewrites exactly the characters that
-/// would otherwise fail validation. `sanitized_reserved_chars_match_is_rejected_char`
-/// pins the two literals together, because "rewrite under `Enabled`, reject
-/// under `Disabled`" is a contract that only holds while they agree.
+/// [`SanitizeNamesConfig::Default`] rewrites exactly the characters that would
+/// otherwise fail validation. `sanitized_reserved_chars_match_is_rejected_char`
+/// pins the two literals together, because "rewrite under default, reject under
+/// disabled" is a contract that only holds while they agree.
 pub(super) const SANITIZED_RESERVED_CHARS: [char; 9] =
     ['<', '>', ':', '"', '|', '?', '*', '/', '\\'];
 
 /// Builds the default replacement map applied under
-/// [`SanitizeNamesConfig::Enabled`]: every reserved character listed in
+/// [`SanitizeNamesConfig::Default`]: every reserved character listed in
 /// [`SANITIZED_RESERVED_CHARS`] becomes `_`.
-///
-/// This is the concrete meaning of the `Enabled` variant's documented
-/// "reserved chars to `_`" policy. Per-entry [`SanitizeNamesConfig::Custom`]
-/// maps are layered on top of this map by
-/// [`sanitize_and_validate_components`].
 #[must_use]
 pub(super) fn default_sanitize_replacements() -> BTreeMap<char, char> {
     SANITIZED_RESERVED_CHARS.into_iter().map(|ch| (ch, '_')).collect()
 }
 
-/// Builds the [`SanitizePolicy`] a [`SanitizeNamesConfig`] selects.
+/// Builds the [`SanitizePolicy`] for one hierarchy entry.
 ///
-/// `Disabled` and `Inherit` both yield [`SanitizePolicy::disabled`]:
-/// `Inherit` is resolved to its effective value before the materializer runs
-/// this chain, and a value that reaches here unresolved falls back to the
-/// no-rewrite behavior rather than silently sanitizing. `Enabled` yields the
-/// default replacement map alone; `Custom` layers the per-entry map on top.
-pub(super) fn sanitize_policy_for(
-    sanitize_names: &SanitizeNamesConfig,
-    default_replacements: &BTreeMap<char, char>,
+/// Resolution follows the plan's sanitize model:
+/// - per-entry `Default` (`true`) inherits the global policy
+/// - per-entry `Disabled` (`false`) disables sanitization
+/// - per-entry `Custom` overrides the effective global map
+/// - global `Default` uses the built-in reserved-character map
+/// - global `Disabled` disables sanitization
+/// - global `Custom` replaces the built-in map (it does not layer over it)
+pub(super) fn sanitize_policy_for_entry(
+    entry: &SanitizeNamesConfig,
+    global: &SanitizeNamesConfig,
+    builtin_replacements: &BTreeMap<char, char>,
 ) -> SanitizePolicy {
-    match sanitize_names {
-        SanitizeNamesConfig::Enabled => {
-            SanitizePolicy::with_replacements(default_replacements, None)
+    let effective = match entry {
+        SanitizeNamesConfig::Default => global,
+        other => other,
+    };
+    match effective {
+        SanitizeNamesConfig::Default => {
+            SanitizePolicy::with_replacements(builtin_replacements, None)
         }
-        SanitizeNamesConfig::Custom(custom) => {
-            SanitizePolicy::with_replacements(default_replacements, Some(custom))
+        SanitizeNamesConfig::Disabled => SanitizePolicy::disabled(),
+        SanitizeNamesConfig::Custom(map) => {
+            if matches!(entry, SanitizeNamesConfig::Custom(_)) {
+                // Per-entry custom overrides the effective global base.
+                let base: BTreeMap<char, char> = match global {
+                    SanitizeNamesConfig::Default => builtin_replacements.clone(),
+                    SanitizeNamesConfig::Disabled => BTreeMap::new(),
+                    SanitizeNamesConfig::Custom(g) => g.clone(),
+                };
+                let mut replacements = base;
+                replacements.extend(map.iter().map(|(source, target)| (*source, *target)));
+                SanitizePolicy::from_replacements(replacements)
+            } else {
+                // Global custom replaces the built-in map.
+                SanitizePolicy::from_replacements(map.clone())
+            }
         }
-        SanitizeNamesConfig::Disabled | SanitizeNamesConfig::Inherit => SanitizePolicy::disabled(),
     }
 }
 
@@ -413,23 +428,23 @@ pub(super) fn parse_relative_path_components(
 /// strict validation to resolved hierarchy path components.
 ///
 /// Every component is parsed through [`PathComponent::parse`] under the
-/// [`SanitizePolicy`] that `sanitize_names` selects, so the returned values
-/// cannot exist without having passed the parser.
+/// [`SanitizePolicy`] selected by `entry_sanitize_names` resolved against
+/// `global_sanitize_names`.
 ///
 /// # Errors
 ///
 /// Propagates the first component failure, naming the offending component.
-///
-/// Production entry point of the chain: the materializer calls this for every
-/// flattened hierarchy entry, after metadata interpolation and before any
-/// path is staged, verified, or committed (see
-/// [`crate::materializer::sanitize_and_validate_hierarchy_paths`]).
 pub(super) fn sanitize_and_validate_components(
     components: &[String],
-    sanitize_names: &SanitizeNamesConfig,
-    default_replacements: &BTreeMap<char, char>,
+    entry_sanitize_names: &SanitizeNamesConfig,
+    global_sanitize_names: &SanitizeNamesConfig,
+    builtin_replacements: &BTreeMap<char, char>,
 ) -> Result<Vec<PathComponent>, MediaPmError> {
-    let policy = sanitize_policy_for(sanitize_names, default_replacements);
+    let policy = sanitize_policy_for_entry(
+        entry_sanitize_names,
+        global_sanitize_names,
+        builtin_replacements,
+    );
     components.iter().map(|component| PathComponent::parse(component, &policy)).collect()
 }
 
@@ -485,7 +500,6 @@ mod tests {
             document,
             state,
             cas,
-            false,
             &ConductorState::new_empty(),
             &NickelDocument::default(),
             &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -549,6 +563,7 @@ mod tests {
         let err = sanitize_and_validate_components(
             &components,
             &SanitizeNamesConfig::Disabled,
+            &SanitizeNamesConfig::Default,
             &BTreeMap::new(),
         )
         .unwrap_err();
@@ -561,7 +576,8 @@ mod tests {
         let replacements = BTreeMap::from([('<', '_')]);
         let result = sanitize_and_validate_components(
             &components,
-            &SanitizeNamesConfig::Enabled,
+            &SanitizeNamesConfig::Default,
+            &SanitizeNamesConfig::Default,
             &replacements,
         )
         .unwrap();
@@ -577,6 +593,7 @@ mod tests {
         let result = sanitize_and_validate_components(
             &components,
             &SanitizeNamesConfig::Custom(custom),
+            &SanitizeNamesConfig::Default,
             &defaults,
         )
         .unwrap();

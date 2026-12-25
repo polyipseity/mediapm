@@ -2442,11 +2442,9 @@ pub(crate) fn runtime_with(
                 platform_inherited_env_vars,
             },
         },
-        materialization: crate::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                provisioned_tool_payload_staging: payload_staging,
-            },
-            ..Default::default()
+        materialization: crate::config::RuntimeMaterializationConfig::default(),
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            provisioned_tool_payload_staging: payload_staging,
         },
         instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
             use_secret: secret_policy.use_secret,
@@ -2494,7 +2492,7 @@ pub(crate) fn stamp_conductor_runtime(
     })?;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
         environment: runtime.environment.conductor.clone(),
-        conductor: runtime.materialization.conductor,
+        conductor: runtime.conductor.clone(),
         paths: mediapm_conductor::config::RuntimePathsConfig {
             step_outputs: step_outputs.into(),
             conductor_config: std::path::PathBuf::new(),
@@ -3257,7 +3255,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             &deployments,
             &live_keys,
             &tool_staging_choices,
-            runtime.materialization.conductor.provisioned_tool_payload_staging,
+            runtime.conductor.provisioned_tool_payload_staging,
         );
 
         // 5. Write generated runtime env file from tool runtimes (keyed by

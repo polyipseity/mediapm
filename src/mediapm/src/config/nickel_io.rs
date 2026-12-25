@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(loaded.runtime.lifecycle.instance_ttl_seconds, Some(17));
         assert_eq!(loaded.runtime.paths.mediapm_dir.as_deref(), Some("custom"));
         assert_eq!(
-            loaded.runtime.paths.env_file.as_deref(),
+            loaded.runtime.paths.conductor.env_file.to_str(),
             Some("custom/.env"),
             "an omitted path gets the dynamic default of the stated layout"
         );
@@ -767,8 +767,8 @@ mod tests {
     fn save_round_trips_every_sanitization_form_the_contract_admits() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let policies = [
-            crate::config::SanitizeNamesConfig::Inherit,
-            crate::config::SanitizeNamesConfig::Enabled,
+            crate::config::SanitizeNamesConfig::Default,
+            crate::config::SanitizeNamesConfig::Default,
             crate::config::SanitizeNamesConfig::Disabled,
             crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([
                 ('<', '_'),
@@ -779,7 +779,7 @@ mod tests {
         for (index, policy) in policies.into_iter().enumerate() {
             let path = root.path().join(format!("mediapm-{index}.ncl"));
             let mut document = crate::config::MediaPmDocument::default();
-            document.runtime.materialization.path_sanitization = Some(policy.clone());
+            document.runtime.materialization.sanitize_paths = Some(policy.clone());
 
             save_mediapm_document(&path, &document).expect("save the stated document");
             let source = std::fs::read_to_string(&path).expect("read the saved document");
@@ -790,7 +790,7 @@ mod tests {
 
             let loaded = load_mediapm_document(&path).expect("reload");
             assert_eq!(
-                loaded.runtime.materialization.path_sanitization,
+                loaded.runtime.materialization.sanitize_paths,
                 Some(policy),
                 "the policy must survive the explicit save"
             );

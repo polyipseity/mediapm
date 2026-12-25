@@ -23,7 +23,7 @@
 //!
 //! `SanitizePolicy` covers the one violation class that has a fix: the
 //! reserved characters that `materializer::commit` rewrites under
-//! `SanitizeNamesConfig::Enabled` and refuses under `Disabled`. Every other
+//! `SanitizeNamesConfig::Default` and refuses under `Disabled`. Every other
 //! class is rejected under every policy.
 
 use std::collections::BTreeMap;
@@ -80,6 +80,11 @@ impl SanitizePolicy {
         if let Some(custom) = custom {
             replacements.extend(custom.iter().map(|(k, v)| (*k, *v)));
         }
+        Self { replacements }
+    }
+
+    /// Returns a policy that uses exactly `replacements` (no built-in layering).
+    pub(crate) fn from_replacements(replacements: BTreeMap<char, char>) -> Self {
         Self { replacements }
     }
 

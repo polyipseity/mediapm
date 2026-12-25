@@ -45,7 +45,6 @@ async fn run_sync_result(
         document,
         &mut MediaPmState::default(),
         cas,
-        false,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

@@ -28,7 +28,6 @@ async fn sync_with_tracker(
         document,
         &mut MediaPmState::default(),
         cas,
-        false,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

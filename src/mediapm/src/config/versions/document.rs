@@ -33,9 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use mediapm_conductor::PayloadStaging;
 
-use super::v_latest::{
-    AuthConfigLatest, MediaRuntimeStorageLatest, resolved_library_payload_staging,
-};
+use super::v_latest::{AuthConfigLatest, MediaRuntimeStorageLatest};
 use crate::config::{MediaPmState, ToolRequirement, defaults, hierarchy_types, source_types};
 
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
@@ -107,13 +105,10 @@ impl MediaPmDocument {
     /// Resolves the staging strategy one tool requirement runs with.
     ///
     /// A tool that names a strategy keeps it; one that says `inherit` takes the
-    /// library-wide default, and a document that names neither runs `in_place`.
-    /// Both absences are resolved here rather than at the consumer, so the
-    /// materializer never has to know what an unset field meant.
+    /// library-wide default from `runtime.conductor`.
     #[must_use]
     pub fn effective_payload_staging(&self, tool: &ToolRequirement) -> PayloadStaging {
-        tool.payload_staging
-            .resolve(resolved_library_payload_staging(&self.runtime.materialization))
+        tool.payload_staging.resolve(self.runtime.conductor.provisioned_tool_payload_staging)
     }
 }
 #[cfg(test)]

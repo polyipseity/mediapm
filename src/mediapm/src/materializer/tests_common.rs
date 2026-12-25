@@ -1,7 +1,7 @@
 //! Fixtures and helpers the materializer's themed test modules share.
 
 use crate::config::hierarchy_types::{
-    HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat, SanitizeNamesConfig,
+    HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat,
 };
 use crate::config::source_types::{MediaStep, MediaStepTool};
 use crate::config::{GenericOutputVariantConfig, OutputVariantValue};
@@ -44,7 +44,7 @@ pub(super) fn playlist_with_unknown_reference_document() -> MediaPmDocument {
             rename_files: vec![],
             format: PlaylistFormat::M3u8,
             ids: vec![],
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: vec![HierarchyNode {
                 path: HierarchyPath::from("broken.m3u8"),
                 kind: HierarchyNodeKind::Playlist,
@@ -55,7 +55,7 @@ pub(super) fn playlist_with_unknown_reference_document() -> MediaPmDocument {
                 rename_files: vec![],
                 format: PlaylistFormat::M3u8,
                 ids: vec![PlaylistItemRef::Shorthand("absent.local.1".to_string())],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: crate::config::SanitizeNamesConfig::Default,
                 children: vec![],
             }],
         }],
@@ -80,7 +80,7 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
         rename_files: vec![],
         format: PlaylistFormat::M3u8,
         ids: vec![],
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: crate::config::SanitizeNamesConfig::Default,
         children: vec![],
     };
     MediaPmDocument {
@@ -115,7 +115,7 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
                 rename_files: vec![],
                 format: PlaylistFormat::M3u8,
                 ids: vec![],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: crate::config::SanitizeNamesConfig::Default,
                 children: vec![],
             },
             HierarchyNode {
@@ -128,7 +128,7 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
                 rename_files: vec![],
                 format: PlaylistFormat::M3u8,
                 ids: vec![],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: crate::config::SanitizeNamesConfig::Default,
                 children: vec![HierarchyNode {
                     path: HierarchyPath::from("rickroll.m3u8"),
                     kind: HierarchyNodeKind::Playlist,
@@ -139,7 +139,7 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
                     rename_files: vec![],
                     format: PlaylistFormat::M3u8,
                     ids: vec![PlaylistItemRef::Shorthand("song.local.1".to_string())],
-                    sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                    sanitize_names: crate::config::SanitizeNamesConfig::Default,
                     children: vec![],
                 }],
             },
@@ -179,7 +179,7 @@ pub(super) fn single_media_document(media_id: &str, path: HierarchyPath) -> Medi
             rename_files: vec![],
             format: PlaylistFormat::M3u8,
             ids: vec![],
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: vec![],
         }],
         ..MediaPmDocument::default()
@@ -272,7 +272,7 @@ pub(super) fn zip_member_media_document(input_hash: &str, pack_hash: &str) -> Me
             rename_files: vec![],
             format: PlaylistFormat::M3u8,
             ids: vec![],
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: vec![],
         }],
         ..MediaPmDocument::default()
@@ -312,7 +312,7 @@ pub(super) fn nested_zip_member_media_document(
         rename_files: vec![],
         format: PlaylistFormat::M3u8,
         ids: vec![],
-        sanitize_names: Some(SanitizeNamesConfig::Inherit),
+        sanitize_names: crate::config::SanitizeNamesConfig::Default,
         children: vec![leaf],
     }];
     document
@@ -592,7 +592,6 @@ pub(super) async fn run_sync(
         document,
         state,
         cas,
-        false,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

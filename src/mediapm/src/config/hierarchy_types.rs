@@ -16,36 +16,25 @@ use crate::MediaPmDocument;
 use crate::error::MediaPmError;
 use crate::path_component::{PathComponent, is_rejected_char, render_relative_path};
 
-/// Filename sanitization policy for hierarchy entries.
+/// Filename sanitization policy for hierarchy entries and global materialization.
 ///
-/// Control how reserved filename characters (`<`, `>`, `:`, `"`, `/`, `\\`,
-/// `|`, `?`, `*`) are handled during materialization.
+/// The wire shape is a boolean or a map (`bool | object`):
+/// - `true` (`Default`): global = use the built-in reserved-char map; per-entry = inherit global.
+/// - `false` (`Disabled`): no sanitization.
+/// - object (`Custom`): replacement map (global replaces the built-in map; per-entry overrides).
 ///
-/// The wire shape is exactly what the Nickel contract admits: the string
-/// `"inherit"`, a boolean (`true` enables the default policy, `false`
-/// disables it), or a map from each replaced character to its replacement.
-/// The serde implementations below are hand-written because the derived
-/// untagged form would write unit variants as `null`, which the contract
-/// rejects. The reader still accepts `null` as the legacy spelling of
-/// [`Inherit`](Self::Inherit), because older builds wrote it; the writer never
-/// produces it.
+/// Legacy `"inherit"` / `null` wire values are rejected on v16+ documents; v15
+/// documents are migrated to v16 before deserialization.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SanitizeNamesConfig {
-    /// No sanitization (variant outputs are named as-produced).
-    Disabled,
-    /// Inherit parent or global sanitization policy.
+    /// `true`: global default map, or per-entry inherit-global.
     #[default]
-    Inherit,
-    /// Apply default sanitization (reserved chars → `_`).
-    Enabled,
-    /// Apply custom sanitization with explicit replacement mapping.
-    ///
-    /// The value is a `BTreeMap<char, char>` serialized as `{ "<": "_", ... }`.
+    Default,
+    /// `false`: no sanitization.
+    Disabled,
+    /// Custom replacement mapping.
     Custom(BTreeMap<char, char>),
 }
-
-/// The one string the contract admits for the inherit policy.
-const INHERIT_WIRE_VALUE: &str = "inherit";
 
 impl Serialize for SanitizeNamesConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -53,8 +42,7 @@ impl Serialize for SanitizeNamesConfig {
         S: Serializer,
     {
         match self {
-            Self::Inherit => serializer.serialize_str(INHERIT_WIRE_VALUE),
-            Self::Enabled => serializer.serialize_bool(true),
+            Self::Default => serializer.serialize_bool(true),
             Self::Disabled => serializer.serialize_bool(false),
             Self::Custom(replacements) => replacements.serialize(serializer),
         }
@@ -72,37 +60,14 @@ impl<'de> Deserialize<'de> for SanitizeNamesConfig {
             type Value = SanitizeNamesConfig;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(
-                    "`inherit` (or the legacy `null`), a boolean, or a map of characters to their replacements",
-                )
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value == INHERIT_WIRE_VALUE {
-                    Ok(SanitizeNamesConfig::Inherit)
-                } else {
-                    Err(E::unknown_variant(value, &[INHERIT_WIRE_VALUE]))
-                }
+                formatter.write_str("a boolean, or a map of characters to their replacements")
             }
 
             fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
-                Ok(if value { SanitizeNamesConfig::Enabled } else { SanitizeNamesConfig::Disabled })
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                // Older builds wrote the unit variants as `null`. Read it as
-                // the default policy so those documents keep loading; the
-                // serializer never writes it back.
-                Ok(SanitizeNamesConfig::Inherit)
+                Ok(if value { SanitizeNamesConfig::Default } else { SanitizeNamesConfig::Disabled })
             }
 
             fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
@@ -230,9 +195,9 @@ pub struct HierarchyNode {
     pub ids: Vec<PlaylistItemRef>,
     /// Sanitization policy for this node.
     ///
-    /// Optional at the boundary: `None` resolves to `SanitizeNamesConfig::Inherit`.
-    #[serde(default)]
-    pub sanitize_names: Option<SanitizeNamesConfig>,
+    /// `true` (default) inherits the global policy; `false` disables; object overrides.
+    #[serde(default = "crate::config::defaults::default_sanitize_names")]
+    pub sanitize_names: SanitizeNamesConfig,
     /// Recursive children.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<HierarchyNode>,
@@ -703,9 +668,8 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 /// Flattens hierarchy nodes into runtime entries with resolved paths.
 ///
 /// `default_sanitize` is the document-wide policy an entry inherits when it
-/// states none of its own: `runtime.materialization.path_sanitization` on the
-/// mediapm surface. A node's own `sanitize_names` still wins, and `inherit`
-/// falls back to this default.
+/// sets `sanitize_names` to `true` (`Default`): `runtime.materialization.sanitize_paths`.
+/// A node's own `sanitize_names` still wins (`false` disables, object overrides).
 ///
 /// # Errors
 ///
@@ -717,7 +681,7 @@ pub fn flatten_hierarchy_nodes_for_runtime(
     default_sanitize: &SanitizeNamesConfig,
 ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
     let mut flattened = Vec::new();
-    flatten_hierarchy_nodes_inner(hierarchy, &[], None, default_sanitize, &mut flattened)?;
+    flatten_hierarchy_nodes_inner(hierarchy, &[], default_sanitize, &mut flattened)?;
 
     let mut seen_paths = BTreeMap::<(String, String), Vec<usize>>::new();
     let mut seen_hierarchy_ids = BTreeMap::<String, String>::new();
@@ -866,7 +830,7 @@ struct ConsumedVariant {
 fn consumed_variants(document: &MediaPmDocument) -> Result<Vec<ConsumedVariant>, MediaPmError> {
     let flattened = flatten_hierarchy_nodes_for_runtime(
         &document.hierarchy,
-        &crate::config::versions::resolve_path_sanitization(&document.runtime),
+        &crate::config::versions::resolve_sanitize_paths(&document.runtime),
     )?;
     let mut consumed = Vec::<ConsumedVariant>::new();
 
@@ -922,17 +886,11 @@ fn selector_expansion_error(
 fn flatten_hierarchy_nodes_inner(
     nodes: &[HierarchyNode],
     parent_path: &[String],
-    parent_sanitize: Option<&SanitizeNamesConfig>,
     default_sanitize: &SanitizeNamesConfig,
     output: &mut Vec<FlattenedHierarchyEntry>,
 ) -> Result<(), MediaPmError> {
     for node in nodes {
-        let effective_sanitize = match &node.sanitize_names {
-            None | Some(SanitizeNamesConfig::Inherit) => {
-                parent_sanitize.unwrap_or(default_sanitize)
-            }
-            Some(other) => other,
-        };
+        let effective_sanitize = node.sanitize_names.clone();
 
         let resolved_components = {
             let mut components = parent_path.to_vec();
@@ -949,7 +907,6 @@ fn flatten_hierarchy_nodes_inner(
                 flatten_hierarchy_nodes_inner(
                     &node.children,
                     &resolved_components,
-                    Some(effective_sanitize),
                     default_sanitize,
                     output,
                 )?;
@@ -1019,7 +976,6 @@ fn flatten_hierarchy_nodes_inner(
             flatten_hierarchy_nodes_inner(
                 &node.children,
                 &resolved_components,
-                Some(effective_sanitize),
                 default_sanitize,
                 output,
             )?;
@@ -1400,7 +1356,7 @@ mod tests {
     fn flatten_default(
         hierarchy: &[HierarchyNode],
     ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
-        flatten_hierarchy_nodes_for_runtime(hierarchy, &SanitizeNamesConfig::Enabled)
+        flatten_hierarchy_nodes_for_runtime(hierarchy, &SanitizeNamesConfig::Default)
     }
 
     /// Splits a `/`-separated path into the declared component text a flattened
@@ -1432,7 +1388,7 @@ mod tests {
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: Vec::new(),
         }
     }
@@ -2175,7 +2131,7 @@ mod tests {
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Inherit,
+                sanitize_names: SanitizeNamesConfig::Default,
             },
         }
     }
@@ -2191,7 +2147,7 @@ mod tests {
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Inherit,
+                sanitize_names: SanitizeNamesConfig::Default,
             },
         }
     }
@@ -2248,12 +2204,12 @@ mod tests {
             r#"{"path": ["x"], "kind": "media", "media_id": "m1", "variant": "v1"}"#,
         )
         .unwrap();
-        assert_eq!(node.sanitize_names, None);
+        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Default);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], None, &SanitizeNamesConfig::Inherit, &mut out)
+        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Default, &mut out)
             .unwrap();
-        assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Inherit);
+        assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Default);
     }
 
     #[test]
@@ -2269,13 +2225,13 @@ mod tests {
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Disabled),
+            sanitize_names: SanitizeNamesConfig::Disabled,
             children: Vec::new(),
         };
-        assert_eq!(node.sanitize_names, Some(SanitizeNamesConfig::Disabled));
+        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Disabled);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], None, &SanitizeNamesConfig::Inherit, &mut out)
+        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Default, &mut out)
             .unwrap();
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
     }
@@ -2288,8 +2244,8 @@ mod tests {
         let custom = BTreeMap::from([('<', '_'), (':', '-')]);
 
         for (policy, expected) in [
-            (SanitizeNamesConfig::Inherit, serde_json::json!("inherit")),
-            (SanitizeNamesConfig::Enabled, serde_json::json!(true)),
+            (SanitizeNamesConfig::Default, serde_json::json!("inherit")),
+            (SanitizeNamesConfig::Default, serde_json::json!(true)),
             (SanitizeNamesConfig::Disabled, serde_json::json!(false)),
             (
                 SanitizeNamesConfig::Custom(custom.clone()),
@@ -2325,13 +2281,13 @@ mod tests {
         }
     }
 
-    /// A document an older build wrote with `path_sanitization = null` still
+    /// A document an older build wrote with `sanitize_paths = null` still
     /// loads as the default policy.
     #[test]
     fn sanitize_names_config_reads_legacy_null_as_inherit() {
         let decoded: SanitizeNamesConfig =
             serde_json::from_value(serde_json::json!(null)).expect("legacy null loads");
-        assert_eq!(decoded, SanitizeNamesConfig::Inherit);
+        assert_eq!(decoded, SanitizeNamesConfig::Default);
         assert_eq!(
             serde_json::to_value(decoded).expect("the policy serializes"),
             serde_json::json!("inherit"),
@@ -2381,7 +2337,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: Vec::new(),
         };
         let error = validate_hierarchy_templates(&[node])
@@ -2408,7 +2364,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: Vec::new(),
         };
         validate_hierarchy_templates(&[replacement_node])
@@ -2424,7 +2380,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: Vec::new(),
         };
         let error = validate_hierarchy_templates(&[path_node])

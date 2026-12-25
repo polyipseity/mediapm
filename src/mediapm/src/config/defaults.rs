@@ -4,13 +4,11 @@
 //! throughout the config layer. Boundary callers may also reference them
 //! directly when constructing config objects outside deserialization.
 
-use mediapm_conductor::ConfigPayloadStaging;
-
 use super::MaterializationMethod;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 15;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 16;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -85,7 +83,7 @@ pub fn is_default_ffmpeg_max_output_slots(value: &u32) -> bool {
 ///
 /// The order is intentionally deterministic so managed-file realization remains
 /// predictable across hosts and repeated sync runs.
-pub const DEFAULT_MATERIALIZATION_PREFERENCE_ORDER: [MaterializationMethod; 4] = [
+pub const DEFAULT_STRATEGY_ORDER: [MaterializationMethod; 4] = [
     MaterializationMethod::Hardlink,
     MaterializationMethod::Symlink,
     MaterializationMethod::Reflink,
@@ -131,9 +129,6 @@ pub const fn default_mediapm_metadata_cache_ttl_seconds() -> u64 {
     DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS
 }
 
-/// Default verify-materialization state.
-pub const DEFAULT_VERIFY_MATERIALIZATION: bool = false;
-
 /// Current persisted schema marker for `state.json`.
 ///
 /// V5 removed the per-media `workflow_states` map: the conductor records what
@@ -147,16 +142,22 @@ pub fn default_mediapm_state_version() -> u32 {
     MEDIAPM_STATE_VERSION
 }
 
-/// Default path sanitization mode.
+/// Default global path sanitization setting (`true` = default reserved-char map).
 #[must_use]
-pub fn default_path_sanitization() -> SanitizeNamesConfig {
-    SanitizeNamesConfig::Inherit
+pub fn default_sanitize_paths() -> SanitizeNamesConfig {
+    SanitizeNamesConfig::Default
 }
 
-/// Serde default function returning the materialization preference order.
+/// Default per-entry sanitize-names setting (`true` = inherit global).
 #[must_use]
-pub fn default_materialization_preference_order() -> Vec<MaterializationMethod> {
-    DEFAULT_MATERIALIZATION_PREFERENCE_ORDER.to_vec()
+pub fn default_sanitize_names() -> SanitizeNamesConfig {
+    SanitizeNamesConfig::Default
+}
+
+/// Serde default function returning the materialization strategy order.
+#[must_use]
+pub fn default_strategy_order() -> Vec<MaterializationMethod> {
+    DEFAULT_STRATEGY_ORDER.to_vec()
 }
 
 /// Serde default function returning the tool metadata cache TTL seconds.
@@ -171,12 +172,6 @@ pub fn default_instance_ttl_seconds() -> u64 {
     DEFAULT_INSTANCE_TTL_SECONDS
 }
 
-/// Serde default function returning the verify-materialization state.
-#[must_use]
-pub fn default_verify_materialization() -> bool {
-    DEFAULT_VERIFY_MATERIALIZATION
-}
-
 /// Serde default function returning the per-tool staging choice: inherit the
 /// library-wide default.
 ///
@@ -184,19 +179,15 @@ pub fn default_verify_materialization() -> bool {
 /// so `inherit` is the only default that does not decide something the document
 /// did not.
 #[must_use]
-pub fn default_config_payload_staging() -> ConfigPayloadStaging {
-    ConfigPayloadStaging::Inherit
+pub fn default_config_payload_staging() -> mediapm_conductor::ConfigPayloadStaging {
+    mediapm_conductor::ConfigPayloadStaging::Inherit
 }
 
 /// Serde `skip_serializing_if` predicate: true when a tool takes the
 /// library-wide staging default.
-///
-/// A tool that names no choice says nothing about staging, so writing
-/// `payload_staging = "inherit"` into every requirement would make a document
-/// restate the default on every tool that never asked.
 #[must_use]
-pub fn is_inherit_config_payload_staging(value: &ConfigPayloadStaging) -> bool {
-    *value == ConfigPayloadStaging::Inherit
+pub fn is_inherit_config_payload_staging(value: &mediapm_conductor::ConfigPayloadStaging) -> bool {
+    *value == mediapm_conductor::ConfigPayloadStaging::Inherit
 }
 
 /// Default version spec for managed tools — "latest".

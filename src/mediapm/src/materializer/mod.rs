@@ -194,8 +194,6 @@ struct SyncSharedState {
     /// Only the validated shape is stored, so the playlist index built from it
     /// cannot yield an unvalidated component either.
     flattened: Vec<ValidatedHierarchyEntry>,
-    /// Whether to CAS-verify materialized outputs after writing.
-    verify_materialization: bool,
     /// Order this run attempts materialization methods in, as the document
     /// asked for it.
     ///
@@ -260,7 +258,6 @@ pub async fn sync_hierarchy(
     document: &MediaPmDocument,
     state: &mut MediaPmState,
     cas: &FileSystemCas,
-    verify_materialization: bool,
     conductor_state: &ConductorState,
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
@@ -274,7 +271,6 @@ pub async fn sync_hierarchy(
         document,
         state,
         cas,
-        verify_materialization,
         conductor_state,
         generated_doc,
         deployments,
@@ -289,14 +285,6 @@ pub async fn sync_hierarchy(
 
 /// Synchronises all hierarchy entries from CAS content to the filesystem
 /// hierarchy root, bounded by an optional phase deadline.
-///
-/// The deadline is checked before entry paths are resolved, before each entry
-/// is dispatched, and by each worker before it touches the library. Once it has
-/// passed no new entry starts, the workers already running are joined, and the
-/// run returns [`MediaPmError::PhaseTimeout`] before stale-path cleanup or the
-/// output-cache flush: a run that saw only part of the hierarchy must not decide
-/// that the paths it never visited are stale. Joining the workers is what makes
-/// that promise hold for writes too: none is still in flight when this returns.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -307,7 +295,6 @@ pub(crate) async fn sync_hierarchy_until(
     document: &MediaPmDocument,
     state: &mut MediaPmState,
     cas: &FileSystemCas,
-    verify_materialization: bool,
     conductor_state: &ConductorState,
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
@@ -334,10 +321,8 @@ pub(crate) async fn sync_hierarchy_until(
         return Err(phase_timeout(deadline));
     }
 
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(
-        &document.hierarchy,
-        &crate::config::versions::resolve_path_sanitization(&document.runtime),
-    )?;
+    let global_sanitize = crate::config::versions::resolve_sanitize_paths(&document.runtime);
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy, &global_sanitize)?;
     if flattened.is_empty() {
         info!("hierarchy is empty, nothing to materialize");
         // No phase bar is ever created on this path, but the caller's overall
@@ -364,9 +349,8 @@ pub(crate) async fn sync_hierarchy_until(
         inherited_env_pairs,
     );
     metadata::resolve_flattened_entry_paths(&mut flattened, document, &lookup_context).await?;
-    let validated = sanitize_and_validate_hierarchy_paths(flattened)?;
-    let materialization_order =
-        crate::config::versions::resolve_materialization_preference_order(&document.runtime);
+    let validated = sanitize_and_validate_hierarchy_paths(flattened, &global_sanitize)?;
+    let materialization_order = crate::config::versions::resolve_strategy_order(&document.runtime);
 
     // The phase's bars belong to the caller's screen, which the sync derives
     // from its single terminal: this function never builds a screen or a
@@ -405,7 +389,6 @@ pub(crate) async fn sync_hierarchy_until(
         hierarchy_root: hierarchy_root.clone(),
         cas: cas.clone(),
         flattened: validated.clone(),
-        verify_materialization,
         materialization_order,
         notices: std::sync::Mutex::new(Vec::new()),
         recorded_hashes: state
@@ -703,6 +686,7 @@ fn phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 /// produce a safe path has no correct partial materialization.
 fn sanitize_and_validate_hierarchy_paths(
     flattened: Vec<FlattenedHierarchyEntry>,
+    global_sanitize: &crate::config::SanitizeNamesConfig,
 ) -> Result<Vec<ValidatedHierarchyEntry>, MediaPmError> {
     let default_replacements = commit::default_sanitize_replacements();
     flattened
@@ -711,6 +695,7 @@ fn sanitize_and_validate_hierarchy_paths(
             let path = commit::sanitize_and_validate_components(
                 &flattened_entry.path_components,
                 &flattened_entry.entry.sanitize_names,
+                global_sanitize,
                 &default_replacements,
             )?;
             Ok(ValidatedHierarchyEntry::new(
@@ -1449,42 +1434,10 @@ async fn materialize_file_entry(
     .await?;
     shared.record_notices(notices);
 
-    // Verify materialized content matches the expected CAS hash.
-    if shared.verify_materialization {
-        let data = tokio::fs::read(target_path).await.map_err(|source| MediaPmError::Io {
-            operation: "reading materialized file for verification".to_string(),
-            path: target_path.to_path_buf(),
-            source,
-        })?;
-        verify_materialized_hash(relative_path, hash, &data)?;
-    }
-
     // Mark output as read-only.
     crate::materializer::commit::ensure_managed_path_readonly(target_path)?;
     shared.confirm(relative_path, target_path, hash).await;
 
-    Ok(())
-}
-
-/// Fails when the bytes read back from a written entry name another object.
-///
-/// The comparison is its own function so it can be driven with two hashes. The
-/// check runs immediately after the write, from the same CAS object it hashed,
-/// so a mismatch needs something between the two — which a test cannot stage
-/// without a seam. Lifting the comparison keeps the failure path tested without
-/// one, and the read and the write stay where they belong.
-fn verify_materialized_hash(
-    relative_path: &str,
-    expected: &Hash,
-    bytes: &[u8],
-) -> Result<(), MediaPmError> {
-    let actual_hash = Hash::from_content(bytes);
-    if actual_hash != *expected {
-        return Err(MediaPmError::Workflow(format!(
-            "materialized file '{relative_path}' verification failed: \
-             expected {expected}, got {actual_hash}"
-        )));
-    }
     Ok(())
 }
 
@@ -2757,7 +2710,6 @@ mod tests_reserved_names;
 #[cfg(test)]
 mod tests_unchanged_targets;
 #[cfg(test)]
-mod tests_verification;
 #[cfg(test)]
 mod tests_worker_drain;
 #[cfg(test)]

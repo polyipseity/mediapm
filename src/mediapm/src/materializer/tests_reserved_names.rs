@@ -67,7 +67,6 @@ async fn a_media_folder_variant_name_the_sanitizer_would_rewrite_is_refused() {
         &document,
         &mut MediaPmState::default(),
         &cas,
-        true,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -134,7 +133,7 @@ async fn a_rename_rule_output_is_refused_even_when_sanitize_names_is_enabled() {
     let mut document = folder_and_playlist_document(&hash.to_string());
     document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
     let folder = document.hierarchy.first_mut().expect("the folder node is retained");
-    folder.sanitize_names = Some(SanitizeNamesConfig::Enabled);
+    folder.sanitize_names = SanitizeNamesConfig::Default;
     folder.rename_files = vec![HierarchyFolderRenameRule {
         pattern: "^cover".to_string(),
         replacement: UNSAFE_REPLACEMENT.to_string(),
@@ -145,7 +144,6 @@ async fn a_rename_rule_output_is_refused_even_when_sanitize_names_is_enabled() {
         &document,
         &mut MediaPmState::default(),
         &cas,
-        true,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

@@ -578,15 +578,19 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let overrides = MediaPmPathOverrides {
             mediapm_dir: pathbuf_to_opt(merged.paths.mediapm_dir.clone()),
             hierarchy_root_dir: pathbuf_to_opt(merged.paths.hierarchy_root_dir.clone()),
-            conductor_config: pathbuf_to_opt(merged.paths.conductor_config.clone()),
+            conductor_config: pathbuf_to_opt(merged.paths.conductor.conductor_config.clone()),
             conductor_generated_config: pathbuf_to_opt(
-                merged.paths.conductor_generated_config.clone(),
+                merged.paths.conductor.conductor_generated_config.clone(),
             ),
-            conductor_state_config: pathbuf_to_opt(merged.paths.conductor_state_config.clone()),
-            conductor_schema_dir: pathbuf_to_opt(merged.paths.conductor_schema_dir.clone()),
+            conductor_state_config: pathbuf_to_opt(
+                merged.paths.conductor.conductor_state_config.clone(),
+            ),
+            conductor_schema_dir: pathbuf_to_opt(
+                merged.paths.conductor.conductor_schema_dir.clone(),
+            ),
             media_state_config: pathbuf_to_opt(merged.paths.mediapm_state_config.clone()),
-            env_file: pathbuf_to_opt(merged.paths.env_file.clone()),
-            env_generated_file: pathbuf_to_opt(merged.paths.env_generated_file.clone()),
+            env_file: pathbuf_to_opt(merged.paths.conductor.env_file.clone()),
+            env_generated_file: pathbuf_to_opt(merged.paths.conductor.env_generated_file.clone()),
             auth_file: pathbuf_to_opt(merged.auth.file.clone()),
             mediapm_schema_dir: pathbuf_to_opt(merged.paths.mediapm_schema_dir.clone()).map(Some),
         };
@@ -1974,11 +1978,8 @@ impl MediaPmService<FileSystemCas> {
     ///
     /// Delegates to
     /// [`sync_library_with_tag_update_checks`](Self::sync_library_with_tag_update_checks).
-    pub async fn sync_library(
-        &mut self,
-        verify_materialization: bool,
-    ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_tag_update_checks(verify_materialization, None, false).await
+    pub async fn sync_library(&mut self) -> Result<SyncSummary, MediaPmError> {
+        self.sync_library_with_tag_update_checks(None, false).await
     }
 
     /// Runs a full library sync with options and an optional phase observer.
@@ -2006,13 +2007,11 @@ impl MediaPmService<FileSystemCas> {
     /// [`sync_library_with_progress_overrides`](Self::sync_library_with_progress_overrides).
     pub async fn sync_library_with_tag_update_checks(
         &mut self,
-        verify_materialization: bool,
         recheck_override: Option<ToolRecheck>,
         no_progress: bool,
     ) -> Result<SyncSummary, MediaPmError> {
         self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
-                verify_materialization,
                 recheck_override,
                 no_progress,
                 observer: None,
@@ -2034,14 +2033,12 @@ impl MediaPmService<FileSystemCas> {
     /// [`sync_library_with_progress_overrides`](Self::sync_library_with_progress_overrides).
     pub async fn sync_library_with_tag_update_checks_and_observer(
         &mut self,
-        verify_materialization: bool,
         recheck_override: Option<ToolRecheck>,
         no_progress: bool,
         observer: Option<std::sync::Arc<dyn crate::SyncPhaseObserver + Send + Sync>>,
     ) -> Result<SyncSummary, MediaPmError> {
         self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
-                verify_materialization,
                 recheck_override,
                 no_progress,
                 observer,
@@ -2111,7 +2108,6 @@ impl MediaPmService<FileSystemCas> {
     ) -> Result<SyncSummary, MediaPmError> {
         use std::fmt::Write as _;
         let crate::SyncLibraryOptions {
-            verify_materialization,
             recheck_override,
             no_progress,
             observer,
@@ -2548,7 +2544,6 @@ impl MediaPmService<FileSystemCas> {
                 &document,
                 &mut state,
                 self.conductor.cas(),
-                verify_materialization,
                 &conductor_state,
                 &generated_doc,
                 &deployments,

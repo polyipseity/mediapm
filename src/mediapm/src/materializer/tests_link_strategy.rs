@@ -133,7 +133,7 @@ async fn sync_with_order(
     order: &[MaterializationMethod],
 ) -> MaterializeReport {
     let mut document = resolvable_media_document(&hash.to_string());
-    document.runtime.materialization.materialization_preference_order = Some(order.to_vec());
+    document.runtime.materialization.strategy_order = Some(order.to_vec());
     let mut state = MediaPmState::default();
     run_sync(paths, &document, &mut state, cas, None, None).await
 }
@@ -155,7 +155,7 @@ async fn sync_with_default_order(
     hash: &mediapm_cas::Hash,
 ) -> MaterializeReport {
     let mut document = resolvable_media_document(&hash.to_string());
-    document.runtime.materialization.materialization_preference_order = None;
+    document.runtime.materialization.strategy_order = None;
     let mut state = MediaPmState::default();
     run_sync(paths, &document, &mut state, cas, None, None).await
 }

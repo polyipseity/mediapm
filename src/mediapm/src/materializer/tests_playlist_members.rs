@@ -223,7 +223,6 @@ async fn a_playlist_whose_path_is_a_directory_fails() {
         &document,
         &mut MediaPmState::default(),
         &cas,
-        false,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

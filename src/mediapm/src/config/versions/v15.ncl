@@ -706,6 +706,37 @@ let migrate_v14_to_v15_fn = fun data =>
   & { version = 15, runtime = runtime_v15 }
 in
 
+let migrate_v16_to_v15_fn = fun data =>
+  let runtime = field_or_v15 "runtime" {} data in
+  let materialization = field_or_v15 "materialization" {} runtime in
+  let conductor = field_or_v15 "conductor" {} runtime in
+  let sanitize =
+    if std.record.has_field "sanitize_paths" materialization then
+      { path_sanitization = materialization.sanitize_paths }
+    else
+      {}
+  in
+  let strategy_order =
+    if std.record.has_field "strategy_order" materialization then
+      { materialization_preference_order = materialization.strategy_order }
+    else
+      {}
+  in
+  let payload_staging =
+    if std.record.has_field "provisioned_tool_payload_staging" conductor then
+      { payload_staging = conductor.provisioned_tool_payload_staging }
+    else
+      {}
+  in
+  let materialization_v15 = {} & strategy_order & sanitize & payload_staging in
+  let runtime_v15 =
+    (drop_field_v15 "conductor" (drop_field_v15 "materialization" runtime))
+    & { materialization = materialization_v15 }
+  in
+  (drop_field_v15 "version" (drop_field_v15 "runtime" data))
+  & { version = 15, runtime = runtime_v15 }
+in
+
 {
   # ||| Validates one V15 mediapm document, filling in defaults.
   validate_document_v15 = fun document => document | _media_pm_document_v15,
@@ -713,6 +744,8 @@ in
   envelope_contract_v15 = _media_pm_document_v15,
   # ||| Migrates one V14 document to V15.
   migrate_v14_to_v15 = migrate_v14_to_v15_fn,
+  # ||| Migrates one V16 document down to V15.
+  migrate_v16_to_v15 = migrate_v16_to_v15_fn,
   MbidV15 = MbidV15,
   IsrcV15 = IsrcV15,
   DiscIdV15 = DiscIdV15,

@@ -1,7 +1,7 @@
 //! The progress ops one `sync_hierarchy` run records, and the terminal markers it installs.
 
 use crate::config::hierarchy_types::{
-    HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat, SanitizeNamesConfig,
+    HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat,
 };
 use crate::config::source_types::{MediaStep, MediaStepTool};
 use crate::config::{GenericOutputVariantConfig, OutputVariantValue};
@@ -46,7 +46,6 @@ async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -120,7 +119,7 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
             rename_files: vec![],
             format: PlaylistFormat::M3u8,
             ids: vec![],
-            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: vec![],
         }],
         ..MediaPmDocument::default()
@@ -135,7 +134,6 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -208,7 +206,6 @@ async fn a_media_entry_failing_after_its_row_opens_finishes_the_row() {
         &document,
         &mut MediaPmState::default(),
         &cas,
-        true,
         &ConductorState::new_empty(),
         &NickelDocument::default(),
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -251,7 +248,6 @@ async fn sync_hierarchy_marks_a_failed_entry_error() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -370,7 +366,6 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),

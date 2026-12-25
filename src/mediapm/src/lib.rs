@@ -585,12 +585,30 @@ pub fn merge_runtime_storage(
                     &override_value.paths.conductor.step_outputs,
                     &config_value.paths.conductor.step_outputs,
                 ),
-                conductor_config: std::path::PathBuf::new(),
-                conductor_generated_config: std::path::PathBuf::new(),
-                conductor_state_config: std::path::PathBuf::new(),
-                conductor_schema_dir: std::path::PathBuf::new(),
-                env_file: std::path::PathBuf::new(),
-                env_generated_file: std::path::PathBuf::new(),
+                conductor_config: pick_path(
+                    &override_value.paths.conductor.conductor_config,
+                    &config_value.paths.conductor.conductor_config,
+                ),
+                conductor_generated_config: pick_path(
+                    &override_value.paths.conductor.conductor_generated_config,
+                    &config_value.paths.conductor.conductor_generated_config,
+                ),
+                conductor_state_config: pick_path(
+                    &override_value.paths.conductor.conductor_state_config,
+                    &config_value.paths.conductor.conductor_state_config,
+                ),
+                conductor_schema_dir: pick_path(
+                    &override_value.paths.conductor.conductor_schema_dir,
+                    &config_value.paths.conductor.conductor_schema_dir,
+                ),
+                env_file: pick_path(
+                    &override_value.paths.conductor.env_file,
+                    &config_value.paths.conductor.env_file,
+                ),
+                env_generated_file: pick_path(
+                    &override_value.paths.conductor.env_generated_file,
+                    &config_value.paths.conductor.env_generated_file,
+                ),
             },
             mediapm_dir: pick_path(
                 &override_value.paths.mediapm_dir,
@@ -604,56 +622,23 @@ pub fn merge_runtime_storage(
                 &override_value.paths.mediapm_state_config,
                 &config_value.paths.mediapm_state_config,
             ),
-            conductor_config: pick_path(
-                &override_value.paths.conductor_config,
-                &config_value.paths.conductor_config,
-            ),
-            conductor_generated_config: pick_path(
-                &override_value.paths.conductor_generated_config,
-                &config_value.paths.conductor_generated_config,
-            ),
-            conductor_state_config: pick_path(
-                &override_value.paths.conductor_state_config,
-                &config_value.paths.conductor_state_config,
-            ),
-            conductor_schema_dir: pick_path(
-                &override_value.paths.conductor_schema_dir,
-                &config_value.paths.conductor_schema_dir,
-            ),
-            env_file: pick_path(&override_value.paths.env_file, &config_value.paths.env_file),
-            env_generated_file: pick_path(
-                &override_value.paths.env_generated_file,
-                &config_value.paths.env_generated_file,
-            ),
             mediapm_schema_dir: pick_path(
                 &override_value.paths.mediapm_schema_dir,
                 &config_value.paths.mediapm_schema_dir,
             ),
         },
         materialization: config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                provisioned_tool_payload_staging: pick_unless_default(
-                    override_value.materialization.conductor.provisioned_tool_payload_staging,
-                    config_value.materialization.conductor.provisioned_tool_payload_staging,
-                    &mediapm_conductor::PayloadStaging::InPlace,
-                ),
-            },
-            materialization_preference_order: pick_unless_default(
-                override_value.materialization.materialization_preference_order.clone(),
-                config_value.materialization.materialization_preference_order.clone(),
-                &config::defaults::default_materialization_preference_order(),
+            strategy_order: pick_unless_default(
+                override_value.materialization.strategy_order.clone(),
+                config_value.materialization.strategy_order.clone(),
+                &config::defaults::default_strategy_order(),
             ),
-            verify_materialization: pick_unless_default(
-                override_value.materialization.verify_materialization,
-                config_value.materialization.verify_materialization,
-                &config::defaults::default_verify_materialization(),
-            ),
-            path_sanitization: if override_value.materialization.path_sanitization
-                == config::SanitizeNamesConfig::Inherit
+            sanitize_paths: if override_value.materialization.sanitize_paths
+                == config::defaults::default_sanitize_paths()
             {
-                config_value.materialization.path_sanitization.clone()
+                config_value.materialization.sanitize_paths.clone()
             } else {
-                override_value.materialization.path_sanitization.clone()
+                override_value.materialization.sanitize_paths.clone()
             },
         },
         lifecycle: config::RuntimeLifecycleConfig {
@@ -678,9 +663,6 @@ pub fn merge_runtime_storage(
                     config_value.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
                     mediapm_conductor::defaults::default_cas_reconstructed_cache_ttl_seconds(),
                 ),
-                // Unlike the others, this one reads the explicit override rather
-                // than a default-valued sentinel, so an explicit 86400 still beats
-                // a document that states another value.
                 provisioned_tool_ttl_seconds: override_value
                     .provisioned_tool_ttl_override
                     .unwrap_or(config_value.lifecycle.conductor.provisioned_tool_ttl_seconds),
@@ -695,6 +677,13 @@ pub fn merge_runtime_storage(
             conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
                 platform_inherited_env_vars: merged_platform_inherited_env_vars,
             },
+        },
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            provisioned_tool_payload_staging: pick_unless_default(
+                override_value.conductor.provisioned_tool_payload_staging,
+                config_value.conductor.provisioned_tool_payload_staging,
+                &mediapm_conductor::PayloadStaging::InPlace,
+            ),
         },
         cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
             config_value.cas
@@ -734,8 +723,6 @@ pub fn merge_runtime_storage(
         },
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),
-        // Consumed into `lifecycle.provisioned_tool_ttl_seconds` above, so the
-        // merged value carries no pending override.
         provisioned_tool_ttl_override: None,
         self_binary_dir_override: override_value.self_binary_dir_override.clone(),
     }

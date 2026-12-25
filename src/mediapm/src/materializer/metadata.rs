@@ -642,7 +642,7 @@ mod tests {
     use super::*;
     use crate::config::MediaPmState;
     use crate::config::hierarchy_types::{
-        HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat, SanitizeNamesConfig,
+        HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat,
     };
     use crate::config::source_types::{MediaMetadataVariantBinding, MediaStep, MediaStepTool};
     use crate::config::{GenericOutputVariantConfig, OutputVariantValue};
@@ -694,7 +694,7 @@ mod tests {
                 rename_files: vec![],
                 format: PlaylistFormat::M3u8,
                 ids: vec![],
-                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                sanitize_names: crate::config::SanitizeNamesConfig::Default,
                 children: vec![],
             }],
             ..MediaPmDocument::default()
@@ -782,7 +782,6 @@ mod tests {
             &document,
             &mut state,
             &cas,
-            false,
             &ConductorState::new_empty(),
             &NickelDocument::default(),
             &crate::conductor_bridge::sync::ToolDeployments::empty(),

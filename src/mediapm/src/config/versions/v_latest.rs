@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v15.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v16.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v15.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v16.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -33,41 +33,26 @@ use super::super::{
 // The runtime records below and their parent are closed, like every persisted
 // boundary shape. `load_mediapm_document` evaluates the Nickel source and
 // deserializes the result without applying the active Nickel contract, so this boundary is the
-// only place a misspelt key can be rejected: a `materialization` record read
-// through a tolerant struct would drop the typo and leave the document running
-// the default the user meant to override.
+// only place a misspelt key can be rejected.
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePathsConfigLatest {
-    /// Directory step outputs are written under.
-    ///
-    /// `None` means the document omitted the setting and the runtime resolves
-    /// `<mediapm dir>/outputs`. An explicit relative value resolves against
-    /// the directory holding the outermost Nickel config file; an absolute
-    /// path is allowed but not recommended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_outputs: Option<String>,
+    /// Conductor-owned path settings (`step_outputs` and conductor config/env paths).
+    #[serde(flatten, default)]
+    pub conductor: mediapm_conductor::config::RuntimePathsConfig,
+    /// Override for the mediapm runtime/state root.
     #[serde(default)]
     pub mediapm_dir: Option<String>,
+    /// Override for the materialized library root.
     #[serde(default)]
     pub hierarchy_root_dir: Option<String>,
+    /// Override for the mediapm state document.
     #[serde(default)]
     pub mediapm_state_config: Option<String>,
-    #[serde(default)]
-    pub conductor_config: Option<String>,
-    #[serde(default)]
-    pub conductor_generated_config: Option<String>,
-    #[serde(default)]
-    pub conductor_state_config: Option<String>,
-    #[serde(default)]
-    pub conductor_schema_dir: Option<String>,
+    /// Override for the mediapm contract export directory.
     #[serde(default)]
     pub mediapm_schema_dir: Option<String>,
-    #[serde(default)]
-    pub env_file: Option<String>,
-    #[serde(default)]
-    pub env_generated_file: Option<String>,
 }
 
 /// Wire shape of the `auth` config block.
@@ -98,45 +83,23 @@ impl AuthConfigLatest {
 }
 
 /// Wire shape of the materialization runtime group.
-///
-/// The conductor-owned staging strategy keeps its type and default; mediapm
-/// adds only its own knobs.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeMaterializationConfigLatest {
-    /// The conductor-owned default staging strategy.
-    ///
-    /// Spelled out instead of flattened: serde does not enforce
-    /// `deny_unknown_fields` across a flattened field, so a misspelt key here
-    /// would decode as the default instead of being rejected.
-    #[serde(default)]
-    pub payload_staging: mediapm_conductor::config::PayloadStaging,
+    /// Fallback order for filesystem materialization methods.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_materialization_preference_order"
+        deserialize_with = "deserialize_optional_strategy_order"
     )]
-    pub materialization_preference_order: Option<Vec<MaterializationMethod>>,
+    pub strategy_order: Option<Vec<MaterializationMethod>>,
+    /// Global path sanitization (`bool | object`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_materialization: Option<bool>,
-    /// How mediapm sanitizes materialized path components.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path_sanitization: Option<SanitizeNamesConfig>,
+    pub sanitize_paths: Option<SanitizeNamesConfig>,
 }
 
-/// Deserializes the boundary's optional materialization preference order.
-///
-/// `None` stays `None`, so an absent knob still means "the default order".
-/// A present list goes through the same rule the resolved type uses, because
-/// the document path reads this field and never the resolved one: an empty
-/// list would otherwise reach the materializer and leave every entry with no
-/// method to try.
-///
-/// # Errors
-///
-/// Returns a deserialization error when a present list is empty or repeats a
-/// method.
-fn deserialize_optional_materialization_preference_order<'de, D>(
+/// Deserializes the boundary's optional materialization strategy order.
+fn deserialize_optional_strategy_order<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<MaterializationMethod>>, D::Error>
 where
@@ -145,46 +108,20 @@ where
     let methods = Option::<Vec<MaterializationMethod>>::deserialize(deserializer)?;
 
     if let Some(methods) = &methods {
-        super::super::validate_materialization_preference_order(methods)
-            .map_err(serde::de::Error::custom)?;
+        super::super::validate_strategy_order(methods).map_err(serde::de::Error::custom)?;
     }
 
     Ok(methods)
 }
 
-/// Resolves the library-wide staging strategy a boundary value names.
-///
-/// An unset boundary field means the default strategy, which is `in_place`.
-/// This is the single place that rule lives, so the resolver below and
-/// [`super::MediaPmDocument::effective_payload_staging`] cannot disagree about
-/// what a document that chose nothing actually asked for.
-pub(crate) fn resolved_library_payload_staging(
-    materialization: &RuntimeMaterializationConfigLatest,
-) -> mediapm_conductor::PayloadStaging {
-    materialization.payload_staging
-}
-
-/// Resolves the materialization preference order a boundary value names.
-///
-/// An unset boundary field means the default order; a present one is returned
-/// as written. This is the single place that rule lives, so the resolver below
-/// and [`super::resolve_materialization_preference_order`] cannot disagree.
-pub(crate) fn resolved_materialization_preference_order(
+/// Resolves the materialization strategy order a boundary value names.
+pub(crate) fn resolved_strategy_order(
     materialization: &RuntimeMaterializationConfigLatest,
 ) -> Vec<MaterializationMethod> {
-    materialization
-        .materialization_preference_order
-        .clone()
-        .unwrap_or_else(defaults::default_materialization_preference_order)
+    materialization.strategy_order.clone().unwrap_or_else(defaults::default_strategy_order)
 }
 
 /// Wire shape of the lifecycle runtime group.
-///
-/// The conductor-owned timings are spelled out instead of flattened: serde
-/// does not enforce `deny_unknown_fields` across a flattened field, so a
-/// misspelt key would decode as the default instead of being rejected. The
-/// mediapm-only metadata-cache TTL is added here and never appears in a
-/// conductor document.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -207,9 +144,6 @@ pub struct RuntimeLifecycleConfigLatest {
 }
 
 /// Wire shape of the environment runtime group.
-///
-/// The field is spelled out instead of flattening the conductor's group so
-/// `deny_unknown_fields` still applies at this boundary.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeEnvironmentConfigLatest {
@@ -228,6 +162,9 @@ pub struct MediaRuntimeStorageLatest {
     pub lifecycle: RuntimeLifecycleConfigLatest,
     #[serde(default)]
     pub environment: RuntimeEnvironmentConfigLatest,
+    /// Conductor-owned runtime settings (payload staging).
+    #[serde(default)]
+    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
     /// Conductor-owned CAS read-verification settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cas: Option<RuntimeCasConfig>,
@@ -235,11 +172,6 @@ pub struct MediaRuntimeStorageLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_outputs: Option<StepOutputPolicy>,
     /// Conductor-owned instance-key secret policy.
-    ///
-    /// The active contract declares the group with a default record, so the
-    /// boundary defaults it too: a document without a version marker is
-    /// deserialized without contract validation, and its defaults must agree
-    /// with the contract's.
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
 
@@ -264,12 +196,6 @@ pub fn resolve_auth_config(auth: &AuthConfigLatest) -> super::super::AuthConfig 
 
 /// Resolves a boundary [`MediaRuntimeStorageLatest`] into the resolved
 /// [`MediaRuntimeStorage`] model.
-///
-/// Unset boundary path values map to an empty `PathBuf` so the override
-/// machinery (`pick_path`/`opt_path`/`pathbuf_to_opt`) treats them as "no
-/// override" and the `MediaPmPaths::from_root` defaults win. Populating
-/// defaults here would redirect saves to a different path than the one
-/// `MediaPmPaths` exposes for reads.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -280,21 +206,17 @@ pub fn resolve_runtime_storage(
     auth: &AuthConfigLatest,
     _base: &RuntimeBasePaths,
 ) -> MediaRuntimeStorage {
+    let conductor_paths = &latest.paths.conductor;
     MediaRuntimeStorage {
         paths: super::super::RuntimePathsConfig {
             conductor: mediapm_conductor::config::RuntimePathsConfig {
-                step_outputs: latest
-                    .paths
-                    .step_outputs
-                    .clone()
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_default(),
-                conductor_config: std::path::PathBuf::new(),
-                conductor_generated_config: std::path::PathBuf::new(),
-                conductor_state_config: std::path::PathBuf::new(),
-                conductor_schema_dir: std::path::PathBuf::new(),
-                env_file: std::path::PathBuf::new(),
-                env_generated_file: std::path::PathBuf::new(),
+                step_outputs: conductor_paths.step_outputs.clone(),
+                conductor_config: conductor_paths.conductor_config.clone(),
+                conductor_generated_config: conductor_paths.conductor_generated_config.clone(),
+                conductor_state_config: conductor_paths.conductor_state_config.clone(),
+                conductor_schema_dir: conductor_paths.conductor_schema_dir.clone(),
+                env_file: conductor_paths.env_file.clone(),
+                env_generated_file: conductor_paths.env_generated_file.clone(),
             },
             mediapm_dir: latest
                 .paths
@@ -314,72 +236,27 @@ pub fn resolve_runtime_storage(
                 .clone()
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default(),
-            conductor_config: latest
-                .paths
-                .conductor_config
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
-            conductor_generated_config: latest
-                .paths
-                .conductor_generated_config
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
-            conductor_state_config: latest
-                .paths
-                .conductor_state_config
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
-            conductor_schema_dir: latest
-                .paths
-                .conductor_schema_dir
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
             mediapm_schema_dir: latest
                 .paths
                 .mediapm_schema_dir
                 .clone()
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default(),
-            env_file: latest
-                .paths
-                .env_file
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
-            env_generated_file: latest
-                .paths
-                .env_generated_file
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
         },
         materialization: super::super::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                provisioned_tool_payload_staging: latest.materialization.payload_staging,
-            },
-            materialization_preference_order: resolved_materialization_preference_order(
-                &latest.materialization,
-            ),
-            verify_materialization: latest
+            strategy_order: resolved_strategy_order(&latest.materialization),
+            sanitize_paths: latest
                 .materialization
-                .verify_materialization
-                .unwrap_or_else(defaults::default_verify_materialization),
-            path_sanitization: latest
-                .materialization
-                .path_sanitization
+                .sanitize_paths
                 .clone()
-                .unwrap_or_else(defaults::default_path_sanitization),
+                .unwrap_or_else(defaults::default_sanitize_paths),
         },
         lifecycle: super::super::RuntimeLifecycleConfig {
             conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
                 instance_ttl_seconds: latest
                     .lifecycle
                     .instance_ttl_seconds
-                    .unwrap_or_else(mediapm_conductor::defaults::default_instance_ttl_seconds),
+                    .unwrap_or_else(defaults::default_instance_ttl_seconds),
                 conductor_maintenance_interval_seconds: latest
                     .lifecycle
                     .conductor_maintenance_interval_seconds
@@ -395,9 +272,7 @@ pub fn resolve_runtime_storage(
                 provisioned_tool_ttl_seconds: latest
                     .lifecycle
                     .provisioned_tool_ttl_seconds
-                    .unwrap_or_else(
-                        mediapm_conductor::defaults::default_provisioned_tool_ttl_seconds,
-                    ),
+                    .unwrap_or_else(defaults::default_provisioned_tool_ttl_seconds),
                 cas_reconstructed_cache_ttl_seconds: latest
                     .lifecycle
                     .cas_reconstructed_cache_ttl_seconds
@@ -419,12 +294,12 @@ pub fn resolve_runtime_storage(
                     .unwrap_or_default(),
             },
         },
-        cas: latest.cas.unwrap_or_default(),
-        step_outputs: latest.step_outputs.unwrap_or_default(),
+        conductor: latest.conductor.clone(),
+        cas: latest.cas.clone().unwrap_or_default(),
+        step_outputs: latest.step_outputs.clone().unwrap_or_default(),
         auth: resolve_auth_config(auth),
-        instance_key_secret: latest.instance_key_secret,
-
-        tools: latest.tools.clone(),
+        instance_key_secret: latest.instance_key_secret.clone(),
+        tools: BTreeMap::new(),
         cache_root_override: None,
         provisioned_tool_ttl_override: None,
         self_binary_dir_override: None,

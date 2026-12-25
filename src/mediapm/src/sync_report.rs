@@ -185,8 +185,6 @@ mod tests {
 /// `sync_library(verify)` signature with no observer.
 #[derive(Default)]
 pub struct SyncLibraryOptions {
-    /// Verify materialized content by re-hashing committed files.
-    pub verify_materialization: bool,
     /// CLI-level recheck override: `Some(Always)` re-resolves even a recorded
     /// deployment that matches, `None` lets each tool's `recheck_seconds`
     /// decide. Recheck never bypasses the metadata cache; that cache's

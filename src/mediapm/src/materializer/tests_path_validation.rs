@@ -63,7 +63,6 @@ async fn regression_sync_hierarchy_rejects_parent_traversal_component() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -132,7 +131,6 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
         &document,
         &mut state,
         &cas,
-        true,
         &conductor_state,
         &generated_doc,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
@@ -195,38 +193,43 @@ fn sanitize_and_validate_hierarchy_paths_returns_parsed_components() {
     let document = single_media_document("src1", HierarchyPath::simple("album"));
     let mut flattened = flatten_hierarchy_nodes_for_runtime(
         &document.hierarchy,
-        &crate::config::SanitizeNamesConfig::Enabled,
+        &crate::config::SanitizeNamesConfig::Default,
     )
     .unwrap();
     flattened[0].path_components = vec!["AC/DC".to_string()];
 
-    let validated = sanitize_and_validate_hierarchy_paths(flattened).unwrap();
+    let validated = sanitize_and_validate_hierarchy_paths(
+        flattened,
+        &crate::config::SanitizeNamesConfig::Default,
+    )
+    .unwrap();
     assert_eq!(validated.len(), 1);
     assert_eq!(validated[0].relative_path_text(), "AC_DC");
 }
 
 /// The document-wide path-sanitization policy reaches the entries, so
-/// `runtime.materialization.path_sanitization` decides whether a reserved
+/// `runtime.materialization.sanitize_paths` decides whether a reserved
 /// character in an interpolated component is rewritten or rejected.
 ///
 /// A declared component cannot carry a reserved character (the config
 /// boundary rejects it), so the entry's path is overwritten after flattening,
 /// which is the same seam an interpolated component reaches.
 #[test]
-fn path_sanitization_comes_from_the_document() {
+fn sanitize_paths_comes_from_the_document() {
     let sanitize = |policy: SanitizeNamesConfig| {
         let mut document = single_media_document("src1", HierarchyPath::simple("album"));
-        document.runtime.materialization.path_sanitization = Some(policy);
+        let global = policy.clone();
+        document.runtime.materialization.sanitize_paths = Some(policy);
         let mut flattened = flatten_hierarchy_nodes_for_runtime(
             &document.hierarchy,
-            &crate::config::versions::resolve_path_sanitization(&document.runtime),
+            &crate::config::versions::resolve_sanitize_paths(&document.runtime),
         )
         .unwrap();
         flattened[0].path_components = vec!["AC/DC".to_string()];
-        sanitize_and_validate_hierarchy_paths(flattened)
+        sanitize_and_validate_hierarchy_paths(flattened, &global)
     };
 
-    for policy in [SanitizeNamesConfig::Enabled, SanitizeNamesConfig::Inherit] {
+    for policy in [SanitizeNamesConfig::Default, SanitizeNamesConfig::Default] {
         let resolved = sanitize(policy.clone())
             .unwrap_or_else(|err| panic!("{policy:?} must rewrite the separator: {err}"));
         assert_eq!(resolved[0].relative_path_text(), "AC_DC");
@@ -250,11 +253,14 @@ fn sanitize_and_validate_hierarchy_paths_rejects_parent_traversal_component() {
     let document = single_media_document("src1", HierarchyPath::simple(".."));
     let flattened = flatten_hierarchy_nodes_for_runtime(
         &document.hierarchy,
-        &crate::config::SanitizeNamesConfig::Enabled,
+        &crate::config::SanitizeNamesConfig::Default,
     )
     .unwrap();
-    let err = sanitize_and_validate_hierarchy_paths(flattened)
-        .expect_err("a '..' component must fail the sanitizer");
+    let err = sanitize_and_validate_hierarchy_paths(
+        flattened,
+        &crate::config::SanitizeNamesConfig::Default,
+    )
+    .expect_err("a '..' component must fail the sanitizer");
     assert!(
         err.to_string().contains("must not be '.' or '..'"),
         "unexpected rejection reason: {err}"

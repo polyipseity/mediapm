@@ -536,8 +536,7 @@ async fn an_untouched_output_skips_whatever_method_produced_it() {
         hierarchy_root: root.path().to_path_buf(),
         cas,
         flattened: Vec::new(),
-        verify_materialization: false,
-        materialization_order: defaults::default_materialization_preference_order(),
+        materialization_order: defaults::default_strategy_order(),
         notices: std::sync::Mutex::new(Vec::new()),
         recorded_hashes: outputs
             .iter()

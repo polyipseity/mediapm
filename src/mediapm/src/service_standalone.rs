@@ -80,15 +80,19 @@ pub fn resolve_effective_paths_for_root(
     let overrides = MediaPmPathOverrides {
         mediapm_dir: opt_path(&runtime_storage_overrides.paths.mediapm_dir),
         hierarchy_root_dir: opt_path(&runtime_storage_overrides.paths.hierarchy_root_dir),
-        conductor_config: opt_path(&runtime_storage_overrides.paths.conductor_config),
+        conductor_config: opt_path(&runtime_storage_overrides.paths.conductor.conductor_config),
         conductor_generated_config: opt_path(
-            &runtime_storage_overrides.paths.conductor_generated_config,
+            &runtime_storage_overrides.paths.conductor.conductor_generated_config,
         ),
-        conductor_state_config: opt_path(&runtime_storage_overrides.paths.conductor_state_config),
-        conductor_schema_dir: opt_path(&runtime_storage_overrides.paths.conductor_schema_dir),
+        conductor_state_config: opt_path(
+            &runtime_storage_overrides.paths.conductor.conductor_state_config,
+        ),
+        conductor_schema_dir: opt_path(
+            &runtime_storage_overrides.paths.conductor.conductor_schema_dir,
+        ),
         media_state_config: opt_path(&runtime_storage_overrides.paths.mediapm_state_config),
-        env_file: opt_path(&runtime_storage_overrides.paths.env_file),
-        env_generated_file: opt_path(&runtime_storage_overrides.paths.env_generated_file),
+        env_file: opt_path(&runtime_storage_overrides.paths.conductor.env_file),
+        env_generated_file: opt_path(&runtime_storage_overrides.paths.conductor.env_generated_file),
         auth_file: opt_path(&runtime_storage_overrides.auth.file),
         mediapm_schema_dir: if runtime_storage_overrides
             .paths

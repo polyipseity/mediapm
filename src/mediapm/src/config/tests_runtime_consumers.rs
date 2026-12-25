@@ -74,20 +74,16 @@ const CONSUMERS: &[(&str, &str)] = &[
         "Conductor::with_provisioned_tool_ttl_seconds and tool provisioning",
     ),
     (
-        "runtime.materialization.materialization_preference_order",
-        "resolve_materialization_preference_order selects the materializer's method order",
+        "runtime.conductor.provisioned_tool_payload_staging",
+        "effective_payload_staging (mediapm/src/conductor_bridge/sync)",
     ),
     (
-        "runtime.materialization.payload_staging",
-        "stamp_payload_staging / effective_payload_staging (mediapm/src/conductor_bridge/sync)",
+        "runtime.materialization.strategy_order",
+        "resolve_strategy_order selects the materializer's method order",
     ),
     (
-        "runtime.materialization.verify_materialization",
-        "main::sync_library_options feeds SyncLibraryOptions::verify_materialization",
-    ),
-    (
-        "runtime.materialization.path_sanitization",
-        "resolve_path_sanitization feeds flatten_hierarchy_nodes_for_runtime",
+        "runtime.materialization.sanitize_paths",
+        "resolve_sanitize_paths feeds flatten_hierarchy_nodes_for_runtime",
     ),
     ("runtime.paths.conductor_config", "MediaPmPaths::conductor_user_ncl"),
     ("runtime.paths.conductor_generated_config", "MediaPmPaths::conductor_generated_ncl"),
@@ -128,9 +124,10 @@ fn leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String
 /// a `skip_serializing_if` when the enumeration runs.
 fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     let mut boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    boundary.paths.step_outputs = Some("outputs".to_string());
-    boundary.materialization.payload_staging = mediapm_conductor::PayloadStaging::InPlace;
-    boundary.materialization.path_sanitization = Some(crate::config::SanitizeNamesConfig::Enabled);
+    boundary.paths.conductor.step_outputs = std::path::PathBuf::from("outputs");
+    boundary.conductor.provisioned_tool_payload_staging =
+        mediapm_conductor::PayloadStaging::InPlace;
+    boundary.materialization.sanitize_paths = Some(crate::config::SanitizeNamesConfig::Default);
     boundary.environment.platform_inherited_env_vars =
         Some(mediapm_conductor::config::PlatformInheritedEnvVars {
             windows: vec!["PATH".to_string()],

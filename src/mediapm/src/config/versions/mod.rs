@@ -4,7 +4,7 @@
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
 //! versioned contracts are `v1.ncl` through `v<N>.ncl`, where `N` is
-//! `mod.ncl`'s `current_version` (15 today); `mod.ncl` is the registry that
+//! `mod.ncl`'s `current_version` (16 today); `mod.ncl` is the registry that
 //! owns `current_version`, `supported_versions`, and the `migrate_to`
 //! dispatch. Each version file owns the migrations that touch it: `vN.ncl`
 //! exports `migrate_v(N-1)_to_vN` for `N > 1`, and `migrate_v(N+1)_to_vN`
@@ -28,9 +28,9 @@
 //! `versions/` can see it:
 //!
 //! - [`resolve_runtime_storage`] — read direction, boundary to resolved.
-//! - [`resolve_materialization_preference_order`] — read direction for the one
+//! - [`resolve_strategy_order`] — read direction for the one
 //!   knob a caller needs without resolving the whole storage model.
-//! - [`resolve_path_sanitization`] — read direction for the one sanitization
+//! - [`resolve_sanitize_paths`] — read direction for the one sanitization
 //!   knob a caller needs without resolving the whole storage model.
 //! - [`runtime_boundary`] — write direction, resolved intent to a boundary
 //!   value whose every knob is spelled out.
@@ -121,9 +121,12 @@ pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
 /// The `v14.ncl` contract, which owns the migration up from `v13` and down
 /// from `v15`.
 pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
-/// The `v15.ncl` contract, the active version, which owns the migration up
-/// from `v14`.
+/// The `v15.ncl` contract, which owns the migration up from `v14` and down
+/// from `v16`.
 pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
+/// The `v16.ncl` contract, the active version, which owns the migration up
+/// from `v15`.
+pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -148,6 +151,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v13.ncl", V13_NCL_SOURCE),
     ("v14.ncl", V14_NCL_SOURCE),
     ("v15.ncl", V15_NCL_SOURCE),
+    ("v16.ncl", V16_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -194,43 +198,22 @@ pub fn resolve_auth_config(auth: &AuthConfigLatest) -> super::AuthConfig {
     v_latest::resolve_auth_config(auth)
 }
 
-/// Resolves the materialization preference order a document asks for.
+/// Resolves the materialization strategy order a document asks for.
 ///
-/// This is a read-direction entry point for the one boundary knob the
-/// materializer needs on its own, so it can reach that value without naming
-/// the boundary type or restating the `None`-means-default rule that
-/// [`resolve_runtime_storage`] already owns.
-///
-/// Unset means [`defaults::default_materialization_preference_order`].
+/// Unset means [`defaults::default_strategy_order`].
 #[must_use]
-pub fn resolve_materialization_preference_order(
+pub fn resolve_strategy_order(
     latest: &MediaRuntimeStorageLatest,
 ) -> Vec<super::MaterializationMethod> {
-    v_latest::resolved_materialization_preference_order(&latest.materialization)
+    v_latest::resolved_strategy_order(&latest.materialization)
 }
 
-/// Resolves the path-sanitization policy a document asks for.
+/// Resolves the global path-sanitization policy a document asks for.
 ///
-/// The read-direction counterpart of the materialization preference order: the
-/// materializer hands this to hierarchy flattening as the policy an entry
-/// inherits when it states none of its own.
-///
-/// Unset means [`defaults::default_path_sanitization`] (`inherit`), and
-/// `inherit` at the document root has no parent, so it resolves to the
-/// materializer's global default,
-/// [`SanitizeNamesConfig::Enabled`](crate::config::SanitizeNamesConfig::Enabled): reserved
-/// characters in interpolated components are rewritten rather than rejected.
+/// Unset means [`defaults::default_sanitize_paths`] (`true` = default map).
 #[must_use]
-pub fn resolve_path_sanitization(latest: &MediaRuntimeStorageLatest) -> super::SanitizeNamesConfig {
-    match latest
-        .materialization
-        .path_sanitization
-        .clone()
-        .unwrap_or_else(defaults::default_path_sanitization)
-    {
-        super::SanitizeNamesConfig::Inherit => super::SanitizeNamesConfig::Enabled,
-        stated => stated,
-    }
+pub fn resolve_sanitize_paths(latest: &MediaRuntimeStorageLatest) -> super::SanitizeNamesConfig {
+    latest.materialization.sanitize_paths.clone().unwrap_or_else(defaults::default_sanitize_paths)
 }
 
 /// The runtime knobs a document may deviate from the spelled-out defaults by.
@@ -277,10 +260,10 @@ pub struct RuntimeBoundaryDeviations {
     /// [`DEFAULT_INSTANCE_TTL_SECONDS`](crate::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS).
     pub instance_ttl_seconds: Option<u64>,
 
-    /// Value for `materialization.path_sanitization`.
+    /// Value for `materialization.sanitize_paths`.
     ///
-    /// Unset leaves the record absent, which the runtime reads as `inherit`.
-    pub path_sanitization: Option<super::SanitizeNamesConfig>,
+    /// Unset leaves the default (`true`) in effect.
+    pub sanitize_paths: Option<super::SanitizeNamesConfig>,
 
     /// Value for `environment.platform_inherited_env_vars`.
     ///
@@ -340,76 +323,48 @@ fn spelled_path(knob: &str) -> String {
 
 /// Builds a boundary runtime-storage value with every knob spelled out.
 ///
-/// This is the write-direction counterpart to [`resolve_runtime_storage`] and
-/// the only way a caller outside `versions/` obtains a boundary value. The
-/// returned type is named here, inside `versions/`, so a caller never has to
-/// name it — the value goes straight into
-/// [`MediaPmDocument::runtime`](document::MediaPmDocument::runtime):
-///
-/// ```
-/// # use mediapm::config::{MediaPmDocument, versions};
-/// # fn main() {
-/// let mut document = MediaPmDocument::default();
-/// document.runtime = versions::runtime_boundary(versions::RuntimeBoundaryDeviations {
-///     hierarchy_root_dir: Some("media".to_string()),
-///     ..Default::default()
-/// });
-/// assert_eq!(document.runtime.paths.hierarchy_root_dir.as_deref(), Some("media"));
-/// # }
-/// ```
-///
-/// Every knob absent from `deviations` is written out explicitly — the scalar
-/// ones from [`defaults`], the path ones from
-/// `spelled_path_layout` — so the produced document documents the whole
-/// runtime surface rather than only the interesting parts. Two knobs are left
-/// absent instead: the staging default, because absent already means `in_place`
-/// and spelling it out would restate the default rather than record a decision,
-/// and `auth_file`, because its default follows the effective `mediapm_dir`
-/// rather than a fixed workspace-relative path. `path_sanitization` is written
-/// only when a deviation states it, since an absent record means `inherit`.
+/// Every knob absent from `deviations` is written out explicitly where the
+/// layout/default is stable. `sanitize_paths` is written only when stated.
 #[must_use]
 pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeStorageLatest {
     let RuntimeBoundaryDeviations {
         hierarchy_root_dir,
         mediapm_state_config,
         instance_ttl_seconds,
-        path_sanitization,
+        sanitize_paths,
         platform_inherited_env_vars,
     } = deviations;
 
     MediaRuntimeStorageLatest {
         paths: RuntimePathsConfigLatest {
-            // Left unset: the runtime computes `<mediapm dir>/outputs`, and an
-            // explicit relative default here would pin a path the layout has
-            // not resolved yet.
-            step_outputs: None,
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: std::path::PathBuf::new(),
+                conductor_config: std::path::PathBuf::from(spelled_path("conductor_config")),
+                conductor_generated_config: std::path::PathBuf::from(spelled_path(
+                    "conductor_generated_config",
+                )),
+                conductor_state_config: std::path::PathBuf::from(spelled_path(
+                    "conductor_state_config",
+                )),
+                conductor_schema_dir: std::path::PathBuf::from(spelled_path(
+                    "conductor_schema_dir",
+                )),
+                env_file: std::path::PathBuf::from(spelled_path("env_file")),
+                env_generated_file: std::path::PathBuf::from(spelled_path("env_generated_file")),
+            },
             mediapm_dir: Some(spelled_path("mediapm_dir")),
             hierarchy_root_dir: Some(
                 hierarchy_root_dir.unwrap_or_else(|| spelled_path("hierarchy_root_dir")),
             ),
-            // Flat `Option<String>` in the boundary, three states in the
-            // deviation: the deviation's `Some(None)` is what lands here as
-            // `None`, so an explicitly-unset knob stays unset instead of
-            // collapsing back to the spelled-out default.
             mediapm_state_config: match mediapm_state_config {
                 Some(explicit) => explicit,
                 None => Some(spelled_path("mediapm_state_config")),
             },
-            conductor_config: Some(spelled_path("conductor_config")),
-            conductor_generated_config: Some(spelled_path("conductor_generated_config")),
-            conductor_state_config: Some(spelled_path("conductor_state_config")),
-            conductor_schema_dir: Some(spelled_path("conductor_schema_dir")),
             mediapm_schema_dir: Some(spelled_path("mediapm_schema_dir")),
-            env_file: Some(spelled_path("env_file")),
-            env_generated_file: Some(spelled_path("env_generated_file")),
         },
         materialization: RuntimeMaterializationConfigLatest {
-            payload_staging: mediapm_conductor::PayloadStaging::InPlace,
-            materialization_preference_order: Some(
-                defaults::default_materialization_preference_order(),
-            ),
-            verify_materialization: Some(defaults::default_verify_materialization()),
-            path_sanitization,
+            strategy_order: Some(defaults::default_strategy_order()),
+            sanitize_paths,
         },
         lifecycle: {
             let conductor = mediapm_conductor::config::RuntimeLifecycleConfig::default();
@@ -432,6 +387,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             }
         },
         environment: RuntimeEnvironmentConfigLatest { platform_inherited_env_vars },
+        conductor: mediapm_conductor::config::RuntimeConductorConfig::default(),
         cas: Some(mediapm_conductor::config::RuntimeCasConfig::default()),
         step_outputs: Some(mediapm_conductor::config::StepOutputPolicy::default()),
         instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig::default(),
@@ -541,24 +497,40 @@ pub fn explicit_document(
 
     let runtime = MediaRuntimeStorageLatest {
         paths: RuntimePathsConfigLatest {
-            step_outputs: Some(document_path_string(&step_outputs_root, &conductor_config_dir)?),
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: std::path::PathBuf::from(document_path_string(
+                    &step_outputs_root,
+                    &conductor_config_dir,
+                )?),
+                conductor_config: std::path::PathBuf::from(document_path_string(
+                    &layout.conductor_user_ncl,
+                    config_dir,
+                )?),
+                conductor_generated_config: std::path::PathBuf::from(document_path_string(
+                    &layout.conductor_generated_ncl,
+                    config_dir,
+                )?),
+                conductor_state_config: std::path::PathBuf::from(document_path_string(
+                    &layout.conductor_state_config,
+                    config_dir,
+                )?),
+                conductor_schema_dir: std::path::PathBuf::from(document_path_string(
+                    &layout.conductor_schema_dir,
+                    config_dir,
+                )?),
+                env_file: std::path::PathBuf::from(document_path_string(
+                    &layout.env_file,
+                    config_dir,
+                )?),
+                env_generated_file: std::path::PathBuf::from(document_path_string(
+                    &layout.env_generated_file,
+                    config_dir,
+                )?),
+            },
             mediapm_dir: Some(document_path_string(&layout.runtime_root, config_dir)?),
             hierarchy_root_dir: Some(document_path_string(&layout.hierarchy_root_dir, config_dir)?),
             mediapm_state_config: Some(document_path_string(
                 &layout.mediapm_state_json,
-                config_dir,
-            )?),
-            conductor_config: Some(document_path_string(&layout.conductor_user_ncl, config_dir)?),
-            conductor_generated_config: Some(document_path_string(
-                &layout.conductor_generated_ncl,
-                config_dir,
-            )?),
-            conductor_state_config: Some(document_path_string(
-                &layout.conductor_state_config,
-                config_dir,
-            )?),
-            conductor_schema_dir: Some(document_path_string(
-                &layout.conductor_schema_dir,
                 config_dir,
             )?),
             mediapm_schema_dir: layout
@@ -566,16 +538,10 @@ pub fn explicit_document(
                 .as_ref()
                 .map(|dir| document_path_string(dir, config_dir))
                 .transpose()?,
-            env_file: Some(document_path_string(&layout.env_file, config_dir)?),
-            env_generated_file: Some(document_path_string(&layout.env_generated_file, config_dir)?),
         },
         materialization: RuntimeMaterializationConfigLatest {
-            payload_staging: resolved.materialization.conductor.provisioned_tool_payload_staging,
-            materialization_preference_order: Some(
-                resolved.materialization.materialization_preference_order.clone(),
-            ),
-            verify_materialization: Some(resolved.materialization.verify_materialization),
-            path_sanitization: Some(resolved.materialization.path_sanitization.clone()),
+            strategy_order: Some(resolved.materialization.strategy_order.clone()),
+            sanitize_paths: Some(resolved.materialization.sanitize_paths.clone()),
         },
         lifecycle: RuntimeLifecycleConfigLatest {
             instance_ttl_seconds: Some(resolved.lifecycle.conductor.instance_ttl_seconds),
@@ -600,9 +566,10 @@ pub fn explicit_document(
                 resolved.environment.conductor.platform_inherited_env_vars.clone(),
             ),
         },
-        cas: Some(resolved.cas),
-        step_outputs: Some(resolved.step_outputs),
-        instance_key_secret: resolved.instance_key_secret,
+        conductor: resolved.conductor.clone(),
+        cas: Some(resolved.cas.clone()),
+        step_outputs: Some(resolved.step_outputs.clone()),
+        instance_key_secret: resolved.instance_key_secret.clone(),
         tools: BTreeMap::new(),
     };
 
@@ -635,13 +602,13 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
     MediaPmPathOverrides {
         mediapm_dir: stated(&resolved.paths.mediapm_dir),
         hierarchy_root_dir: stated(&resolved.paths.hierarchy_root_dir),
-        conductor_config: stated(&resolved.paths.conductor_config),
-        conductor_generated_config: stated(&resolved.paths.conductor_generated_config),
-        conductor_state_config: stated(&resolved.paths.conductor_state_config),
-        conductor_schema_dir: stated(&resolved.paths.conductor_schema_dir),
+        conductor_config: stated(&resolved.paths.conductor.conductor_config),
+        conductor_generated_config: stated(&resolved.paths.conductor.conductor_generated_config),
+        conductor_state_config: stated(&resolved.paths.conductor.conductor_state_config),
+        conductor_schema_dir: stated(&resolved.paths.conductor.conductor_schema_dir),
         media_state_config: stated(&resolved.paths.mediapm_state_config),
-        env_file: stated(&resolved.paths.env_file),
-        env_generated_file: stated(&resolved.paths.env_generated_file),
+        env_file: stated(&resolved.paths.conductor.env_file),
+        env_generated_file: stated(&resolved.paths.conductor.env_generated_file),
         auth_file: stated(&resolved.auth.file),
         mediapm_schema_dir: stated(&resolved.paths.mediapm_schema_dir).map(Some),
     }
@@ -713,6 +680,7 @@ fn apply_version_contract(
     let v13_path = dir.path().join("v13.ncl");
     let v14_path = dir.path().join("v14.ncl");
     let v15_path = dir.path().join("v15.ncl");
+    let v16_path = dir.path().join("v16.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -791,6 +759,11 @@ fn apply_version_contract(
     std::fs::write(&v15_path, V15_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v15.ncl".to_string(),
         path: v15_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v16_path, V16_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v16.ncl".to_string(),
+        path: v16_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -1124,6 +1097,48 @@ pub fn validate_v14_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v14_contract("validate_document_v14", source)
 }
 
+/// Applies one V15 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v15_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v15", contract_name, source)
+}
+
+/// Validates one V15 mediapm document source against the embedded `v15.ncl`
+/// `MediaPmDocumentV15` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v15_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v15_contract("validate_document_v15", source)
+}
+
+/// Applies one V16 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v16_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v16", contract_name, source)
+}
+
+/// Validates one V16 mediapm document source against the embedded `v16.ncl`
+/// `MediaPmDocumentV16` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v16_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v16_contract("validate_document_v16", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing every file in `CONTRACT_SOURCES`).
 ///
@@ -1165,11 +1180,11 @@ mod tests {
         RuntimePathsConfigLatest,
     };
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V15_NCL_SOURCE,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V16_NCL_SOURCE,
         apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
-        explicit_document, resolve_materialization_preference_order, resolve_runtime_storage,
-        runtime_boundary, spelled_path, validate_v9_document, validate_v12_document,
-        validate_v14_document,
+        explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
+        spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
+        validate_v16_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -1194,13 +1209,13 @@ mod tests {
             &resolved.paths.mediapm_dir,
             &resolved.paths.hierarchy_root_dir,
             &resolved.paths.mediapm_state_config,
-            &resolved.paths.conductor_config,
-            &resolved.paths.conductor_generated_config,
-            &resolved.paths.conductor_state_config,
-            &resolved.paths.conductor_schema_dir,
+            &resolved.paths.conductor.conductor_config,
+            &resolved.paths.conductor.conductor_generated_config,
+            &resolved.paths.conductor.conductor_state_config,
+            &resolved.paths.conductor.conductor_schema_dir,
             &resolved.paths.mediapm_schema_dir,
-            &resolved.paths.env_file,
-            &resolved.paths.env_generated_file,
+            &resolved.paths.conductor.env_file,
+            &resolved.paths.conductor.env_generated_file,
         ] {
             assert!(path.as_os_str().is_empty(), "unset boundary path must resolve to empty");
         }
@@ -1217,7 +1232,10 @@ mod tests {
     fn resolve_runtime_storage_keeps_a_stated_step_outputs_path() {
         let boundary = MediaRuntimeStorageLatest {
             paths: RuntimePathsConfigLatest {
-                step_outputs: Some("/out".to_string()),
+                conductor: mediapm_conductor::config::RuntimePathsConfig {
+                    step_outputs: std::path::PathBuf::from("/out"),
+                    ..Default::default()
+                },
                 ..RuntimePathsConfigLatest::default()
             },
             ..runtime_boundary(RuntimeBoundaryDeviations::default())
@@ -1245,12 +1263,12 @@ mod tests {
         );
 
         assert_eq!(
-            resolved.materialization.path_sanitization,
+            resolved.materialization.sanitize_paths,
             crate::config::SanitizeNamesConfig::default()
         );
         assert_eq!(
-            resolved.materialization.materialization_preference_order,
-            crate::config::defaults::default_materialization_preference_order()
+            resolved.materialization.strategy_order,
+            crate::config::defaults::default_strategy_order()
         );
         assert_eq!(
             resolved.cas.verify_on_read,
@@ -1413,9 +1431,9 @@ mod tests {
     /// have no method to attempt and would fail every entry, which reads as a
     /// broken library rather than as a broken document.
     #[test]
-    fn strict_an_empty_materialization_preference_order_is_refused_at_the_boundary() {
+    fn strict_an_empty_strategy_order_is_refused_at_the_boundary() {
         let boundary = serde_json::json!({
-            "materialization": { "materialization_preference_order": [] }
+            "materialization": { "strategy_order": [] }
         });
         let error = serde_json::from_value::<MediaRuntimeStorageLatest>(boundary)
             .expect_err("an empty order names no method to attempt, so it cannot load");
@@ -1432,7 +1450,7 @@ mod tests {
     #[test]
     fn strict_a_duplicate_materialization_method_is_refused_at_the_boundary() {
         let boundary = serde_json::json!({
-            "materialization": { "materialization_preference_order": ["copy", "copy"] }
+            "materialization": { "strategy_order": ["copy", "copy"] }
         });
         let error = serde_json::from_value::<MediaRuntimeStorageLatest>(boundary)
             .expect_err("a repeated method is not a second chance");
@@ -1468,22 +1486,18 @@ mod tests {
     /// resolved model would attempt a different order than the rest of the
     /// crate believes it did.
     #[test]
-    fn resolve_materialization_preference_order_matches_the_resolved_model() {
+    fn resolve_strategy_order_matches_the_resolved_model() {
         let unset = MediaRuntimeStorageLatest::default();
         assert_eq!(
-            resolve_materialization_preference_order(&unset),
-            crate::config::defaults::default_materialization_preference_order()
+            resolve_strategy_order(&unset),
+            crate::config::defaults::default_strategy_order()
         );
 
         let stated = resolve_runtime_storage(
             &MediaRuntimeStorageLatest {
                 materialization: super::v_latest::RuntimeMaterializationConfigLatest {
-                    materialization_preference_order: Some(vec![
-                        crate::config::MaterializationMethod::Copy,
-                    ]),
-                    verify_materialization: None,
-                    path_sanitization: None,
-                    payload_staging: mediapm_conductor::PayloadStaging::InPlace,
+                    strategy_order: Some(vec![crate::config::MaterializationMethod::Copy]),
+                    sanitize_paths: None,
                 },
                 ..MediaRuntimeStorageLatest::default()
             },
@@ -1491,7 +1505,7 @@ mod tests {
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
         assert_eq!(
-            stated.materialization.materialization_preference_order,
+            stated.materialization.strategy_order,
             vec![crate::config::MaterializationMethod::Copy]
         );
     }
@@ -1559,8 +1573,7 @@ mod tests {
         assert_eq!(boundary.paths.mediapm_dir.as_deref(), Some(".mediapm"));
         assert_eq!(boundary.paths.hierarchy_root_dir.as_deref(), Some("."));
         assert_eq!(boundary.paths.mediapm_state_config.as_deref(), Some(".mediapm/state.json"));
-        assert!(boundary.materialization.materialization_preference_order.is_some());
-        assert!(boundary.materialization.verify_materialization.is_some());
+        assert!(boundary.materialization.strategy_order.is_some());
         assert!(boundary.cas.is_some());
         assert_eq!(
             boundary.lifecycle.cas_reconstructed_cache_ttl_seconds,
@@ -1578,27 +1591,27 @@ mod tests {
         assert!(boundary.step_outputs.is_some());
 
         assert_eq!(
-            boundary.materialization.payload_staging,
+            boundary.conductor.provisioned_tool_payload_staging,
             mediapm_conductor::PayloadStaging::InPlace,
             "the staging default is the conductor's `in_place`"
         );
         assert!(
-            boundary.materialization.path_sanitization.is_none(),
+            boundary.materialization.sanitize_paths.is_none(),
             "the boundary deviation carries no sanitization setting"
         );
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset legacy `auth_file` and satisfies the v14 contract.
+    /// unset legacy `auth_file` and satisfies the active contract.
     #[test]
     fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
             runtime: runtime_boundary(RuntimeBoundaryDeviations::default()),
             ..MediaPmDocument::default()
         };
-        // `path_sanitization` serializes as null through its enum shape in
+        // `sanitize_paths` serializes as null through its enum shape in
         // some forms; keep this test focused on the auth/path surface.
-        document.runtime.materialization.path_sanitization =
+        document.runtime.materialization.sanitize_paths =
             Some(crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([(
                 '<', '_',
             )])));
@@ -1612,8 +1625,8 @@ mod tests {
             "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v14_document(&source)
-            .expect("a boundary-built document must satisfy the v14 contract");
+        let validated = validate_v16_document(&source)
+            .expect("a boundary-built document must satisfy the active contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"
@@ -2104,7 +2117,7 @@ mod tests {
           runtime = {
             paths = { mediapm_dir = "/m" },
             materialization = {
-              materialization_preference_order = ["hardlink"],
+              strategy_order = ["hardlink"],
               verify_materialization = false,
               payload_staging = "in_place",
             },
@@ -2121,7 +2134,7 @@ mod tests {
             },
             environment = { profiler_enabled = true },
             step_output = { save = false, retention_seconds = null },
-            path_sanitization = "inherit",
+            sanitize_paths = "inherit",
             instance_key_secret = { use_secret = false },
           },
         }"#;
@@ -2257,15 +2270,15 @@ mod tests {
         assert_eq!(value["version"], 14);
     }
 
-    /// The unversioned registry aliases resolve to the active V15 contract.
+    /// The unversioned registry aliases resolve to the active V16 contract.
     #[test]
-    fn active_registry_aliases_resolve_to_v15() {
+    fn active_registry_aliases_resolve_to_v16() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 15);
-        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 15 }")
-            .expect("the active alias validates a v15 document");
-        assert_eq!(validated["version"], 15);
+        assert_eq!(current, 16);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 16 }")
+            .expect("the active alias validates a v16 document");
+        assert_eq!(validated["version"], 16);
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,
@@ -2280,14 +2293,14 @@ mod tests {
 
     /// The full `mediapm.ncl` schema surface the all-explicit writer must cover.
     ///
-    /// Pinned to the V15 contract (`v15.ncl`): top-level fields, the runtime
+    /// Pinned to the V16 contract (`v16.ncl`): top-level fields, the runtime
     /// groups and their leaves, and the auth block. Entries of `media`,
     /// `hierarchy`, and `tools` are user content written as stated, so the
     /// groups themselves are the leaves listed here. The contract's
     /// optional-only leaf records cannot be enumerated through Nickel
     /// (`std.record.fields` does not see an optional field with no value), so
     /// this list is the schema's readable form and
-    /// [`schema_field_list_matches_the_v15_contract`] derives the same surface
+    /// [`schema_field_list_matches_the_v16_contract`] derives the same surface
     /// from the contract source and fails when the two drift.
     const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
         "version",
@@ -2308,10 +2321,8 @@ mod tests {
         "runtime.paths.env_file",
         "runtime.paths.env_generated_file",
         "runtime.materialization",
-        "runtime.materialization.payload_staging",
-        "runtime.materialization.materialization_preference_order",
-        "runtime.materialization.verify_materialization",
-        "runtime.materialization.path_sanitization",
+        "runtime.materialization.strategy_order",
+        "runtime.materialization.sanitize_paths",
         "runtime.lifecycle",
         "runtime.lifecycle.instance_ttl_seconds",
         "runtime.lifecycle.conductor_maintenance_interval_seconds",
@@ -2324,6 +2335,8 @@ mod tests {
         "runtime.environment.platform_inherited_env_vars.windows",
         "runtime.environment.platform_inherited_env_vars.linux",
         "runtime.environment.platform_inherited_env_vars.macos",
+        "runtime.conductor",
+        "runtime.conductor.provisioned_tool_payload_staging",
         "runtime.cas",
         "runtime.cas.verify_on_read",
         "runtime.cas.verify_on_read.always",
@@ -2355,19 +2368,19 @@ mod tests {
         }
     }
 
-    /// The field paths the V15 document contract declares, derived from its
+    /// The field paths the V16 document contract declares, derived from its
     /// source.
     ///
-    /// The walk starts at `MediaPmDocumentV15` and follows only what the
+    /// The walk starts at `MediaPmDocumentV16` and follows only what the
     /// document can hold as a value: a named record contract is expanded, an
     /// array or an open record (`{ _ : T }`) stops at the group, and an inline
     /// closed record (or a union alias reaching one) contributes its own
     /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
     /// user-content tree, not runtime schema.
-    fn v15_document_field_paths() -> BTreeSet<String> {
-        let definitions = nickel_definitions(V15_NCL_SOURCE);
+    fn v16_document_field_paths() -> BTreeSet<String> {
+        let definitions = nickel_definitions(V16_NCL_SOURCE);
         let mut paths = BTreeSet::new();
-        expand_contract(&definitions, "MediaPmDocumentV15", "", &mut paths, &mut Vec::new());
+        expand_contract(&definitions, "MediaPmDocumentV16", "", &mut paths, &mut Vec::new());
         paths
     }
 
@@ -2597,16 +2610,16 @@ mod tests {
     }
 
     /// The hand list is the readable schema, but the contract is the source of
-    /// truth: a field added to `v15.ncl` fails this guard instead of silently
+    /// truth: a field added to `v16.ncl` fails this guard instead of silently
     /// escaping the coverage test.
     #[test]
-    fn schema_field_list_matches_the_v15_contract() {
+    fn schema_field_list_matches_the_v16_contract() {
         let listed: BTreeSet<String> =
             MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
         assert_eq!(
             listed,
-            v15_document_field_paths(),
-            "the hand list and the V15 document contract must declare the same surface"
+            v16_document_field_paths(),
+            "the hand list and the V16 document contract must declare the same surface"
         );
     }
 
@@ -2680,18 +2693,24 @@ mod tests {
         assert_eq!(paths.mediapm_dir.as_deref(), Some(".mediapm"));
         assert_eq!(paths.hierarchy_root_dir.as_deref(), Some("."));
         assert_eq!(paths.mediapm_state_config.as_deref(), Some(".mediapm/state.json"));
-        assert_eq!(paths.conductor_config.as_deref(), Some("mediapm.conductor.ncl"));
+        assert_eq!(paths.conductor.conductor_config.to_str(), Some("mediapm.conductor.ncl"));
         assert_eq!(
-            paths.conductor_generated_config.as_deref(),
+            paths.conductor.conductor_generated_config.to_str(),
             Some("mediapm.conductor.generated.ncl")
         );
-        assert_eq!(paths.conductor_state_config.as_deref(), Some(".mediapm/state.conductor.json"));
-        assert_eq!(paths.conductor_schema_dir.as_deref(), Some(".mediapm/config/conductor"));
-        assert_eq!(paths.mediapm_schema_dir.as_deref(), Some(".mediapm/config/mediapm"));
-        assert_eq!(paths.env_file.as_deref(), Some(".mediapm/.env"));
-        assert_eq!(paths.env_generated_file.as_deref(), Some(".mediapm/.env.generated"));
         assert_eq!(
-            paths.step_outputs.as_deref(),
+            paths.conductor.conductor_state_config.to_str(),
+            Some(".mediapm/state.conductor.json")
+        );
+        assert_eq!(
+            paths.conductor.conductor_schema_dir.to_str(),
+            Some(".mediapm/config/conductor")
+        );
+        assert_eq!(paths.mediapm_schema_dir.as_deref(), Some(".mediapm/config/mediapm"));
+        assert_eq!(paths.conductor.env_file.to_str(), Some(".mediapm/.env"));
+        assert_eq!(paths.conductor.env_generated_file.to_str(), Some(".mediapm/.env.generated"));
+        assert_eq!(
+            paths.conductor.step_outputs.to_str(),
             Some(".mediapm/outputs"),
             "an omitted step-outputs root defaults under the mediapm dir"
         );
@@ -2714,11 +2733,11 @@ mod tests {
         let paths = &explicit.runtime.paths;
         assert_eq!(paths.mediapm_dir.as_deref(), Some("custom-runtime"));
         assert_eq!(paths.mediapm_state_config.as_deref(), Some("custom-runtime/state.json"));
-        assert_eq!(paths.env_file.as_deref(), Some("custom-runtime/.env"));
-        assert_eq!(paths.step_outputs.as_deref(), Some("custom-runtime/outputs"));
+        assert_eq!(paths.conductor.env_file.to_str(), Some("custom-runtime/.env"));
+        assert_eq!(paths.conductor.step_outputs.to_str(), Some("custom-runtime/outputs"));
         assert_eq!(explicit.auth.file.as_deref(), Some("custom-runtime/auth.json"));
         assert_eq!(
-            paths.conductor_config.as_deref(),
+            paths.conductor.conductor_config.to_str(),
             Some("mediapm.conductor.ncl"),
             "a path stated independently keeps its own value"
         );
@@ -2739,15 +2758,14 @@ mod tests {
             .expect("write the conductor document");
 
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.conductor_config =
-            Some(conductor_document.to_string_lossy().into_owned());
-        document.runtime.paths.step_outputs = Some("custom/outputs".to_string());
+        document.runtime.paths.conductor.conductor_config = conductor_document.clone();
+        document.runtime.paths.conductor.step_outputs = std::path::PathBuf::from("custom/outputs");
 
         let explicit =
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.step_outputs.as_deref(),
+            explicit.runtime.paths.conductor.step_outputs.to_str(),
             Some("custom/outputs"),
             "the stated path is spelled relative to the conductor config dir it resolves against"
         );
@@ -2771,15 +2789,14 @@ mod tests {
         );
 
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.conductor_config =
-            Some(conductor_document.to_string_lossy().into_owned());
-        document.runtime.paths.step_outputs = None;
+        document.runtime.paths.conductor.conductor_config = conductor_document;
+        document.runtime.paths.conductor.step_outputs = std::path::PathBuf::new();
 
         let explicit =
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.step_outputs.as_deref(),
+            explicit.runtime.paths.conductor.step_outputs.to_str(),
             Some("../../.mediapm/outputs"),
             "an omitted step_outputs must resolve to <runtime_root>/outputs spelled relative to \
              the absent overridden conductor config dir, not as an absolute path"

@@ -109,44 +109,35 @@ impl MaterializationMethod {
     }
 }
 
-/// Rejects a materialization preference order that states nothing.
-///
-/// An empty list has no method to try, so a run that honoured it would fail
-/// every entry, and a repeated method is a list that claims a second chance
-/// it does not have. Both are rejected here rather than at the call site so
-/// every deserializer of this knob states the same rule.
+/// Rejects a materialization strategy order that states nothing.
 ///
 /// # Errors
 ///
 /// Returns the message describing the first violation, suitable for
 /// `serde::de::Error::custom`.
-pub fn validate_materialization_preference_order(
-    methods: &[MaterializationMethod],
-) -> Result<(), String> {
+pub fn validate_strategy_order(methods: &[MaterializationMethod]) -> Result<(), String> {
     if methods.is_empty() {
-        return Err("materialization_preference_order must be non-empty".to_string());
+        return Err("strategy_order must be non-empty".to_string());
     }
 
     let mut seen = std::collections::BTreeSet::new();
     for method in methods {
         if !seen.insert(method) {
-            return Err(format!(
-                "duplicate materialization method '{method:?}' in preference order"
-            ));
+            return Err(format!("duplicate materialization method '{method:?}' in strategy_order"));
         }
     }
 
     Ok(())
 }
 
-/// Deserializes the materialization preference order.
+/// Deserializes the materialization strategy order.
 ///
 /// # Errors
 ///
 /// Returns a deserialization error when an entry is neither a method-name
 /// string nor an object with a string `method` field, when the resulting list
 /// is empty, or when the list repeats a method.
-pub fn deserialize_materialization_preference_order<'de, D>(
+pub fn deserialize_strategy_order<'de, D>(
     deserializer: D,
 ) -> Result<Vec<MaterializationMethod>, D::Error>
 where
@@ -181,7 +172,7 @@ where
 
     let methods = methods?;
 
-    validate_materialization_preference_order(&methods).map_err(serde::de::Error::custom)?;
+    validate_strategy_order(&methods).map_err(serde::de::Error::custom)?;
 
     Ok(methods)
 }
@@ -206,15 +197,12 @@ pub struct PlatformInheritedEnvVars {
 
 /// Mediapm runtime path overrides.
 ///
-/// Mediapm-owned path fields plus the conductor-owned shared path group. The
-/// shared group is carried as
-/// [`mediapm_conductor::config::RuntimePathsConfig`], so `step_outputs` keeps
-/// one definition and one default: an empty value means the runtime resolves
-/// `<mediapm dir>/outputs`, and an explicit relative value resolves against
-/// the directory holding the outermost Nickel config file.
+/// Conductor-owned path fields are inherited via
+/// [`mediapm_conductor::config::RuntimePathsConfig`]; mediapm keeps only its
+/// own path fields.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RuntimePathsConfig {
-    /// Shared conductor-owned path settings (`step_outputs`).
+    /// Conductor-owned path settings.
     #[serde(flatten)]
     pub conductor: mediapm_conductor::config::RuntimePathsConfig,
     /// Override for the mediapm runtime/state root.
@@ -226,27 +214,9 @@ pub struct RuntimePathsConfig {
     /// Override for the mediapm state document.
     #[serde(default)]
     pub mediapm_state_config: PathBuf,
-    /// Override for the conductor user config document.
-    #[serde(default)]
-    pub conductor_config: PathBuf,
-    /// Override for the conductor generated config document.
-    #[serde(default)]
-    pub conductor_generated_config: PathBuf,
-    /// Override for the conductor volatile state document.
-    #[serde(default)]
-    pub conductor_state_config: PathBuf,
-    /// Override for the conductor contract export directory.
-    #[serde(default)]
-    pub conductor_schema_dir: PathBuf,
     /// Override for the mediapm contract export directory.
     #[serde(default)]
     pub mediapm_schema_dir: PathBuf,
-    /// Override for the runtime dotenv file.
-    #[serde(default)]
-    pub env_file: PathBuf,
-    /// Override for the generated runtime dotenv file.
-    #[serde(default)]
-    pub env_generated_file: PathBuf,
 }
 
 /// Resolved auth configuration.
@@ -280,36 +250,24 @@ impl Default for AuthConfig {
 }
 
 /// Mediapm materialization settings.
-///
-/// The conductor-owned staging default is inherited through
-/// [`mediapm_conductor::config::RuntimeConductorConfig`]; the rest are
-/// mediapm-only knobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeMaterializationConfig {
-    /// Shared conductor-owned materialization settings (`payload_staging`).
-    #[serde(flatten)]
-    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
     /// Fallback order for filesystem materialization methods.
     #[serde(
-        default = "defaults::default_materialization_preference_order",
-        deserialize_with = "deserialize_materialization_preference_order"
+        default = "defaults::default_strategy_order",
+        deserialize_with = "deserialize_strategy_order"
     )]
-    pub materialization_preference_order: Vec<MaterializationMethod>,
-    /// Whether materialized bytes are verified after writing.
-    #[serde(default = "defaults::default_verify_materialization")]
-    pub verify_materialization: bool,
-    /// How mediapm sanitizes materialized path components.
-    #[serde(default = "defaults::default_path_sanitization")]
-    pub path_sanitization: SanitizeNamesConfig,
+    pub strategy_order: Vec<MaterializationMethod>,
+    /// Global path sanitization (`bool | object`).
+    #[serde(default = "defaults::default_sanitize_paths")]
+    pub sanitize_paths: SanitizeNamesConfig,
 }
 
 impl Default for RuntimeMaterializationConfig {
     fn default() -> Self {
         Self {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig::default(),
-            materialization_preference_order: defaults::default_materialization_preference_order(),
-            verify_materialization: defaults::default_verify_materialization(),
-            path_sanitization: defaults::default_path_sanitization(),
+            strategy_order: defaults::default_strategy_order(),
+            sanitize_paths: defaults::default_sanitize_paths(),
         }
     }
 }
@@ -362,17 +320,8 @@ pub use mediapm_conductor::config::InstanceKeySecretConfig;
 
 /// Runtime storage and behavior overrides for mediapm document processing.
 ///
-/// Fields here use `#[serde(default)]` to fill in defaults when omitted.
-/// A path-override field is a plain [`PathBuf`]: an empty one means the field
-/// is unset, which is how a document says nothing about that path. The
-/// service resolves an empty value to `None` when it builds
-/// `MediaPmPathOverrides`, and [`MediaPmPaths`](crate::paths::MediaPmPaths)
-/// computes the default for every path whose override is `None`.
-///
-/// The conductor-owned groups (`paths.step_outputs`,
-/// `materialization.payload_staging`, `lifecycle` timings, `cas`,
-/// `step_outputs`, `instance_key_secret`) reuse the conductor's types and
-/// defaults instead of restating them; mediapm adds only its own fields.
+/// Conductor-owned groups are inherited from conductor config types; mediapm
+/// adds only its own fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRuntimeStorage {
@@ -380,6 +329,9 @@ pub struct MediaRuntimeStorage {
     pub materialization: RuntimeMaterializationConfig,
     pub lifecycle: RuntimeLifecycleConfig,
     pub environment: RuntimeEnvironmentConfig,
+    /// Conductor-owned runtime settings (payload staging).
+    #[serde(default)]
+    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
     /// Conductor-owned CAS read-verification settings.
     #[serde(default)]
     pub cas: mediapm_conductor::config::RuntimeCasConfig,

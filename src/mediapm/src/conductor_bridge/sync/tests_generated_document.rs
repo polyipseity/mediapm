@@ -471,12 +471,11 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             },
         },
         materialization: crate::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                provisioned_tool_payload_staging: PayloadStaging::HardLink,
-            },
-            materialization_preference_order: vec![crate::config::MaterializationMethod::Copy],
-            verify_materialization: !crate::config::defaults::default_verify_materialization(),
-            path_sanitization: crate::config::SanitizeNamesConfig::Enabled,
+            strategy_order: vec![crate::config::MaterializationMethod::Copy],
+            sanitize_paths: crate::config::SanitizeNamesConfig::Default,
+        },
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            provisioned_tool_payload_staging: PayloadStaging::HardLink,
         },
         lifecycle: crate::config::RuntimeLifecycleConfig {
             conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
@@ -574,10 +573,10 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     // mediapm document states for them.
     for absent in [
         "mediapm_metadata_cache_ttl_seconds",
-        "path_sanitization",
-        "materialization_preference_order",
+        "sanitize_paths",
+        "strategy_order",
         "preference_order",
-        "verify_materialization",
+        "sanitize_paths",
         "mediapm_dir",
         "hierarchy_root_dir",
         "mediapm_state_config",
@@ -594,7 +593,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
     assert_eq!(decoded.runtime.environment, runtime.environment.conductor);
-    assert_eq!(decoded.runtime.conductor, runtime.materialization.conductor);
+    assert_eq!(decoded.runtime.conductor, runtime.conductor);
     assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from(".mediapm/outputs"));
     assert_eq!(decoded.runtime.lifecycle, runtime.lifecycle.conductor);
     assert_eq!(decoded.runtime.cas, runtime.cas);

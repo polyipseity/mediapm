@@ -4102,7 +4102,7 @@ mod tests {
             rename_files: Vec::new(),
             format: PlaylistFormat::default(),
             ids: Vec::new(),
-            sanitize_names: None,
+            sanitize_names: crate::config::SanitizeNamesConfig::Default,
             children: Vec::new(),
         }
     }
