@@ -1144,12 +1144,6 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
 /// companions; no other file kind survives beside them.
 #[test]
 fn regression_no_json_schema_is_exported() {
-    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
-    let export_dir = dir.path().join("mediapm");
-    let conductor_dir = dir.path().join("conductor");
-    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
-        .expect("export contracts");
-
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read export dir") {
             let path = entry.expect("export dir entry").path();
@@ -1161,14 +1155,26 @@ fn regression_no_json_schema_is_exported() {
         }
     }
 
+    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
+    let export_dir = dir.path().join("mediapm");
+    let conductor_dir = dir.path().join("conductor");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
+
     for directory in [&export_dir, &conductor_dir] {
         let mut files = Vec::new();
         walk(directory, &mut files);
         assert!(!files.is_empty(), "export must write files into {}", directory.display());
         for path in files {
             let name = path.strip_prefix(directory).unwrap_or(&path).to_string_lossy().to_string();
-            let is_ncl = name.ends_with(".ncl");
-            let is_json_schema = name.ends_with(".schema.json");
+            let relative = std::path::Path::new(&name);
+            let is_ncl = relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"));
+            let is_json_schema =
+                relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                    && relative
+                        .file_stem()
+                        .and_then(|stem| std::path::Path::new(stem).extension())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("schema"));
             assert!(
                 is_ncl || is_json_schema,
                 "export must publish only Nickel contracts and JSON schemas, found {name}"
