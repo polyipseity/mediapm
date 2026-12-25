@@ -2236,15 +2236,14 @@ mod tests {
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
     }
 
-    /// Every variant writes one of the forms the Nickel contract admits:
-    /// `"inherit"`, a boolean, or a character map. A `null` unit variant is
-    /// rejected by the contract, so it must never be written.
+    /// Every variant writes one of the forms the v16 Nickel contract admits:
+    /// a boolean or a character map. (Legacy `inherit`/null were v15-only and
+    /// are migrated at the document layer.)
     #[test]
     fn sanitize_names_config_wire_shape_matches_the_contract() {
         let custom = BTreeMap::from([('<', '_'), (':', '-')]);
 
         for (policy, expected) in [
-            (SanitizeNamesConfig::Default, serde_json::json!("inherit")),
             (SanitizeNamesConfig::Default, serde_json::json!(true)),
             (SanitizeNamesConfig::Disabled, serde_json::json!(false)),
             (
@@ -2261,11 +2260,12 @@ mod tests {
         }
     }
 
-    /// The deserializer accepts exactly the contract's forms (plus the legacy
-    /// `null` alias for `inherit`) and nothing else.
+    /// The deserializer accepts exactly the v16 contract forms and nothing else.
     #[test]
     fn sanitize_names_config_rejects_values_the_contract_rejects() {
         for rejected in [
+            serde_json::json!(null),
+            serde_json::json!("inherit"),
             serde_json::json!("enabled"),
             serde_json::json!("disabled"),
             serde_json::json!([]),
@@ -2276,23 +2276,9 @@ mod tests {
             let result = serde_json::from_value::<SanitizeNamesConfig>(rejected.clone());
             assert!(
                 result.is_err(),
-                "{rejected} must be rejected: the contract admits only `inherit`, a boolean, or a character map"
+                "{rejected} must be rejected: the contract admits only a boolean or a character map"
             );
         }
-    }
-
-    /// A document an older build wrote with `sanitize_paths = null` still
-    /// loads as the default policy.
-    #[test]
-    fn sanitize_names_config_reads_legacy_null_as_inherit() {
-        let decoded: SanitizeNamesConfig =
-            serde_json::from_value(serde_json::json!(null)).expect("legacy null loads");
-        assert_eq!(decoded, SanitizeNamesConfig::Default);
-        assert_eq!(
-            serde_json::to_value(decoded).expect("the policy serializes"),
-            serde_json::json!("inherit"),
-            "the legacy spelling is never written back"
-        );
     }
 
     #[test]

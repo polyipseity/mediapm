@@ -263,10 +263,20 @@ mod tests {
 
     #[test]
     fn the_composer_orders_within_groups_deterministically() {
-        let a =
-            EnvVarEntry { name: "MEDIAPM_B", default: "1", doc: "b", group: EnvVarGroup::Timeouts };
-        let z =
-            EnvVarEntry { name: "MEDIAPM_A", default: "2", doc: "a", group: EnvVarGroup::Timeouts };
+        let a = EnvVarEntry {
+            name: "MEDIAPM_B",
+            default: "1",
+            doc: "b",
+            group: EnvVarGroup::Timeouts,
+            scope: EnvVarScope::Runtime,
+        };
+        let z = EnvVarEntry {
+            name: "MEDIAPM_A",
+            default: "2",
+            doc: "a",
+            group: EnvVarGroup::Timeouts,
+            scope: EnvVarScope::Runtime,
+        };
         let merged = compose_env_registry(&[std::slice::from_ref(&a), std::slice::from_ref(&z)]);
         let names: Vec<_> = merged.iter().map(|e| e.name).collect();
         assert_eq!(names, ["MEDIAPM_A", "MEDIAPM_B"]);
