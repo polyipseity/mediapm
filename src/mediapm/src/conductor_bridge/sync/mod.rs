@@ -2443,7 +2443,9 @@ pub(crate) fn runtime_with(
             },
         },
         materialization: crate::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig { payload_staging },
+            conductor: mediapm_conductor::config::RuntimeConductorConfig {
+                provisioned_tool_payload_staging: payload_staging,
+            },
             ..Default::default()
         },
         instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
@@ -2492,8 +2494,16 @@ pub(crate) fn stamp_conductor_runtime(
     })?;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
         environment: runtime.environment.conductor.clone(),
-        materialization: runtime.materialization.conductor,
-        paths: mediapm_conductor::config::RuntimePathsConfig { step_outputs: step_outputs.into() },
+        conductor: runtime.materialization.conductor,
+        paths: mediapm_conductor::config::RuntimePathsConfig {
+            step_outputs: step_outputs.into(),
+            conductor_config: std::path::PathBuf::new(),
+            conductor_generated_config: std::path::PathBuf::new(),
+            conductor_state_config: std::path::PathBuf::new(),
+            conductor_schema_dir: std::path::PathBuf::new(),
+            env_file: std::path::PathBuf::new(),
+            env_generated_file: std::path::PathBuf::new(),
+        },
         lifecycle: runtime.lifecycle.conductor,
         cas: runtime.cas,
         step_outputs: runtime.step_outputs,
@@ -3247,7 +3257,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             &deployments,
             &live_keys,
             &tool_staging_choices,
-            runtime.materialization.conductor.payload_staging,
+            runtime.materialization.conductor.provisioned_tool_payload_staging,
         );
 
         // 5. Write generated runtime env file from tool runtimes (keyed by
@@ -3382,7 +3392,7 @@ fn stamp_payload_staging(
     tool_staging_choices: &BTreeMap<String, ConfigPayloadStaging>,
     library_payload_staging: PayloadStaging,
 ) {
-    generated_doc.runtime.materialization.payload_staging = library_payload_staging;
+    generated_doc.runtime.conductor.provisioned_tool_payload_staging = library_payload_staging;
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;

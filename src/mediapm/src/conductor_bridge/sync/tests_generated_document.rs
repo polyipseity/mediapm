@@ -471,8 +471,8 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             },
         },
         materialization: crate::config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: PayloadStaging::HardLink,
+            conductor: mediapm_conductor::config::RuntimeConductorConfig {
+                provisioned_tool_payload_staging: PayloadStaging::HardLink,
             },
             materialization_preference_order: vec![crate::config::MaterializationMethod::Copy],
             verify_materialization: !crate::config::defaults::default_verify_materialization(),
@@ -526,6 +526,9 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "        stale = false,\n",
         "      },\n",
         "    },\n",
+        "    conductor = {\n",
+        "      provisioned_tool_payload_staging = \"hard_link\",\n",
+        "    },\n",
         "    environment = {\n",
         "      platform_inherited_env_vars = {\n",
         "        linux = [\n",
@@ -550,10 +553,13 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "      instance_ttl_seconds = 111,\n",
         "      provisioned_tool_ttl_seconds = 86400,\n",
         "    },\n",
-        "    materialization = {\n",
-        "      payload_staging = \"hard_link\",\n",
-        "    },\n",
         "    paths = {\n",
+        "      conductor_config = \"\",\n",
+        "      conductor_generated_config = \"\",\n",
+        "      conductor_schema_dir = \"\",\n",
+        "      conductor_state_config = \"\",\n",
+        "      env_file = \"\",\n",
+        "      env_generated_file = \"\",\n",
         "      step_outputs = \".mediapm/outputs\",\n",
         "    },\n",
         "    step_outputs = {\n",
@@ -575,13 +581,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "mediapm_dir",
         "hierarchy_root_dir",
         "mediapm_state_config",
-        "conductor_config",
-        "conductor_generated_config",
-        "conductor_state_config",
-        "conductor_schema_dir",
         "mediapm_schema_dir",
-        "env_file",
-        "env_generated_file",
         "auth",
         "42",
         "/custom/",
@@ -594,7 +594,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
     assert_eq!(decoded.runtime.environment, runtime.environment.conductor);
-    assert_eq!(decoded.runtime.materialization, runtime.materialization.conductor);
+    assert_eq!(decoded.runtime.conductor, runtime.materialization.conductor);
     assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from(".mediapm/outputs"));
     assert_eq!(decoded.runtime.lifecycle, runtime.lifecycle.conductor);
     assert_eq!(decoded.runtime.cas, runtime.cas);
@@ -627,7 +627,7 @@ fn generated_runtime_states_defaults_explicitly() {
         "        modified = {},",
         "          denominator = 1024,",
         "          timeout_seconds = 2592000,",
-        "      payload_staging = \"in_place\",",
+        "      provisioned_tool_payload_staging = \"in_place\",",
         "      step_outputs = \".mediapm/outputs\",",
         "      retention_seconds = 604800,",
         "      save = true,",
@@ -737,7 +737,7 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
 
     for group in [
         "environment",
-        "materialization",
+        "conductor",
         "paths",
         "lifecycle",
         "cas",
@@ -764,8 +764,8 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
         "the platform environment group is stated"
     );
     assert!(
-        runtime["materialization"].get("payload_staging").is_some(),
-        "payload staging is stated"
+        runtime["conductor"].get("provisioned_tool_payload_staging").is_some(),
+        "provisioned tool payload staging is stated"
     );
 }
 

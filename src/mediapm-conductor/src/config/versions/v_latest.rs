@@ -19,15 +19,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     CaptureKind, ConfigPayloadStaging, DEFAULT_TOOL_MAX_RETRIES, InstanceKeySecretConfig,
-    NickelDocument, OutputCaptureSpec, PayloadStaging, RuntimeCasConfig, RuntimeLifecycleConfig,
-    RuntimeMaterializationConfig, RuntimePathsConfig, SaveMode, StepOutputPolicy, ToolInputKind,
+    NickelDocument, OutputCaptureSpec, PayloadStaging, RuntimeCasConfig, RuntimeConductorConfig,
+    RuntimeLifecycleConfig, RuntimePathsConfig, SaveMode, StepOutputPolicy, ToolInputKind,
     ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, VerifyOnReadConfig, WorkflowSpec,
     WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 12;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 13;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -536,17 +536,17 @@ impl StepOutputPolicyLatest {
     }
 }
 
-/// Latest persisted materialization settings.
+/// Latest persisted conductor-owned runtime settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RuntimeMaterializationConfigLatest {
-    /// How a step stages a tool's payload when the tool names no strategy.
+pub(crate) struct RuntimeConductorConfigLatest {
+    /// How a step stages a tool's provisioned payload when the tool names no strategy.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_optional_via_json"
     )]
-    pub(crate) payload_staging: Option<PayloadStagingLatest>,
+    pub(crate) provisioned_tool_payload_staging: Option<PayloadStagingLatest>,
 }
 
 /// Latest persisted path settings.
@@ -556,6 +556,24 @@ pub(crate) struct RuntimePathsConfigLatest {
     /// Step-output directory, as the document spells it. `None` means omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) step_outputs: Option<String>,
+    /// User conductor config path, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_config: Option<String>,
+    /// Generated conductor config path, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_generated_config: Option<String>,
+    /// Conductor state config path, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_state_config: Option<String>,
+    /// Conductor schema directory, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_schema_dir: Option<String>,
+    /// User env file path, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) env_file: Option<String>,
+    /// Generated env file path, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) env_generated_file: Option<String>,
 }
 
 /// Latest persisted lifecycle timings.
@@ -613,10 +631,10 @@ pub(crate) struct ConductorRuntimeConfigLatest {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
     pub(crate) environment: RuntimePlatformEnvConfigLatest,
-    /// Materialization settings (payload staging default).
+    /// Conductor-owned runtime settings.
     #[serde(default)]
-    pub(crate) materialization: RuntimeMaterializationConfigLatest,
-    /// Path settings (step-output directory).
+    pub(crate) conductor: RuntimeConductorConfigLatest,
+    /// Path settings.
     #[serde(default)]
     pub(crate) paths: RuntimePathsConfigLatest,
     /// Lifecycle timings.
@@ -663,8 +681,8 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                         "environment" => {
                             config.environment = map.next_value()?;
                         }
-                        "materialization" => {
-                            config.materialization = map.next_value()?;
+                        "conductor" => {
+                            config.conductor = map.next_value()?;
                         }
                         "paths" => {
                             config.paths = map.next_value()?;
@@ -686,7 +704,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                                 other,
                                 &[
                                     "environment",
-                                    "materialization",
+                                    "conductor",
                                     "paths",
                                     "lifecycle",
                                     "cas",
@@ -1159,7 +1177,7 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
         // Read the default before moving the document: every tool's staging
         // choice is resolved against it, and the encoder omits the choices that
         // repeat it.
-        let document_default = doc.runtime.materialization.payload_staging;
+        let document_default = doc.runtime.conductor.provisioned_tool_payload_staging;
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
             tools: doc
@@ -1212,19 +1230,43 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
                     .platform_inherited_env_vars
                     .unwrap_or_default(),
             },
-            materialization: RuntimeMaterializationConfig {
+            conductor: RuntimeConductorConfig {
                 // `None` (absent in config) resolves to `in_place`.
-                payload_staging: rt
-                    .materialization
-                    .payload_staging
+                provisioned_tool_payload_staging: rt
+                    .conductor
+                    .provisioned_tool_payload_staging
                     .map_or(PayloadStaging::default(), PayloadStaging::from),
             },
             paths: RuntimePathsConfig {
                 // An omitted path is the empty sentinel, which the runtime
-                // resolves to `<conductor dir>/outputs`.
+                // resolves to its conductor-owned default.
                 step_outputs: rt
                     .paths
                     .step_outputs
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                conductor_config: rt
+                    .paths
+                    .conductor_config
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                conductor_generated_config: rt
+                    .paths
+                    .conductor_generated_config
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                conductor_state_config: rt
+                    .paths
+                    .conductor_state_config
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                conductor_schema_dir: rt
+                    .paths
+                    .conductor_schema_dir
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                env_file: rt
+                    .paths
+                    .env_file
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+                env_generated_file: rt
+                    .paths
+                    .env_generated_file
                     .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
             },
             lifecycle: RuntimeLifecycleConfig {
@@ -1264,26 +1306,32 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
 
 impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest {
     fn from(rt: super::super::ConductorRuntimeConfig) -> Self {
+        let path_string = |path: &std::path::Path| {
+            path.to_str().and_then(|value| (!value.is_empty()).then(|| value.to_string()))
+        };
         ConductorRuntimeConfigLatest {
             environment: RuntimePlatformEnvConfigLatest {
                 // Always emit the stated per-platform lists so the wire
                 // document carries the defaults explicitly when they apply.
                 platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
             },
-            materialization: RuntimeMaterializationConfigLatest {
+            conductor: RuntimeConductorConfigLatest {
                 // `in_place` is what an absent field means, so writing it would
                 // restate the default the contract already carries.
-                payload_staging: (rt.materialization.payload_staging != PayloadStaging::InPlace)
-                    .then(|| PayloadStagingLatest::from(rt.materialization.payload_staging)),
+                provisioned_tool_payload_staging: (rt.conductor.provisioned_tool_payload_staging
+                    != PayloadStaging::InPlace)
+                    .then(|| {
+                        PayloadStagingLatest::from(rt.conductor.provisioned_tool_payload_staging)
+                    }),
             },
             paths: RuntimePathsConfigLatest {
-                // An empty path is the omitted sentinel; only an explicit path
-                // is written back.
-                step_outputs: rt
-                    .paths
-                    .step_outputs
-                    .to_str()
-                    .and_then(|path| (!path.is_empty()).then(|| path.to_string())),
+                step_outputs: path_string(&rt.paths.step_outputs),
+                conductor_config: path_string(&rt.paths.conductor_config),
+                conductor_generated_config: path_string(&rt.paths.conductor_generated_config),
+                conductor_state_config: path_string(&rt.paths.conductor_state_config),
+                conductor_schema_dir: path_string(&rt.paths.conductor_schema_dir),
+                env_file: path_string(&rt.paths.env_file),
+                env_generated_file: path_string(&rt.paths.env_generated_file),
             },
             lifecycle: RuntimeLifecycleConfigLatest {
                 instance_ttl: (rt.lifecycle.instance_ttl_seconds
@@ -1355,24 +1403,39 @@ impl ConductorRuntimeConfigLatest {
     pub(crate) fn from_runtime_explicit(
         rt: super::super::ConductorRuntimeConfig,
     ) -> Result<Self, String> {
-        let step_outputs = rt
-            .paths
-            .step_outputs
-            .to_str()
-            .ok_or_else(|| {
-                format!("step outputs path {} is not valid UTF-8", rt.paths.step_outputs.display())
-            })?
-            .to_string();
+        let path_string = |name: &str, path: &std::path::Path| -> Result<String, String> {
+            path.to_str()
+                .ok_or_else(|| format!("{name} path {} is not valid UTF-8", path.display()))
+                .map(str::to_string)
+        };
+        let step_outputs = path_string("step outputs", &rt.paths.step_outputs)?;
+        let conductor_config = path_string("conductor config", &rt.paths.conductor_config)?;
+        let conductor_generated_config =
+            path_string("conductor generated config", &rt.paths.conductor_generated_config)?;
+        let conductor_state_config =
+            path_string("conductor state config", &rt.paths.conductor_state_config)?;
+        let conductor_schema_dir =
+            path_string("conductor schema dir", &rt.paths.conductor_schema_dir)?;
+        let env_file = path_string("env file", &rt.paths.env_file)?;
+        let env_generated_file = path_string("env generated file", &rt.paths.env_generated_file)?;
         Ok(Self {
             environment: RuntimePlatformEnvConfigLatest {
                 platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
             },
-            materialization: RuntimeMaterializationConfigLatest {
-                payload_staging: Some(PayloadStagingLatest::from(
-                    rt.materialization.payload_staging,
+            conductor: RuntimeConductorConfigLatest {
+                provisioned_tool_payload_staging: Some(PayloadStagingLatest::from(
+                    rt.conductor.provisioned_tool_payload_staging,
                 )),
             },
-            paths: RuntimePathsConfigLatest { step_outputs: Some(step_outputs) },
+            paths: RuntimePathsConfigLatest {
+                step_outputs: Some(step_outputs),
+                conductor_config: Some(conductor_config),
+                conductor_generated_config: Some(conductor_generated_config),
+                conductor_state_config: Some(conductor_state_config),
+                conductor_schema_dir: Some(conductor_schema_dir),
+                env_file: Some(env_file),
+                env_generated_file: Some(env_generated_file),
+            },
             lifecycle: RuntimeLifecycleConfigLatest {
                 instance_ttl: Some(rt.lifecycle.instance_ttl_seconds),
                 conductor_maintenance_interval: Some(
@@ -2227,7 +2290,7 @@ mod tests {
         let latest = ConductorRuntimeConfigLatest::default();
         let cfg: crate::config::ConductorRuntimeConfig = latest.into();
         assert_eq!(
-            cfg.materialization.payload_staging,
+            cfg.conductor.provisioned_tool_payload_staging,
             PayloadStaging::InPlace,
             "a document naming no default stages in place",
         );

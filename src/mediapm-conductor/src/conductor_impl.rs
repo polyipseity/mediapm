@@ -2223,6 +2223,16 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     let config_dir = outermost_config_dir(&user_sources, conductor_dir);
     let step_outputs_root = crate::outputs::step_outputs_root(conductor_dir);
     let step_outputs = path_relative_to(&step_outputs_root, &config_dir);
+    let default_conductor_config =
+        path_relative_to(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME), &config_dir);
+    let default_conductor_generated_config =
+        path_relative_to(&conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME), &config_dir);
+    let default_conductor_state_config =
+        path_relative_to(&conductor_dir.join("conductor.state.json"), &config_dir);
+    let default_conductor_schema_dir = path_relative_to(&conductor_dir.join("config"), &config_dir);
+    let default_env_file = path_relative_to(&conductor_dir.join(".env"), &config_dir);
+    let default_env_generated_file =
+        path_relative_to(&conductor_dir.join(".env.generated"), &config_dir);
 
     if user_sources.is_empty() {
         write_user_document(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME))?;
@@ -2234,6 +2244,24 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     let mut policy = versions::merge_document_sources(&user_sources)?;
     if policy.runtime.paths.step_outputs.as_os_str().is_empty() {
         policy.runtime.paths.step_outputs = step_outputs;
+    }
+    if policy.runtime.paths.conductor_config.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_config = default_conductor_config;
+    }
+    if policy.runtime.paths.conductor_generated_config.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_generated_config = default_conductor_generated_config;
+    }
+    if policy.runtime.paths.conductor_state_config.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_state_config = default_conductor_state_config;
+    }
+    if policy.runtime.paths.conductor_schema_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_schema_dir = default_conductor_schema_dir;
+    }
+    if policy.runtime.paths.env_file.as_os_str().is_empty() {
+        policy.runtime.paths.env_file = default_env_file;
+    }
+    if policy.runtime.paths.env_generated_file.as_os_str().is_empty() {
+        policy.runtime.paths.env_generated_file = default_env_generated_file;
     }
     let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
     write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
@@ -4783,7 +4811,7 @@ mod tests {
         }
         for group in [
             "environment",
-            "materialization",
+            "conductor",
             "paths",
             "lifecycle",
             "cas",
@@ -4889,10 +4917,40 @@ mod tests {
             PathBuf::from("outputs"),
             "the omitted step-output path is written resolved, relative to the config dir"
         );
+        assert_eq!(
+            generated_document.runtime.paths.conductor_config,
+            PathBuf::from("conductor.ncl"),
+            "omitted conductor_config is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.conductor_generated_config,
+            PathBuf::from("conductor.generated.ncl"),
+            "omitted conductor_generated_config is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.conductor_state_config,
+            PathBuf::from("conductor.state.json"),
+            "omitted conductor_state_config is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.conductor_schema_dir,
+            PathBuf::from("config"),
+            "omitted conductor_schema_dir is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.env_file,
+            PathBuf::from(".env"),
+            "omitted env_file is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.env_generated_file,
+            PathBuf::from(".env.generated"),
+            "omitted env_generated_file is resolved to the standalone default"
+        );
         let source = String::from_utf8(generated_bytes.clone()).expect("nickel source is utf-8");
         for group in [
             "environment",
-            "materialization",
+            "conductor",
             "paths",
             "lifecycle",
             "cas",

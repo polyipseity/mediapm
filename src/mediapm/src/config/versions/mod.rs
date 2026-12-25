@@ -570,7 +570,7 @@ pub fn explicit_document(
             env_generated_file: Some(document_path_string(&layout.env_generated_file, config_dir)?),
         },
         materialization: RuntimeMaterializationConfigLatest {
-            payload_staging: resolved.materialization.conductor.payload_staging,
+            payload_staging: resolved.materialization.conductor.provisioned_tool_payload_staging,
             materialization_preference_order: Some(
                 resolved.materialization.materialization_preference_order.clone(),
             ),

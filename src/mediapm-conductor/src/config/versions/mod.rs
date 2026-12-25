@@ -61,6 +61,8 @@ pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 /// Source of the v12 Nickel contract.
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
+/// Source of the v13 Nickel contract.
+pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -90,6 +92,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v10.ncl", V10_NCL_SOURCE),
         ("v11.ncl", V11_NCL_SOURCE),
         ("v12.ncl", V12_NCL_SOURCE),
+        ("v13.ncl", V13_NCL_SOURCE),
     ]
 }
 
@@ -99,7 +102,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -119,6 +122,7 @@ pub(super) fn resolve_version_contract(
         10 => Ok("v10.ncl"),
         11 => Ok("v11.ncl"),
         12 => Ok("v12.ncl"),
+        13 => Ok("v13.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -2099,14 +2103,14 @@ mod tests {
         }
     }
 
-    /// A v11 runtime migrates to the v12 groups with its values intact, and
+    /// A v11 runtime migrates to the latest runtime groups with its values intact, and
     /// the downgrade restores the v11 spelling.
     ///
     /// The fixture states every moved field, including a verify strategy list
     /// whose numeric knobs only mean something when named, so a migration
     /// that dropped or reshuffled a value fails here.
     #[test]
-    fn v11_runtime_migrates_to_v12_groups_preserving_values() {
+    fn v11_runtime_migrates_to_latest_groups_preserving_values() {
         let source = r#"{
             version = 11,
             runtime = {
@@ -2121,7 +2125,7 @@ mod tests {
         }"#;
         let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
         assert_eq!(
-            doc.runtime.materialization.payload_staging,
+            doc.runtime.conductor.provisioned_tool_payload_staging,
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
@@ -2155,7 +2159,7 @@ mod tests {
                 11,
                 "configuration document",
             )
-            .expect("the v12 document downgrades to v11");
+            .expect("the latest document downgrades to v11");
         let runtime = &down["runtime"];
         assert_eq!(runtime["payload_staging"], "hard_link");
         assert_eq!(runtime["step_output"]["save"], false);
@@ -2170,12 +2174,12 @@ mod tests {
         assert_eq!(runtime["instance_key_secret"]["use_secret"], false);
     }
 
-    /// The v12 contract refuses unknown fields inside every runtime group.
+    /// The v13 contract refuses unknown fields inside every runtime group.
     #[test]
-    fn v12_rejects_unknown_runtime_group_fields() {
-        for group in ["materialization", "paths", "lifecycle", "cas"] {
+    fn v13_rejects_unknown_runtime_group_fields() {
+        for group in ["conductor", "paths", "lifecycle", "cas"] {
             let source =
-                format!(r"{{ version = 12, runtime = {{ {group} = {{ bogus_field = 1 }} }} }}");
+                format!(r"{{ version = 13, runtime = {{ {group} = {{ bogus_field = 1 }} }} }}");
             let error = decode_document(source.as_bytes())
                 .expect_err("an unknown group field must be rejected")
                 .to_string();
@@ -2591,7 +2595,7 @@ mod tests {
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
         assert_eq!(
-            merged.runtime.materialization.payload_staging,
+            merged.runtime.conductor.provisioned_tool_payload_staging,
             crate::config::PayloadStaging::Copy
         );
 
@@ -2600,7 +2604,7 @@ mod tests {
         let error = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect_err("a real difference must still conflict");
         assert!(
-            format!("{error}").contains("payload_staging"),
+            format!("{error}").contains("provisioned_tool_payload_staging"),
             "the conflict must name the field: {error}"
         );
     }
@@ -2622,10 +2626,16 @@ mod tests {
         "runtime.environment.platform_inherited_env_vars.windows",
         "runtime.environment.platform_inherited_env_vars.linux",
         "runtime.environment.platform_inherited_env_vars.macos",
-        "runtime.materialization",
-        "runtime.materialization.payload_staging",
+        "runtime.conductor",
+        "runtime.conductor.provisioned_tool_payload_staging",
         "runtime.paths",
         "runtime.paths.step_outputs",
+        "runtime.paths.conductor_config",
+        "runtime.paths.conductor_generated_config",
+        "runtime.paths.conductor_state_config",
+        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.env_file",
+        "runtime.paths.env_generated_file",
         "runtime.lifecycle",
         "runtime.lifecycle.instance_ttl_seconds",
         "runtime.lifecycle.conductor_maintenance_interval_seconds",
@@ -2654,6 +2664,7 @@ mod tests {
             runtime: crate::config::ConductorRuntimeConfig {
                 paths: crate::config::RuntimePathsConfig {
                     step_outputs: std::path::PathBuf::from(step_outputs),
+                    ..crate::config::RuntimePathsConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
             },

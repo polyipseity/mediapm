@@ -77,7 +77,7 @@ pub use mediapm_conductor::ConfigPayloadStaging;
 /// Payload staging strategy a choice resolves to.
 ///
 /// Re-exported beside [`ConfigPayloadStaging`]: both appear on the document
-/// surface ([`mediapm_conductor::config::RuntimeMaterializationConfig::payload_staging`]
+/// surface ([`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`]
 /// and [`ToolRequirement::payload_staging`]).
 pub use mediapm_conductor::PayloadStaging;
 
@@ -282,13 +282,13 @@ impl Default for AuthConfig {
 /// Mediapm materialization settings.
 ///
 /// The conductor-owned staging default is inherited through
-/// [`mediapm_conductor::config::RuntimeMaterializationConfig`]; the rest are
+/// [`mediapm_conductor::config::RuntimeConductorConfig`]; the rest are
 /// mediapm-only knobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeMaterializationConfig {
     /// Shared conductor-owned materialization settings (`payload_staging`).
     #[serde(flatten)]
-    pub conductor: mediapm_conductor::config::RuntimeMaterializationConfig,
+    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
     /// Fallback order for filesystem materialization methods.
     #[serde(
         default = "defaults::default_materialization_preference_order",
@@ -306,7 +306,7 @@ pub struct RuntimeMaterializationConfig {
 impl Default for RuntimeMaterializationConfig {
     fn default() -> Self {
         Self {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig::default(),
+            conductor: mediapm_conductor::config::RuntimeConductorConfig::default(),
             materialization_preference_order: defaults::default_materialization_preference_order(),
             verify_materialization: defaults::default_verify_materialization(),
             path_sanitization: defaults::default_path_sanitization(),
@@ -734,7 +734,7 @@ pub struct ToolRequirement {
     pub max_output_slots: u32,
     /// How this tool's payload is staged, or `Inherit` for the library-wide
     /// default in
-    /// [`mediapm_conductor::config::RuntimeMaterializationConfig::payload_staging`].
+    /// [`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`].
     ///
     /// Omitted from serialization when inherited, so a document states only the
     /// tools that chose differently.

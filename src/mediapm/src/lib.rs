@@ -585,6 +585,12 @@ pub fn merge_runtime_storage(
                     &override_value.paths.conductor.step_outputs,
                     &config_value.paths.conductor.step_outputs,
                 ),
+                conductor_config: std::path::PathBuf::new(),
+                conductor_generated_config: std::path::PathBuf::new(),
+                conductor_state_config: std::path::PathBuf::new(),
+                conductor_schema_dir: std::path::PathBuf::new(),
+                env_file: std::path::PathBuf::new(),
+                env_generated_file: std::path::PathBuf::new(),
             },
             mediapm_dir: pick_path(
                 &override_value.paths.mediapm_dir,
@@ -625,10 +631,10 @@ pub fn merge_runtime_storage(
             ),
         },
         materialization: config::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: pick_unless_default(
-                    override_value.materialization.conductor.payload_staging,
-                    config_value.materialization.conductor.payload_staging,
+            conductor: mediapm_conductor::config::RuntimeConductorConfig {
+                provisioned_tool_payload_staging: pick_unless_default(
+                    override_value.materialization.conductor.provisioned_tool_payload_staging,
+                    config_value.materialization.conductor.provisioned_tool_payload_staging,
                     &mediapm_conductor::PayloadStaging::InPlace,
                 ),
             },

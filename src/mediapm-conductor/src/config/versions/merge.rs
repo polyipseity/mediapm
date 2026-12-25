@@ -295,10 +295,22 @@ struct MergeState {
 
     /// Winning declaration of the platform env-var map.
     runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
-    /// Winning declaration of the payload-staging default.
-    runtime_payload_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
+    /// Winning declaration of the provisioned-tool payload staging default.
+    runtime_provisioned_tool_payload_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
     /// Winning declaration of the step-output directory.
     runtime_step_outputs_path: Option<Ranked<String>>,
+    /// Winning declaration of the user conductor config path.
+    runtime_conductor_config_path: Option<Ranked<String>>,
+    /// Winning declaration of the generated conductor config path.
+    runtime_conductor_generated_config_path: Option<Ranked<String>>,
+    /// Winning declaration of the conductor state config path.
+    runtime_conductor_state_config_path: Option<Ranked<String>>,
+    /// Winning declaration of the conductor schema directory path.
+    runtime_conductor_schema_dir_path: Option<Ranked<String>>,
+    /// Winning declaration of the env file path.
+    runtime_env_file_path: Option<Ranked<String>>,
+    /// Winning declaration of the generated env file path.
+    runtime_env_generated_file_path: Option<Ranked<String>>,
     /// Winning declaration of the instance TTL.
     runtime_instance_ttl: Option<Ranked<u64>>,
     /// Winning declaration of the conductor maintenance interval.
@@ -332,8 +344,14 @@ impl MergeState {
             external_data_sources: BTreeMap::new(),
 
             runtime_platform: None,
-            runtime_payload_staging: None,
+            runtime_provisioned_tool_payload_staging: None,
             runtime_step_outputs_path: None,
+            runtime_conductor_config_path: None,
+            runtime_conductor_generated_config_path: None,
+            runtime_conductor_state_config_path: None,
+            runtime_conductor_schema_dir_path: None,
+            runtime_env_file_path: None,
+            runtime_env_generated_file_path: None,
             runtime_instance_ttl: None,
             runtime_conductor_maintenance_interval: None,
             runtime_cas_maintenance_interval: None,
@@ -488,25 +506,48 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.materialization.payload_staging {
+        if let Some(value) = rt.conductor.provisioned_tool_payload_staging {
             fold_runtime(
-                &mut self.runtime_payload_staging,
-                "payload_staging",
+                &mut self.runtime_provisioned_tool_payload_staging,
+                "conductor.provisioned_tool_payload_staging",
                 rank,
                 path,
                 value,
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = &rt.paths.step_outputs {
-            fold_runtime(
-                &mut self.runtime_step_outputs_path,
-                "paths.step_outputs",
-                rank,
-                path,
-                value.clone(),
-                &mut self.conflicts,
-            );
+        for (field, slot, value) in [
+            ("paths.step_outputs", &mut self.runtime_step_outputs_path, &rt.paths.step_outputs),
+            (
+                "paths.conductor_config",
+                &mut self.runtime_conductor_config_path,
+                &rt.paths.conductor_config,
+            ),
+            (
+                "paths.conductor_generated_config",
+                &mut self.runtime_conductor_generated_config_path,
+                &rt.paths.conductor_generated_config,
+            ),
+            (
+                "paths.conductor_state_config",
+                &mut self.runtime_conductor_state_config_path,
+                &rt.paths.conductor_state_config,
+            ),
+            (
+                "paths.conductor_schema_dir",
+                &mut self.runtime_conductor_schema_dir_path,
+                &rt.paths.conductor_schema_dir,
+            ),
+            ("paths.env_file", &mut self.runtime_env_file_path, &rt.paths.env_file),
+            (
+                "paths.env_generated_file",
+                &mut self.runtime_env_generated_file_path,
+                &rt.paths.env_generated_file,
+            ),
+        ] {
+            if let Some(value) = value {
+                fold_runtime(slot, field, rank, path, value.clone(), &mut self.conflicts);
+            }
         }
         for (field, slot, value) in [
             (
@@ -625,9 +666,20 @@ impl MergeState {
         if let Some(ranked) = self.runtime_platform {
             self.merged.runtime.environment.platform_inherited_env_vars = Some(ranked.value);
         }
-        self.merged.runtime.materialization.payload_staging =
-            runtime_value(self.runtime_payload_staging);
+        self.merged.runtime.conductor.provisioned_tool_payload_staging =
+            runtime_value(self.runtime_provisioned_tool_payload_staging);
         self.merged.runtime.paths.step_outputs = runtime_value(self.runtime_step_outputs_path);
+        self.merged.runtime.paths.conductor_config =
+            runtime_value(self.runtime_conductor_config_path);
+        self.merged.runtime.paths.conductor_generated_config =
+            runtime_value(self.runtime_conductor_generated_config_path);
+        self.merged.runtime.paths.conductor_state_config =
+            runtime_value(self.runtime_conductor_state_config_path);
+        self.merged.runtime.paths.conductor_schema_dir =
+            runtime_value(self.runtime_conductor_schema_dir_path);
+        self.merged.runtime.paths.env_file = runtime_value(self.runtime_env_file_path);
+        self.merged.runtime.paths.env_generated_file =
+            runtime_value(self.runtime_env_generated_file_path);
         self.merged.runtime.lifecycle = super::v_latest::RuntimeLifecycleConfigLatest {
             instance_ttl: runtime_value(self.runtime_instance_ttl),
             conductor_maintenance_interval: runtime_value(
@@ -676,7 +728,7 @@ mod tests {
     use crate::config::versions::v_latest::{
         ConductorRuntimeConfigLatest, ExternalDataEntryLatest, InstanceKeySecretConfigLatest,
         NICKEL_VERSION_LATEST, NickelEnvelopeLatest, OutputPolicyLatest, PayloadStagingLatest,
-        RuntimeMaterializationConfigLatest, RuntimePlatformEnvConfigLatest, ToolKindLatest,
+        RuntimeConductorConfigLatest, RuntimePlatformEnvConfigLatest, ToolKindLatest,
         ToolRuntimeLatest, ToolSpecLatest, WorkflowSpecLatest, WorkflowStepSpecLatest,
     };
 
@@ -700,8 +752,8 @@ mod tests {
             external_data: BTreeMap::new(),
             runtime: ConductorRuntimeConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest::default(),
-                materialization: RuntimeMaterializationConfigLatest {
-                    payload_staging: Some(PayloadStagingLatest::HardLink),
+                conductor: RuntimeConductorConfigLatest {
+                    provisioned_tool_payload_staging: Some(PayloadStagingLatest::HardLink),
                 },
                 instance_key_secret: None,
                 ..Default::default()
@@ -715,7 +767,7 @@ mod tests {
                     ..Default::default()
                 }),
             },
-            materialization: RuntimeMaterializationConfigLatest::default(),
+            conductor: RuntimeConductorConfigLatest::default(),
             instance_key_secret: None,
             ..Default::default()
         };
@@ -724,7 +776,7 @@ mod tests {
             .expect("merge succeeds");
 
         assert_eq!(
-            doc.runtime.materialization.payload_staging,
+            doc.runtime.conductor.provisioned_tool_payload_staging,
             crate::config::PayloadStaging::HardLink
         );
         assert!(
@@ -778,7 +830,7 @@ mod tests {
     fn merge_runtime_staging_default_is_explicit_over_implicit_and_conflicts_on_a_difference() {
         let staged = |staging: PayloadStagingLatest| {
             let mut document = envelope();
-            document.runtime.materialization.payload_staging = Some(staging);
+            document.runtime.conductor.provisioned_tool_payload_staging = Some(staging);
             document
         };
 
@@ -788,7 +840,7 @@ mod tests {
         ])
         .expect("an explicit default next to an absent one merges");
         assert_eq!(
-            merged.runtime.materialization.payload_staging,
+            merged.runtime.conductor.provisioned_tool_payload_staging,
             PayloadStaging::HardLink,
             "the document that states a default must beat the one that states none",
         );
@@ -800,7 +852,7 @@ mod tests {
         .expect_err("two different defaults must conflict");
         let message = format!("{err}");
         assert!(
-            message.contains("payload_staging")
+            message.contains("provisioned_tool_payload_staging")
                 && message.contains("copy.ncl")
                 && message.contains("hard.ncl"),
             "the conflict must name the field and both documents: {message}",
@@ -1390,9 +1442,10 @@ mod tests {
     #[test]
     fn a_lower_rank_wins_a_runtime_conflict() {
         let mut user = envelope();
-        user.runtime.materialization.payload_staging = Some(PayloadStagingLatest::Copy);
+        user.runtime.conductor.provisioned_tool_payload_staging = Some(PayloadStagingLatest::Copy);
         let mut generated = envelope();
-        generated.runtime.materialization.payload_staging = Some(PayloadStagingLatest::HardLink);
+        generated.runtime.conductor.provisioned_tool_payload_staging =
+            Some(PayloadStagingLatest::HardLink);
 
         let merged = merge_documents(&[
             ranked_source("generated.ncl", 1, generated),
@@ -1400,7 +1453,7 @@ mod tests {
         ])
         .expect("the lower rank resolves the runtime field");
         assert_eq!(
-            merged.runtime.materialization.payload_staging,
+            merged.runtime.conductor.provisioned_tool_payload_staging,
             crate::config::PayloadStaging::Copy
         );
     }

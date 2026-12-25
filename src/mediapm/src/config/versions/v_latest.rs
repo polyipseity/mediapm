@@ -289,6 +289,12 @@ pub fn resolve_runtime_storage(
                     .clone()
                     .map(std::path::PathBuf::from)
                     .unwrap_or_default(),
+                conductor_config: std::path::PathBuf::new(),
+                conductor_generated_config: std::path::PathBuf::new(),
+                conductor_state_config: std::path::PathBuf::new(),
+                conductor_schema_dir: std::path::PathBuf::new(),
+                env_file: std::path::PathBuf::new(),
+                env_generated_file: std::path::PathBuf::new(),
             },
             mediapm_dir: latest
                 .paths
@@ -352,8 +358,8 @@ pub fn resolve_runtime_storage(
                 .unwrap_or_default(),
         },
         materialization: super::super::RuntimeMaterializationConfig {
-            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
-                payload_staging: latest.materialization.payload_staging,
+            conductor: mediapm_conductor::config::RuntimeConductorConfig {
+                provisioned_tool_payload_staging: latest.materialization.payload_staging,
             },
             materialization_preference_order: resolved_materialization_preference_order(
                 &latest.materialization,

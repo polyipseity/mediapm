@@ -584,7 +584,7 @@ impl PayloadStaging {
 ///
 /// This is the *choice* a document states; [`PayloadStaging`] is the *resolved*
 /// strategy a step executes. [`Self::Inherit`] means the tool takes the
-/// document's default — [`RuntimeMaterializationConfig::payload_staging`] — and the
+/// document's default — [`RuntimeConductorConfig::provisioned_tool_payload_staging`] — and the
 /// other three state a strategy outright. The distinction cannot outlive the
 /// document boundary: [`Self::resolve`] turns a choice into a concrete
 /// [`PayloadStaging`] while the document is read, so nothing downstream of the
@@ -683,7 +683,7 @@ pub struct ToolRuntime {
     /// How this tool asks for its payload to be staged.
     ///
     /// The default is [`ConfigPayloadStaging::Inherit`], which takes
-    /// [`RuntimeMaterializationConfig::payload_staging`]; a document that states no
+    /// [`RuntimeConductorConfig::provisioned_tool_payload_staging`]; a document that states no
     /// default there stages in place. `in_place` and `hard_link` both read the
     /// provisioned payload directory, which is derived from the tools root and
     /// the conductor tool id at use time; a document that carries a content map
@@ -1175,17 +1175,17 @@ impl Default for StepOutputPolicy {
     }
 }
 
-/// Materialization settings shared by conductor consumers.
+/// Conductor-owned runtime settings shared by conductor consumers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RuntimeMaterializationConfig {
-    /// How a step stages a tool's payload when the tool names no strategy of
+pub struct RuntimeConductorConfig {
+    /// How a step stages a tool's provisioned payload when the tool names no strategy of
     /// its own.
     ///
     /// This is the document-level default, not a per-tool decision: a tool's
     /// own [`ToolRuntime::payload_staging`] wins where it states one.
     #[serde(default)]
-    pub payload_staging: PayloadStaging,
+    pub provisioned_tool_payload_staging: PayloadStaging,
 }
 
 /// Path settings shared by conductor consumers.
@@ -1199,6 +1199,48 @@ pub struct RuntimePathsConfig {
     /// against the directory holding the outermost config file.
     #[serde(default)]
     pub step_outputs: std::path::PathBuf,
+    /// User conductor config path.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub conductor_config: std::path::PathBuf,
+    /// Generated conductor config path.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub conductor_generated_config: std::path::PathBuf,
+    /// Conductor state config path.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub conductor_state_config: std::path::PathBuf,
+    /// Conductor schema directory.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub conductor_schema_dir: std::path::PathBuf,
+    /// User env file path.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub env_file: std::path::PathBuf,
+    /// Generated env file path.
+    ///
+    /// An empty path means the document omitted the setting and the conductor
+    /// resolves its own default. An explicit relative path resolves against the
+    /// directory holding the outermost config file.
+    #[serde(default)]
+    pub env_generated_file: std::path::PathBuf,
 }
 
 /// Lifecycle timings shared by conductor consumers.
@@ -1256,9 +1298,9 @@ pub struct ConductorRuntimeConfig {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
     pub environment: RuntimePlatformEnvConfig,
-    /// Materialization settings (payload staging default).
+    /// Conductor-owned runtime settings.
     #[serde(default)]
-    pub materialization: RuntimeMaterializationConfig,
+    pub conductor: RuntimeConductorConfig,
     /// Path settings (step-output directory).
     #[serde(default)]
     pub paths: RuntimePathsConfig,
@@ -1312,8 +1354,8 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                         "environment" => {
                             config.environment = map.next_value()?;
                         }
-                        "materialization" => {
-                            config.materialization = map.next_value()?;
+                        "conductor" => {
+                            config.conductor = map.next_value()?;
                         }
                         "paths" => {
                             config.paths = map.next_value()?;
@@ -2403,7 +2445,7 @@ mod tests {
     #[test]
     fn conductor_runtime_config_default_has_platform_default_inherited_env_vars() {
         let cfg = ConductorRuntimeConfig::default();
-        assert_eq!(cfg.materialization.payload_staging, PayloadStaging::InPlace);
+        assert_eq!(cfg.conductor.provisioned_tool_payload_staging, PayloadStaging::InPlace);
         assert_eq!(cfg.environment.platform_inherited_env_vars.windows.len(), 46);
         assert_eq!(cfg.environment.platform_inherited_env_vars.linux.len(), 51);
         assert_eq!(cfg.environment.platform_inherited_env_vars.macos.len(), 40);
