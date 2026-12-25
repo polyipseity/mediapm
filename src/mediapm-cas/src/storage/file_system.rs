@@ -274,6 +274,17 @@ impl FileSystemCas {
                             deadline = None;
                         }
                         Err(error) => {
+                            if cancelled_clone.load(Ordering::Relaxed) {
+                                // Orderly teardown interrupted this pass (for
+                                // example a queued mutation cancelled while the
+                                // store is being dropped). The cursor keeps the
+                                // resume point; this is not a failed pass.
+                                tracing::debug!(
+                                    error = %error,
+                                    "CAS maintenance pass interrupted by shutdown"
+                                );
+                                break;
+                            }
                             // Non-fatal: the store stays usable and the
                             // cursor keeps the resume point for the next
                             // attempt. Retried at the next interval rather
@@ -575,6 +586,137 @@ mod tests {
     async fn wait_for_no_cursor(dir: &Path) {
         let path = cursor_path(dir);
         wait_until("the maintenance cursor to clear", || !path.exists()).await;
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+    impl CapturedLogs {
+        fn messages(&self) -> Vec<(tracing::Level, String)> {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        }
+
+        fn contains_message(&self, needle: &str) -> bool {
+            self.messages().iter().any(|(_, message)| message.contains(needle))
+        }
+    }
+
+    struct CapturedLogsVisitor(String);
+
+    impl tracing::field::Visit for CapturedLogsVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            } else {
+                let _ = write!(self.0, " {}={value:?}", field.name());
+            }
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            use std::fmt::Write as _;
+            if field.name() == "message" {
+                self.0 = value.to_owned();
+            } else {
+                let _ = write!(self.0, " {}={value}", field.name());
+            }
+        }
+    }
+
+    impl tracing::Subscriber for CapturedLogs {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut visitor = CapturedLogsVisitor(String::new());
+            event.record(&mut visitor);
+            let message =
+                if visitor.0.is_empty() { event.metadata().name().to_owned() } else { visitor.0 };
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((*event.metadata().level(), message));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// A teardown-interrupted maintenance pass must not be reported as a
+    /// failed pass. The cursor keeps the resume point so the next open can
+    /// continue.
+    #[tokio::test(start_paused = true)]
+    async fn teardown_during_inflight_maintenance_pass_does_not_log_error() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let cas = open_with_interval(dir.path(), Duration::ZERO).await;
+        past_setup_grace().await;
+
+        let gate = cas.maintenance.arm_pass_gate();
+        cas.request_maintenance();
+        gate.entered.notified().await;
+
+        // Write objects while the background loop is parked at the pass gate,
+        // so the pass sees unconsumed WAL work when it resumes.
+        for index in 0..4 {
+            cas.put(Bytes::from(format!("teardown-{index}"))).await.unwrap();
+        }
+
+        let logs = CapturedLogs::default();
+        let _log_guard = tracing::subscriber::set_default(logs.clone());
+
+        // Mark teardown first (the real drop path sets this flag), then close
+        // the I/O gate so the in-flight pass returns an interruption error
+        // when it resumes. The background handle is intentionally not aborted:
+        // the loop must observe the error and exit on its own.
+        cas.bg_guard.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        cas.io_gate.close();
+        gate.release.notify_one();
+
+        wait_until("background maintenance loop to stop", || cas.bg_guard.is_finished()).await;
+
+        drop(_log_guard);
+
+        assert!(
+            !logs.contains_message("CAS maintenance pass failed"),
+            "teardown interruption must not be logged as a failed pass: {:?}",
+            logs.messages()
+        );
+        assert!(
+            logs.contains_message("CAS maintenance pass interrupted by shutdown"),
+            "teardown interruption should be logged at debug: {:?}",
+            logs.messages()
+        );
+        assert!(
+            cursor_of(dir.path()).await.is_some(),
+            "an interrupted pass must leave its resume point for the next open"
+        );
+
+        drop(cas);
+
+        // The next open resumes the cursor cleanly.
+        let cas = open_with_interval(dir.path(), Duration::from_hours(24)).await;
+        past_setup_grace().await;
+        wait_until("resumed pass on open", || cas.maintenance_completed_passes() >= 1).await;
+        assert!(!cursor_path(dir.path()).exists(), "the resumed pass clears the cursor");
+        for index in 0..4 {
+            let bytes = Bytes::from(format!("teardown-{index}"));
+            let hash = crate::hash::Hash::from_content(&bytes);
+            assert_eq!(
+                cas.get(hash).await.unwrap(),
+                bytes,
+                "object {hash} must survive teardown interruption"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
