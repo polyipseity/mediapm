@@ -1452,4 +1452,91 @@ mod tests {
             super::super::encode_document(reverse).expect("encode reverse"),
         );
     }
+
+    /// Human-readable fields are restored only for entries that still exist in
+    /// the outgoing document. Stale description records in the previous envelope
+    /// (workflow or external-data entries absent from the outgoing document) are
+    /// not resurrected.
+    #[test]
+    fn preserve_readable_fields_restores_existing_slots_and_ignores_stale_records() {
+        let kept_hash = Hash::from_content(b"kept");
+        let stale_hash = Hash::from_content(b"stale");
+
+        let mut old = envelope();
+        let mut kept_workflow = workflow("kept", &["s1"]);
+        kept_workflow.display_name = Some("Kept name".into());
+        kept_workflow.description = Some("Kept description".into());
+        let mut stale_workflow = workflow("stale", &["s1"]);
+        stale_workflow.display_name = Some("Stale name".into());
+        stale_workflow.description = Some("Stale description".into());
+        old.workflows.push(kept_workflow);
+        old.workflows.push(stale_workflow);
+        old.external_data.insert(kept_hash, external_data(Some("kept description"), None));
+        old.external_data.insert(stale_hash, external_data(Some("stale description"), None));
+
+        let mut outgoing_env = envelope();
+        outgoing_env.workflows.push(workflow("kept", &["s1"]));
+        outgoing_env.external_data.insert(kept_hash, external_data(None, None));
+        let mut outgoing = merge_documents(&[source("outgoing.ncl", outgoing_env)])
+            .expect("outgoing envelope merges");
+
+        // Merge clears human-readable slots; this is the state preserve_readable_fields sees.
+        assert_eq!(outgoing.workflows[0].display_name, None);
+        assert_eq!(outgoing.workflows[0].description, None);
+        assert_eq!(outgoing.external_data[&kept_hash].description, None);
+
+        preserve_readable_fields(&mut outgoing, &old);
+
+        assert_eq!(outgoing.workflows.len(), 1, "stale workflow record must not be added");
+        assert_eq!(outgoing.workflows[0].name, "kept");
+        assert_eq!(outgoing.workflows[0].display_name.as_deref(), Some("Kept name"));
+        assert_eq!(outgoing.workflows[0].description.as_deref(), Some("Kept description"));
+        assert_eq!(outgoing.external_data.len(), 1, "stale external-data record must not be added");
+        assert_eq!(
+            outgoing.external_data[&kept_hash].description.as_deref(),
+            Some("kept description")
+        );
+        assert!(
+            !outgoing.external_data.contains_key(&stale_hash),
+            "stale external-data description must not be resurrected"
+        );
+    }
+
+    /// An explicit human-readable value in the outgoing document is not
+    /// overwritten by the previous envelope.
+    #[test]
+    fn preserve_readable_fields_does_not_overwrite_explicit_outgoing_values() {
+        let hash = Hash::from_content(b"explicit");
+        let mut old = envelope();
+        let mut old_workflow = workflow("w", &["s1"]);
+        old_workflow.display_name = Some("Old name".into());
+        old_workflow.description = Some("Old description".into());
+        old.workflows.push(old_workflow);
+        old.external_data.insert(hash, external_data(Some("old description"), None));
+
+        let mut outgoing_env = envelope();
+        let mut explicit_workflow = workflow("w", &["s1"]);
+        explicit_workflow.display_name = Some("Explicit name".into());
+        explicit_workflow.description = Some("Explicit description".into());
+        outgoing_env.workflows.push(explicit_workflow);
+        outgoing_env.external_data.insert(hash, external_data(Some("explicit description"), None));
+        let mut outgoing =
+            merge_documents(&[source("outgoing.ncl", outgoing_env)]).expect("outgoing merges");
+
+        // merge_documents clears human-readable fields by design; restore explicit
+        // values to model an outgoing document that already carried them.
+        outgoing.workflows[0].display_name = Some("Explicit name".into());
+        outgoing.workflows[0].description = Some("Explicit description".into());
+        outgoing.external_data.get_mut(&hash).unwrap().description =
+            Some("explicit description".into());
+
+        preserve_readable_fields(&mut outgoing, &old);
+
+        assert_eq!(outgoing.workflows[0].display_name.as_deref(), Some("Explicit name"));
+        assert_eq!(outgoing.workflows[0].description.as_deref(), Some("Explicit description"));
+        assert_eq!(
+            outgoing.external_data[&hash].description.as_deref(),
+            Some("explicit description")
+        );
+    }
 }
