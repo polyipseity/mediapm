@@ -113,7 +113,7 @@ mod tests {
             "the minimal document declares no payload"
         );
         assert!(
-            !text.contains("GENERATED FILE"),
+            !text.starts_with("# @generated"),
             "a user document is not machine-owned and carries no banner: {text}"
         );
         assert!(

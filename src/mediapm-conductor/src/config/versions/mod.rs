@@ -2812,8 +2812,8 @@ mod tests {
             "the user document opens with the Nickel record, not the generated banner: {source}"
         );
         assert!(
-            !source.contains("GENERATED FILE"),
-            "a user document is not machine-owned and carries no banner: {source}"
+            !source.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+            "a user document is not machine-owned and carries no generated banner: {source}"
         );
         let decoded = decode_document(&bytes).expect("the minimal document satisfies the contract");
         assert_eq!(decoded.runtime, NickelDocument::default().runtime);
@@ -2867,7 +2867,7 @@ mod tests {
         let bytes = encode_user_document().expect("encode the user document");
         let source = std::str::from_utf8(&bytes).expect("nickel source is utf-8");
         assert!(
-            !source.contains("GENERATED FILE"),
+            !source.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
             "the minimal user document mechanism must not stamp a generated-file banner: {source}"
         );
         let version_key = format!("version = {}", latest_version());

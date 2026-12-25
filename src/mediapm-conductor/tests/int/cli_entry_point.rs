@@ -617,7 +617,7 @@ fn boot_creates_the_standalone_config_documents() {
         .expect("boot creates conductor.generated.ncl");
     let user_source = std::str::from_utf8(&user).expect("nickel source is utf-8");
     assert!(
-        !user_source.contains("GENERATED FILE"),
+        !user_source.starts_with("# @generated"),
         "the user document is not machine-owned: {user_source}"
     );
     let user_document = decode_document(&user).expect("the created user document satisfies v12");

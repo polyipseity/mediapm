@@ -427,12 +427,18 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// Writes the Nickel contract sources each document is validated against into
 /// the directories a reader opens.
 ///
-/// `schema_export_dir` receives this crate's registry and version contracts
-/// (`mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`) and `conductor_schema_dir` receives
-/// the conductor's (`mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`). The bytes
-/// written are the ones the runtime evaluates, embedded at compile time, so an exported
-/// contract cannot describe a rule the process does not enforce and a schema
-/// change reaches the export directory unchanged.
+/// The export is nested by type: each root keeps `mod.ncl` at its top level,
+/// a `versions/` directory with the full monolithic migration chain
+/// (`v1.ncl` ... `vN.ncl`), and one per-type directory for the latest version
+/// contract. Mediapm exports `document`, `runtime`, `hierarchy`, `auth`, and
+/// `media`; conductor exports `document`, `runtime`, `tools`, and `workflows`.
+/// The latest version contract is the full, intact Nickel contract for that
+/// version (content split by type is a follow-up; the exported bytes are the
+/// same embedded contract).
+///
+/// The bytes written are the ones the runtime evaluates, embedded at compile
+/// time, so an exported contract cannot describe a rule the process does not
+/// enforce. Each exported text file carries the shared generated-file banner.
 ///
 /// Either side may be `None` to skip that export. This keeps partial export
 /// explicit: callers that only have one target (or intentionally disable one)
@@ -446,50 +452,105 @@ pub fn export_config_contracts(
     conductor_schema_dir: Option<&Path>,
 ) -> Result<(), MediaPmError> {
     if let Some(export_dir) = schema_export_dir {
-        write_contract_sources(export_dir, crate::config::versions::CONTRACT_SOURCES)?;
+        write_contract_schema_tree(
+            export_dir,
+            crate::config::versions::CONTRACT_SOURCES,
+            &["document", "runtime", "hierarchy", "auth", "media"],
+        )?;
     }
     if let Some(export_dir) = conductor_schema_dir {
-        write_contract_sources(
+        write_contract_schema_tree(
             export_dir,
             mediapm_conductor::config::versions::contract_sources(),
+            &["document", "runtime", "tools", "workflows"],
         )?;
     }
     Ok(())
 }
 
-/// Writes one set of contract sources into `dir`, creating it first.
+/// Writes one contract-source set as a nested, per-type schema tree.
 ///
-/// Each source is written under the file name the registry imports it by, so
-/// the exported set is evaluable on its own. Each file is published through a
-/// sibling temporary, so a reader that lists the directory while a refresh runs
-/// never reads half a contract.
-///
-/// A source whose file already holds exactly these bytes is left untouched: the
-/// embedded sources change only with the binary, so an unchanged sync would
-/// otherwise pay a temporary, a rename, and a directory sync per contract on
-/// every run. Comparing before publishing keeps the refresh idempotent on disk
-/// as well as in content, and an unreadable existing file still falls through to
-/// the publish.
-fn write_contract_sources(
+/// The tree contains `mod.ncl` at the root, `versions/<version-file>` for every
+/// versioned source in the migration chain, and `<type>/<latest-version-file>`
+/// for each named type. The latest version is the last `v*.ncl` source in the
+/// list. Every file is stamped with the shared generated banner and is written
+/// atomically; a file whose bytes are already identical is left untouched.
+fn write_contract_schema_tree(
     dir: &Path,
     sources: &[(&'static str, &'static str)],
+    latest_types: &[&str],
 ) -> Result<(), MediaPmError> {
     std::fs::create_dir_all(dir).map_err(|error| MediaPmError::Io {
         operation: "create contract export dir".to_string(),
         path: dir.to_path_buf(),
         source: error,
     })?;
+
+    let mut latest_version_name: Option<&str> = None;
+    let mut latest_version_source: Option<&str> = None;
+
     for (name, source) in sources {
-        let path = dir.join(name);
-        let bytes = source.as_bytes();
-        if std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
+        if *name == "mod.ncl" {
+            write_contract_file(&dir.join(name), source)?;
             continue;
         }
-        mediapm_utils::fs::write_bytes_atomically(&path, bytes).map_err(|error| {
-            MediaPmError::Io { operation: "write contract source".to_string(), path, source: error }
+        if name.starts_with('v') && name.ends_with(".ncl") {
+            write_contract_file(&dir.join("versions").join(name), source)?;
+            latest_version_name = Some(*name);
+            latest_version_source = Some(*source);
+        }
+    }
+
+    if let (Some(name), Some(source)) = (latest_version_name, latest_version_source) {
+        for type_name in latest_types {
+            write_contract_file(&dir.join(type_name).join(name), source)?;
+        }
+    }
+
+    // Remove stale flat-layout version files left by the previous exporter.
+    for (name, _) in sources {
+        if *name == "mod.ncl" || !(name.starts_with('v') && name.ends_with(".ncl")) {
+            continue;
+        }
+        let stale = dir.join(name);
+        match std::fs::remove_file(&stale) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source_err) => {
+                return Err(MediaPmError::Io {
+                    operation: "remove stale flat contract export".to_string(),
+                    path: stale,
+                    source: source_err,
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Writes one exported contract source with the shared generated banner.
+///
+/// The file is left untouched when it already holds exactly the banner-stamped
+/// bytes. A reader that lists the directory while a refresh runs never sees
+/// half a contract because the write is atomic.
+fn write_contract_file(path: &Path, source: &str) -> Result<(), MediaPmError> {
+    let bytes = mediapm_utils::generated::prepend_banner(source.as_bytes());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| MediaPmError::Io {
+            operation: "create contract export dir".to_string(),
+            path: parent.to_path_buf(),
+            source: error,
         })?;
     }
-    Ok(())
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
+    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+        operation: "write contract source".to_string(),
+        path: path.to_path_buf(),
+        source: error,
+    })
 }
 
 /// Normalizes a media source URI for stable identity.
@@ -901,36 +962,110 @@ mod tests {
     fn a_repeated_contract_export_rewrites_no_file() {
         let dir = mediapm_utils::temp::output_dir().expect("contract dir");
         let sources: &[(&str, &str)] = &[("mod.ncl", "{ }"), ("v1.ncl", "{ version = 1 }")];
+        let latest_types = &["document", "runtime"];
 
-        write_contract_sources(dir.path(), sources).expect("first export");
+        write_contract_schema_tree(dir.path(), sources, latest_types).expect("first export");
+
+        let expected_files = [
+            "mod.ncl".to_string(),
+            "versions/v1.ncl".to_string(),
+            "document/v1.ncl".to_string(),
+            "runtime/v1.ncl".to_string(),
+        ];
         #[cfg(unix)]
-        let inodes: Vec<u64> = sources
+        let inodes: Vec<u64> = expected_files
             .iter()
-            .map(|(name, _)| {
+            .map(|name| {
                 use std::os::unix::fs::MetadataExt as _;
                 std::fs::metadata(dir.path().join(name)).expect("exported contract").ino()
             })
             .collect();
 
-        write_contract_sources(dir.path(), sources).expect("second export");
+        write_contract_schema_tree(dir.path(), sources, latest_types).expect("second export");
 
-        for (name, source) in sources {
-            assert_eq!(
-                std::fs::read_to_string(dir.path().join(name)).expect("read contract"),
-                *source,
-                "{name} must keep its source"
+        for name in &expected_files {
+            let bytes = std::fs::read(dir.path().join(name)).expect("read contract");
+            let text = std::str::from_utf8(&bytes).expect("utf8 contract");
+            assert!(
+                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+                "{name} must carry the generated banner"
+            );
+            let expected_source = if name == "mod.ncl" { "{ }" } else { "{ version = 1 }" };
+            assert!(
+                text.ends_with(expected_source),
+                "{name} must keep its source after the banner"
             );
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let after: Vec<u64> = sources
+            let after: Vec<u64> = expected_files
                 .iter()
-                .map(|(name, _)| {
+                .map(|name| {
                     std::fs::metadata(dir.path().join(name)).expect("exported contract").ino()
                 })
                 .collect();
             assert_eq!(after, inodes, "an unchanged export must not replace the contract files");
+        }
+    }
+
+    /// The real export writes the nested per-type layout with banners and is
+    /// idempotent on repeat.
+    #[test]
+    fn export_config_contracts_writes_nested_per_type_layout_with_banner() {
+        let dir = mediapm_utils::temp::output_dir().expect("contract dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        for name in [
+            "mod.ncl",
+            "versions/v1.ncl",
+            "versions/v16.ncl",
+            "document/v16.ncl",
+            "runtime/v16.ncl",
+            "hierarchy/v16.ncl",
+            "auth/v16.ncl",
+            "media/v16.ncl",
+        ] {
+            let bytes = std::fs::read(mediapm_dir.join(name))
+                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            assert!(
+                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+                "mediapm {name} missing banner"
+            );
+        }
+        for name in [
+            "mod.ncl",
+            "versions/v1.ncl",
+            "versions/v13.ncl",
+            "document/v13.ncl",
+            "runtime/v13.ncl",
+            "tools/v13.ncl",
+            "workflows/v13.ncl",
+        ] {
+            let bytes = std::fs::read(conductor_dir.join(name))
+                .unwrap_or_else(|e| panic!("conductor {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            assert!(
+                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+                "conductor {name} missing banner"
+            );
+        }
+
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(mediapm_dir.join("document/v16.ncl")).expect("meta").ino()
+        };
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let inode2 =
+                std::fs::metadata(mediapm_dir.join("document/v16.ncl")).expect("meta").ino();
+            assert_eq!(inode2, inode, "unchanged export must not rewrite");
         }
     }
 
