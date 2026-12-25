@@ -200,6 +200,22 @@ pub fn user_config_path_in(config_dir: &Path) -> PathBuf {
 /// Returns [`UserConfigError::NoConfigDir`] when the platform exposes no
 /// config directory and no override is set.
 pub fn user_config_path() -> Result<PathBuf, UserConfigError> {
+    user_config_path_with(None)
+}
+
+/// Returns the user-config document path, preferring an explicit override.
+///
+/// Precedence for the path itself: `override_path` > `MEDIAPM_USER_CONFIG_FILE`
+/// environment variable > platform config directory.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError::NoConfigDir`] when the platform exposes no
+/// config directory and no override is set.
+pub fn user_config_path_with(override_path: Option<&Path>) -> Result<PathBuf, UserConfigError> {
+    if let Some(path) = override_path {
+        return Ok(path.to_path_buf());
+    }
     if let Some(path) = std::env::var_os(USER_CONFIG_FILE_ENV) {
         return Ok(PathBuf::from(path));
     }
@@ -213,7 +229,21 @@ pub fn user_config_path() -> Result<PathBuf, UserConfigError> {
 /// Returns [`UserConfigError`] when the path cannot be resolved, the document
 /// cannot be read or decoded, or a missing document cannot be generated.
 pub fn load_user_config() -> Result<UserConfig, UserConfigError> {
-    load_user_config_at(&user_config_path()?)
+    load_user_config_with(None)
+}
+
+/// Loads the user config, preferring an explicit path override.
+///
+/// `override_path` wins over `MEDIAPM_USER_CONFIG_FILE` and the platform
+/// default. A missing file at the resolved path is written atomically with
+/// every value explicit and then returned as [`UserConfig::default`].
+///
+/// # Errors
+///
+/// Returns [`UserConfigError`] when the path cannot be resolved, the document
+/// cannot be read or decoded, or a missing document cannot be generated.
+pub fn load_user_config_with(override_path: Option<&Path>) -> Result<UserConfig, UserConfigError> {
+    load_user_config_at(&user_config_path_with(override_path)?)
 }
 
 /// Loads the user config at `path`.

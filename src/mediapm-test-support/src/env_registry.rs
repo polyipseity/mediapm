@@ -8,7 +8,7 @@
 //! carry byte-identical `default`, `doc` and `group` there, which is what
 //! makes the composer's first-wins dedup render either copy identically.
 
-use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup};
+use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, EnvVarScope};
 
 /// Returns this crate's env-var table: the stub tool's environment surface,
 /// the four provider seams and the seam-lock probe variables.
@@ -20,54 +20,63 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "",
             doc: "test-only: JSON manifest describing the stub tool's payload.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_STUB_INVOCATIONS",
             default: "",
             doc: "test-only: file recording each stub tool invocation.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_GITHUB_API_BASE",
             default: "",
             doc: "debug builds only: GitHub REST API base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_GITHUB_DOWNLOAD_BASE",
             default: "",
             doc: "debug builds only: GitHub release download base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_MARTIN_RIEDL_BASE",
             default: "",
             doc: "debug builds only: martin-riedl ffmpeg mirror base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_JELLYFIN_BASE",
             default: "",
             doc: "debug builds only: jellyfin repository base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_TEST_SUPPORT_PROBE_VALUE",
             default: "",
             doc: "test-only: seam-lock probe value.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_TEST_SUPPORT_PROBE_PANIC",
             default: "",
             doc: "test-only: seam-lock probe panic trigger.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_TEST_SUPPORT_PROBE_BORROWED",
             default: "",
             doc: "test-only: seam-lock borrowed-guard probe.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
     ]
 }

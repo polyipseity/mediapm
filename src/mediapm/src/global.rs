@@ -74,7 +74,7 @@ pub struct MediaPmGlobalPaths {
     /// Root directory for user-scoped global `mediapm` data.
     pub root_dir: PathBuf,
     /// Root directory for global cache data (`<root_dir>/cache`).
-    pub tool_cache_dir: PathBuf,
+    pub user_tool_cache_dir: PathBuf,
     /// CAS payload store directory for cache objects.
     pub tool_cache_store_dir: PathBuf,
     /// Default managed-tool JSON index file path.
@@ -90,8 +90,8 @@ impl MediaPmGlobalPaths {
     #[must_use]
     pub fn from_cache_base_dir(cache_base_dir: impl Into<PathBuf>) -> Self {
         let root_dir = cache_base_dir.into().join("mediapm");
-        let tool_cache_dir = root_dir.join("cache");
-        Self::from_tool_cache_dir_with_root(tool_cache_dir, root_dir)
+        let user_tool_cache_dir = root_dir.join("cache");
+        Self::from_user_tool_cache_dir_with_root(user_tool_cache_dir, root_dir)
     }
 
     /// Builds canonical global paths from one data-base directory.
@@ -104,23 +104,23 @@ impl MediaPmGlobalPaths {
 
     /// Builds canonical global paths from one resolved tool-cache root.
     #[must_use]
-    pub fn from_tool_cache_dir(tool_cache_dir: impl Into<PathBuf>) -> Self {
-        let tool_cache_dir = tool_cache_dir.into();
-        let root_dir = infer_root_dir_from_tool_cache_dir(&tool_cache_dir);
-        Self::from_tool_cache_dir_with_root(tool_cache_dir, root_dir)
+    pub fn from_user_tool_cache_dir(user_tool_cache_dir: impl Into<PathBuf>) -> Self {
+        let user_tool_cache_dir = user_tool_cache_dir.into();
+        let root_dir = infer_root_dir_from_user_tool_cache_dir(&user_tool_cache_dir);
+        Self::from_user_tool_cache_dir_with_root(user_tool_cache_dir, root_dir)
     }
 
     /// Builds canonical global paths from explicit root and tool-cache paths.
-    fn from_tool_cache_dir_with_root(tool_cache_dir: PathBuf, root_dir: PathBuf) -> Self {
-        let tool_cache_store_dir = tool_cache_dir.join("store");
-        let tool_cache_index = tool_cache_dir.join("tools.json");
-        Self { root_dir, tool_cache_dir, tool_cache_store_dir, tool_cache_index }
+    fn from_user_tool_cache_dir_with_root(user_tool_cache_dir: PathBuf, root_dir: PathBuf) -> Self {
+        let tool_cache_store_dir = user_tool_cache_dir.join("store");
+        let tool_cache_index = user_tool_cache_dir.join("tools.json");
+        Self { root_dir, user_tool_cache_dir, tool_cache_store_dir, tool_cache_index }
     }
 
     /// Resolves default global-directory paths for the current user profile.
     #[must_use]
     pub fn resolve_default() -> Option<Self> {
-        default_mediapm_user_download_cache_root().map(Self::from_tool_cache_dir)
+        default_mediapm_user_download_cache_root().map(Self::from_user_tool_cache_dir)
     }
 
     /// Resolves global-directory paths, honoring a caller-supplied cache root.
@@ -131,7 +131,7 @@ impl MediaPmGlobalPaths {
     #[must_use]
     pub fn resolve(cache_root_override: Option<&Path>) -> Option<Self> {
         match cache_root_override {
-            Some(root) => Some(Self::from_tool_cache_dir(root)),
+            Some(root) => Some(Self::from_user_tool_cache_dir(root)),
             None => Self::resolve_default(),
         }
     }
@@ -141,8 +141,10 @@ impl MediaPmGlobalPaths {
 ///
 /// The cache directory is one level below the root: `<root>/cache`.
 #[must_use]
-fn infer_root_dir_from_tool_cache_dir(tool_cache_dir: &Path) -> PathBuf {
-    tool_cache_dir.parent().map_or_else(|| tool_cache_dir.to_path_buf(), Path::to_path_buf)
+fn infer_root_dir_from_user_tool_cache_dir(user_tool_cache_dir: &Path) -> PathBuf {
+    user_tool_cache_dir
+        .parent()
+        .map_or_else(|| user_tool_cache_dir.to_path_buf(), Path::to_path_buf)
 }
 
 /// Ensures that the global directory layout exists on disk.
@@ -242,13 +244,13 @@ pub async fn global_tool_cache_status(
 ) -> Result<GlobalToolCacheStatus, ConductorError> {
     let paths = MediaPmGlobalPaths::resolve(cache_root_override)
         .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
-    let cache = open_user_tool_cache(&paths.tool_cache_dir, cache_ttls, runtime).await?;
+    let cache = open_user_tool_cache(&paths.user_tool_cache_dir, cache_ttls, runtime).await?;
     let mut entry_count = 0u64;
     for domain in cache_ttls.domains() {
         entry_count = entry_count.saturating_add(cache.entry_count(&domain.domain) as u64);
     }
     Ok(GlobalToolCacheStatus {
-        tool_cache_dir: paths.tool_cache_dir,
+        user_tool_cache_dir: paths.user_tool_cache_dir,
         store_dir: paths.tool_cache_store_dir,
         index: paths.tool_cache_index,
         entry_count,
@@ -260,10 +262,10 @@ pub async fn global_tool_cache_status(
 #[derive(Debug, Clone)]
 pub struct GlobalToolCacheStatus {
     /// Root cache directory (`<root>/cache`).
-    pub tool_cache_dir: PathBuf,
-    /// CAS payload subdirectory (`<tool_cache_dir>/store`).
+    pub user_tool_cache_dir: PathBuf,
+    /// CAS payload subdirectory (`<user_tool_cache_dir>/store`).
     pub store_dir: PathBuf,
-    /// Metadata index file path (`<tool_cache_dir>/tools.json`).
+    /// Metadata index file path (`<user_tool_cache_dir>/tools.json`).
     pub index: PathBuf,
     /// Number of entries in the tool cache index.
     pub entry_count: u64,
@@ -295,7 +297,7 @@ pub async fn global_tool_cache_prune_expired(
 ) -> Result<GlobalToolCachePruneSummary, ConductorError> {
     let paths = MediaPmGlobalPaths::resolve(cache_root_override)
         .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
-    let cache = open_user_tool_cache(&paths.tool_cache_dir, cache_ttls, runtime).await?;
+    let cache = open_user_tool_cache(&paths.user_tool_cache_dir, cache_ttls, runtime).await?;
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
     for domain in cache_ttls.domains() {
@@ -328,8 +330,8 @@ pub fn global_tool_cache_clear(cache_root_override: Option<&Path>) -> Result<(),
     let paths = MediaPmGlobalPaths::resolve(cache_root_override).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "cannot resolve global cache root")
     })?;
-    if paths.tool_cache_dir.is_dir() {
-        std::fs::remove_dir_all(&paths.tool_cache_dir)?;
+    if paths.user_tool_cache_dir.is_dir() {
+        std::fs::remove_dir_all(&paths.user_tool_cache_dir)?;
     }
     std::fs::create_dir_all(&paths.tool_cache_store_dir)?;
     Ok(())
@@ -379,19 +381,19 @@ mod tests {
         let base = PathBuf::from("/tmp/cache-base");
         let paths = MediaPmGlobalPaths::from_cache_base_dir(&base);
         assert_eq!(paths.root_dir, base.join("mediapm"));
-        assert_eq!(paths.tool_cache_dir, base.join("mediapm").join("cache"));
-        assert_eq!(paths.tool_cache_store_dir, paths.tool_cache_dir.join("store"));
-        assert_eq!(paths.tool_cache_index, paths.tool_cache_dir.join("tools.json"));
+        assert_eq!(paths.user_tool_cache_dir, base.join("mediapm").join("cache"));
+        assert_eq!(paths.tool_cache_store_dir, paths.user_tool_cache_dir.join("store"));
+        assert_eq!(paths.tool_cache_index, paths.user_tool_cache_dir.join("tools.json"));
     }
 
     #[test]
-    fn from_tool_cache_dir_infers_root_dir_one_level_up() {
-        let tool_cache_dir = PathBuf::from("/tmp/cache-base/mediapm/cache");
-        let paths = MediaPmGlobalPaths::from_tool_cache_dir(&tool_cache_dir);
+    fn from_user_tool_cache_dir_infers_root_dir_one_level_up() {
+        let user_tool_cache_dir = PathBuf::from("/tmp/cache-base/mediapm/cache");
+        let paths = MediaPmGlobalPaths::from_user_tool_cache_dir(&user_tool_cache_dir);
         assert_eq!(paths.root_dir, PathBuf::from("/tmp/cache-base/mediapm"));
-        assert_eq!(paths.tool_cache_dir, tool_cache_dir);
-        assert_eq!(paths.tool_cache_store_dir, paths.tool_cache_dir.join("store"));
-        assert_eq!(paths.tool_cache_index, paths.tool_cache_dir.join("tools.json"));
+        assert_eq!(paths.user_tool_cache_dir, user_tool_cache_dir);
+        assert_eq!(paths.tool_cache_store_dir, paths.user_tool_cache_dir.join("store"));
+        assert_eq!(paths.tool_cache_index, paths.user_tool_cache_dir.join("tools.json"));
     }
 
     #[test]
@@ -606,12 +608,15 @@ mod tests {
         assert_eq!(workspace.workspace_media_tagger_cache_dir(), cache.join("media-tagger"));
         assert_eq!(workspace.workspace_mediapm_cache_dir(), cache.join("mediapm"));
 
-        let user = MediaPmGlobalPaths::from_tool_cache_dir(std::path::PathBuf::from(
+        let user = MediaPmGlobalPaths::from_user_tool_cache_dir(std::path::PathBuf::from(
             "/tmp/os-cache/mediapm/cache",
         ));
-        assert_eq!(user.tool_cache_dir, std::path::PathBuf::from("/tmp/os-cache/mediapm/cache"));
-        assert_eq!(user.tool_cache_store_dir, user.tool_cache_dir.join("store"));
-        assert_eq!(user.tool_cache_index, user.tool_cache_dir.join("tools.json"));
+        assert_eq!(
+            user.user_tool_cache_dir,
+            std::path::PathBuf::from("/tmp/os-cache/mediapm/cache")
+        );
+        assert_eq!(user.tool_cache_store_dir, user.user_tool_cache_dir.join("store"));
+        assert_eq!(user.tool_cache_index, user.user_tool_cache_dir.join("tools.json"));
         assert_eq!(
             ttls.metadata_domain().index_file_name,
             "tool_metadata.json",

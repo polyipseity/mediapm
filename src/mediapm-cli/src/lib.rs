@@ -118,75 +118,83 @@ use defaults::{
 )]
 pub struct Cli {
     /// workspace root that hosts `mediapm.ncl` and `.mediapm/` runtime state.
-    #[arg(long, default_value = ".", env = "MEDIAPM_ROOT")]
+    #[arg(long, default_value = ".", env = crate::env_registry::names::MEDIAPM_ROOT)]
     pub root: PathBuf,
     /// overrides `runtime.mediapm_dir` for this command invocation.
-    #[arg(long, env = "MEDIAPM_DIR")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_DIR)]
     pub mediapm_dir: Option<PathBuf>,
     /// override for `runtime.hierarchy_root_dir`.
-    #[arg(long, env = "MEDIAPM_HIERARCHY_ROOT_DIR")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_HIERARCHY_ROOT_DIR)]
     pub hierarchy_root_dir: Option<PathBuf>,
     /// override for `runtime.conductor_config`.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_CONFIG")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_CONFIG)]
     pub conductor_config: Option<PathBuf>,
     /// override for `runtime.conductor_generated_config`.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_GENERATED_CONFIG")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_GENERATED_CONFIG)]
     pub conductor_generated_config: Option<PathBuf>,
     /// override for `runtime.conductor_state_config`.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_STATE_CONFIG")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_STATE_CONFIG)]
     pub conductor_state_config: Option<PathBuf>,
     /// override for `runtime.env_file`.
-    #[arg(long, env = "MEDIAPM_ENV_FILE")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_ENV_FILE)]
     pub env_file: Option<PathBuf>,
     /// override for `runtime.env_generated_file`.
-    #[arg(long, env = "MEDIAPM_ENV_GENERATED_FILE")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_ENV_GENERATED_FILE)]
     pub env_generated_file: Option<PathBuf>,
     /// override for `runtime.auth_file`.
-    #[arg(long, env = "MEDIAPM_AUTH_FILE")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_AUTH_FILE)]
     pub auth_file: Option<PathBuf>,
     /// override for `runtime.mediapm_schema_dir`.
-    #[arg(long, env = "MEDIAPM_MEDIAPM_SCHEMA_DIR")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIAPM_SCHEMA_DIR)]
     pub mediapm_schema_dir: Option<PathBuf>,
     /// override for `runtime.media_state_config`.
-    #[arg(long, env = "MEDIAPM_MEDIA_STATE_CONFIG")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIA_STATE_CONFIG)]
     pub media_state_config: Option<PathBuf>,
-    /// overrides the user-level tool download cache root for this invocation,
-    /// the directory holding `store/` and `tools.json`. unset resolves the OS
-    /// user cache; a test or a scripted run sets it so the cache stays inside
-    /// its own directory.
-    #[arg(long, env = "MEDIAPM_TOOL_CACHE_DIR")]
-    pub tool_cache_dir: Option<PathBuf>,
+    /// User-level tool download cache root for this run.
+    ///
+    /// Overrides the default OS user cache directory (which holds `store/` and
+    /// `tools.json`). Set this to keep downloaded tools in an isolated
+    /// directory during tests or scripted runs.
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_TOOL_CACHE_DIR)]
+    pub user_tool_cache_dir: Option<PathBuf>,
+    /// User-scope config file path for this run.
+    ///
+    /// Overrides the default platform config file
+    /// (`<config dir>/mediapm/config.json`). Set this to read or generate the
+    /// user-scope config at a specific location.
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CONFIG_FILE)]
+    pub user_config_file: Option<PathBuf>,
     /// overrides the generic user cache entry TTL, in seconds: a cache domain
     /// without a dedicated TTL uses it, `0` makes every entry stale, and unset
     /// keeps the user config document's value (7 days when it says nothing).
-    #[arg(long, env = "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS)]
     pub user_cache_entry_ttl_seconds: Option<u64>,
     /// overrides the user-wide tool content cache TTL, in seconds: older
     /// downloaded payload entries are pruned and refetched, `0` makes every
     /// entry stale, and unset keeps the user config document's value.
-    #[arg(long, env = "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS)]
     pub user_tool_content_cache_ttl_seconds: Option<u64>,
     /// overrides the user-wide tool metadata cache TTL, in seconds: older
     /// metadata entries are refetched, `0` makes every entry stale, and unset
     /// keeps the user config document's value. independent of `--recheck`,
     /// which only decides whether a recorded deployment is reused.
-    #[arg(long, env = "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS)]
     pub user_tool_metadata_cache_ttl_seconds: Option<u64>,
     /// overrides the background cache prune interval, in seconds. it schedules
     /// the background prune loop only; a manual `global tool-cache prune`
     /// always runs.
-    #[arg(long, env = "MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CACHE_PRUNE_INTERVAL_SECONDS)]
     pub user_cache_prune_interval_seconds: Option<u64>,
     /// overrides the workspace provisioned-tool TTL, in seconds: unused
     /// provisioned tool entries at least this old are swept, `0` expires
     /// every entry at the next sweep, and unset keeps the document's value
     /// (1 day when it says nothing).
-    #[arg(long, env = "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS)]
     pub provisioned_tool_ttl_seconds: Option<u64>,
     /// use a conductor-owned secret for instance-key derivation.
     #[arg(
         long,
-        env = "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+        env = crate::env_registry::names::MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET,
         default_value_t = true,
         default_missing_value = "true",
         num_args = 0..=1,
@@ -196,21 +204,21 @@ pub struct Cli {
     )]
     pub use_instance_key_secret: bool,
     /// disable conductor-owned secret use for instance-key derivation.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET)]
     pub no_use_instance_key_secret: bool,
     /// require the generated secret format and entropy sanity check.
     #[arg(
         long,
-        env = "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+        env = crate::env_registry::names::MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT,
         default_value_t = true,
         action = ArgAction::Set
     )]
     pub require_generated_instance_key_secret_format: bool,
     /// generate a secret when state says no secret was used.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET)]
     pub force_generate_instance_key_secret: bool,
     /// continue without a secret when state says one was used.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET)]
     pub force_disable_instance_key_secret: bool,
     /// top-level command selector.
     #[command(subcommand)]
@@ -862,7 +870,7 @@ pub struct SyncArgs {
     #[arg(long, value_delimiter = ',', value_parser = parse_sync_step)]
     pub only: Vec<SyncStep>,
     /// suppress all progress bar output (for headless/scripted use).
-    #[arg(long, env = "MEDIAPM_NO_PROGRESS")]
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_NO_PROGRESS)]
     pub no_progress: bool,
     /// repin every managed workflow step to the active tool deployment.
     ///

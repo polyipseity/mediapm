@@ -14,7 +14,7 @@
 //! `mediapm-test-support`'s table is composed from test code only: the crate
 //! is a dev-dependency, so production builds of this crate cannot reach it.
 
-use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry};
+use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, EnvVarScope, compose_env_registry};
 
 /// Returns mediapm's own env-var table.
 ///
@@ -47,144 +47,175 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "1800",
             doc: "shared HTTP request timeout in seconds; 1800 (30 minutes) when unset, values below 30 ignored.",
             group: EnvVarGroup::Timeouts,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             default: "4",
             doc: "concurrent HTTP requests per host:port across every client; 4 when unset, zero or unparseable.",
             group: EnvVarGroup::Concurrency,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             default: "",
             doc: "concurrent downloads inside one tool's fetch phase; every source starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             default: "",
             doc: "concurrent provisioning entries; every entry starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_GITHUB_API_BASE",
             default: "",
             doc: "debug builds only: GitHub REST API base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_GITHUB_DOWNLOAD_BASE",
             default: "",
             doc: "debug builds only: GitHub release download base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_MARTIN_RIEDL_BASE",
             default: "",
             doc: "debug builds only: martin-riedl ffmpeg mirror base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_JELLYFIN_BASE",
             default: "",
             doc: "debug builds only: jellyfin repository base URL override.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_ACOUSTID_BASE",
+            default: "",
+            doc: "Debug-build only: AcoustID API base URL override. Ignored in release builds.",
+            group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_PROGRESS_DEBUG",
             default: "",
             doc: "progress debug JSONL sink: 'auto' or a file path; unset disables it.",
             group: EnvVarGroup::DebugSeams,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_USER_CONFIG_FILE",
             default: "",
-            doc: "user-scope JSON config path override; <config dir>/mediapm/config.json when unset.",
+            doc: "User-scope JSON config file path. Default: the platform config directory (`<config dir>/mediapm/config.json`).",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::User,
         },
         EnvVarEntry {
             name: "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
             default: "",
             doc: "manual override for media-tagger's ffmpeg binary (normally generated into .env.generated).",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_OAUTH_CALLBACK_PORT",
             default: "0",
             doc: "loopback port for OAuth browser login; 0 picks an ephemeral port, and the bound port is used in the redirect.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_UPDATE_FIXTURES",
             default: "",
             doc: "test-only: enabled token rewrites materialization golden fixtures.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             default: "",
             doc: "test-only: isolated output root for examples-as-tests.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_EXAMPLE_CACHE_ROOT",
             default: "",
             doc: "test-only: isolated download cache root for examples-as-tests.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_SELF_BINARY_DIR",
             default: "",
             doc: "test-only: directory standing in for the running executable; its libexec/mediapm/ holds hermetic self-binary fixtures for sync provisioning tests.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_SKIP_CROSS_BUILD",
             default: "",
             doc: "test-only: examples stage no cross-platform self-binary shims when set.",
             group: EnvVarGroup::TestOnly,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_TAGGER_CACHE_DIR",
             default: "",
             doc: "tagger cache directory exported for payload ${env.*} resolution; derived from runtime paths by mediapm.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_AUTH_FILE",
             default: "",
-            doc: "absolute auth-file path exported for payload ${env.*} resolution; derived from runtime paths by mediapm.",
+            doc: "Workspace auth file path (`auth.file`). Default: `.mediapm/auth.json`; also exported for payload `${env.*}` resolution.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
             doc: "use a conductor-owned secret for instance-key derivation.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "disable conductor-owned secret use for instance-key derivation.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
             default: "true",
             doc: "require the generated secret format and entropy sanity check.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "generate a secret when state says no secret was used.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "continue without a secret when state says one was used.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
     ]
 }
@@ -224,6 +255,7 @@ mod tests {
             "MEDIAPM_GITHUB_DOWNLOAD_BASE",
             "MEDIAPM_MARTIN_RIEDL_BASE",
             "MEDIAPM_JELLYFIN_BASE",
+            "MEDIAPM_ACOUSTID_BASE",
             "MEDIAPM_PROGRESS_DEBUG",
             "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
@@ -297,6 +329,22 @@ mod tests {
         ] {
             let count = names.iter().filter(|name| **name == seam).count();
             assert_eq!(count, 1, "{seam} must render once, rendered {count} times");
+        }
+    }
+
+    /// Scope naming policy: `USER_` in the env name iff the entry is
+    /// user-scoped. This keeps the naming convention machine-checkable.
+    #[test]
+    fn env_name_user_scope_policy_holds() {
+        use mediapm_utils::env_registry::EnvVarScope;
+        for entry in composed_env_registry() {
+            let has_user = entry.name.contains("USER_");
+            let is_user = entry.scope == EnvVarScope::User;
+            assert_eq!(
+                has_user, is_user,
+                "name/scope mismatch for {}: has USER_={}, scope={:?}",
+                entry.name, has_user, entry.scope
+            );
         }
     }
 

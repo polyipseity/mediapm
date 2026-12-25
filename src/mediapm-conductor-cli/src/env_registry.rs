@@ -8,7 +8,7 @@
 //! there, which is what makes the composer's first-wins dedup render either
 //! copy identically.
 
-use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup};
+use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, EnvVarScope};
 
 /// Returns this crate's env-var table: the clap `env = "` readers declared
 /// on [`Cli`](crate::Cli) and its argument structs.
@@ -20,60 +20,70 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "true",
             doc: "use a conductor-owned secret for instance-key derivation.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "disable conductor-owned secret use for instance-key derivation.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
             default: "true",
             doc: "require the generated secret format and entropy sanity check.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "generate a secret when state says no secret was used.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
             default: "false",
             doc: "continue without a secret when state says one was used.",
             group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_DIR",
             default: "",
             doc: "conductor runtime directory root; defaults to <project root>/.conductor.",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CAS_STORE_DIR",
             default: "",
             doc: "CAS store directory root override.",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_SCHEMA_DIR",
             default: "",
             doc: "conductor contract-source export directory.",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_TMP_DIR",
             default: "",
             doc: "conductor sandbox temporary directory root.",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_TOOLS_DIR",
             default: "",
             doc: "provisioned tool payload directory.",
             group: EnvVarGroup::CliPaths,
+            scope: EnvVarScope::Runtime,
         },
     ]
 }

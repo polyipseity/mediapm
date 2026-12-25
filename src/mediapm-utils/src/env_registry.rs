@@ -21,6 +21,19 @@
 
 use std::fmt;
 
+/// Scope of an environment variable's setting.
+///
+/// Naming policy: an env name carries `USER_` if and only if the scope is
+/// [`User`](Self::User). The same policy applies to the matching CLI flag/field
+/// (`user_*` / `--user-*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvVarScope {
+    /// Follows the user across workspaces (user config, cache, identity).
+    User,
+    /// Scoped to a workspace, process, or runtime invocation.
+    Runtime,
+}
+
 /// One catalogued environment variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvVarEntry {
@@ -32,6 +45,8 @@ pub struct EnvVarEntry {
     pub doc: &'static str,
     /// Section the render groups this entry under.
     pub group: EnvVarGroup,
+    /// Whether the setting is user-scoped or runtime/workspace-scoped.
+    pub scope: EnvVarScope,
 }
 
 /// Section a rendered env file groups entries under.

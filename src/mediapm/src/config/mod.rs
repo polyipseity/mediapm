@@ -350,7 +350,7 @@ pub struct MediaRuntimeStorage {
     /// One of three exceptions to the no-`Option` policy (see
     /// [`Self::self_binary_dir_override`]): a field a caller sets after the
     /// document is resolved, because a cache root is a host fact rather than
-    /// document policy. `mediapm --tool-cache-dir` and every hermetic test
+    /// document policy. `mediapm --user-tool-cache-dir` and every hermetic test
     /// route set it; unset resolves the OS user cache.
     #[doc(hidden)]
     #[serde(skip)]

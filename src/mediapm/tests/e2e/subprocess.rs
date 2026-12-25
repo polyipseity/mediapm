@@ -2,7 +2,7 @@
 //!
 //! Both subprocess suites in this directory go through [`run_sync`] or
 //! [`run_tool_sync`], so the isolation a child process needs is stated once:
-//! `--tool-cache-dir <cache_home>` puts the tool download cache inside the
+//! `--user-tool-cache-dir <cache_home>` puts the tool download cache inside the
 //! test's own directory, `MEDIAPM_USER_CONFIG_FILE` puts the user-scope JSON
 //! config beside it so a run never reads or generates the real user document,
 //! and every ambient `MEDIAPM_*` variable is removed so a `MEDIAPM_ROOT` or
@@ -43,7 +43,7 @@ pub(crate) fn run_conductor(workspace: &Path, cache_home: &Path, args: &[&str]) 
 fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: bool) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mediapm"));
     command.arg("--root").arg(workspace);
-    command.arg("--tool-cache-dir").arg(cache_home);
+    command.arg("--user-tool-cache-dir").arg(cache_home);
     command.args(subcommand);
     if no_progress {
         command.arg("--no-progress");

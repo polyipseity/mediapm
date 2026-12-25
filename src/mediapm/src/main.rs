@@ -33,7 +33,6 @@ use mediapm::{
     YtDlpOutputVariantConfig, ensure_global_directory_layout, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
     media_id_from_uri, resolve_effective_paths_for_root,
-    resolve_effective_runtime_storage_for_root,
 };
 #[cfg(feature = "media-tag-edit")]
 use mediapm_cli::InternalMediaTagEditArgs;
@@ -401,7 +400,7 @@ async fn main_cli() -> anyhow::Result<()> {
     // Bound once here because every `global` arm honours the same root: the
     // reported path, the created layout, and the opened cache must be one
     // directory, or `global path` would describe a cache the run never used.
-    let cli_tool_cache_dir = cli.tool_cache_dir.clone();
+    let cli_user_tool_cache_dir = cli.user_tool_cache_dir.clone();
     // `clap` has already ranked CLI over env for these four; the user JSON
     // document is applied beneath them where a cache policy is actually
     // needed, so a command that touches no cache never reads or generates it.
@@ -417,24 +416,29 @@ async fn main_cli() -> anyhow::Result<()> {
     // block with only these fields set would have produced.
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
-            conductor: mediapm_conductor::config::RuntimePathsConfig::default(),
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: std::path::PathBuf::new(),
+                conductor_config: cli.conductor_config.clone().unwrap_or_default(),
+                conductor_generated_config: cli
+                    .conductor_generated_config
+                    .clone()
+                    .unwrap_or_default(),
+                conductor_state_config: cli.conductor_state_config.clone().unwrap_or_default(),
+                conductor_schema_dir: PathBuf::new(),
+                env_file: cli.env_file.clone().unwrap_or_default(),
+                env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
+            },
             mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
             hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
             mediapm_state_config: cli.media_state_config.clone().unwrap_or_default(),
-            conductor_config: cli.conductor_config.clone().unwrap_or_default(),
-            conductor_generated_config: cli.conductor_generated_config.clone().unwrap_or_default(),
-            conductor_state_config: cli.conductor_state_config.clone().unwrap_or_default(),
-            conductor_schema_dir: PathBuf::new(),
             mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
-            env_file: cli.env_file.clone().unwrap_or_default(),
-            env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
         },
         auth: mediapm::config::AuthConfig {
             file: cli.auth_file.clone().unwrap_or_default(),
             ..Default::default()
         },
         materialization: RuntimeMaterializationConfig::default(),
-        cache_root_override: cli_tool_cache_dir.clone(),
+        cache_root_override: cli_user_tool_cache_dir.clone(),
         provisioned_tool_ttl_override: cli.provisioned_tool_ttl_seconds,
 
         ..MediaRuntimeStorage::default()
@@ -450,7 +454,10 @@ async fn main_cli() -> anyhow::Result<()> {
         Command::Sync(args) => {
             // The library entry point judges the flag combination at the start
             // of the sync; the binary only maps the flags onto the options.
-            let options = sync_library_options(&args, resolve_cache_ttls(user_cache_overrides)?);
+            let options = sync_library_options(
+                &args,
+                resolve_cache_ttls(user_cache_overrides, cli.user_config_file.as_deref())?,
+            );
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -520,7 +527,10 @@ async fn main_cli() -> anyhow::Result<()> {
                         .sync_tools_with_tag_update_checks(
                             recheck_override,
                             no_progress,
-                            resolve_cache_ttls(user_cache_overrides)?,
+                            resolve_cache_ttls(
+                                user_cache_overrides,
+                                cli.user_config_file.as_deref(),
+                            )?,
                         )
                         .await?;
                     print_tool_sync_summary(&summary);
@@ -770,14 +780,14 @@ async fn main_cli() -> anyhow::Result<()> {
         }
         Command::Global { command } => match command {
             GlobalCommand::Path => {
-                let paths = resolve_global_paths(cli_tool_cache_dir.as_deref())?;
+                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
                 println!(
                     "{}",
                     format_report_block(
                         "global path",
                         &[
                             ("root_dir", &paths.root_dir.display() as &dyn std::fmt::Display),
-                            ("tool_cache_dir", &paths.tool_cache_dir.display()),
+                            ("user_tool_cache_dir", &paths.user_tool_cache_dir.display()),
                             ("tool_cache_store", &paths.tool_cache_store_dir.display()),
                             ("tool_cache_index", &paths.tool_cache_index.display()),
                         ],
@@ -786,8 +796,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 Ok(())
             }
             GlobalCommand::Init => {
-                ensure_global_directory_layout(cli_tool_cache_dir.as_deref())?;
-                let paths = resolve_global_paths(cli_tool_cache_dir.as_deref())?;
+                ensure_global_directory_layout(cli_user_tool_cache_dir.as_deref())?;
+                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
                 print_result(
                     StatusIcon::Success,
                     "global dir initialized",
@@ -801,8 +811,8 @@ async fn main_cli() -> anyhow::Result<()> {
                     let runtime =
                         mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
                     let status = global_tool_cache_status(
-                        cli_tool_cache_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides)?,
+                        cli_user_tool_cache_dir.as_deref(),
+                        resolve_cache_ttls(user_cache_overrides, cli.user_config_file.as_deref())?,
                         &runtime,
                     )
                     .await?;
@@ -816,8 +826,8 @@ async fn main_cli() -> anyhow::Result<()> {
                             "global tool cache status",
                             &[
                                 (
-                                    "tool_cache_dir",
-                                    &status.tool_cache_dir.display() as &dyn std::fmt::Display,
+                                    "user_tool_cache_dir",
+                                    &status.user_tool_cache_dir.display() as &dyn std::fmt::Display,
                                 ),
                                 ("store_dir", &status.store_dir.display()),
                                 ("index", &status.index.display()),
@@ -832,8 +842,8 @@ async fn main_cli() -> anyhow::Result<()> {
                     let runtime =
                         mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
                     let summary = global_tool_cache_prune_expired(
-                        cli_tool_cache_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides)?,
+                        cli_user_tool_cache_dir.as_deref(),
+                        resolve_cache_ttls(user_cache_overrides, cli.user_config_file.as_deref())?,
                         &runtime,
                     )
                     .await?;
@@ -849,7 +859,7 @@ async fn main_cli() -> anyhow::Result<()> {
                     Ok(())
                 }
                 GlobalToolCacheCommand::Clear => {
-                    global_tool_cache_clear(cli_tool_cache_dir.as_deref())?;
+                    global_tool_cache_clear(cli_user_tool_cache_dir.as_deref())?;
                     print_result(StatusIcon::Success, "tool cache cleared", &[], None);
                     Ok(())
                 }
@@ -968,8 +978,11 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 ///
 /// Returns the user-config error when the document cannot be resolved, read,
 /// decoded, or generated.
-fn resolve_cache_ttls(overrides: UserCacheOverrides) -> anyhow::Result<mediapm::CacheTtls> {
-    let document = user_config::load_user_config()?;
+fn resolve_cache_ttls(
+    overrides: UserCacheOverrides,
+    user_config_file: Option<&std::path::Path>,
+) -> anyhow::Result<mediapm::CacheTtls> {
+    let document = user_config::load_user_config_with(user_config_file)?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
 
@@ -2644,7 +2657,7 @@ mod tests {
         );
     }
 
-    /// The tool-cache root is a run-wide option, so it is accepted before the
+    /// The user tool-cache root is a run-wide option, so it is accepted before the
     /// subcommand and reaches the resolved runtime storage unchanged.
     ///
     /// A test-only hook was rejected: the value the CLI parses here is the
@@ -2652,12 +2665,16 @@ mod tests {
     /// already honors, so the flag closes a real CLI/API parity gap instead of
     /// adding a second isolation mechanism.
     #[test]
-    fn the_tool_cache_dir_option_is_accepted_before_the_subcommand() {
-        let parsed =
-            Cli::try_parse_from(["mediapm", "--tool-cache-dir", "/tmp/mediapm-tool-cache", "sync"])
-                .expect("--tool-cache-dir must parse ahead of the subcommand");
+    fn the_user_tool_cache_dir_option_is_accepted_before_the_subcommand() {
+        let parsed = Cli::try_parse_from([
+            "mediapm",
+            "--user-tool-cache-dir",
+            "/tmp/mediapm-tool-cache",
+            "sync",
+        ])
+        .expect("--user-tool-cache-dir must parse ahead of the subcommand");
         assert_eq!(
-            parsed.tool_cache_dir.as_deref(),
+            parsed.user_tool_cache_dir.as_deref(),
             Some(std::path::Path::new("/tmp/mediapm-tool-cache")),
             "the parsed value must be the directory the caller named"
         );
@@ -2957,21 +2974,34 @@ mod tests {
     /// The env form is the same lever as the flag, so a scripted run can
     /// isolate its cache without spelling the argument.
     #[test]
-    fn the_tool_cache_dir_env_is_the_same_lever_as_the_flag() {
+    fn the_user_tool_cache_dir_env_is_the_same_lever_as_the_flag() {
         // `try_parse_from` reads the process environment for `env = "..."`,
         // so this asserts the arg definition carries the variable name rather
         // than mutating process state: setting a process-wide var from a unit
         // test would race every sibling test that parses this definition.
         let env = Cli::command()
             .get_arguments()
-            .find(|arg| arg.get_id().as_str() == "tool_cache_dir")
-            .expect("the definition declares a tool-cache-dir argument")
+            .find(|arg| arg.get_id().as_str() == "user_tool_cache_dir")
+            .expect("the definition declares a user-tool-cache-dir argument")
             .get_env()
             .map(|env| env.to_string_lossy().into_owned());
         assert_eq!(
             env.as_deref(),
-            Some("MEDIAPM_TOOL_CACHE_DIR"),
+            Some("MEDIAPM_USER_TOOL_CACHE_DIR"),
             "the option must read the documented environment variable"
+        );
+    }
+
+    /// The user config file is a run-wide option accepted before the subcommand.
+    #[test]
+    fn the_user_config_file_option_is_accepted_before_the_subcommand() {
+        let parsed =
+            Cli::try_parse_from(["mediapm", "--user-config-file", "/tmp/config.json", "sync"])
+                .expect("--user-config-file must parse ahead of the subcommand");
+        assert_eq!(
+            parsed.user_config_file.as_deref(),
+            Some(std::path::Path::new("/tmp/config.json")),
+            "the parsed value must be the path the caller named"
         );
     }
 }
