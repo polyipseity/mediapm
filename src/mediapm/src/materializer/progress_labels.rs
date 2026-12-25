@@ -1,10 +1,10 @@
 //! Client-defined bar-label truncation for materialization progress.
 //!
 //! A child row splits its identity across the bar: status, media id and
-//! variant on the left, entry name on the right. The overall row keeps its
-//! pinned [`OVERALL_LABEL`] name on the left and the count, rate and ETA on
-//! the right. Neither draws elapsed seconds or a phase tag; the fraction and
-//! the outcome colour already say what the row is doing and how it ended.
+//! variant on the left, elapsed and entry name on the right. The overall row
+//! keeps its pinned [`OVERALL_LABEL`] name on the left and the count, elapsed,
+//! rate and ETA on the right. No phase tag is drawn; the fraction and the
+//! outcome colour already say what the row is doing and how it ended.
 //!
 //! Each identity field is capped before it reaches the row
 //! ([`ENTRY_NAME_MAX_WIDTH`], [`MEDIA_ID_MAX_WIDTH`],
@@ -63,21 +63,22 @@ const ELISION_MARKER: char = '\u{2026}';
 /// Truncation order for a materialization bar.
 ///
 /// Segments are ordered most important first and yield from the tail. A
-/// child prefix is `status_marker`, `media_id`, `variant`; its suffix is the
-/// `entry_name`. The overall prefix is the `entry_name`, and its suffix is
-/// `count/total`, `rate`, `eta`.
+/// child prefix is `status_marker`, `media_id`, `variant`; its suffix is
+/// `elapsed`, `entry_name`. The overall prefix is the `entry_name`, and its
+/// suffix is `count/total`, `elapsed`, `rate`, `eta`.
 ///
 /// The order is the whole mechanism. `fit_segments` drops from the tail
 /// unconditionally and shrinks elastic fields from the tail too, so a field
 /// listed later gives up columns first. A narrowing child row therefore
-/// spends the variant before the media id, while the entry name on the right
-/// keeps its extension-bearing tail.
+/// spends the media id before the variant, while the variant keeps its
+/// brackets matched while shrinking; the entry name on the right keeps its
+/// extension-bearing tail.
 ///
-/// Brackets are decoration, not text: the clipper strips the pair from any
-/// segment it shortens, so a squeezed variant renders bare (`1080p`) rather
-/// than as half a pair (`80p]`). The status marker is kept whole because a
-/// clipped `[W]` or `[F]` would leave a failed row reading like a succeeded
-/// one. The media id is bare so it takes no columns for decoration.
+/// Brackets are decoration, not text. A single-member bracketed field shrinks
+/// inside its brackets, so it never becomes half a pair or an empty `[]`. The
+/// status marker is kept whole because a clipped `[W]` or `[F]` would leave a
+/// failed row reading like a succeeded one. The media id is bare so it takes
+/// no columns for decoration.
 ///
 /// An embedded bracket group inside a projected filename
 /// (`... [youtube.dQw4w9WgXcQ].link.mkv`) is filename text and is cut blind
@@ -124,7 +125,8 @@ impl MaterializationBarLabel {
     /// The overall row keeps its name here. A child row keeps its status,
     /// media id and variant here, in that order, and leaves the entry name to
     /// the suffix. The marker leads so width pressure sheds the identity
-    /// before it sheds the field that says whether the row went wrong.
+    /// before it sheds the field that says whether the row went wrong. The
+    /// media id yields before the variant.
     fn prefix_segments(&self) -> Vec<Segment> {
         let mut segs = Vec::new();
         if self.is_overall() {
@@ -138,24 +140,23 @@ impl MaterializationBarLabel {
             segs.push(Segment::keep(marker));
         }
         if !self.media_id.is_empty() {
-            segs.push(Segment::elastic(cap_tail(&self.media_id, MEDIA_ID_MAX_WIDTH).0));
+            segs.push(
+                Segment::elastic(cap_tail(&self.media_id, MEDIA_ID_MAX_WIDTH).0).yield_priority(1),
+            );
         }
         if !self.variant.is_empty() {
-            let (variant, capped) = cap_tail(&self.variant, VARIANT_MAX_WIDTH);
-            let segment = Segment::elastic(variant);
-            // A shortened field loses its decoration, the same rule the
-            // fitter applies when it clips a bracketed segment.
-            segs.push(if capped { segment } else { segment.brackets(Brackets::Square) });
+            let (variant, _) = cap_tail(&self.variant, VARIANT_MAX_WIDTH);
+            segs.push(Segment::elastic(variant).brackets(Brackets::Square));
         }
         segs
     }
 
     /// Build the suffix segments, most important first.
     ///
-    /// A child row contributes its entry name and nothing else, so the
-    /// renderer's timing never reaches it. The overall row takes the count,
-    /// rate and ETA out of the merged `SuffixComponents`; the rate and ETA
-    /// are kept whole rather than clipped into meaningless fragments.
+    /// A child row shows elapsed and its entry name. The overall row takes the
+    /// count, elapsed, rate and ETA out of the merged `SuffixComponents`; the
+    /// rate and ETA are kept whole rather than clipped into meaningless
+    /// fragments.
     fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if self.is_overall() {
@@ -165,6 +166,9 @@ impl MaterializationBarLabel {
                     &suffix.total,
                     color_code,
                 )));
+            }
+            if !suffix.elapsed.is_empty() {
+                segs.push(Segment::keep(suffix.elapsed.clone()));
             }
             if suffix.finalizing {
                 segs.push(Segment::keep(render_finalizing_word()));
@@ -176,6 +180,9 @@ impl MaterializationBarLabel {
                 segs.push(Segment::keep(eta.clone()));
             }
             return segs;
+        }
+        if !suffix.elapsed.is_empty() {
+            segs.push(Segment::keep(suffix.elapsed.clone()));
         }
         if suffix.finalizing {
             segs.push(Segment::keep(render_finalizing_word()));
@@ -238,17 +245,23 @@ impl BarLabelTruncation for MaterializationBarLabel {
         fit_segments(&self.suffix_segments(suffix, color_code), max_width)
     }
 
-    /// A child row reserves nothing: its only suffix field is the elastic
-    /// `entry_name`, which is capped already, so the layout may hand the
-    /// squeeze to it rather than to the prefix. The overall row reserves the
-    /// `keep` segments its suffix renders: its tally always, and rate/ETA only
-    /// once the renderer has measured them (early frames carry neither).
-    ///
-    /// Reserving the child's whole suffix is what pinned the fill at its
-    /// floor: the prefix then took only what the suffix left over, at every
-    /// width.
+    /// A child row reserves its fixed suffix segments (elapsed/finalizing) but
+    /// not the elastic `entry_name`, so the layout may squeeze the name rather
+    /// than the prefix. The overall row reserves the `keep` segments its suffix
+    /// renders: its tally always, and elapsed/rate/ETA only once the renderer
+    /// has measured them (early frames carry neither).
     fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
-        if self.is_overall() { visible_width(&self.truncate_suffix(max_width, suffix)) } else { 0 }
+        if self.is_overall() {
+            return visible_width(&self.truncate_suffix(max_width, suffix));
+        }
+        let mut segs = Vec::new();
+        if !suffix.elapsed.is_empty() {
+            segs.push(Segment::keep(suffix.elapsed.clone()));
+        }
+        if suffix.finalizing {
+            segs.push(Segment::keep(render_finalizing_word()));
+        }
+        visible_width(&fit_segments(&segs, max_width))
     }
 }
 
@@ -280,11 +293,11 @@ mod tests {
     }
 
     /// A child row puts the status, the media id and the bracketed variant on
-    /// the left, and nothing else there. The entry name belongs on the right.
+    /// the left, and elapsed plus the entry name on the right.
     ///
     /// Moving the entry name back into the prefix, or bracketing the media id,
-    /// is the break this catches. The timing passed in by the renderer is
-    /// deliberately absent from the child suffix.
+    /// is the break this catches. Rate and ETA stay off the child suffix; the
+    /// elapsed time is shown alongside the entry name.
     #[test]
     fn child_materialization_label_puts_entry_on_the_right() {
         let label = MaterializationBarLabel {
@@ -300,8 +313,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(label.truncate_prefix(80), "\x1b[33m[W]\x1b[0m youtube.dQw4w9WgXcQ [video]");
-        assert_eq!(label.truncate_suffix(80, &auto), "video.mkv");
-        assert!(!label.truncate_suffix(80, &auto).contains("0s"));
+        assert_eq!(label.truncate_suffix(80, &auto), "0m12s video.mkv");
+        assert!(!label.truncate_suffix(80, &auto).contains("0/d"));
+        assert!(!label.truncate_suffix(80, &auto).contains("[0m03s]"));
     }
 
     /// A materialized entry's terminal marker wears the workflow palette.
@@ -318,9 +332,9 @@ mod tests {
         assert_eq!(label("").truncate_prefix(80), "");
     }
 
-    /// The overall row keeps the tally and the derived rate and ETA on the
-    /// right, and drops the elapsed seconds. The tally uses the code the
-    /// renderer passes, so it shares the overall bar's colour.
+    /// The overall row keeps the tally, elapsed, and the derived rate and ETA
+    /// on the right. The tally uses the code the renderer passes, so it shares
+    /// the overall bar's colour.
     ///
     /// A child suffix installed here would hide the count, so this pins the
     /// only row that is allowed to draw those fields.
@@ -337,7 +351,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(label.truncate_prefix(80), "materializing");
-        assert_eq!(label.truncate_suffix(80, &auto), "2/5 1.2 MiB/s [0m03s]");
+        assert_eq!(label.truncate_suffix(80, &auto), "2/5 0m12s 1.2 MiB/s [0m03s]");
     }
 
     /// The overall tally wears the colour of the bar next to it. A plain
@@ -377,13 +391,10 @@ mod tests {
         assert_eq!(label.truncate_suffix(4, &no_auto_timing()), ".mkv");
     }
 
-    /// Under width pressure the child prefix yields the variant before the
-    /// media id, and a shortened variant loses its brackets.
-    ///
-    /// Brackets are decoration on the segment, so a shortened segment renders
-    /// bare rather than wearing half a pair.
+    /// Under width pressure the child prefix yields the media id before the
+    /// variant, and a shortened variant keeps its brackets matched.
     #[test]
-    fn narrow_child_prefix_yields_variant_then_media_id() {
+    fn narrow_child_prefix_yields_media_id_then_variant() {
         let label = MaterializationBarLabel {
             media_id: "media-001".into(),
             variant: "1080p".into(),
@@ -391,13 +402,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(label.truncate_prefix(18), "media-001 [1080p]");
-        assert_eq!(label.truncate_prefix(12), "media-001 0p");
-        assert_eq!(label.truncate_prefix(9), "media-001");
+        // media id shrinks first, variant stays bracketed
+        assert_eq!(label.truncate_prefix(12), "-001 [1080p]");
+        // media id gone, variant still bracketed
+        assert_eq!(label.truncate_prefix(7), "[1080p]");
+        // variant shrinks inside brackets (never half/empty [])
+        assert_eq!(label.truncate_prefix(5), "[80p]");
+        assert_eq!(label.truncate_prefix(3), "[p]");
+        assert_eq!(label.truncate_prefix(2), "");
     }
 
     /// The identity fields are capped before the row sees them: the media id
     /// keeps its tail at [`MEDIA_ID_MAX_WIDTH`], and a variant past
-    /// [`VARIANT_MAX_WIDTH`] keeps its tail and loses its brackets.
+    /// [`VARIANT_MAX_WIDTH`] keeps its tail inside matched brackets.
     ///
     /// Without the caps a live id and variant alone take the prefix past what
     /// the widest label can have, and the fill pays for it.
@@ -408,7 +425,7 @@ mod tests {
             variant: "a-very-long-variant".into(),
             ..Default::default()
         };
-        assert_eq!(label.truncate_prefix(80), "89abcdefghijklmnopqrstuv long-variant");
+        assert_eq!(label.truncate_prefix(80), "89abcdefghijklmnopqrstuv [long-variant]");
     }
 
     /// The entry-name cap is tail-keeping and marked, and the marker counts
@@ -440,8 +457,8 @@ mod tests {
         assert_eq!(label.truncate_prefix(80), "media-001 [1080p]");
     }
 
-    /// A total that moves keeps the overall row's rate and ETA beside the new
-    /// tally, and the reservation follows the rendered width.
+    /// A total that moves keeps the overall row's elapsed, rate and ETA beside
+    /// the new tally, and the reservation follows the rendered width.
     ///
     /// The total grows while the position does not, so the two frames differ
     /// only in the denominator; a label that dropped the derived fields when
@@ -453,20 +470,20 @@ mod tests {
         let suffix = |total: &str| SuffixComponents {
             count: "39".into(),
             total: total.into(),
+            elapsed: "0m05s".into(),
             rate: Some("2.1 files/s".into()),
             eta: Some("[0m01s]".into()),
             ..Default::default()
         };
         let before = label.truncate_suffix(80, &suffix("40"));
         let after = label.truncate_suffix(80, &suffix("41"));
-        assert_eq!(before, "39/40 2.1 files/s [0m01s]");
-        assert_eq!(after, "39/41 2.1 files/s [0m01s]");
+        assert_eq!(before, "39/40 0m05s 2.1 files/s [0m01s]");
+        assert_eq!(after, "39/41 0m05s 2.1 files/s [0m01s]");
         assert_eq!(label.suffix_reserved_width(80, &suffix("41")), after.len());
     }
 
-    /// A child row reserves none of the suffix: its only suffix field is the
-    /// capped, elastic entry name, so the layout may squeeze it rather than the
-    /// prefix.
+    /// A child row reserves no suffix width when it has no elapsed/finalizing,
+    /// because its only remaining suffix field is the capped elastic entry name.
     ///
     /// Reserving it whole is what pinned the fill at its floor: the prefix then
     /// took only what the suffix left over, at every width.
@@ -481,21 +498,49 @@ mod tests {
         assert_eq!(label.suffix_reserved_width(65, &no_auto_timing()), 0);
     }
 
-    /// The overall row reserves the `keep` segments it draws. The tally is
-    /// always one of them; rate and ETA join only when the renderer supplies
-    /// them, so the test passes them explicitly to pin that path.
+    /// A child row reserves elapsed width when elapsed is present.
     #[test]
-    fn the_overall_row_reserves_its_keep_tally_rate_and_eta() {
+    fn a_child_row_reserves_elapsed_width() {
+        let label = MaterializationBarLabel { entry_name: "song.mkv".into(), ..Default::default() };
+        let suffix = SuffixComponents { elapsed: "0m12s".into(), ..Default::default() };
+        assert_eq!(label.suffix_reserved_width(65, &suffix), "0m12s".len());
+    }
+
+    /// A truncated variant keeps brackets matched and never renders empty `[]`.
+    #[test]
+    fn truncated_variant_keeps_brackets_matched() {
+        let label = MaterializationBarLabel {
+            media_id: "m".into(),
+            variant: "remaster".into(),
+            entry_name: "x.mkv".into(),
+            ..Default::default()
+        };
+        for width in 0..=20 {
+            let out = label.truncate_prefix(width);
+            assert!(
+                out.contains(']') == out.contains('['),
+                "half a bracket pair at width {width}: {out:?}"
+            );
+            assert!(!out.contains("[]"), "empty brackets at width {width}: {out:?}");
+        }
+    }
+
+    /// The overall row reserves the `keep` segments it draws. The tally is
+    /// always one of them; elapsed, rate and ETA join only when the renderer
+    /// supplies them, so the test passes them explicitly to pin that path.
+    #[test]
+    fn the_overall_row_reserves_its_keep_tally_elapsed_rate_and_eta() {
         let label =
             MaterializationBarLabel { entry_name: OVERALL_LABEL.into(), ..Default::default() };
         let suffix = SuffixComponents {
             count: "2".into(),
             total: "5".into(),
+            elapsed: "0m12s".into(),
             rate: Some("1.2 MiB/s".into()),
             eta: Some("[0m03s]".into()),
             ..Default::default()
         };
-        assert_eq!(label.suffix_reserved_width(65, &suffix), "2/5 1.2 MiB/s [0m03s]".len());
+        assert_eq!(label.suffix_reserved_width(65, &suffix), "2/5 0m12s 1.2 MiB/s [0m03s]".len());
     }
 
     /// The status marker survives every width that can hold it, and no width
@@ -514,8 +559,8 @@ mod tests {
         /// Visible width of the leading `[F]` marker.
         const MARKER_WIDTH: usize = 3;
         /// Narrowest width with room for the marker, its separating space and
-        /// one identity column.
-        const READABLE_MIN_WIDTH: usize = MARKER_WIDTH + 2;
+        /// one bracketed identity column (`[p]`).
+        const READABLE_MIN_WIDTH: usize = MARKER_WIDTH + 1 + 3;
         let label = MaterializationBarLabel {
             status_marker: "F".into(),
             media_id: "media-001".into(),
@@ -537,13 +582,12 @@ mod tests {
         }
     }
 
-    /// No width leaves half a bracket pair on the row.
+    /// No width leaves half a bracket pair or an empty `[]` on the row.
     ///
-    /// The identity segments carry their brackets as decoration, and the
-    /// clipper strips the pair from any segment it shortens, so a sweep over
-    /// the whole width range sees balanced brackets or none. The basename in
-    /// this sweep holds no bracket group of its own; an embedded group is
-    /// plain filename text and is cut blind, like any other text.
+    /// A shortened single-member bracketed segment keeps its brackets matched
+    /// around the shortened content. The basename in this sweep holds no
+    /// bracket group of its own; an embedded group is plain filename text and
+    /// is cut blind, like any other text.
     #[test]
     fn no_width_leaves_half_a_bracket_pair_on_an_identity_segment() {
         let label = MaterializationBarLabel {
@@ -552,12 +596,13 @@ mod tests {
             variant: "1080p".into(),
             entry_name: "Movie (2024).mkv".into(),
         };
-        for width in 3..=44 {
+        for width in 0..=44 {
             let out = label.truncate_prefix(width);
             assert!(
                 out.contains(']') == out.contains('['),
                 "half a bracket pair at width {width}: {out:?}"
             );
+            assert!(!out.contains("[]"), "empty brackets at width {width}: {out:?}");
         }
     }
 
@@ -644,13 +689,13 @@ mod tests {
         assert_eq!(name, "song.mkv");
     }
 
-    /// A child row drops every derived timing field, even at a width where
-    /// all of them would fit.
+    /// A child row drops derived rate and ETA but keeps elapsed alongside the
+    /// entry name.
     ///
-    /// The renderer still passes the timing in; the child label has to ignore
-    /// it so the right side can carry the entry name alone.
+    /// The renderer still passes timing in; the child label keeps only the
+    /// elapsed time and the entry name on the right.
     #[test]
-    fn child_suffix_drops_auto_derived_timing() {
+    fn child_suffix_keeps_elapsed_but_drops_rate_and_eta() {
         let label = MaterializationBarLabel {
             entry_name: "song.mkv".into(),
             media_id: "media-001".into(),
@@ -665,8 +710,11 @@ mod tests {
             custom: String::new(),
             finalizing: false,
         };
-        assert_eq!(label.truncate_suffix(80, &suffix), "song.mkv");
-        assert_eq!(label.truncate_suffix(6, &suffix), "ng.mkv");
+        let out = label.truncate_suffix(80, &suffix);
+        assert_eq!(out, "0m12s song.mkv");
+        assert!(!out.contains("1.2 MiB/s"));
+        assert!(!out.contains("[0m03s]"));
+        assert!(!out.contains("2/5"));
     }
 }
 

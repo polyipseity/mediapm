@@ -415,10 +415,15 @@ fn bracket_chars(brackets: Brackets) -> (char, char) {
 ///
 /// A group runs from the segment that declares it through the next
 /// `bracket_members - 1` segments, so it is resolved against the whole row
-/// rather than one segment at a time. The pair is drawn only when every
-/// member is present and unshortened: a member the clipper shortened, or one
-/// Phase B dropped, takes the pair down with it. A group whose members run
-/// off the end of the row has lost a member the same way and draws nothing.
+/// rather than one segment at a time. The pair is drawn only when every member
+/// is present and the group stays balanced: a member Phase B dropped takes the
+/// pair down with it, and a shortened member takes the pair down for a
+/// multi-member group because one shortened end would make the group
+/// unbalanced. A single-member group keeps its brackets around shortened
+/// content, so a bracketed field shrinks inside `[]` instead of losing them;
+/// content clipped to nothing is dropped before render, so the kept pair is
+/// never empty. A group whose members run off the end of the row has lost a
+/// member the same way and draws nothing.
 ///
 /// Pieces carry their own bracket characters, so the widths of the pieces sum
 /// to the width of the row that [`join_pieces`] assembles.
@@ -431,7 +436,14 @@ fn render_pieces(fitted: &[Fitted]) -> Vec<String> {
         };
         let members = fitted[start].segment.bracket_members;
         let end = start.saturating_add(members.saturating_sub(1));
-        if end >= fitted.len() || fitted[start..=end].iter().any(|piece| piece.clipped) {
+        if end >= fitted.len() {
+            continue;
+        }
+        let any_clipped = fitted[start..=end].iter().any(|piece| piece.clipped);
+        if any_clipped && members != 1 {
+            continue;
+        }
+        if members == 1 && pieces[start].is_empty() {
             continue;
         }
         let (open, close) = bracket_chars(brackets);
@@ -504,10 +516,11 @@ fn visible_len(text: &str) -> usize {
 /// makes a narrow terminal readable, since a row that gains text as the
 /// window shrinks reads as jitter rather than as a label.
 ///
-/// Decoration is rendered after fitting, so a group that had to be shortened
-/// loses its brackets. A row never shows a closing bracket whose opening half
-/// was cut away, and a group spanning two segments never shows one end of its
-/// pair without the other.
+/// Decoration is rendered after fitting. A shortened single-member bracketed
+/// segment keeps its brackets around the shortened content, so a display-added
+/// bracket field never becomes half a pair or an empty `[]`. A multi-member
+/// group loses its brackets when any member is shortened or dropped, because
+/// keeping one end would leave the group unbalanced.
 ///
 /// # Examples
 ///
@@ -623,16 +636,19 @@ pub fn fit_segments(segments: &[Segment], max_width: usize) -> String {
         if target >= current {
             continue;
         }
-        let Some(clipped) = Fitted::clip(&kept[idx].segment.text, kept[idx].segment.shrink, target)
-        else {
+        let seg = &kept[idx].segment;
+        let is_single_bracketed = seg.brackets.is_some() && seg.bracket_members == 1;
+        let content_target = if is_single_bracketed { target.saturating_sub(2) } else { target };
+        let Some(clipped) = Fitted::clip(&seg.text, seg.shrink, content_target) else {
             kept.remove(idx);
             yielded.remove(idx);
             continue;
         };
-        // Every elastic segment gives back exactly the overage: the clip
-        // takes the text down to `target`, and it gives up its decoration as
-        // well, which covers the widths where the overage is smaller than the
-        // decoration and there is no character left to cut.
+        // Every elastic segment gives back at least the overage. A multi-member
+        // bracketed group also drops its pair, which can return more than the text
+        // cut alone. A single-member bracketed segment keeps its pair, so the clip
+        // target already accounts for the two bracket columns and the content
+        // shrinks inside the matched brackets.
         kept[idx].segment.text = clipped;
         kept[idx].clipped = true;
     }
