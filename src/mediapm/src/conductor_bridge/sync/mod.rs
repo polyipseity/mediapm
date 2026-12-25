@@ -2528,7 +2528,7 @@ fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: 
 /// be constructed on other hosts, so it is documented rather than tested here.
 /// An empty result (the two paths are equal) becomes `.`, because the empty
 /// string is the document's "omitted" sentinel.
-fn relative_path_from(base: &Path, target: &Path) -> PathBuf {
+pub(crate) fn relative_path_from(base: &Path, target: &Path) -> PathBuf {
     use std::path::Component;
 
     let base_components: Vec<Component<'_>> = base.components().collect();

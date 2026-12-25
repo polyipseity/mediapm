@@ -648,7 +648,7 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
 }
 
 /// Spells one path for a config document, relative to the document's own
-/// directory when the path lives under it.
+/// directory when the two share a root.
 ///
 /// A relative spelling keeps the document portable across hosts; a path that
 /// shares no root with the config directory is written absolute, which the
@@ -661,7 +661,7 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
 /// document is text, so a path it cannot spell is refused rather than written
 /// lossily.
 fn document_path_string(path: &Path, config_dir: &Path) -> Result<String, MediaPmError> {
-    let relative = path.strip_prefix(config_dir).unwrap_or(path);
+    let relative = crate::conductor_bridge::sync::relative_path_from(config_dir, path);
     let text = relative.to_str().ok_or_else(|| {
         MediaPmError::Workflow(format!(
             "config path {} is not valid UTF-8 and cannot be written to the mediapm document",
@@ -2750,6 +2750,39 @@ mod tests {
             explicit.runtime.paths.step_outputs.as_deref(),
             Some("custom/outputs"),
             "the stated path is spelled relative to the conductor config dir it resolves against"
+        );
+    }
+
+    /// An omitted step-outputs root is still propagated when the conductor config
+    /// is overridden to an absent path: the default `<runtime_root>/outputs` is
+    /// spelled relative to the conductor config's base dir, not dropped and not
+    /// anchored to the generated-doc dir.
+    #[test]
+    fn explicit_document_propagates_omitted_step_outputs_when_conductor_config_is_absent() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let config_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&config_dir).expect("create config dir");
+        // The conductor config path is overridden but intentionally absent (no
+        // parent, no file) — the edge named by the plan.
+        let conductor_document = config_dir.join("nope/conductor/mediapm.conductor.ncl");
+        assert!(
+            !conductor_document.exists(),
+            "precondition: the overridden conductor config must be absent"
+        );
+
+        let mut document = MediaPmDocument::default();
+        document.runtime.paths.conductor_config =
+            Some(conductor_document.to_string_lossy().into_owned());
+        document.runtime.paths.step_outputs = None;
+
+        let explicit =
+            explicit_document(&document, &config_dir).expect("the explicit document is spellable");
+
+        assert_eq!(
+            explicit.runtime.paths.step_outputs.as_deref(),
+            Some("../../.mediapm/outputs"),
+            "an omitted step_outputs must resolve to <runtime_root>/outputs spelled relative to \
+             the absent overridden conductor config dir, not as an absolute path"
         );
     }
 
