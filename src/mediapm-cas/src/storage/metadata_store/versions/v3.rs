@@ -26,9 +26,17 @@ use super::Snapshot;
 /// `corrupted` defaults on read so a v3 file written before a corruption was
 /// ever recorded still loads, and `deny_unknown_fields` keeps a misspelled or
 /// future field from being silently ignored.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm CAS metadata v3",
+    description = "CAS metadata store snapshot (version 3). Generated schema; this file is machine-managed."
+)]
 struct SnapshotFile {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    schema: Option<String>,
     /// Constraint target to its candidate bases.
     delta_bases: BTreeMap<String, Vec<String>>,
     /// Payload length per hash.
@@ -36,6 +44,26 @@ struct SnapshotFile {
     /// Hashes whose every physical form fails verification.
     #[serde(default)]
     corrupted: BTreeSet<String>,
+}
+
+/// Returns the JSON Schema for the CAS metadata v3 snapshot wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(SnapshotFile))
+        .expect("cas metadata schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm CAS metadata v3".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "CAS metadata store snapshot (version 3). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
 }
 
 /// Parse V3 snapshot data from raw bytes.
@@ -72,8 +100,12 @@ pub(crate) fn parse_v3_snapshot(data: &[u8]) -> Result<Option<Snapshot>, CasErro
 }
 
 /// Serialize V3 snapshot data to a `Vec<u8>`.
-pub(crate) fn serialize_v3_snapshot(snapshot: &Snapshot) -> Result<Vec<u8>, CasError> {
+pub(crate) fn serialize_v3_snapshot(
+    snapshot: &Snapshot,
+    schema_ref: Option<String>,
+) -> Result<Vec<u8>, CasError> {
     let mut file = SnapshotFile {
+        schema: schema_ref,
         delta_bases: BTreeMap::new(),
         lengths: BTreeMap::new(),
         corrupted: BTreeSet::new(),
@@ -144,7 +176,7 @@ mod tests {
             corrupted: BTreeSet::from([corrupt]),
         };
 
-        let bytes = serialize_v3_snapshot(&snapshot).expect("serialize");
+        let bytes = serialize_v3_snapshot(&snapshot, None).expect("serialize");
         let read = parse_v3_snapshot(&bytes).expect("parse").expect("a snapshot, not an absence");
         assert_eq!(read, snapshot);
     }

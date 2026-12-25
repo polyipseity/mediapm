@@ -10,6 +10,12 @@ mod fs;
 mod mem;
 pub(crate) mod versions;
 
+/// Returns the JSON Schema for the current CAS metadata snapshot wire record.
+#[must_use]
+pub fn metadata_snapshot_json_schema_value() -> serde_json::Value {
+    versions::json_schema_value()
+}
+
 pub(crate) use fs::FileSystemMetadataStore;
 pub(crate) use mem::InMemoryMetadataStore;
 

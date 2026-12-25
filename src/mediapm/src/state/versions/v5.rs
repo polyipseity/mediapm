@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -40,9 +41,17 @@ use crate::error::MediaPmError;
 /// field were not there. The closed shape is also what refuses a V4 body
 /// mislabelled as V5: its workflow map is unknown here, so it fails to decode
 /// instead of having that data silently dropped.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm state v5",
+    description = "Mediapm persisted runtime state. Generated schema for the current state document version."
+)]
 pub(super) struct MediaPmStateV5 {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(super) schema: Option<String>,
     /// Schema version marker (always 5).
     pub(super) version: u32,
     /// Managed files keyed by filesystem path.
@@ -91,7 +100,7 @@ pub(super) fn from_v4_into_v5(v4: MediaPmStateV4) -> MediaPmStateV5 {
         workflow_states: _dropped_workflow_states,
     } = v4;
 
-    MediaPmStateV5 { version: 5, managed_files, managed_tools }
+    MediaPmStateV5 { schema: None, version: 5, managed_files, managed_tools }
 }
 
 /// Resolves a decoded [`MediaPmStateV5`] into the unversioned runtime model.
@@ -117,10 +126,26 @@ pub(super) fn resolve_v5(v5: MediaPmStateV5) -> MediaPmState {
 ///
 /// Returns [`MediaPmError::Serialization`] if serialization fails.
 pub(super) fn to_v5_json_value(state: &MediaPmState) -> Result<Value, MediaPmError> {
+    to_v5_json_value_with_schema(state, None)
+}
+
+/// Encodes a [`MediaPmState`] as a V5 JSON [`Value`], emitting `$schema` when provided.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Serialization`] if serialization fails.
+pub(super) fn to_v5_json_value_with_schema(
+    state: &MediaPmState,
+    schema: Option<String>,
+) -> Result<Value, MediaPmError> {
     let mut managed_tools = dedup_managed_tools(state.managed_tools.clone());
     managed_tools.sort_by_key(|entry| std::cmp::Reverse(entry.deployed_at));
-    let v5 =
-        MediaPmStateV5 { version: 5, managed_files: state.managed_files.clone(), managed_tools };
+    let v5 = MediaPmStateV5 {
+        schema,
+        version: 5,
+        managed_files: state.managed_files.clone(),
+        managed_tools,
+    };
 
     serde_json::to_value(v5)
         .map_err(|e| MediaPmError::Serialization(format!("failed to serialize state to JSON: {e}")))
@@ -133,6 +158,23 @@ pub(super) fn to_v5_json_value(state: &MediaPmState) -> Result<Value, MediaPmErr
 /// Returns the failures [`decode_v5`] reports.
 pub(super) fn from_v5_json_value(value: Value) -> Result<MediaPmState, MediaPmError> {
     Ok(resolve_v5(decode_v5(value)?))
+}
+
+/// Returns the JSON Schema for the mediapm state v5 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(MediaPmStateV5))
+        .expect("mediapm state schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm state v5".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm persisted runtime state (version 5). Generated schema; edit mediapm config, not this file."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
 }
 
 /// Deduplicates a `managed_tools` list by `(tool_id, canonical_version)`.

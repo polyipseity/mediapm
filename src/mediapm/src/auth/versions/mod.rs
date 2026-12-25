@@ -198,13 +198,31 @@ fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
     }
 }
 
+/// Returns the JSON Schema for the auth v6 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(v6::AuthFileV6))
+        .expect("auth schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v6".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm unified credential store (version 6). Generated schema; edit auth.json via mediapm auth commands, not this file."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
+}
+
 /// Encodes domain types as pretty version-6 JSON terminated by a newline.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError::Encode`] if serialization fails.
-pub(super) fn encode(auth: &AuthFile) -> Result<Vec<u8>, AuthError> {
+pub(super) fn encode(auth: &AuthFile, schema: Option<String>) -> Result<Vec<u8>, AuthError> {
     let wire = v6::AuthFileV6 {
+        schema,
         version: AUTH_FILE_VERSION,
         services: v6::ServicesV6 {
             musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v6::MusicBrainzV6 {
@@ -301,7 +319,7 @@ mod tests {
             },
             ..AuthFile::default()
         };
-        let bytes = encode(&auth).expect("encode");
+        let bytes = encode(&auth, None).expect("encode");
         assert!(bytes.windows(9).any(|w| w == b"\"version\""), "version field present");
         assert_eq!(decode(&bytes).expect("decode"), auth);
     }
@@ -334,7 +352,7 @@ mod tests {
             },
             ..AuthFile::default()
         };
-        let bytes = encode(&auth).expect("encode");
+        let bytes = encode(&auth, None).expect("encode");
         assert!(bytes.ends_with(b"\n"), "auth file ends with a newline");
         assert_eq!(decode(&bytes).expect("decode"), auth);
         let debug = format!("{auth:?}");
@@ -403,7 +421,7 @@ mod tests {
         assert_eq!(entry.value.username, "alice");
         assert_eq!(entry.expires_at_unix, 10);
 
-        let rewritten = encode(&auth).expect("encode as v6");
+        let rewritten = encode(&auth, None).expect("encode as v6");
         let text = String::from_utf8(rewritten.clone()).expect("utf8");
         assert!(text.contains("\"version\": 6"), "the migration writes v6: {text}");
         assert_eq!(decode(&rewritten).expect("decode v6"), auth);
@@ -421,7 +439,7 @@ mod tests {
             },
             ..AuthFile::default()
         };
-        let bytes = encode(&auth).expect("encode");
+        let bytes = encode(&auth, None).expect("encode");
         let decoded = decode(&bytes).expect("decode");
         assert_eq!(decoded.services.github.as_ref().expect("github survives").login, "octocat");
         assert_eq!(decoded, auth);
@@ -449,7 +467,7 @@ mod tests {
                 }),
             },
         };
-        let bytes = encode(&auth).expect("encode");
+        let bytes = encode(&auth, None).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), auth);
     }
 
@@ -483,7 +501,7 @@ mod tests {
     #[test]
     fn an_empty_cache_is_absent_from_the_encoded_bytes() {
         let auth = AuthFile::default();
-        let bytes = encode(&auth).expect("encode");
+        let bytes = encode(&auth, None).expect("encode");
         let text = String::from_utf8(bytes).expect("utf8");
         assert!(!text.contains("\"cache\""), "an empty cache must not be written: {text}");
     }

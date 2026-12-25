@@ -40,6 +40,8 @@ use super::{MetadataEntry, MetadataStore, PrunedConstraints};
 pub struct FileSystemMetadataStore {
     inner: InMemoryMetadataStore,
     blob_store: FileSystemBlobStore,
+    /// Optional `$schema` reference emitted into snapshot JSON files.
+    schema_ref: Option<String>,
     #[cfg(test)]
     install_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -68,9 +70,17 @@ impl FileSystemMetadataStore {
         Ok(Self {
             inner: InMemoryMetadataStore::new(),
             blob_store,
+            schema_ref: None,
             #[cfg(test)]
             install_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
+    }
+
+    /// Sets the `$schema` reference emitted into snapshot JSON files.
+    #[must_use]
+    pub fn with_schema_ref(mut self, schema_ref: Option<String>) -> Self {
+        self.schema_ref = schema_ref;
+        self
     }
 
     /// The number of snapshot installs performed by this store.
@@ -158,7 +168,7 @@ impl FileSystemMetadataStore {
                 self.blob_store.delete_aux(hash, name).await?;
             }
         } else {
-            let json = versions::save_to_vec(&snapshot)?;
+            let json = versions::save_to_vec(&snapshot, self.schema_ref.clone())?;
             if sync {
                 self.blob_store
                     .write_aux_syncing(hash, LATEST_METADATA_FORMAT, Bytes::from(json))
@@ -259,11 +269,14 @@ impl FileSystemMetadataStore {
                 let entries = self.derive_entries(snapshot.lengths).await?;
                 let lengths: BTreeMap<Hash, u64> =
                     entries.iter().map(|(hash, entry)| (*hash, entry.len)).collect();
-                let serialized = versions::save_to_vec(&versions::Snapshot {
-                    delta_bases: snapshot.delta_bases,
-                    lengths,
-                    corrupted: BTreeSet::new(),
-                })?;
+                let serialized = versions::save_to_vec(
+                    &versions::Snapshot {
+                        delta_bases: snapshot.delta_bases,
+                        lengths,
+                        corrupted: BTreeSet::new(),
+                    },
+                    self.schema_ref.clone(),
+                )?;
                 // Write to the directory the legacy file was found in, even if
                 // the snapshot contains cross-directory facts (a malformed but
                 // possible legacy state). The directory-derived representative

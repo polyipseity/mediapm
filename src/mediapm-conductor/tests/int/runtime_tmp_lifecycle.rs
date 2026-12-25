@@ -115,7 +115,7 @@ async fn default_runtime_tmp_is_removed_after_a_failed_workflow() {
             BTreeMap::from([("s1".to_string(), DerivedHash::from(key))]),
         );
         state.tool_call_instances.insert(DerivedHash::from(key), instance);
-        let bytes = encode_state_json(&state).expect("encode the seeded state");
+        let bytes = encode_state_json(&state, None).expect("encode the seeded state");
         std::fs::write(&paths.state_file_path, bytes).expect("write the seeded state file");
     }
 

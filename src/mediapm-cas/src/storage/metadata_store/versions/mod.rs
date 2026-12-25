@@ -45,6 +45,12 @@ use crate::api::ObjectEncoding;
 use crate::error::CasError;
 use crate::hash::Hash;
 
+/// Returns the JSON Schema for the current CAS metadata snapshot wire record.
+#[must_use]
+pub fn json_schema_value() -> serde_json::Value {
+    v3::json_schema_value()
+}
+
 /// One fan-out directory's persisted facts.
 ///
 /// The three fields are the whole snapshot. `lengths` is a payload length per
@@ -204,9 +210,12 @@ pub(crate) fn load_named_from_bytes(name: &str, data: &[u8]) -> Result<Snapshot,
 ///
 /// Dispatches on [`SNAPSHOT_VERSION`] for symmetry with the read path, so
 /// writing and reading agree on which format is current.
-pub(crate) fn save_to_vec(snapshot: &Snapshot) -> Result<Vec<u8>, CasError> {
+pub(crate) fn save_to_vec(
+    snapshot: &Snapshot,
+    schema_ref: Option<String>,
+) -> Result<Vec<u8>, CasError> {
     match SNAPSHOT_VERSION {
-        3 => v3::serialize_v3_snapshot(snapshot),
+        3 => v3::serialize_v3_snapshot(snapshot, schema_ref),
         // Unreachable while `SUPPORTED_SNAPSHOT_VERSIONS` and
         // `snapshot_loader_for_version` agree with this match, which
         // `every_supported_snapshot_version_has_a_parser` proves. Serializing
@@ -471,7 +480,7 @@ mod tests {
             corrupted: BTreeSet::new(),
         };
 
-        let bytes = save_to_vec(&snapshot).expect("serialize current snapshot");
+        let bytes = save_to_vec(&snapshot, None).expect("serialize current snapshot");
         let read = load_named_from_bytes(LATEST_METADATA_FORMAT, &bytes)
             .expect("dispatch must read the snapshot back");
         assert_eq!(read, snapshot);
@@ -491,7 +500,7 @@ mod tests {
             corrupted: BTreeSet::from([corrupt]),
         };
 
-        let bytes = save_to_vec(&snapshot).expect("serialize a v3 snapshot");
+        let bytes = save_to_vec(&snapshot, None).expect("serialize a v3 snapshot");
         let text = String::from_utf8(bytes.clone()).expect("a snapshot is UTF-8 JSON");
         for field in ["\"delta_bases\"", "\"lengths\"", "\"corrupted\""] {
             assert!(text.contains(field), "a v3 snapshot must name {field}: {text}");
@@ -532,11 +541,14 @@ mod tests {
     #[test]
     fn a_v3_snapshot_stores_corruption_as_bare_hashes() {
         let corrupt = Hash::from_content(b"corrupt");
-        let bytes = save_to_vec(&Snapshot {
-            delta_bases: BTreeMap::new(),
-            lengths: BTreeMap::new(),
-            corrupted: BTreeSet::from([corrupt]),
-        })
+        let bytes = save_to_vec(
+            &Snapshot {
+                delta_bases: BTreeMap::new(),
+                lengths: BTreeMap::new(),
+                corrupted: BTreeSet::from([corrupt]),
+            },
+            None,
+        )
         .expect("serialize a v3 snapshot");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("a snapshot is JSON");
         assert_eq!(
@@ -552,11 +564,14 @@ mod tests {
     #[test]
     fn a_v3_snapshot_records_lengths_and_no_encoding() {
         let entry = Hash::from_content(b"entry");
-        let bytes = save_to_vec(&Snapshot {
-            delta_bases: BTreeMap::new(),
-            lengths: BTreeMap::from([(entry, 11u64)]),
-            corrupted: BTreeSet::new(),
-        })
+        let bytes = save_to_vec(
+            &Snapshot {
+                delta_bases: BTreeMap::new(),
+                lengths: BTreeMap::from([(entry, 11u64)]),
+                corrupted: BTreeSet::new(),
+            },
+            None,
+        )
         .expect("serialize a v3 snapshot");
         let text = String::from_utf8(bytes).expect("a snapshot is UTF-8 JSON");
         assert!(
@@ -646,11 +661,14 @@ mod tests {
         let constraints = BTreeMap::from([(target, BTreeSet::from([Hash::from_content(b"base")]))]);
         let lengths = BTreeMap::from([(entry, 5u64)]);
 
-        let v3_bytes = save_to_vec(&Snapshot {
-            delta_bases: constraints.clone(),
-            lengths: lengths.clone(),
-            corrupted: BTreeSet::new(),
-        })
+        let v3_bytes = save_to_vec(
+            &Snapshot {
+                delta_bases: constraints.clone(),
+                lengths: lengths.clone(),
+                corrupted: BTreeSet::new(),
+            },
+            None,
+        )
         .expect("serialize a v3 snapshot");
         let v2_bytes =
             v2::serialize_v2_snapshot(&constraints, &lengths).expect("serialize a v2 snapshot");
@@ -694,11 +712,14 @@ mod tests {
     fn unknown_snapshot_version_is_rejected_and_named() {
         let target = Hash::from_content(b"target");
         let constraints = BTreeMap::from([(target, BTreeSet::from([Hash::from_content(b"base")]))]);
-        let valid_v1_bytes = save_to_vec(&Snapshot {
-            delta_bases: constraints,
-            lengths: BTreeMap::new(),
-            corrupted: BTreeSet::new(),
-        })
+        let valid_v1_bytes = save_to_vec(
+            &Snapshot {
+                delta_bases: constraints,
+                lengths: BTreeMap::new(),
+                corrupted: BTreeSet::new(),
+            },
+            None,
+        )
         .expect("serialize a valid V3 snapshot");
 
         for version in [0u32, 4, 7, 999] {

@@ -41,3 +41,22 @@ pub fn to_json_value(state: &MediaPmState) -> Result<Value, MediaPmError> {
 pub fn migrate_from_old_nickel(value: Value) -> Result<MediaPmState, MediaPmError> {
     versions::migrate_from_old_nickel(value)
 }
+
+/// Returns the JSON Schema for the current mediapm state wire record.
+#[must_use]
+pub fn json_schema_value() -> serde_json::Value {
+    versions::json_schema_value()
+}
+
+/// Encodes one [`MediaPmState`] into a [`Value`] in the current wire format,
+/// emitting a `$schema` reference when provided.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Serialization`] if serialization fails.
+pub fn to_json_value_with_schema(
+    state: &MediaPmState,
+    schema: Option<String>,
+) -> Result<Value, MediaPmError> {
+    versions::to_json_value_with_schema(state, schema)
+}

@@ -107,6 +107,14 @@ pub(super) fn to_json_value(state: &MediaPmState) -> Result<Value, MediaPmError>
     v5::to_v5_json_value(state)
 }
 
+/// Encodes one [`MediaPmState`] into a state JSON [`Value`] with an optional `$schema`.
+pub(super) fn to_json_value_with_schema(
+    state: &MediaPmState,
+    schema: Option<String>,
+) -> Result<Value, MediaPmError> {
+    v5::to_v5_json_value_with_schema(state, schema)
+}
+
 /// Migrates one legacy Nickel-sourced state [`Value`] into the runtime model.
 ///
 /// Accepts both V1 shapes (the `state`-key wrapper and the flat post-rewrite
@@ -118,6 +126,11 @@ pub(super) fn to_json_value(state: &MediaPmState) -> Result<Value, MediaPmError>
 /// [`MediaPmError::Serialization`] if deserialization fails.
 pub(super) fn migrate_from_old_nickel(value: Value) -> Result<MediaPmState, MediaPmError> {
     v1::from_v1_json_value(value)
+}
+
+/// Returns the JSON Schema for the current mediapm state wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    v5::json_schema_value()
 }
 
 #[cfg(test)]

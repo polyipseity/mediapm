@@ -348,7 +348,7 @@ mod tests {
     /// encoded so the fixture still models the file a boot would read.
     fn write_state_file(state_path: &Path) {
         let state = crate::state::ConductorState::new_empty();
-        let bytes = crate::state::versions::encode_state_json(&state).expect("encode state");
+        let bytes = crate::state::versions::encode_state_json(&state, None).expect("encode state");
         std::fs::write(state_path, bytes).expect("write state file");
     }
 

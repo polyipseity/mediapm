@@ -83,7 +83,7 @@ const CACHE_VERSION: u32 = 2;
 ///
 /// Public only so the tests can build and corrupt one by hand; the production
 /// call sites read and write it through [`OutputCache`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub(super) struct OutputRecord {
     /// Hash the output's bytes were verified against, spelled the way the run
     /// spells it. A record naming any other hash describes a different file
@@ -117,8 +117,16 @@ pub(super) struct OutputRecord {
 /// numbers are only ever written by the code that reads them is never tested
 /// against a number somebody else put there, which is the only kind of number
 /// a corrupt cache actually holds.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm materialization cache v2",
+    description = "Mediapm materialization output cache (version 2). Generated schema; this cache is machine-managed."
+)]
 pub(super) struct CacheFile {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(super) schema: Option<String>,
     /// Format version the file was written with.
     ///
     /// Required rather than defaulted: a file that names no version carries
@@ -136,6 +144,26 @@ const CACHE_FILE_NAME: &str = "materialization.json";
 /// Where the records for this workspace are kept.
 pub(super) fn cache_file_path(paths: &MediaPmPaths) -> PathBuf {
     paths.workspace_mediapm_cache_dir().join(CACHE_FILE_NAME)
+}
+
+/// Returns the JSON Schema for the materialization cache v2 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheFile))
+        .expect("materialization cache schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm materialization cache v2".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm materialization output cache (version 2). Generated schema; this cache is machine-managed."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
 }
 
 /// The file's modification time as whole nanoseconds since the unix epoch.
@@ -161,10 +189,17 @@ pub(super) fn mtime_nanos(metadata: &Metadata) -> Option<u64> {
 pub(super) struct OutputCache {
     /// The file this cache reads at the start of a run and writes at its end.
     file: PathBuf,
+    /// Schema ref emitted into the cache file (relative path), when known.
+    schema_ref: Option<String>,
     /// Records loaded from `file`, which this run reads and never changes.
     remembered: BTreeMap<String, OutputRecord>,
     /// Records this run established, written out by [`Self::flush`].
     confirmed: Mutex<BTreeMap<String, OutputRecord>>,
+}
+
+/// Computes a relative JSON path from `from_file` to `to_file` using `/`.
+pub(crate) fn relative_json_ref(from_file: &Path, to_file: &Path) -> String {
+    mediapm_utils::path::relative_json_ref(from_file, to_file)
 }
 
 impl OutputCache {
@@ -179,8 +214,14 @@ impl OutputCache {
     /// Opening has no side effect on the disk: it reads, or it does not.
     pub(super) fn open(paths: &MediaPmPaths) -> Self {
         let file = cache_file_path(paths);
+        let schema_ref = paths.schema_export_dir.as_ref().map(|dir| {
+            relative_json_ref(
+                &file,
+                &dir.join("cache").join("materialization").join("v2.schema.json"),
+            )
+        });
         let remembered = Self::read_file(&file);
-        Self { file, remembered, confirmed: Mutex::new(BTreeMap::new()) }
+        Self { file, schema_ref, remembered, confirmed: Mutex::new(BTreeMap::new()) }
     }
 
     /// Reads `file`, answering an empty map for anything that is absent or
@@ -377,7 +418,7 @@ impl OutputCache {
             // Nothing was verified this run: the previous proof stands.
             return Ok(());
         }
-        Self::write_file(&self.file, &confirmed)
+        Self::write_file(&self.file, &confirmed, self.schema_ref.clone())
     }
 
     /// Writes `records` to `file`, through the shared atomic publish.
@@ -393,6 +434,7 @@ impl OutputCache {
     fn write_file(
         file: &Path,
         records: &BTreeMap<String, OutputRecord>,
+        schema_ref: Option<String>,
     ) -> Result<(), MediaPmError> {
         let directory = file.parent().unwrap_or(Path::new("."));
         if let Err(source) = std::fs::create_dir_all(directory) {
@@ -403,6 +445,7 @@ impl OutputCache {
             });
         }
         let bytes = serde_json::to_vec_pretty(&CacheFile {
+            schema: schema_ref,
             version: CACHE_VERSION,
             outputs: records.clone(),
         })
@@ -443,6 +486,7 @@ mod tests {
     /// behind.
     fn current_record_file(relative_path: &str) -> Vec<u8> {
         serde_json::to_vec_pretty(&CacheFile {
+            schema: None,
             version: CACHE_VERSION,
             outputs: BTreeMap::from([(
                 relative_path.to_string(),
@@ -469,6 +513,7 @@ mod tests {
     fn a_cache_from_another_version_is_read_as_empty() {
         let (_workspace, paths) = empty_workspace();
         let later = serde_json::to_vec_pretty(&CacheFile {
+            schema: None,
             version: CACHE_VERSION + 1,
             outputs: BTreeMap::from([(
                 "song".to_string(),
@@ -585,8 +630,13 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["outputs", "version"],
-            "the file holds the version and the records and nothing else: {text}"
+            ["$schema", "outputs", "version"],
+            "the file holds schema ref, version, and the records: {text}"
+        );
+        assert_eq!(
+            parsed["$schema"],
+            serde_json::json!("../../config/mediapm/cache/materialization/v2.schema.json"),
+            "the cache emits a relative schema ref: {text}"
         );
         assert_eq!(
             parsed["version"],

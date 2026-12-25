@@ -237,12 +237,42 @@ impl fmt::Debug for AcoustIdCredential {
 ///
 /// Returns [`AuthError`] when directory creation, serialization, write,
 /// rename, or permission setting fails.
+fn default_auth_schema_ref(auth_file: &Path) -> Option<String> {
+    let schema =
+        auth_file.parent()?.join("config").join("mediapm").join("auth").join("v6.schema.json");
+    Some(mediapm_utils::path::relative_json_ref(auth_file, &schema))
+}
+
+/// Saves an auth file as pretty JSON atomically and applies restrictive permissions.
+///
+/// The file is `0600` on Unix because it contains credentials. The directory
+/// is created when absent so a first login works before any other command has
+/// initialized the runtime root.
+///
+/// # Errors
+///
+/// Returns [`AuthError::CreateDir`], [`AuthError::Write`], or an encode error
+/// when the file cannot be written safely.
 pub fn save_auth_file(path: &Path, auth: &AuthFile) -> Result<(), AuthError> {
+    save_auth_file_with_schema(path, auth, default_auth_schema_ref(path))
+}
+
+/// Saves an auth file with an explicit `$schema` reference.
+///
+/// # Errors
+///
+/// Returns [`AuthError::CreateDir`], [`AuthError::Write`], or an encode error
+/// when the file cannot be written safely.
+pub fn save_auth_file_with_schema(
+    path: &Path,
+    auth: &AuthFile,
+    schema_ref: Option<String>,
+) -> Result<(), AuthError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|source| AuthError::CreateDir { path: parent.to_path_buf(), source })?;
     }
-    let bytes = versions::encode(auth)?;
+    let bytes = versions::encode(auth, schema_ref)?;
     let tmp_path = path.with_extension("json.tmp");
     if let Err(source) = write_auth_bytes(&tmp_path, &bytes) {
         let _ = std::fs::remove_file(&tmp_path);

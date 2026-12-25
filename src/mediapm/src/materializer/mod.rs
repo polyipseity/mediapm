@@ -6,7 +6,7 @@
 pub(crate) mod commit;
 pub(crate) mod file_ops;
 mod metadata;
-mod outputs;
+pub(crate) mod outputs;
 pub(crate) mod playlist;
 pub(crate) mod progress_labels;
 mod resolve;

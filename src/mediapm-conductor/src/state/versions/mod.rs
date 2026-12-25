@@ -25,6 +25,12 @@ mod v5;
 mod v6;
 pub(crate) mod v7;
 
+/// Returns the JSON Schema for the current conductor state wire record.
+#[must_use]
+pub fn json_schema_value() -> serde_json::Value {
+    v7::json_schema_value()
+}
+
 // ---------------------------------------------------------------------------
 // Bridge: versioned wire types ↔ runtime types
 // ---------------------------------------------------------------------------
@@ -311,6 +317,7 @@ impl From<v7::ConductorStateV7> for ConductorState {
 impl From<ConductorState> for v7::ConductorStateV7 {
     fn from(state: ConductorState) -> Self {
         Self {
+            schema: None,
             version: v7::CONDUCTOR_STATE_VERSION_V7,
             conductor_gc_ran_at: state.conductor_gc_ran_at.as_unix_nanos(),
             step_instances: state
@@ -494,8 +501,12 @@ pub async fn decode_state_json_with_cas<C: CasApi>(
 /// # Errors
 ///
 /// Returns an error if serialization to JSON fails.
-pub fn encode_state_json(state: &ConductorState) -> Result<Vec<u8>, ConductorError> {
-    let v7_state: v7::ConductorStateV7 = state.clone().into();
+pub fn encode_state_json(
+    state: &ConductorState,
+    schema_ref: Option<String>,
+) -> Result<Vec<u8>, ConductorError> {
+    let mut v7_state: v7::ConductorStateV7 = state.clone().into();
+    v7_state.schema = schema_ref;
     serde_json::to_vec_pretty(&v7_state).map_err(|e| ConductorError::Serialization(e.to_string()))
 }
 
@@ -610,7 +621,7 @@ mod tests {
     #[test]
     fn state_json_round_trip_preserves_every_recorded_field() {
         let state = sample_state();
-        let encoded = encode_state_json(&state).unwrap();
+        let encoded = encode_state_json(&state, None).unwrap();
         let decoded = decode_state_json(&encoded).unwrap();
         assert_eq!(decoded, state);
     }
@@ -639,7 +650,7 @@ mod tests {
             .insert("default".to_string(), BTreeMap::from([("step-0-echo".to_string(), key)]));
         state.instance_key_secret_verifier = Some(verifier);
 
-        let encoded = encode_state_json(&state).expect("keyed state encodes");
+        let encoded = encode_state_json(&state, None).expect("keyed state encodes");
         let json: serde_json::Value = serde_json::from_slice(&encoded).expect("json reads");
         assert!(
             json["instance_key_secret_verifier"]
@@ -653,7 +664,7 @@ mod tests {
 
     #[test]
     fn encoded_state_declares_the_current_version() {
-        let encoded = encode_state_json(&sample_state()).unwrap();
+        let encoded = encode_state_json(&sample_state(), None).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(json["version"], serde_json::json!(STATE_VERSION));
         assert_eq!(json["version"], serde_json::json!(7));
@@ -662,7 +673,7 @@ mod tests {
     #[test]
     fn a_v7_document_decodes_unchanged() {
         let state = sample_state();
-        let encoded = encode_state_json(&state).expect("state encodes");
+        let encoded = encode_state_json(&state, None).expect("state encodes");
         assert_eq!(peek_version_marker(&encoded).expect("marker is readable"), 7);
 
         let decoded = decode_state_json(&encoded).expect("the v7 document decodes");
@@ -681,7 +692,7 @@ mod tests {
         let state = decode_state_json(&v6).expect("v6 state migrates");
         assert_eq!(state.version, 7);
         assert_eq!(state.instance_key_secret_verifier, None);
-        let encoded = encode_state_json(&state).expect("v7 state encodes");
+        let encoded = encode_state_json(&state, None).expect("v7 state encodes");
         let value: serde_json::Value = serde_json::from_slice(&encoded).expect("state is JSON");
         assert_eq!(value["version"], 7);
         assert!(value["instance_key_secret_verifier"].is_null());
@@ -852,7 +863,7 @@ mod tests {
             )]),
             instance_key_secret_verifier: None,
         };
-        let encoded = serde_json::to_value(encode_state_json(&state).unwrap()).unwrap();
+        let encoded = serde_json::to_value(encode_state_json(&state, None).unwrap()).unwrap();
         let inst = encoded["tool_call_instances"][key.to_string()].clone();
         assert_eq!(inst["invalidated_at_nk"], serde_json::Value::Null);
         assert_eq!(inst["outputs"]["o"]["hash_nk"], serde_json::Value::Null);

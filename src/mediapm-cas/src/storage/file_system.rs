@@ -187,7 +187,8 @@ impl FileSystemCas {
             Arc::clone(&io_gate),
         )
         .await?;
-        let metadata = FileSystemMetadataStore::new(blob.clone())?;
+        let metadata = FileSystemMetadataStore::new(blob.clone())?
+            .with_schema_ref(options.metadata_schema_ref.clone());
         metadata.rebuild_from_wal(&wal).await?;
         let store = Arc::new(CasStore::new(wal, metadata, blob, start_pos, options.cache_ttl));
 

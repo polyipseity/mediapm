@@ -699,7 +699,7 @@ async fn force_generation_replaces_a_null_verifier_without_leaking_bytes() {
     let paths = MediaPmPaths::from_root(root.path());
     std::fs::create_dir_all(&paths.runtime_root).expect("create runtime root");
     let empty_state =
-        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty())
+        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty(), None)
             .expect("encode empty state");
     std::fs::write(&paths.conductor_state_config, empty_state).expect("write empty state");
 
@@ -839,7 +839,7 @@ fn cli_force_generate_executes_the_keyed_service_boot() {
     );
     let paths = MediaPmPaths::from_root(root.path());
     let empty_state =
-        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty())
+        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty(), None)
             .expect("encode empty state");
     std::fs::write(&paths.conductor_state_config, empty_state).expect("write null-verifier state");
 

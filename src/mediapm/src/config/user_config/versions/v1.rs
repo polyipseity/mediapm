@@ -9,15 +9,24 @@
 //! - `versions/mod.rs` is the only bridge to [`UserConfig`](super::super::UserConfig);
 //!   callers outside `versions/` never name this type.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Version-1 wire record for the user-scope JSON config.
 ///
 /// Every field is required: a missing key is a decode error rather than a
 /// silent default, and the generated file writes all of them explicitly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm user config v1",
+    description = "User-scope mediapm configuration. Generated alongside the config file; edit config.json, not this schema."
+)]
 pub(crate) struct UserConfigV1 {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(crate) schema: Option<String>,
     /// Integer schema version; always `1` for this record.
     pub(crate) version: u32,
     /// Generic cache entry TTL in seconds.

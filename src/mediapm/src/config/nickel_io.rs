@@ -256,7 +256,7 @@ pub fn load_mediapm_state_document(
         let state = crate::state::ser::migrate_from_old_nickel(value)?;
 
         // Save migrated state as JSON.
-        save_mediapm_state_document(path, &state)?;
+        save_mediapm_state_document(path, &state, None)?;
 
         // Remove the old .ncl file.
         std::fs::remove_file(&nickel_path).map_err(|e| MediaPmError::Io {
@@ -288,8 +288,9 @@ pub fn load_mediapm_state_document(
 pub fn save_mediapm_state_document(
     path: &Path,
     state: &crate::config::MediaPmState,
+    schema_ref: Option<String>,
 ) -> Result<(), MediaPmError> {
-    let value = crate::state::ser::to_json_value(state)?;
+    let value = crate::state::ser::to_json_value_with_schema(state, schema_ref)?;
     let json = serde_json::to_string_pretty(&value)
         .map_err(|e| MediaPmError::Serialization(format!("failed to format state JSON: {e}")))?;
     mediapm_utils::fs::write_bytes_atomically(path, json.as_bytes()).map_err(|source| {
@@ -353,7 +354,8 @@ mod tests {
         let mut open_handle =
             std::fs::File::open(&path).expect("open the published document before the save");
 
-        save_mediapm_state_document(&path, &state_with_one_file()).expect("save over the document");
+        save_mediapm_state_document(&path, &state_with_one_file(), None)
+            .expect("save over the document");
 
         let mut still_open = String::new();
         std::io::Read::read_to_string(&mut open_handle, &mut still_open)
@@ -398,7 +400,7 @@ mod tests {
 
         let (root, path) = state_file_with(b"{}");
         let previous = state_with_one_file();
-        save_mediapm_state_document(&path, &previous).expect("save the first document");
+        save_mediapm_state_document(&path, &previous, None).expect("save the first document");
 
         let error = mediapm_utils::fs::write_atomically(&path, |file| {
             file.write_all(b"{\"version\": 5, \"managed_fil")?;
@@ -455,7 +457,7 @@ mod tests {
         assert_eq!(state.managed_files.len(), 1, "the recorded files must survive the migration");
         assert_eq!(state.managed_tools.len(), 1, "the recorded tools must survive the migration");
 
-        save_mediapm_state_document(&path, &state).expect("save the migrated state");
+        save_mediapm_state_document(&path, &state, None).expect("save the migrated state");
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read back")).expect("parse back");
 

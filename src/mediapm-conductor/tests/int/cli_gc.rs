@@ -96,7 +96,7 @@ async fn write_starting_state(
     super::gc_automatic::backdate(&mut state, &aged.to_hex(), BACKDATE_SECONDS);
 
     store.flush().await.expect("stage the blobs");
-    std::fs::write(path, encode_state_json(&state).expect("encode the state"))
+    std::fs::write(path, encode_state_json(&state, None).expect("encode the state"))
         .expect("write the state file");
     (live, aged, aged_blob)
 }
@@ -148,7 +148,7 @@ async fn explicit_gc_loads_persisted_state_before_judging() {
     state.instance_key_secret_verifier = None;
     std::fs::write(
         &paths.state_file_path,
-        encode_state_json(&state).expect("encode the state file"),
+        encode_state_json(&state, None).expect("encode the state file"),
     )
     .expect("write the state file");
 

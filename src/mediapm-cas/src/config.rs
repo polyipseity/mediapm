@@ -34,6 +34,8 @@ pub struct CasOpenOptions {
     /// [`request_maintenance`](crate::storage::file_system::FileSystemCas::request_maintenance)
     /// still runs one.
     pub maintenance_interval: std::time::Duration,
+    /// Optional `$schema` reference emitted into CAS metadata snapshot JSON files.
+    pub metadata_schema_ref: Option<String>,
 }
 
 impl Default for CasOpenOptions {
@@ -42,6 +44,7 @@ impl Default for CasOpenOptions {
             verify_strategies: Vec::new(),
             cache_ttl: crate::defaults::CACHE_TTL,
             maintenance_interval: crate::defaults::MAINTENANCE_INTERVAL,
+            metadata_schema_ref: None,
         }
     }
 }
@@ -175,6 +178,7 @@ impl CasConfig {
                         verify_strategies: self.integrity.verify_on_read.clone(),
                         cache_ttl: self.cache_ttl,
                         maintenance_interval: self.maintenance_interval,
+                        metadata_schema_ref: None,
                     },
                 )
                 .await?,

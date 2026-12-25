@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(instance.attempted_key_version_nk, 7);
 
         let re_encoded =
-            super::super::encode_state_json(&state).expect("the migrated state encodes");
+            super::super::encode_state_json(&state, None).expect("the migrated state encodes");
         let value: serde_json::Value = serde_json::from_slice(&re_encoded).expect("valid JSON");
         assert_eq!(value["version"], json!(crate::state::STATE_VERSION));
         assert!(

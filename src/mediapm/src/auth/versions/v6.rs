@@ -23,14 +23,23 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::v5;
 
 /// Root record of an `auth.json` file at schema version 6.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm auth v6",
+    description = "Mediapm unified credential store (version 6). Generated schema; edit auth.json via mediapm auth commands, not this file."
+)]
 pub(super) struct AuthFileV6 {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(super) schema: Option<String>,
     /// Integer schema version.
     pub(super) version: u32,
     /// Credentials keyed by service name.
@@ -44,7 +53,7 @@ pub(super) struct AuthFileV6 {
 ///
 /// Every cache key is declared here so an unknown key fails deserialization
 /// instead of being silently carried as opaque data.
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema)]
 pub(super) enum AuthCacheKeyV6 {
     /// Cached `MusicBrainz` account identity.
     #[serde(rename = "musicbrainz.identity")]
@@ -52,7 +61,7 @@ pub(super) enum AuthCacheKeyV6 {
 }
 
 /// One versioned cache entry: a key-shaped value and its expiry.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AuthCacheEntryV6 {
     /// The key-specific cached value, interpreted by the version bridge.
@@ -62,7 +71,7 @@ pub(super) struct AuthCacheEntryV6 {
 }
 
 /// Closed per-key value record for the `musicbrainz.identity` cache slot.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzIdentityV6 {
     /// Account name reported by the `MusicBrainz` userinfo endpoint.
@@ -70,7 +79,7 @@ pub(super) struct MusicBrainzIdentityV6 {
 }
 
 /// Closed set of services that version 6 can store.
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ServicesV6 {
     /// `MusicBrainz` client credentials and optional user session.
@@ -85,7 +94,7 @@ pub(super) struct ServicesV6 {
 }
 
 /// Stored `MusicBrainz` OAuth client credentials and user session.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzV6 {
     /// OAuth client identifier.
@@ -101,7 +110,7 @@ pub(super) struct MusicBrainzV6 {
 ///
 /// The token is mandatory: a session record without a token is malformed, so
 /// the field has no default.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzSessionV6 {
     /// Access token and metadata for the authenticated user.
@@ -109,7 +118,7 @@ pub(super) struct MusicBrainzSessionV6 {
 }
 
 /// Stored `MusicBrainz` OAuth access token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzTokenV6 {
     /// Access token used for authenticated requests.
@@ -128,7 +137,7 @@ pub(super) struct MusicBrainzTokenV6 {
 }
 
 /// Stored `AcoustID` API credentials: the application key and the user key.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AcoustIdV6 {
     /// Application API key, sent as `client`.
@@ -144,7 +153,7 @@ pub(super) struct AcoustIdV6 {
 /// Both fields are mandatory. An empty login records an offline login whose
 /// token was never verified, so the field stays a `String` rather than an
 /// `Option` that could be confused with an absent record.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GitHubV6 {
     /// Personal access token sent as a bearer credential.
@@ -174,6 +183,7 @@ impl From<v5::AuthFileV5> for AuthFileV6 {
             })
             .collect();
         Self {
+            schema: None,
             version: super::AUTH_FILE_VERSION,
             services: ServicesV6 {
                 musicbrainz: old.services.musicbrainz.map(|service| MusicBrainzV6 {

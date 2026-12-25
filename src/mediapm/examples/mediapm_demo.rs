@@ -130,8 +130,15 @@ const DEMO_EXAMPLE_NAME: &str = "mediapm_demo";
 /// the document, and the state file all sit at fixed offsets from the artifact
 /// root, and a reader who has the manifest has the root. What stays is what no
 /// other file records for this run: the counters and the sizes.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm demo manifest",
+    description = "Offline demo run manifest. Generated schema for manifest.json."
+)]
 struct DemoManifest {
+    /// JSON Schema reference (relative path).
+    #[serde(rename = "$schema")]
+    schema: String,
     generated_unix_epoch_seconds: u64,
     configured_tool_count: usize,
     configured_step_count: usize,
@@ -1049,6 +1056,7 @@ async fn generate_demo_outputs(
     }
 
     let manifest = DemoManifest {
+        schema: "manifest.v1.schema.json".to_owned(),
         generated_unix_epoch_seconds: unix_timestamp_seconds(),
         configured_tool_count,
         configured_step_count,
@@ -1066,6 +1074,22 @@ async fn generate_demo_outputs(
 
     let manifest_path = root.join("manifest.json");
     write_json_file(&manifest_path, &manifest)?;
+    let manifest_schema = schemars::schema_for!(DemoManifest);
+    let mut manifest_schema_value = serde_json::to_value(&manifest_schema)
+        .map_err(|e| anyhow::anyhow!("serialize demo manifest schema: {e}"))?;
+    if let Some(object) = manifest_schema_value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm demo manifest".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Offline demo run manifest. Generated schema for manifest.json.".to_owned(),
+            ),
+        );
+    }
+    write_json_file(&root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
 
     service.shutdown().await?;
     drop(service);

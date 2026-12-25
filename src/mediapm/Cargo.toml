@@ -86,6 +86,7 @@ parking_lot.workspace = true
 regex.workspace = true
 console.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

@@ -70,7 +70,7 @@ impl VerifierFixture {
 
         let mut state = ConductorState::new_empty();
         state.instance_key_secret_verifier = Some(verifier);
-        std::fs::write(state_path, encode_state_json(&state).expect("encode state"))
+        std::fs::write(state_path, encode_state_json(&state, None).expect("encode state"))
             .expect("write state");
 
         Self {

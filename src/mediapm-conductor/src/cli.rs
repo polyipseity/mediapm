@@ -303,6 +303,7 @@ fn cas_open_options(runtime: &ConductorRuntimeConfig) -> mediapm_cas::CasOpenOpt
         maintenance_interval: std::time::Duration::from_secs(
             runtime.lifecycle.cas_maintenance_interval_seconds,
         ),
+        metadata_schema_ref: None,
     }
 }
 
@@ -1159,7 +1160,7 @@ mod tests {
         let paths = RuntimeStoragePaths::new(dir.path());
         std::fs::create_dir_all(paths.state_file_path.parent().expect("state file parent"))
             .expect("create state dir");
-        let bytes = crate::state::versions::encode_state_json(state).expect("encode state");
+        let bytes = crate::state::versions::encode_state_json(state, None).expect("encode state");
         std::fs::write(&paths.state_file_path, bytes).expect("write state file");
         (
             dir,

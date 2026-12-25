@@ -67,8 +67,11 @@ fn conductor_dir_with_gc_epoch(epoch_nanos: u64) -> mediapm_utils::temp::Managed
     let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
     let mut state = ConductorState::new_empty();
     state.conductor_gc_ran_at = Timestamp::from_unix_nanos(epoch_nanos);
-    std::fs::write(dir.path().join("state.json"), encode_state_json(&state).expect("encode state"))
-        .expect("write state");
+    std::fs::write(
+        dir.path().join("state.json"),
+        encode_state_json(&state, None).expect("encode state"),
+    )
+    .expect("write state");
     dir
 }
 
@@ -79,7 +82,7 @@ fn conductor_dir_with_one_instance(key: Hash) -> mediapm_utils::temp::ManagedTem
     let paths = RuntimeStoragePaths::new(dir.path());
     let mut state = ConductorState::new_empty();
     state.tool_call_instances.insert(DerivedHash::from(key), sample_instance(key));
-    std::fs::write(&paths.state_file_path, encode_state_json(&state).expect("encode state"))
+    std::fs::write(&paths.state_file_path, encode_state_json(&state, None).expect("encode state"))
         .expect("write state");
     dir
 }

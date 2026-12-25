@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use mediapm_cas::Hash;
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::v6;
@@ -36,14 +37,17 @@ pub(crate) const fn is_conductor_state_version_v7(marker: u32) -> bool {
 }
 
 /// V7 timestamp (nanoseconds since Unix epoch).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[schemars(transparent)]
 pub(crate) struct WireTimestampV7(
     /// Nanoseconds since Unix epoch.
     pub u64,
 );
 
 /// V7 env var provenance tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EnvVarSourceV7 {
     /// The document fixed the value as a non-empty literal.
@@ -53,8 +57,9 @@ pub(crate) enum EnvVarSourceV7 {
 }
 
 /// V7 digest that may be keyed or unkeyed, serialized in canonical text form.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(transparent)]
+#[schemars(transparent)]
 pub(crate) struct DerivedHashV7(
     /// Canonical wire text: a `blake3:` or `blake3-keyed:` digest.
     String,
@@ -109,8 +114,17 @@ impl<'de> Deserialize<'de> for DerivedHashV7 {
 
 /// Non-secret verifier for the instance key secret, or an explicit `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct WireKeyedHashV7(#[serde(with = "wire_keyed_hash")] String);
+
+impl schemars::JsonSchema for WireKeyedHashV7 {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "WireKeyedHashV7".into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "description": "Keyed blake3 digest (blake3-keyed:<hex>)" })
+    }
+}
 
 mod wire_keyed_hash {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -154,7 +168,7 @@ impl WireKeyedHashV7 {
 }
 
 /// V7 env var record: conditionally keyed hash and optional provenance tag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvVarEntryV7 {
     /// Hash of the env var value (key material for literal entries).
@@ -165,7 +179,7 @@ pub(crate) struct EnvVarEntryV7 {
 }
 
 /// V7 captured output: capture token, nullable unkeyed hash, retention fact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapturedOutputV7 {
     /// Capture token/kind string (for example `file:downloads/out.mkv`,
@@ -173,13 +187,14 @@ pub(crate) struct CapturedOutputV7 {
     pub capture: String,
     /// CAS content hash, or `null` when an allowed-empty capture matched
     /// nothing.
+    #[schemars(with = "Option<String>")]
     pub hash_nk: Option<Hash>,
     /// Whether the bytes are retained as a saved fact.
     pub saved_nk: bool,
 }
 
 /// V7 step reference, qualified by workflow.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepRefV7 {
     /// Workflow the step belongs to.
@@ -190,7 +205,7 @@ pub(crate) struct StepRefV7 {
 }
 
 /// V7 tool-call instance record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolCallInstanceV7 {
     /// Version whose derivation produced the stored key.
@@ -204,6 +219,7 @@ pub(crate) struct ToolCallInstanceV7 {
     /// Execution environment variables, hashed, with optional provenance.
     pub env_vars_ck: BTreeMap<String, EnvVarEntryV7>,
     /// Inputs staged into the sandbox, keyed by destination (never keyed).
+    #[schemars(with = "BTreeMap<String, String>")]
     pub materialized_inputs: BTreeMap<String, Hash>,
     /// Captured outputs keyed by output name.
     pub outputs: BTreeMap<String, CapturedOutputV7>,
@@ -221,9 +237,17 @@ pub(crate) struct ToolCallInstanceV7 {
 }
 
 /// V7 orchestration state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor state v7",
+    description = "Conductor persisted orchestration state (version 7). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct ConductorStateV7 {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub schema: Option<String>,
     /// Schema version marker.
     pub version: u32,
     /// Conductor GC reference clock (nanoseconds since Unix epoch).
@@ -235,6 +259,26 @@ pub(crate) struct ConductorStateV7 {
     pub tool_call_instances: BTreeMap<DerivedHashV7, ToolCallInstanceV7>,
     /// Non-secret verifier for the instance key secret, or explicit `null`.
     pub instance_key_secret_verifier: Option<WireKeyedHashV7>,
+}
+
+/// Returns the JSON Schema for the conductor state v7 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ConductorStateV7))
+        .expect("conductor state schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor state v7".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor persisted orchestration state (version 7). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
 }
 
 /// Migrates a V6 state into the V7 wire shape without introducing a secret.
@@ -256,6 +300,7 @@ pub(crate) fn from_v6_into_v7(state: v6::ConductorStateV6) -> ConductorStateV7 {
         .map(|(key, instance)| (DerivedHashV7::from_hash(key), instance_into_v7(instance)))
         .collect();
     ConductorStateV7 {
+        schema: None,
         version: CONDUCTOR_STATE_VERSION_V7,
         conductor_gc_ran_at: state.conductor_gc_ran_at,
         step_instances,

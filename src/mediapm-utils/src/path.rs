@@ -125,6 +125,32 @@ pub fn normalize_relative_path(candidate: &str, context: &str) -> Result<PathBuf
     Ok(normalized)
 }
 
+/// Computes a relative JSON path from `from_file` to `to_file` using `/`.
+///
+/// The result is suitable for `$schema` references inside JSON documents.
+#[must_use]
+pub fn relative_json_ref(from_file: &Path, to_file: &Path) -> String {
+    let from_dir = from_file.parent().unwrap_or_else(|| Path::new("."));
+    let from: Vec<Component<'_>> = from_dir.components().collect();
+    let to: Vec<Component<'_>> = to_file.components().collect();
+    let mut common = 0;
+    while common < from.len() && common < to.len() && from[common] == to[common] {
+        common += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for component in &from[common..] {
+        if matches!(component, Component::Normal(_)) {
+            parts.push("..".to_owned());
+        }
+    }
+    for component in &to[common..] {
+        if let Component::Normal(name) = component {
+            parts.push(name.to_string_lossy().into_owned());
+        }
+    }
+    if parts.is_empty() { ".".to_owned() } else { parts.join("/") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

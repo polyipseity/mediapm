@@ -446,7 +446,7 @@ static DEMO_FFPROBE_COMMAND: OnceLock<String> = OnceLock::new();
 /// tool whose identity changed, and the no-payload `import` builtin
 /// re-registers each pass with the same build and no content-map hash, so it
 /// reconciles to an unchanged entry and is counted as skipped instead.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 struct SecondRunTally {
     executed_steps: usize,
     cached_steps: usize,
@@ -477,7 +477,7 @@ struct SecondRunTally {
 /// the two name fields record what that document states. They are therefore not a record of
 /// what the tagger wrote, and the tagging half of the evidence is
 /// [`OfflineEvidence::musicbrainz_request_paths`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 struct OfflineEvidence {
     /// Every chain executable this run invoked, in order, by the logical tool it
     /// stands in for.
@@ -498,8 +498,15 @@ struct OfflineEvidence {
 /// the state lockfile, and a reader who has the manifest has the artifact root.
 /// What stays is what no other file records for this run: the counters and the
 /// offline evidence.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm demo online manifest",
+    description = "Online demo run manifest. Generated schema for manifest.json."
+)]
 struct DemoManifest {
+    /// JSON Schema reference (relative path).
+    #[serde(rename = "$schema")]
+    schema: String,
     generated_unix_epoch_seconds: u64,
     workflow_step_count: usize,
     executed_steps: usize,
@@ -4571,6 +4578,7 @@ async fn run_online_demo(
             .ok_or("tagged demo video should live inside its media folder")?;
 
         let manifest = DemoManifest {
+            schema: "manifest.v1.schema.json".to_owned(),
             generated_unix_epoch_seconds: unix_timestamp_seconds(),
             workflow_step_count,
             executed_steps: summary.workflow.executed,
@@ -4588,6 +4596,22 @@ async fn run_online_demo(
 
         let manifest_path = root.join("manifest.json");
         write_json_file(&manifest_path, &manifest)?;
+        let manifest_schema = schemars::schema_for!(DemoManifest);
+        let mut manifest_schema_value = serde_json::to_value(&manifest_schema)
+            .map_err(|e| anyhow::anyhow!("serialize demo manifest schema: {e}"))?;
+        if let Some(object) = manifest_schema_value.as_object_mut() {
+            object.insert(
+                "title".to_owned(),
+                serde_json::Value::String("mediapm demo online manifest".to_owned()),
+            );
+            object.insert(
+                "description".to_owned(),
+                serde_json::Value::String(
+                    "Online demo run manifest. Generated schema for manifest.json.".to_owned(),
+                ),
+            );
+        }
+        write_json_file(&root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
 
         let paths = DemoRunPaths { output_root: root };
         let probe_cache_file =
@@ -5469,6 +5493,7 @@ mod tests {
     #[test]
     fn online_manifest_keeps_only_allowed_keys() {
         let manifest = super::DemoManifest {
+            schema: "manifest.v1.schema.json".to_owned(),
             generated_unix_epoch_seconds: 0,
             workflow_step_count: 0,
             executed_steps: 0,
@@ -5490,6 +5515,7 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "$schema",
                 "added_tools",
                 "cached_steps",
                 "executed_steps",

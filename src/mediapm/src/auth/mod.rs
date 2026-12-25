@@ -24,3 +24,9 @@ pub(crate) mod test_support;
 mod versions;
 
 pub use service::AuthEndpoints;
+
+/// Returns the JSON Schema for the current auth wire record.
+#[must_use]
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    versions::json_schema_value()
+}

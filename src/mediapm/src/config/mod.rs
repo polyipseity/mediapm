@@ -411,6 +411,7 @@ impl MediaRuntimeStorage {
             maintenance_interval: std::time::Duration::from_secs(
                 self.lifecycle.conductor.cas_maintenance_interval_seconds,
             ),
+            metadata_schema_ref: None,
         }
     }
 
@@ -726,7 +727,7 @@ impl Default for ToolRequirement {
 }
 
 /// Entry in the managed-tool registry tracking fetch/deployment metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRegistryEntry {
     /// Tool identifier matching the key in `desired_tools`.
@@ -747,6 +748,7 @@ pub struct ToolRegistryEntry {
     pub content_map_hash: String,
     /// Unix-nano timestamp when the payload was deployed (0 = not yet deployed).
     #[serde(default)]
+    #[schemars(with = "u64")]
     pub deployed_at: mediapm_utils::Timestamp,
     /// The git tag that was resolved during the last resolve phase.
     /// `None` (JSON `null`) when the provider does not resolve from tags;
@@ -782,7 +784,7 @@ pub struct ToolRegistryEntry {
 ///
 /// Tracks each materialized output file with its originating media source,
 /// variant name, and content hash for integrity verification.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedFileRecord {
     /// Media source id that produced this file.

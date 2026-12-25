@@ -33,6 +33,52 @@ struct VersionOnly {
     version: u32,
 }
 
+/// Returns the JSON Schema for the current user-config wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(v1::UserConfigV1))
+        .expect("user config schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm user config v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "User-scope mediapm configuration. Generated alongside the config file; edit config.json, not this schema."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
+}
+
+/// Encodes the current user-config JSON Schema as pretty JSON with a trailing newline.
+///
+/// # Errors
+///
+/// Returns the serde error when the schema cannot be serialized.
+pub(super) fn encode_schema_json() -> serde_json::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(&json_schema_value())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Returns the adjacent schema file name for a config JSON file at `path`.
+///
+/// For `xxx/yyy.json` this is `yyy.v1.schema.json` (current version only).
+pub(super) fn adjacent_schema_file_name(path: &Path) -> String {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("config");
+    format!("{stem}.v{CURRENT_VERSION}.schema.json")
+}
+
+/// Returns the `$schema` value emitted into a config JSON file at `path`.
+///
+/// The ref is relative and names the adjacent schema file.
+pub(super) fn schema_ref_for(path: &Path) -> String {
+    adjacent_schema_file_name(path)
+}
+
 /// Decodes user-config bytes into the unversioned model.
 ///
 /// # Errors
@@ -62,11 +108,17 @@ pub(super) fn decode(path: &Path, bytes: &[u8]) -> Result<UserConfig, UserConfig
 /// Encodes the unversioned model as the current wire record, pretty-printed
 /// with a trailing newline.
 ///
+/// `schema_ref` is emitted as `$schema` when present.
+///
 /// # Errors
 ///
 /// Returns the serde error when the record cannot be serialized.
-pub(super) fn encode(config: &UserConfig) -> serde_json::Result<Vec<u8>> {
+pub(super) fn encode(
+    config: &UserConfig,
+    schema_ref: Option<String>,
+) -> serde_json::Result<Vec<u8>> {
     let wire = v1::UserConfigV1 {
+        schema: schema_ref,
         version: CURRENT_VERSION,
         user_cache_entry_ttl_seconds: config.cache_entry_ttl_seconds,
         user_tool_content_cache_ttl_seconds: config.tool_content_cache_ttl_seconds,
@@ -113,10 +165,12 @@ mod tests {
     /// The encoder writes every field, the version included.
     #[test]
     fn encode_writes_every_field_explicitly() {
-        let bytes = encode(&UserConfig::default()).expect("default encodes");
+        let bytes = encode(&UserConfig::default(), Some("config.v1.schema.json".to_owned()))
+            .expect("default encodes");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON");
         let object = value.as_object().expect("an object");
-        assert_eq!(object.len(), 5, "version plus four settings: {value}");
+        assert_eq!(object.len(), 6, "schema + version plus four settings: {value}");
+        assert_eq!(object["$schema"], "config.v1.schema.json");
         assert_eq!(object["version"], 1);
     }
 }

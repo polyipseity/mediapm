@@ -444,6 +444,9 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// explicit: callers that only have one target (or intentionally disable one)
 /// export that target without creating or mutating the other directory.
 ///
+/// Also exports JSON Schemas (2020-12, via schemars) for non-Nickel JSON data
+/// files into the same roots.
+///
 /// # Errors
 ///
 /// Returns [`MediaPmError::Io`] when a directory or file cannot be written.
@@ -457,6 +460,7 @@ pub fn export_config_contracts(
             crate::config::versions::CONTRACT_SOURCES,
             &["document", "runtime", "hierarchy", "auth", "media"],
         )?;
+        export_mediapm_json_schemas(export_dir)?;
     }
     if let Some(export_dir) = conductor_schema_dir {
         write_contract_schema_tree(
@@ -464,8 +468,65 @@ pub fn export_config_contracts(
             mediapm_conductor::config::versions::contract_sources(),
             &["document", "runtime", "tools", "workflows"],
         )?;
+        export_conductor_json_schemas(export_dir)?;
     }
     Ok(())
+}
+
+fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
+    let files: Vec<(PathBuf, serde_json::Value)> = vec![
+        (dir.join("state").join("v5.schema.json"), crate::state::ser::json_schema_value()),
+        (dir.join("auth").join("v6.schema.json"), crate::auth::json_schema_value()),
+        (
+            dir.join("cache").join("materialization").join("v2.schema.json"),
+            crate::materializer::outputs::json_schema_value(),
+        ),
+        (
+            dir.join("cas").join("metadata").join("v3.schema.json"),
+            mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_value(),
+        ),
+        (
+            dir.join("user-config").join("v1.schema.json"),
+            crate::config::user_config::json_schema_value(),
+        ),
+    ];
+    for (path, value) in files {
+        write_json_schema_file(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn export_conductor_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
+    let files: Vec<(PathBuf, serde_json::Value)> = vec![(
+        dir.join("state").join("v7.schema.json"),
+        mediapm_conductor::state::versions::json_schema_value(),
+    )];
+    for (path, value) in files {
+        write_json_schema_file(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), MediaPmError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| MediaPmError::Io {
+            operation: "create json schema export dir".to_string(),
+            path: parent.to_path_buf(),
+            source: error,
+        })?;
+    }
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| {
+        MediaPmError::Workflow(format!("failed to encode JSON schema: {error}"))
+    })?;
+    bytes.push(b'\n');
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
+    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+        operation: "write json schema".to_string(),
+        path: path.to_path_buf(),
+        source: error,
+    })
 }
 
 /// Writes one contract-source set as a nested, per-type schema tree.
@@ -1067,6 +1128,130 @@ mod tests {
                 std::fs::metadata(mediapm_dir.join("document/v16.ncl")).expect("meta").ino();
             assert_eq!(inode2, inode, "unchanged export must not rewrite");
         }
+    }
+
+    #[test]
+    fn export_json_schemas_writes_expected_files_idempotently() {
+        let dir = mediapm_utils::temp::output_dir().expect("schema dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        let expected = [
+            mediapm_dir.join("state/v5.schema.json"),
+            mediapm_dir.join("auth/v6.schema.json"),
+            mediapm_dir.join("cache/materialization/v2.schema.json"),
+            mediapm_dir.join("cas/metadata/v3.schema.json"),
+            mediapm_dir.join("user-config/v1.schema.json"),
+            conductor_dir.join("state/v7.schema.json"),
+        ];
+        for path in &expected {
+            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("json schema parses");
+            assert_eq!(
+                value.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "{}",
+                path.display()
+            );
+            assert!(
+                value.get("title").and_then(|v| v.as_str()).is_some(),
+                "missing title {}",
+                path.display()
+            );
+            assert!(
+                value.get("description").and_then(|v| v.as_str()).is_some(),
+                "missing description {}",
+                path.display()
+            );
+        }
+
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(&expected[0]).expect("meta").ino()
+        };
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let inode2 = std::fs::metadata(&expected[0]).expect("meta").ino();
+            assert_eq!(inode2, inode, "unchanged json schema export must not rewrite");
+        }
+    }
+
+    #[test]
+    fn exported_json_schemas_validate_sample_documents_round_trip() {
+        let dir = mediapm_utils::temp::output_dir().expect("schema dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        let schema_cases = [
+            mediapm_dir.join("state/v5.schema.json"),
+            mediapm_dir.join("auth/v6.schema.json"),
+            mediapm_dir.join("cache/materialization/v2.schema.json"),
+            mediapm_dir.join("cas/metadata/v3.schema.json"),
+            mediapm_dir.join("user-config/v1.schema.json"),
+            conductor_dir.join("state/v7.schema.json"),
+        ];
+        for path in &schema_cases {
+            let schema: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).expect("read schema"))
+                    .expect("schema parses");
+            assert_eq!(
+                schema.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "2020-12 meta-schema: {}",
+                path.display()
+            );
+            assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
+            assert!(schema.get("title").and_then(|v| v.as_str()).is_some());
+            assert!(schema.get("description").and_then(|v| v.as_str()).is_some());
+            assert!(schema.get("properties").is_some(), "properties: {}", path.display());
+        }
+
+        // mediapm state sample round-trip + $schema
+        let state = crate::config::MediaPmState {
+            version: crate::config::defaults::MEDIAPM_STATE_VERSION,
+            managed_files: std::collections::BTreeMap::new(),
+            managed_tools: vec![],
+        };
+        let value = crate::state::ser::to_json_value_with_schema(
+            &state,
+            Some("config/mediapm/state/v5.schema.json".to_owned()),
+        )
+        .expect("state to json");
+        assert_eq!(value["$schema"], "config/mediapm/state/v5.schema.json");
+        let decoded = crate::state::ser::from_json_value(value).expect("state round trip");
+        assert_eq!(decoded.version, crate::config::defaults::MEDIAPM_STATE_VERSION);
+
+        // auth sample round-trip + $schema
+        let auth_dir = mediapm_utils::temp::output_dir().expect("auth dir");
+        let auth_path = auth_dir.path().join("auth.json");
+        crate::auth::store::save_auth_file(&auth_path, &crate::auth::store::AuthFile::default())
+            .expect("save auth");
+        let auth_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&auth_path).expect("read auth"))
+                .expect("auth json");
+        assert!(auth_json.get("$schema").and_then(|v| v.as_str()).is_some());
+        let loaded =
+            crate::auth::store::load_auth_file(&auth_path).expect("load auth").expect("present");
+        assert_eq!(loaded, crate::auth::store::AuthFile::default());
+
+        // conductor state sample round-trip + $schema
+        let cstate = mediapm_conductor::state::ConductorState::new_empty();
+        let bytes = mediapm_conductor::state::versions::encode_state_json(
+            &cstate,
+            Some("config/conductor/state/v7.schema.json".to_owned()),
+        )
+        .expect("encode conductor state");
+        let cjson: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(cjson["$schema"], "config/conductor/state/v7.schema.json");
+        let decoded = mediapm_conductor::state::versions::decode_state_json(&bytes)
+            .expect("decode conductor state");
+        assert_eq!(decoded.version, cstate.version);
     }
 
     /// The sync report version moves only on purpose.

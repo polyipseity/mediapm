@@ -237,7 +237,15 @@ async fn persist_boot_verifier<C: CasApi>(
         }
     };
     state.instance_key_secret_verifier = verifier;
-    let bytes = encode_state_json(&state).map_err(MediaPmError::Conductor)?;
+    let schema_file = path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("config")
+        .join("conductor")
+        .join("state")
+        .join("v7.schema.json");
+    let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
+    let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
     mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| MediaPmError::Io {
         operation: "persisting the boot verifier".to_string(),
         path: path.to_path_buf(),
@@ -1714,7 +1722,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // overwritten, and it is a no-op when nothing differs (keeps re-sync
         // state.json byte-identical).
         apply_resolved_field_backfills(&mut state.managed_tools, &report.resolved_field_backfills);
-        save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
+        let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
+            crate::materializer::outputs::relative_json_ref(
+                &effective_paths.mediapm_state_json,
+                &d.join("state").join("v5.schema.json"),
+            )
+        });
+        save_mediapm_state_document(&effective_paths.mediapm_state_json, &state, state_schema_ref)?;
 
         // Synthesize managed media workflows into the conductor generated
         // doc, which `reconcile_desired_tools_until` has already loaded,
@@ -1929,12 +1943,21 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let cas = FileSystemCas::open_with_options(
-            &conductor_cas_root,
-            &merged_runtime.cas_open_options(),
-        )
-        .await
-        .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
+        let mut cas_options = merged_runtime.cas_open_options();
+        if let Some(schema_dir) = effective_paths.schema_export_dir.as_ref() {
+            let sample = conductor_cas_root
+                .join("v1")
+                .join("blake3")
+                .join("00")
+                .join("00")
+                .join("metadata-v3.json");
+            let schema_file = schema_dir.join("cas").join("metadata").join("v3.schema.json");
+            cas_options.metadata_schema_ref =
+                Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file));
+        }
+        let cas = FileSystemCas::open_with_options(&conductor_cas_root, &cas_options)
+            .await
+            .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
         // The conductor hands CAS maintenance to the store's own loop; keep a
         // handle to trigger it after a conductor pass releases `state_gate`.
         let cas_maintenance = cas.clone();
@@ -2451,8 +2474,17 @@ impl MediaPmService<FileSystemCas> {
         };
 
         if workflow_failed_steps > 0 {
-            let save_result =
-                save_mediapm_state_document(&effective_paths.mediapm_state_json, &state);
+            let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
+                crate::materializer::outputs::relative_json_ref(
+                    &effective_paths.mediapm_state_json,
+                    &d.join("state").join("v5.schema.json"),
+                )
+            });
+            let save_result = save_mediapm_state_document(
+                &effective_paths.mediapm_state_json,
+                &state,
+                state_schema_ref,
+            );
             let mut message = format!(
                 "workflow failed before materialization: {workflow_failed_steps} failed step(s), {workflow_blocked_steps} blocked step(s)"
             );
@@ -2601,7 +2633,17 @@ impl MediaPmService<FileSystemCas> {
                 ));
             }
 
-            save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
+            let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
+                crate::materializer::outputs::relative_json_ref(
+                    &effective_paths.mediapm_state_json,
+                    &d.join("state").join("v5.schema.json"),
+                )
+            });
+            save_mediapm_state_document(
+                &effective_paths.mediapm_state_json,
+                &state,
+                state_schema_ref,
+            )?;
 
             // 8. Gather warnings from materializer.
             warnings.extend(materialize_report.notices);

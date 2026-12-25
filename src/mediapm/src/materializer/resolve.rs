@@ -3502,7 +3502,8 @@ mod tests {
         }
         assert_eq!(rewritten.tool_call_instances.len(), state.tool_call_instances.len());
 
-        let mut encoded = encode_state_json(&rewritten).expect("encode regenerated demo state");
+        let mut encoded =
+            encode_state_json(&rewritten, None).expect("encode regenerated demo state");
         encoded.push(b'\n');
         if encoded == original_bytes {
             println!("fixture is already current; nothing written");
@@ -3530,7 +3531,7 @@ mod tests {
     fn assert_wire_shape(fixture_text: &str, what: &str) {
         let state = decode_state_json(fixture_text.as_bytes())
             .unwrap_or_else(|error| panic!("decode {what}: {error}"));
-        let mut encoded = encode_state_json(&state).expect("encode demo conductor state");
+        let mut encoded = encode_state_json(&state, None).expect("encode demo conductor state");
         encoded.push(b'\n');
 
         let encoded_text = String::from_utf8(encoded).expect("encoded state is utf-8");
