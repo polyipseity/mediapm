@@ -42,7 +42,7 @@ Only workspace-scope settings enter workspace documents. User-scope settings use
 
 ## Conductor integration
 
-- Composes CAS+Conductor (root `AGENTS.md`); bridge owns generated doc/state writes under `<mediapm_dir>`; exports Nickel, not JSON schema.
+- Composes CAS+Conductor (root `AGENTS.md`); bridge owns generated doc/state writes under `<mediapm_dir>`; exports Nickel contracts and JSON schemas.
 - `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (`<N.M>/<tool>/<sorted variants>/<description>` via `StepIdAllocator`), shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
 
 ## Output retention and rerun

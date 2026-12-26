@@ -36,9 +36,9 @@ Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root 
 
 ## Gates and authoring
 
-Test-runner `test` order: docs budget, nextest, Picard, tempdir, janitor. Docs budget (`scripts/test-runner/src/gates/docs_budget.rs`) runs first: counts `.agents/instructions/**/*.md`, root `AGENTS.md`, `src/**/AGENTS.md`; stdout summary; >95,000 B info stderr, >99,000 B warning stderr/exit 0, >100,000 B error/exit 1. Non-zero nextest skips post-suite gates.
+Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir, janitor. `docs_budget.rs` counts `.agents/instructions/**/*.md`, root `AGENTS.md`, `src/**/AGENTS.md`; >95k info, >99k warn/exit 0, >100k err/exit 1. Non-zero nextest skips post-suite gates.
 
-- Readonly trees need `mediapm_utils::temp::remove_dir_all_with_retry` (plain `remove_dir_all` fails; also `ManagedTempDir` drop).
+- Readonly trees need `remove_dir_all_with_retry` (plain `remove_dir_all` fails on readonly; also `ManagedTempDir` drop).
 
 ## Env overrides and isolation
 
@@ -57,5 +57,5 @@ Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived f
 Every explicit relative path resolves against the outermost Nickel config file's directory; omitted defaults are computed from the resolved layout. `MediaPmPathOverrides::mediapm_schema_dir` (`Option<Option<PathBuf>>`): unset exports to `{runtime_root}/config/mediapm/`, `Some(None)` disables, `Some(Some(path))` overrides. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`) against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 
 - `conductor_tmp_dir` is under OS temp, not `runtime_root`; per-step sandboxes `{conductor_tmp_dir}/sandbox/` are removed after each `run_workflow`. `tools_dir` is always under `runtime_root`.
-- Export dirs hold Nickel sources evaluated byte for byte, not JSON schema; `schema_export_dir: None` skips only the mediapm half.
+- Export dirs hold Nickel sources (byte for byte) and JSON schemas (`vN.schema.json`, flat hyphenated type dirs, all readable versions; historical on-disk formats schema-only, no reader/renumber); `schema_export_dir: None` skips mediapm.
 - `.env.example` is machine-managed beside `env_file`, regenerated on construction/refresh; not a `MediaPmPaths` field.
