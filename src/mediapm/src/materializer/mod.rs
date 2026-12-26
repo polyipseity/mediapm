@@ -2373,6 +2373,8 @@ mod tests_lost_objects;
 #[cfg(test)]
 mod tests_materialization_severity;
 #[cfg(test)]
+mod tests_matrix;
+#[cfg(test)]
 mod tests_overall_row_finish;
 #[cfg(test)]
 mod tests_path_validation;
