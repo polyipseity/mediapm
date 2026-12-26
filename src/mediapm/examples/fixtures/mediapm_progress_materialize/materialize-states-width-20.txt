@@ -2,9 +2,9 @@
 ·          █ 5s flac
 ⠧          █ 12s m4a
 ⠧          █ 11s cQ]
-·     [ls] █ 0s .jpg
-·     [ls] █ 0s webp
-·     [ks] █ 0s .url
-⠧     [ks] █ 5s bloc
+·     [th] █ 0s .jpg
+·     [th] █ 0s webp
+·     [li] █ 0s .url
+⠧     [li] █ 5s bloc
 ·      [F] █ 1s m3u8
 ·     zing █ 3/9 21s
