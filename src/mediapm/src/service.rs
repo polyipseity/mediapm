@@ -3029,6 +3029,111 @@ mod tests {
         service.shutdown().await.expect("service shutdown");
     }
 
+    /// A second no-op sync reports zero work and leaves durable state files
+    /// untouched.
+    ///
+    /// This pins the observable T10/D4 no-op contract: zero workflow
+    /// executions, no managed outputs written, and no durable state rewrite.
+    /// The summary counters are the public proof; the file snapshots prove the
+    /// sync did not rewrite mediapm state, conductor state, or auth state.
+    #[tokio::test]
+    async fn a_second_sync_reports_zero_work_and_preserves_state_files() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct FileSnapshot {
+            bytes: Vec<u8>,
+            len: u64,
+            modified: Option<std::time::SystemTime>,
+        }
+
+        fn snapshot(path: &std::path::Path) -> Option<FileSnapshot> {
+            let bytes = std::fs::read(path).ok()?;
+            let metadata = std::fs::metadata(path).ok()?;
+            Some(FileSnapshot { len: metadata.len(), modified: metadata.modified().ok(), bytes })
+        }
+
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            tools: BTreeMap::from([(
+                "import".to_string(),
+                ToolRequirement {
+                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    ..ToolRequirement::default()
+                },
+            )]),
+            ..MediaRuntimeStorage::default()
+        };
+        let mut service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+        let options = || crate::SyncLibraryOptions { no_progress: true, ..Default::default() };
+
+        let first =
+            Box::pin(service.sync_library_with_options(options())).await.expect("first sync");
+        assert_eq!(first.workflow.failed, 0, "first sync must not fail workflow steps");
+        assert_eq!(first.workflow.blocked, 0, "first sync must not block workflow steps");
+
+        let observed_paths = vec![
+            service.paths().mediapm_state_json.clone(),
+            service.paths().conductor_state_config.clone(),
+            service.paths().auth_file.clone(),
+        ];
+        let before: Vec<(std::path::PathBuf, Option<FileSnapshot>)> =
+            observed_paths.iter().map(|path| (path.clone(), snapshot(path))).collect();
+
+        let _ = crate::config::nickel_io::document_evaluations::take();
+        let _ = materialize_document_reloads::take();
+        let _ = hint_resolutions::take();
+
+        let second =
+            Box::pin(service.sync_library_with_options(options())).await.expect("second sync");
+
+        let evaluations = crate::config::nickel_io::document_evaluations::take();
+        let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
+        let second_hint_resolutions = hint_resolutions::take();
+
+        assert_eq!(second.workflow.executed, 0, "second sync must execute no workflow step");
+        assert_eq!(second.workflow.cached, 0, "second sync has no managed workflow to cache");
+        assert_eq!(second.workflow.failed, 0, "second sync must not fail workflow steps");
+        assert_eq!(second.workflow.blocked, 0, "second sync must not block workflow steps");
+        assert_eq!(second.materialize.paths, 0, "second sync must write no managed output path");
+        assert_eq!(second.materialize.removed, 0, "second sync must remove no managed output path");
+        assert_eq!(second.materialize.missing, 0, "second sync must report no missing output");
+        assert_eq!(
+            second_hint_resolutions, 0,
+            "a no-op second sync must not resolve tool-sync hints"
+        );
+        assert_eq!(
+            evaluations, 1,
+            "a no-op second sync must evaluate mediapm.ncl once, got {evaluations}"
+        );
+        assert_eq!(
+            (mediapm_ncl_reloads, generated_reloads),
+            (0, 0),
+            "a no-op second sync must not reload materialization documents"
+        );
+
+        for (path, before_snapshot) in &before {
+            let after_snapshot = snapshot(path);
+            assert_eq!(
+                after_snapshot.as_ref().map(|s| (s.len, s.modified)),
+                before_snapshot.as_ref().map(|s| (s.len, s.modified)),
+                "second sync must not change durable state file metadata: {}",
+                path.display()
+            );
+            assert_eq!(
+                after_snapshot.as_ref().map(|s| s.bytes.as_slice()),
+                before_snapshot.as_ref().map(|s| s.bytes.as_slice()),
+                "second sync must not rewrite durable state file bytes: {}",
+                path.display()
+            );
+        }
+
+        service.shutdown().await.expect("service shutdown");
+    }
+
     /// An awaited shutdown is safe to repeat: the second call observes the
     /// completion recorded by the first instead of quiescing the conductor
     /// again.
