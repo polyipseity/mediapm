@@ -4,7 +4,7 @@
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
 //! versioned contracts are `v1.ncl` through `v<N>.ncl`, where `N` is
-//! `mod.ncl`'s `current_version` (16 today); `mod.ncl` is the registry that
+//! `mod.ncl`'s `current_version` (17 today); `mod.ncl` is the registry that
 //! owns `current_version`, `supported_versions`, and the `migrate_to`
 //! dispatch. Each version file owns the migrations that touch it: `vN.ncl`
 //! exports `migrate_v(N-1)_to_vN` for `N > 1`, and `migrate_v(N+1)_to_vN`
