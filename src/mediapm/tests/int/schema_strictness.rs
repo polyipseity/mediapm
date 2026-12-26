@@ -375,11 +375,15 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 #[test]
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
-    assert!(mod_source.contains("current_version = "), "mod.ncl must export current_version");
     assert!(
-        mod_source
-            .contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"),
-        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"
+        mod_source.contains("current_version = (16 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 16"
+    );
+    assert!(
+        mod_source.contains(
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]"
+        ),
+        "mod.ncl must export supported_versions through 16"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -387,12 +391,16 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v15_migration.validate_document_v15"),
+        mod_source.contains("validate_document = v16_migration.validate_document_v16"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v15_migration.envelope_contract_v15"),
+        mod_source.contains("envelope_contract = v16_migration.envelope_contract_v16"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
+    );
+    assert!(
+        mod_source.contains("import \"versions/v16.ncl\""),
+        "mod.ncl must import the active version through the versions/ layout"
     );
     assert!(
         mod_source.contains("std.number.is_integer"),
@@ -918,9 +926,11 @@ fn parity_v3_to_v2_migration_drops_staging_fields() {
     assert_eq!(obj["runtime"]["materialization"]["verify_materialization"], false);
     assert_eq!(obj["runtime"]["lifecycle"]["instance_ttl_seconds"].as_f64(), Some(259_200.0));
 
-    let doc: MediaPmDocument =
-        serde_json::from_value(value).expect("migrated v2 output must decode");
-    assert_eq!(doc.effective_payload_staging(&doc.tools["ffmpeg"]), PayloadStaging::InPlace);
+    let text = serde_json::to_string(&value).expect("migrated document must serialize");
+    assert!(
+        !text.contains("payload_staging"),
+        "no payload_staging field may survive on the v2 surface, got {text}"
+    );
 }
 
 /// R3: v1 migrates to v3 by composing the two hops, so the legacy `state`
@@ -968,25 +978,28 @@ fn parity_v3_to_v1_migration_composes_through_v2() {
     );
 }
 
-/// Resolves every combination of per-tool choice and library-wide default.
+/// Resolves every combination of per-tool choice and conductor-wide default.
 ///
 /// The matrix is the whole contract of the two fields: a tool that names a
-/// strategy keeps it whatever the library says, `"inherit"` and an absent field
-/// both take the library default, and an absent library default means
-/// `in_place`.
+/// strategy keeps it whatever the conductor default says, `"inherit"` and an
+/// absent field both take the conductor default, and an absent conductor
+/// default means `in_place`.
 #[test]
 fn parity_effective_payload_staging_matrix() {
     fn document(library: Option<&str>, tool: Option<&str>) -> MediaPmDocument {
         let mut runtime = serde_json::Map::new();
         if let Some(library) = library {
-            runtime.insert("materialization".to_string(), json!({ "payload_staging": library }));
+            runtime.insert(
+                "conductor".to_string(),
+                json!({ "provisioned_tool_payload_staging": library }),
+            );
         }
         let mut requirement = serde_json::Map::new();
         if let Some(tool) = tool {
             requirement.insert("payload_staging".to_string(), json!(tool));
         }
         serde_json::from_value(json!({
-            "version": 3,
+            "version": 16,
             "tools": { "ffmpeg": requirement },
             "runtime": runtime,
         }))
@@ -1012,14 +1025,14 @@ fn parity_effective_payload_staging_matrix() {
     }
 }
 
-/// The resolved library default is the same value the runtime model carries, so
-/// the two entry points into the same document cannot disagree.
+/// The resolved conductor default is the same value the runtime model carries,
+/// so the two entry points into the same document cannot disagree.
 #[test]
 fn parity_effective_payload_staging_matches_resolved_runtime() {
     let doc: MediaPmDocument = serde_json::from_value(json!({
-        "version": 3,
+        "version": 16,
         "tools": {},
-        "runtime": { "materialization": { "payload_staging": "hard_link" } },
+        "runtime": { "conductor": { "provisioned_tool_payload_staging": "hard_link" } },
     }))
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
@@ -1093,49 +1106,152 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
     mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
         .expect("export contracts");
 
-    let mediapm_expected = [
+    let mediapm_expected: Vec<(&str, String)> = vec![
         ("mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
-        ("v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
-        ("v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
-        ("v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
-        ("v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
-        ("v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
-        ("v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
+        ("versions/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
+        ("versions/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
+        ("versions/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
+        ("versions/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
+        ("versions/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
+        ("versions/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
+        ("versions/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
+        ("versions/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
+        ("versions/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
+        ("versions/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
+        ("versions/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
+        ("versions/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
+        ("versions/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
+        ("versions/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
+        ("versions/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
+        ("versions/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
+        ("shared/v16.ncl", ncl(include_str!("../../src/config/versions/v16/shared.ncl"))),
+        ("document/v16.ncl", ncl(include_str!("../../src/config/versions/v16/document.ncl"))),
+        ("runtime/v16.ncl", ncl(include_str!("../../src/config/versions/v16/runtime.ncl"))),
+        ("hierarchy/v16.ncl", ncl(include_str!("../../src/config/versions/v16/hierarchy.ncl"))),
+        ("auth/v16.ncl", ncl(include_str!("../../src/config/versions/v16/auth.ncl"))),
+        ("media/v16.ncl", ncl(include_str!("../../src/config/versions/v16/media.ncl"))),
     ];
-    for (name, source) in mediapm_expected {
-        let written = ncl(&std::fs::read_to_string(export_dir.join(name))
-            .unwrap_or_else(|error| panic!("read exported {name}: {error}")));
-        assert_eq!(written, source, "exported mediapm {name} must be the evaluated source");
+    for (name, source) in &mediapm_expected {
+        let written_raw = std::fs::read_to_string(export_dir.join(name))
+            .unwrap_or_else(|error| panic!("read exported mediapm {name}: {error}"));
         assert!(
-            source.contains('{'),
-            "the embedded {name} must be a Nickel module, not an empty file"
+            written_raw.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+            "exported mediapm {name} must carry the generated banner"
         );
+        let written = ncl(written_raw
+            .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
+            .expect("banner prefix"));
+        assert_eq!(written, *source, "exported mediapm {name} must be the evaluated source");
+        assert!(source.contains('{'), "the embedded mediapm {name} must be a Nickel module");
     }
 
-    let conductor_expected = [
+    let conductor_expected: Vec<(&str, String)> = vec![
         ("mod.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl"))),
-        ("v1.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/v1.ncl"))),
-        ("v2.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/v2.ncl"))),
-        ("v3.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/v3.ncl"))),
-        ("v4.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/v4.ncl"))),
+        (
+            "versions/v1.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v1.ncl")),
+        ),
+        (
+            "versions/v2.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v2.ncl")),
+        ),
+        (
+            "versions/v3.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v3.ncl")),
+        ),
+        (
+            "versions/v4.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v4.ncl")),
+        ),
+        (
+            "versions/v5.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v5.ncl")),
+        ),
+        (
+            "versions/v6.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v6.ncl")),
+        ),
+        (
+            "versions/v7.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v7.ncl")),
+        ),
+        (
+            "versions/v8.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v8.ncl")),
+        ),
+        (
+            "versions/v9.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v9.ncl")),
+        ),
+        (
+            "versions/v10.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v10.ncl")),
+        ),
+        (
+            "versions/v11.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v11.ncl")),
+        ),
+        (
+            "versions/v12.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v12.ncl")),
+        ),
+        (
+            "versions/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13.ncl")),
+        ),
+        (
+            "shared/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/shared.ncl")),
+        ),
+        (
+            "document/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/document.ncl")),
+        ),
+        (
+            "runtime/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/runtime.ncl")),
+        ),
+        (
+            "tools/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/tools.ncl")),
+        ),
+        (
+            "workflows/v13.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/workflows.ncl")),
+        ),
     ];
-    for (name, source) in conductor_expected {
-        let written = ncl(&std::fs::read_to_string(conductor_dir.join(name))
-            .unwrap_or_else(|error| panic!("read exported {name}: {error}")));
-        assert_eq!(written, source, "exported conductor {name} must be the evaluated source");
+    for (name, source) in &conductor_expected {
+        let written_raw = std::fs::read_to_string(conductor_dir.join(name))
+            .unwrap_or_else(|error| panic!("read exported conductor {name}: {error}"));
         assert!(
-            source.contains('{'),
-            "the embedded {name} must be a Nickel module, not an empty file"
+            written_raw.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+            "exported conductor {name} must carry the generated banner"
         );
+        let written = ncl(written_raw
+            .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
+            .expect("banner prefix"));
+        assert_eq!(written, *source, "exported conductor {name} must be the evaluated source");
+        assert!(source.contains('{'), "the embedded conductor {name} must be a Nickel module");
     }
 
     // The exported registry imports what sits beside it, so the set is
     // evaluable on its own only when every version file came along.
-    let registry = std::fs::read_to_string(conductor_dir.join("mod.ncl")).expect("read mod.ncl");
-    for version in ["v1.ncl", "v2.ncl", "v3.ncl", "v4.ncl"] {
+    let mediapm_registry =
+        std::fs::read_to_string(export_dir.join("mod.ncl")).expect("read mod.ncl");
+    for version in 1..=16 {
+        let import = format!("\"versions/v{version}.ncl\"");
         assert!(
-            registry.contains(&format!("\"{version}\"")),
-            "conductor mod.ncl must import {version}, so the export must carry it"
+            mediapm_registry.contains(&import),
+            "mediapm mod.ncl must import {import}, so the export must carry it"
+        );
+    }
+    let conductor_registry =
+        std::fs::read_to_string(conductor_dir.join("mod.ncl")).expect("read mod.ncl");
+    for version in 1..=13 {
+        let import = format!("\"versions/v{version}.ncl\"");
+        assert!(
+            conductor_registry.contains(&import),
+            "conductor mod.ncl must import {import}, so the export must carry it"
         );
     }
 }
@@ -1270,14 +1386,14 @@ fn strict_tool_staging_rejects_unknown_name() {
     );
 }
 
-/// S-E: the library-wide default rejects `"inherit"` on the Rust side too,
+/// S-E: the conductor-wide default rejects `"inherit"` on the Rust side too,
 /// because there is no outer choice for it to inherit from.
 #[test]
 fn strict_library_staging_rejects_inherit() {
     serde_reject::<MediaPmDocument>(
         json!({
-            "version": 3,
-            "runtime": { "materialization": { "payload_staging": "inherit" } },
+            "version": 16,
+            "runtime": { "conductor": { "provisioned_tool_payload_staging": "inherit" } },
         }),
         "unknown variant `inherit`",
     );

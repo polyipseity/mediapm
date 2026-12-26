@@ -61,14 +61,24 @@ pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 /// Source of the v12 Nickel contract.
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
-/// Source of the v13 Nickel contract.
+/// Source of the v13 Nickel contract (assembler).
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
+/// The v13 shared primitive contracts.
+pub(crate) const V13_SHARED_NCL_SOURCE: &str = include_str!("v13/shared.ncl");
+/// The v13 document contract.
+pub(crate) const V13_DOCUMENT_NCL_SOURCE: &str = include_str!("v13/document.ncl");
+/// The v13 runtime contracts.
+pub(crate) const V13_RUNTIME_NCL_SOURCE: &str = include_str!("v13/runtime.ncl");
+/// The v13 tools contracts.
+pub(crate) const V13_TOOLS_NCL_SOURCE: &str = include_str!("v13/tools.ncl");
+/// The v13 workflows contracts.
+pub(crate) const V13_WORKFLOWS_NCL_SOURCE: &str = include_str!("v13/workflows.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 
-/// Every contract source this build evaluates, under the file name its
-/// registry imports it by.
+/// Every contract source this build evaluates, under the relative path used by
+/// scratch evaluation and schema export.
 ///
 /// A reader of an exported contract directory sees exactly the sources the
 /// runtime validates a document against, so no hand-maintained schema can
@@ -80,19 +90,24 @@ pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
     &[
         ("mod.ncl", MOD_NCL_SOURCE),
-        ("v1.ncl", V1_NCL_SOURCE),
-        ("v2.ncl", V2_NCL_SOURCE),
-        ("v3.ncl", V3_NCL_SOURCE),
-        ("v4.ncl", V4_NCL_SOURCE),
-        ("v5.ncl", V5_NCL_SOURCE),
-        ("v6.ncl", V6_NCL_SOURCE),
-        ("v7.ncl", V7_NCL_SOURCE),
-        ("v8.ncl", V8_NCL_SOURCE),
-        ("v9.ncl", V9_NCL_SOURCE),
-        ("v10.ncl", V10_NCL_SOURCE),
-        ("v11.ncl", V11_NCL_SOURCE),
-        ("v12.ncl", V12_NCL_SOURCE),
-        ("v13.ncl", V13_NCL_SOURCE),
+        ("versions/v1.ncl", V1_NCL_SOURCE),
+        ("versions/v2.ncl", V2_NCL_SOURCE),
+        ("versions/v3.ncl", V3_NCL_SOURCE),
+        ("versions/v4.ncl", V4_NCL_SOURCE),
+        ("versions/v5.ncl", V5_NCL_SOURCE),
+        ("versions/v6.ncl", V6_NCL_SOURCE),
+        ("versions/v7.ncl", V7_NCL_SOURCE),
+        ("versions/v8.ncl", V8_NCL_SOURCE),
+        ("versions/v9.ncl", V9_NCL_SOURCE),
+        ("versions/v10.ncl", V10_NCL_SOURCE),
+        ("versions/v11.ncl", V11_NCL_SOURCE),
+        ("versions/v12.ncl", V12_NCL_SOURCE),
+        ("versions/v13.ncl", V13_NCL_SOURCE),
+        ("shared/v13.ncl", V13_SHARED_NCL_SOURCE),
+        ("document/v13.ncl", V13_DOCUMENT_NCL_SOURCE),
+        ("runtime/v13.ncl", V13_RUNTIME_NCL_SOURCE),
+        ("tools/v13.ncl", V13_TOOLS_NCL_SOURCE),
+        ("workflows/v13.ncl", V13_WORKFLOWS_NCL_SOURCE),
     ]
 }
 
@@ -104,25 +119,26 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// exist.
 pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
-/// Resolves one requested schema marker to the embedded Nickel contract file name.
+/// Resolves one requested schema marker to the embedded Nickel contract file
+/// relative path within the scratch/export layout.
 pub(super) fn resolve_version_contract(
     requested_version: u32,
     document_kind: &str,
 ) -> Result<&'static str, ConductorError> {
     match requested_version {
-        1 => Ok("v1.ncl"),
-        2 => Ok("v2.ncl"),
-        3 => Ok("v3.ncl"),
-        4 => Ok("v4.ncl"),
-        5 => Ok("v5.ncl"),
-        6 => Ok("v6.ncl"),
-        7 => Ok("v7.ncl"),
-        8 => Ok("v8.ncl"),
-        9 => Ok("v9.ncl"),
-        10 => Ok("v10.ncl"),
-        11 => Ok("v11.ncl"),
-        12 => Ok("v12.ncl"),
-        13 => Ok("v13.ncl"),
+        1 => Ok("versions/v1.ncl"),
+        2 => Ok("versions/v2.ncl"),
+        3 => Ok("versions/v3.ncl"),
+        4 => Ok("versions/v4.ncl"),
+        5 => Ok("versions/v5.ncl"),
+        6 => Ok("versions/v6.ncl"),
+        7 => Ok("versions/v7.ncl"),
+        8 => Ok("versions/v8.ncl"),
+        9 => Ok("versions/v9.ncl"),
+        10 => Ok("versions/v10.ncl"),
+        11 => Ok("versions/v11.ncl"),
+        12 => Ok("versions/v12.ncl"),
+        13 => Ok("versions/v13.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -679,33 +695,100 @@ mod tests {
         );
     }
 
-    /// Every file the registry imports is one the export can publish.
-    ///
-    /// `mod.ncl` imports its version modules by name, so an export missing one
-    /// of them cannot be evaluated — the only reason to write a contract out.
-    /// The check reads the registry source, so a version added to the module
-    /// without a matching entry here fails rather than exporting a registry that
-    /// does not run.
+    /// Per-type latest contract files are split by type (not full copies).
     #[test]
-    fn strict_the_registry_imports_only_files_the_export_carries() {
-        let published: std::collections::BTreeSet<&str> =
-            contract_sources().iter().map(|(name, _)| *name).collect();
-        let mut imports = 0;
-        for segment in MOD_NCL_SOURCE.split("import \"").skip(1) {
-            let Some(name) = segment.split('"').next() else {
-                continue;
-            };
-            imports += 1;
+    fn exported_per_type_contract_files_are_split_by_type() {
+        let sources: std::collections::BTreeMap<&str, &str> =
+            contract_sources().iter().copied().collect();
+        let full = V13_NCL_SOURCE;
+        let per_type = [
+            ("document/v13.ncl", "NickelDocumentV13", "StepRuntimeV6"),
+            ("runtime/v13.ncl", "ConductorRuntimeConfigV13", "WorkflowSpecV6"),
+            ("tools/v13.ncl", "ToolSpecV6", "WorkflowSpecV6"),
+            ("workflows/v13.ncl", "WorkflowSpecV6", "ToolSpecV6"),
+        ];
+        for (name, own_marker, foreign_marker) in per_type {
+            let source = sources.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_ne!(
+                *source, full,
+                "conductor {name} must be a per-type split, not a full-contract copy"
+            );
+            assert!(source.contains(own_marker), "conductor {name} missing {own_marker}");
             assert!(
-                published.contains(name),
-                "mod.ncl imports '{name}', which contract_sources() does not publish"
+                !source.contains(foreign_marker),
+                "conductor {name} must not contain foreign marker {foreign_marker}"
             );
         }
-        assert!(imports > 0, "mod.ncl must import at least one version module");
+        for name in ["shared/v13.ncl", "versions/v13.ncl", "mod.ncl"] {
+            assert!(sources.contains_key(name), "missing {name}");
+        }
+        let shared = sources.get("shared/v13.ncl").expect("shared");
+        assert!(
+            shared.contains("NonEmptyStringV6") || shared.contains("drop_field"),
+            "shared/v13.ncl must contain shared helpers"
+        );
+        assert!(
+            sources.contains_key("versions/v1.ncl") && sources.contains_key("versions/v13.ncl"),
+            "version chain must be under versions/"
+        );
+    }
+
+    /// Every file the registry imports is one the export can publish, and every
+    /// exported file is reachable from the registry through Nickel imports.
+    ///
+    /// `mod.ncl` imports version modules by name, and the latest version
+    /// assembler imports per-type modules. An export missing any reachable file
+    /// cannot be evaluated — the only reason to write a contract out. The check
+    /// reads source imports, so a file added without a matching export entry (or
+    /// an orphan export entry) fails rather than drifting.
+    #[test]
+    fn strict_the_registry_imports_only_files_the_export_carries() {
+        fn resolve_import(importing: &str, imported: &str) -> String {
+            let base = std::path::Path::new(importing).parent().unwrap_or(std::path::Path::new(""));
+            let mut parts: Vec<String> = Vec::new();
+            for part in base.join(imported).components() {
+                match part {
+                    std::path::Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+                    std::path::Component::ParentDir => {
+                        parts.pop();
+                    }
+                    std::path::Component::CurDir => {}
+                    _ => {}
+                }
+            }
+            parts.join("/")
+        }
+
+        let published: std::collections::BTreeMap<&str, &str> =
+            contract_sources().iter().copied().collect();
+        let mut reachable: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        queue.push_back("mod.ncl".to_string());
+        reachable.insert("mod.ncl".to_string());
+        while let Some(name) = queue.pop_front() {
+            let source = published
+                .get(name.as_str())
+                .unwrap_or_else(|| panic!("reachable file '{name}' is not published"));
+            for segment in source.split("import \"").skip(1) {
+                let Some(imported) = segment.split('"').next() else {
+                    continue;
+                };
+                let resolved = resolve_import(&name, imported);
+                assert!(
+                    published.contains_key(resolved.as_str()),
+                    "{name} imports '{imported}' (resolved '{resolved}'), which contract_sources() does not publish"
+                );
+                if reachable.insert(resolved.clone()) {
+                    queue.push_back(resolved);
+                }
+            }
+        }
+        assert!(reachable.len() > 1, "mod.ncl must import at least one version module");
+        let published_names: std::collections::BTreeSet<String> =
+            published.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(
-            published.len(),
-            imports + 1,
-            "the export carries the registry and its imports, and nothing else: {published:?}"
+            reachable, published_names,
+            "the export must contain exactly the registry and files reachable from it"
         );
     }
 

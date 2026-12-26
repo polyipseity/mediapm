@@ -32,20 +32,7 @@ use serde_json::Value;
 
 use crate::error::ConductorError;
 
-use super::versions::MOD_NCL_SOURCE;
-use super::versions::V1_NCL_SOURCE;
-use super::versions::V2_NCL_SOURCE;
-use super::versions::V3_NCL_SOURCE;
-use super::versions::V4_NCL_SOURCE;
-use super::versions::V5_NCL_SOURCE;
-use super::versions::V6_NCL_SOURCE;
-use super::versions::V7_NCL_SOURCE;
-use super::versions::V8_NCL_SOURCE;
-use super::versions::V9_NCL_SOURCE;
-use super::versions::V10_NCL_SOURCE;
-use super::versions::V11_NCL_SOURCE;
-use super::versions::V12_NCL_SOURCE;
-use super::versions::V13_NCL_SOURCE;
+use super::versions::contract_sources;
 use super::versions::latest_version;
 use super::versions::resolve_version_contract;
 
@@ -201,37 +188,20 @@ where
         source,
     })?;
 
-    let mod_path = workspace.path().join("mod.ncl");
-    let v1_path = workspace.path().join("v1.ncl");
-    let v2_path = workspace.path().join("v2.ncl");
-    let v3_path = workspace.path().join("v3.ncl");
-    let v4_path = workspace.path().join("v4.ncl");
-    let v5_path = workspace.path().join("v5.ncl");
-    let v6_path = workspace.path().join("v6.ncl");
-    let v7_path = workspace.path().join("v7.ncl");
-    let v8_path = workspace.path().join("v8.ncl");
-    let v9_path = workspace.path().join("v9.ncl");
-    let v10_path = workspace.path().join("v10.ncl");
-    let v11_path = workspace.path().join("v11.ncl");
-    let v12_path = workspace.path().join("v12.ncl");
-    let v13_path = workspace.path().join("v13.ncl");
+    for (name, content) in contract_sources() {
+        let path = workspace.path().join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|source_err| ConductorError::Io {
+                operation: format!("creating contract dir for {name}"),
+                path: parent.to_path_buf(),
+                source: source_err,
+            })?;
+        }
+        write_nickel_file(&path, content, &format!("writing temporary Nickel {name} helper"))?;
+    }
+
     let input_path = workspace.path().join("document_input.ncl");
     let wrapper_path = workspace.path().join("decode_document.ncl");
-
-    write_nickel_file(&mod_path, MOD_NCL_SOURCE, "writing temporary Nickel migration helper")?;
-    write_nickel_file(&v1_path, V1_NCL_SOURCE, "writing temporary Nickel v1.ncl helper")?;
-    write_nickel_file(&v2_path, V2_NCL_SOURCE, "writing temporary Nickel v2.ncl helper")?;
-    write_nickel_file(&v3_path, V3_NCL_SOURCE, "writing temporary Nickel v3.ncl helper")?;
-    write_nickel_file(&v4_path, V4_NCL_SOURCE, "writing temporary Nickel v4.ncl helper")?;
-    write_nickel_file(&v5_path, V5_NCL_SOURCE, "writing temporary Nickel v5.ncl helper")?;
-    write_nickel_file(&v6_path, V6_NCL_SOURCE, "writing temporary Nickel v6.ncl helper")?;
-    write_nickel_file(&v7_path, V7_NCL_SOURCE, "writing temporary Nickel v7.ncl helper")?;
-    write_nickel_file(&v8_path, V8_NCL_SOURCE, "writing temporary Nickel v8.ncl helper")?;
-    write_nickel_file(&v9_path, V9_NCL_SOURCE, "writing temporary Nickel v9.ncl helper")?;
-    write_nickel_file(&v10_path, V10_NCL_SOURCE, "writing temporary Nickel v10.ncl helper")?;
-    write_nickel_file(&v11_path, V11_NCL_SOURCE, "writing temporary Nickel v11.ncl helper")?;
-    write_nickel_file(&v12_path, V12_NCL_SOURCE, "writing temporary Nickel v12.ncl helper")?;
-    write_nickel_file(&v13_path, V13_NCL_SOURCE, "writing temporary Nickel v13.ncl helper")?;
     write_nickel_file(&input_path, source, "writing temporary Nickel input document")?;
 
     let wrapper_source = format!(

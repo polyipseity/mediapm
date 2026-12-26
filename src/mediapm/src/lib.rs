@@ -428,13 +428,13 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// the directories a reader opens.
 ///
 /// The export is nested by type: each root keeps `mod.ncl` at its top level,
-/// a `versions/` directory with the full monolithic migration chain
-/// (`v1.ncl` ... `vN.ncl`), and one per-type directory for the latest version
-/// contract. Mediapm exports `document`, `runtime`, `hierarchy`, `auth`, and
-/// `media`; conductor exports `document`, `runtime`, `tools`, and `workflows`.
-/// The latest version contract is the full, intact Nickel contract for that
-/// version (content split by type is a follow-up; the exported bytes are the
-/// same embedded contract).
+/// a `versions/` directory with the migration chain (`v1.ncl` ... `vN.ncl`),
+/// a `shared/` module for the latest version, and one per-type directory for
+/// the latest version contract. Mediapm exports `document`, `runtime`,
+/// `hierarchy`, `auth`, and `media`; conductor exports `document`, `runtime`,
+/// `tools`, and `workflows`. The latest per-type files are split by type (not
+/// monolithic copies) and import `../shared/<version>.ncl`; `versions/vN.ncl`
+/// is the latest assembler that imports the split modules.
 ///
 /// The bytes written are the ones the runtime evaluates, embedded at compile
 /// time, so an exported contract cannot describe a rule the process does not
@@ -455,18 +455,13 @@ pub fn export_config_contracts(
     conductor_schema_dir: Option<&Path>,
 ) -> Result<(), MediaPmError> {
     if let Some(export_dir) = schema_export_dir {
-        write_contract_schema_tree(
-            export_dir,
-            crate::config::versions::CONTRACT_SOURCES,
-            &["document", "runtime", "hierarchy", "auth", "media"],
-        )?;
+        write_contract_schema_tree(export_dir, crate::config::versions::CONTRACT_SOURCES)?;
         export_mediapm_json_schemas(export_dir)?;
     }
     if let Some(export_dir) = conductor_schema_dir {
         write_contract_schema_tree(
             export_dir,
             mediapm_conductor::config::versions::contract_sources(),
-            &["document", "runtime", "tools", "workflows"],
         )?;
         export_conductor_json_schemas(export_dir)?;
     }
@@ -531,15 +526,14 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
 
 /// Writes one contract-source set as a nested, per-type schema tree.
 ///
-/// The tree contains `mod.ncl` at the root, `versions/<version-file>` for every
-/// versioned source in the migration chain, and `<type>/<latest-version-file>`
-/// for each named type. The latest version is the last `v*.ncl` source in the
-/// list. Every file is stamped with the shared generated banner and is written
-/// atomically; a file whose bytes are already identical is left untouched.
+/// The tree layout is encoded in the source names: `mod.ncl` at root,
+/// `versions/<version-file>` for the migration chain, and `<type>/<version-file>`
+/// for the latest per-type split. Every file is stamped with the shared
+/// generated banner and is written atomically; a file whose bytes are already
+/// identical is left untouched.
 fn write_contract_schema_tree(
     dir: &Path,
     sources: &[(&'static str, &'static str)],
-    latest_types: &[&str],
 ) -> Result<(), MediaPmError> {
     std::fs::create_dir_all(dir).map_err(|error| MediaPmError::Io {
         operation: "create contract export dir".to_string(),
@@ -547,42 +541,31 @@ fn write_contract_schema_tree(
         source: error,
     })?;
 
-    let mut latest_version_name: Option<&str> = None;
-    let mut latest_version_source: Option<&str> = None;
-
+    let mut written: std::collections::BTreeSet<std::path::PathBuf> =
+        std::collections::BTreeSet::new();
     for (name, source) in sources {
-        if *name == "mod.ncl" {
-            write_contract_file(&dir.join(name), source)?;
-            continue;
-        }
-        if name.starts_with('v')
-            && std::path::Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"))
-        {
-            write_contract_file(&dir.join("versions").join(name), source)?;
-            latest_version_name = Some(*name);
-            latest_version_source = Some(*source);
-        }
-    }
-
-    if let (Some(name), Some(source)) = (latest_version_name, latest_version_source) {
-        for type_name in latest_types {
-            write_contract_file(&dir.join(type_name).join(name), source)?;
-        }
+        let path = dir.join(name);
+        write_contract_file(&path, source)?;
+        written.insert(path);
     }
 
     // Remove stale flat-layout version files left by the previous exporter.
     for (name, _) in sources {
-        if *name == "mod.ncl"
-            || !(name.starts_with('v')
-                && std::path::Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl")))
+        let file_name =
+            std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
+        if file_name == "mod.ncl" || !file_name.starts_with('v') {
+            continue;
+        }
+        if !std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"))
         {
             continue;
         }
-        let stale = dir.join(name);
+        let stale = dir.join(file_name);
+        if written.contains(&stale) {
+            continue;
+        }
         match std::fs::remove_file(&stale) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1031,10 +1014,14 @@ mod tests {
     #[test]
     fn a_repeated_contract_export_rewrites_no_file() {
         let dir = mediapm_utils::temp::output_dir().expect("contract dir");
-        let sources: &[(&str, &str)] = &[("mod.ncl", "{ }"), ("v1.ncl", "{ version = 1 }")];
-        let latest_types = &["document", "runtime"];
+        let sources: &[(&str, &str)] = &[
+            ("mod.ncl", "{ }"),
+            ("versions/v1.ncl", "{ version = 1 }"),
+            ("document/v1.ncl", "{ document = 1 }"),
+            ("runtime/v1.ncl", "{ runtime = 1 }"),
+        ];
 
-        write_contract_schema_tree(dir.path(), sources, latest_types).expect("first export");
+        write_contract_schema_tree(dir.path(), sources).expect("first export");
 
         let expected_files = [
             "mod.ncl".to_string(),
@@ -1051,20 +1038,16 @@ mod tests {
             })
             .collect();
 
-        write_contract_schema_tree(dir.path(), sources, latest_types).expect("second export");
+        write_contract_schema_tree(dir.path(), sources).expect("second export");
 
-        for name in &expected_files {
+        for (name, source) in sources {
             let bytes = std::fs::read(dir.path().join(name)).expect("read contract");
             let text = std::str::from_utf8(&bytes).expect("utf8 contract");
             assert!(
                 text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
                 "{name} must carry the generated banner"
             );
-            let expected_source = if name == "mod.ncl" { "{ }" } else { "{ version = 1 }" };
-            assert!(
-                text.ends_with(expected_source),
-                "{name} must keep its source after the banner"
-            );
+            assert!(text.ends_with(source), "{name} must keep its source after the banner");
         }
         #[cfg(unix)]
         {
@@ -1077,6 +1060,63 @@ mod tests {
                 .collect();
             assert_eq!(after, inodes, "an unchanged export must not replace the contract files");
         }
+    }
+
+    /// Per-type latest contract files are split by type (not full copies).
+    #[test]
+    fn exported_per_type_contract_files_are_split_by_type() {
+        let dir = mediapm_utils::temp::output_dir().expect("contract dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        export_config_contracts(Some(&mediapm_dir), None).expect("export");
+
+        let full = crate::config::versions::V16_NCL_SOURCE;
+        let per_type = [
+            ("document/v16.ncl", "MediaPmDocumentV16", "MediaMetadataValueV16"),
+            ("runtime/v16.ncl", "MediaRuntimeStorageV16", "MediaPmDocumentV16"),
+            ("hierarchy/v16.ncl", "HierarchyNodeV16", "MediaSourceSpecV16"),
+            ("auth/v16.ncl", "AuthConfigV16", "MediaSourceSpecV16"),
+            ("media/v16.ncl", "MediaSourceSpecV16", "HierarchyNodeV16"),
+        ];
+        for (name, own_marker, foreign_marker) in per_type {
+            let bytes = std::fs::read(mediapm_dir.join(name))
+                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            assert!(
+                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+                "mediapm {name} missing banner"
+            );
+            let body = text
+                .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
+                .expect("banner prefix");
+            assert_ne!(
+                body, full,
+                "mediapm {name} must be a per-type split, not a full-contract copy"
+            );
+            assert!(
+                body.contains(own_marker),
+                "mediapm {name} must contain its own marker {own_marker}"
+            );
+            assert!(
+                !body.contains(foreign_marker),
+                "mediapm {name} must not contain foreign marker {foreign_marker}"
+            );
+        }
+        for name in ["shared/v16.ncl", "versions/v16.ncl", "mod.ncl"] {
+            let bytes = std::fs::read(mediapm_dir.join(name))
+                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            assert!(
+                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+                "mediapm {name} missing banner"
+            );
+        }
+        let shared = std::fs::read_to_string(mediapm_dir.join("shared/v16.ncl")).expect("shared");
+        let shared_body =
+            shared.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
+        assert!(
+            shared_body.contains("EnumV16") || shared_body.contains("NonEmptyStringV16"),
+            "shared/v16.ncl must contain shared primitives"
+        );
     }
 
     /// The real export writes the nested per-type layout with banners and is

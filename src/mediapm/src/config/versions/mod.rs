@@ -124,34 +124,52 @@ pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 /// The `v15.ncl` contract, which owns the migration up from `v14` and down
 /// from `v16`.
 pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
-/// The `v16.ncl` contract, the active version, which owns the migration up
-/// from `v15`.
+/// The `v16.ncl` assembler, the active version, which owns the migration up
+/// from `v15` and re-exports the per-type v16 contracts.
 pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
+/// The v16 shared primitive contracts.
+pub(crate) const V16_SHARED_NCL_SOURCE: &str = include_str!("v16/shared.ncl");
+/// The v16 document contract.
+pub(crate) const V16_DOCUMENT_NCL_SOURCE: &str = include_str!("v16/document.ncl");
+/// The v16 runtime contracts.
+pub(crate) const V16_RUNTIME_NCL_SOURCE: &str = include_str!("v16/runtime.ncl");
+/// The v16 hierarchy contracts.
+pub(crate) const V16_HIERARCHY_NCL_SOURCE: &str = include_str!("v16/hierarchy.ncl");
+/// The v16 auth contract.
+pub(crate) const V16_AUTH_NCL_SOURCE: &str = include_str!("v16/auth.ncl");
+/// The v16 media contracts.
+pub(crate) const V16_MEDIA_NCL_SOURCE: &str = include_str!("v16/media.ncl");
 
-/// Every contract source above, under the file name the registry imports it
-/// by.
+/// Every contract source above, under the relative path used by scratch
+/// evaluation and schema export.
 ///
 /// This is what [`export_config_contracts`](crate::export_config_contracts)
 /// writes, so the export names no file that the evaluation path does not
-/// compile in.
+/// compile in. The layout is shared by scratch evaluation and export.
 pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("mod.ncl", MOD_NCL_SOURCE),
-    ("v1.ncl", V1_NCL_SOURCE),
-    ("v2.ncl", V2_NCL_SOURCE),
-    ("v3.ncl", V3_NCL_SOURCE),
-    ("v4.ncl", V4_NCL_SOURCE),
-    ("v5.ncl", V5_NCL_SOURCE),
-    ("v6.ncl", V6_NCL_SOURCE),
-    ("v7.ncl", V7_NCL_SOURCE),
-    ("v8.ncl", V8_NCL_SOURCE),
-    ("v9.ncl", V9_NCL_SOURCE),
-    ("v10.ncl", V10_NCL_SOURCE),
-    ("v11.ncl", V11_NCL_SOURCE),
-    ("v12.ncl", V12_NCL_SOURCE),
-    ("v13.ncl", V13_NCL_SOURCE),
-    ("v14.ncl", V14_NCL_SOURCE),
-    ("v15.ncl", V15_NCL_SOURCE),
-    ("v16.ncl", V16_NCL_SOURCE),
+    ("versions/v1.ncl", V1_NCL_SOURCE),
+    ("versions/v2.ncl", V2_NCL_SOURCE),
+    ("versions/v3.ncl", V3_NCL_SOURCE),
+    ("versions/v4.ncl", V4_NCL_SOURCE),
+    ("versions/v5.ncl", V5_NCL_SOURCE),
+    ("versions/v6.ncl", V6_NCL_SOURCE),
+    ("versions/v7.ncl", V7_NCL_SOURCE),
+    ("versions/v8.ncl", V8_NCL_SOURCE),
+    ("versions/v9.ncl", V9_NCL_SOURCE),
+    ("versions/v10.ncl", V10_NCL_SOURCE),
+    ("versions/v11.ncl", V11_NCL_SOURCE),
+    ("versions/v12.ncl", V12_NCL_SOURCE),
+    ("versions/v13.ncl", V13_NCL_SOURCE),
+    ("versions/v14.ncl", V14_NCL_SOURCE),
+    ("versions/v15.ncl", V15_NCL_SOURCE),
+    ("versions/v16.ncl", V16_NCL_SOURCE),
+    ("shared/v16.ncl", V16_SHARED_NCL_SOURCE),
+    ("document/v16.ncl", V16_DOCUMENT_NCL_SOURCE),
+    ("runtime/v16.ncl", V16_RUNTIME_NCL_SOURCE),
+    ("hierarchy/v16.ncl", V16_HIERARCHY_NCL_SOURCE),
+    ("auth/v16.ncl", V16_AUTH_NCL_SOURCE),
+    ("media/v16.ncl", V16_MEDIA_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -640,10 +658,9 @@ fn document_path_string(path: &Path, config_dir: &Path) -> Result<String, MediaP
     Ok(if text.is_empty() { ".".to_string() } else { text })
 }
 
-/// Writes one versioned schema file, its sibling version modules, and a
-/// `document | v{version}.<contract_name>` wrapper into a fresh temp
-/// workspace, then evaluates the wrapper against the embedded
-/// `{version}.ncl` module, returning the validated JSON value.
+/// Writes the full contract source tree and a `document | v{version}.<contract_name>`
+/// wrapper into a fresh temp workspace, then evaluates the wrapper against the
+/// embedded versioned contract, returning the validated JSON value.
 ///
 /// Contract failures surface as `MediaPmError::Workflow`.
 ///
@@ -651,10 +668,6 @@ fn document_path_string(path: &Path, config_dir: &Path) -> Result<String, MediaP
 ///
 /// Returns [`MediaPmError`] when the temp workspace cannot be written or the
 /// wrapper cannot be evaluated.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the body is the mechanical temp-workspace setup for one versioned contract file; the length is the number of embedded sources, not branching logic"
-)]
 fn apply_version_contract(
     version: &str,
     contract_name: &str,
@@ -665,117 +678,28 @@ fn apply_version_contract(
         path: std::env::temp_dir(),
         source: err,
     })?;
-    let v1_path = dir.path().join("v1.ncl");
-    let v2_path = dir.path().join("v2.ncl");
-    let v3_path = dir.path().join("v3.ncl");
-    let v4_path = dir.path().join("v4.ncl");
-    let v5_path = dir.path().join("v5.ncl");
-    let v6_path = dir.path().join("v6.ncl");
-    let v7_path = dir.path().join("v7.ncl");
-    let v8_path = dir.path().join("v8.ncl");
-    let v9_path = dir.path().join("v9.ncl");
-    let v10_path = dir.path().join("v10.ncl");
-    let v11_path = dir.path().join("v11.ncl");
-    let v12_path = dir.path().join("v12.ncl");
-    let v13_path = dir.path().join("v13.ncl");
-    let v14_path = dir.path().join("v14.ncl");
-    let v15_path = dir.path().join("v15.ncl");
-    let v16_path = dir.path().join("v16.ncl");
-    let mod_path = dir.path().join("mod.ncl");
+    for (name, content) in CONTRACT_SOURCES {
+        let path = dir.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| MediaPmError::Io {
+                operation: format!("create contract dir for {name}"),
+                path: parent.to_path_buf(),
+                source: err,
+            })?;
+        }
+        std::fs::write(&path, content).map_err(|err| MediaPmError::Io {
+            operation: format!("write embedded {name}"),
+            path,
+            source: err,
+        })?;
+    }
     let input_path = dir.path().join("document_input.ncl");
-    let wrapper_path = dir.path().join("apply_contract.ncl");
-    std::fs::write(&v1_path, V1_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v1.ncl".to_string(),
-        path: v1_path.clone(),
-        source: err,
-    })?;
-    // `mod.ncl` imports every version file; keep each temp workspace
-    // self-contained so any wrapper can import any of the modules.
-    std::fs::write(&v2_path, V2_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v2.ncl".to_string(),
-        path: v2_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v3_path, V3_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v3.ncl".to_string(),
-        path: v3_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v4_path, V4_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v4.ncl".to_string(),
-        path: v4_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v5_path, V5_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v5.ncl".to_string(),
-        path: v5_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v6_path, V6_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v6.ncl".to_string(),
-        path: v6_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v7.ncl".to_string(),
-        path: v7_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v8_path, V8_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v8.ncl".to_string(),
-        path: v8_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v9.ncl".to_string(),
-        path: v9_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v10_path, V10_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v10.ncl".to_string(),
-        path: v10_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v11_path, V11_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v11.ncl".to_string(),
-        path: v11_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v12_path, V12_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v12.ncl".to_string(),
-        path: v12_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v13_path, V13_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v13.ncl".to_string(),
-        path: v13_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v14_path, V14_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v14.ncl".to_string(),
-        path: v14_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v15_path, V15_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v15.ncl".to_string(),
-        path: v15_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v16_path, V16_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v16.ncl".to_string(),
-        path: v16_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded mod.ncl".to_string(),
-        path: mod_path.clone(),
-        source: err,
-    })?;
     std::fs::write(&input_path, source).map_err(|err| MediaPmError::Io {
         operation: "write document input".to_string(),
         path: input_path.clone(),
         source: err,
     })?;
+    let wrapper_path = dir.path().join("apply_contract.ncl");
     // `validate_document_v{version}` is a plain function (not a contract):
     // applying it with `document | v{version}.validate_document_v{version}`
     // hits the deprecated function-as-contract path, so it is invoked as a
@@ -790,7 +714,7 @@ fn apply_version_contract(
     std::fs::write(
         &wrapper_path,
         format!(
-            "let {version} = import \"{version}.ncl\" in\n\
+            "let {version} = import \"versions/{version}.ncl\" in\n\
              let document = import \"document_input.ncl\" in\n\
              {application}\n",
         ),
@@ -803,12 +727,6 @@ fn apply_version_contract(
     super::nickel_io::evaluate_nickel_source_to_json(&wrapper_path)
 }
 
-/// Applies one V1 schema contract to a document source.
-///
-/// # Errors
-///
-/// Returns [`MediaPmError`] when the document source fails contract
-/// validation or cannot be evaluated.
 pub fn apply_v1_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
     apply_version_contract("v1", contract_name, source)
 }
@@ -1154,6 +1072,13 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     })?;
     for (name, source) in CONTRACT_SOURCES {
         let path = dir.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| MediaPmError::Io {
+                operation: format!("create contract dir for {name}"),
+                path: parent.to_path_buf(),
+                source: err,
+            })?;
+        }
         std::fs::write(&path, source).map_err(|err| MediaPmError::Io {
             operation: format!("write embedded {name}"),
             path,
@@ -1180,11 +1105,12 @@ mod tests {
         RuntimePathsConfigLatest,
     };
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V16_NCL_SOURCE,
-        apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
-        explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
-        spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
-        validate_v16_document,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V16_AUTH_NCL_SOURCE,
+        V16_DOCUMENT_NCL_SOURCE, V16_HIERARCHY_NCL_SOURCE, V16_MEDIA_NCL_SOURCE,
+        V16_RUNTIME_NCL_SOURCE, V16_SHARED_NCL_SOURCE, apply_v11_contract, apply_v12_contract,
+        apply_v13_contract, evaluate_mod_ncl_expression, explicit_document,
+        resolve_runtime_storage, resolve_strategy_order, runtime_boundary, spelled_path,
+        validate_v9_document, validate_v12_document, validate_v14_document, validate_v16_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -2378,7 +2304,19 @@ mod tests {
     /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
     /// user-content tree, not runtime schema.
     fn v16_document_field_paths() -> BTreeSet<String> {
-        let definitions = nickel_definitions(V16_NCL_SOURCE);
+        let mut definitions = BTreeMap::new();
+        for source in [
+            V16_SHARED_NCL_SOURCE,
+            V16_MEDIA_NCL_SOURCE,
+            V16_HIERARCHY_NCL_SOURCE,
+            V16_RUNTIME_NCL_SOURCE,
+            V16_AUTH_NCL_SOURCE,
+            V16_DOCUMENT_NCL_SOURCE,
+        ] {
+            for (name, body) in nickel_definitions(source) {
+                definitions.entry(name).or_insert(body);
+            }
+        }
         let mut paths = BTreeSet::new();
         expand_contract(&definitions, "MediaPmDocumentV16", "", &mut paths, &mut Vec::new());
         paths

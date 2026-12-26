@@ -13,22 +13,22 @@
 # `migrate_to` dispatch, unversioned aliases `validate_document` /
 # `envelope_contract`); it defines no document contracts itself.
 
-let v1_migration = import "v1.ncl" in
-let v2_migration = import "v2.ncl" in
-let v3_migration = import "v3.ncl" in
-let v4_migration = import "v4.ncl" in
-let v5_migration = import "v5.ncl" in
-let v6_migration = import "v6.ncl" in
-let v7_migration = import "v7.ncl" in
-let v8_migration = import "v8.ncl" in
-let v9_migration = import "v9.ncl" in
-let v10_migration = import "v10.ncl" in
-let v11_migration = import "v11.ncl" in
-let v12_migration = import "v12.ncl" in
-let v13_migration = import "v13.ncl" in
-let v14_migration = import "v14.ncl" in
-let v15_migration = import "v15.ncl" in
-let v16_migration = import "v16.ncl" in
+let v1_migration = import "versions/v1.ncl" in
+let v2_migration = import "versions/v2.ncl" in
+let v3_migration = import "versions/v3.ncl" in
+let v4_migration = import "versions/v4.ncl" in
+let v5_migration = import "versions/v5.ncl" in
+let v6_migration = import "versions/v6.ncl" in
+let v7_migration = import "versions/v7.ncl" in
+let v8_migration = import "versions/v8.ncl" in
+let v9_migration = import "versions/v9.ncl" in
+let v10_migration = import "versions/v10.ncl" in
+let v11_migration = import "versions/v11.ncl" in
+let v12_migration = import "versions/v12.ncl" in
+let v13_migration = import "versions/v13.ncl" in
+let v14_migration = import "versions/v14.ncl" in
+let v15_migration = import "versions/v15.ncl" in
+let v16_migration = import "versions/v16.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
