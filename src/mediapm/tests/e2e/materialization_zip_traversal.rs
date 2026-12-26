@@ -157,7 +157,7 @@ fn assert_traversal_refused_and_nothing_escaped(
 async fn zip_folder_variant_rejects_dotdot_member_and_writes_nothing_outside_target()
 -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) =
-        sync_with_zip_members(&[("../evil.txt", ESCAPED_BODY)], Vec::new()).await?;
+        Box::pin(sync_with_zip_members(&[("../evil.txt", ESCAPED_BODY)], Vec::new())).await?;
     assert_traversal_refused_and_nothing_escaped(&outcome, root.path(), "../evil.txt");
     Ok(())
 }
@@ -169,7 +169,7 @@ async fn zip_folder_variant_rejects_dotdot_member_and_writes_nothing_outside_tar
 async fn zip_folder_variant_rejects_backslash_traversal_member() -> Result<(), mediapm::MediaPmError>
 {
     let (outcome, root) =
-        sync_with_zip_members(&[("..\\..\\evil.txt", ESCAPED_BODY)], Vec::new()).await?;
+        Box::pin(sync_with_zip_members(&[("..\\..\\evil.txt", ESCAPED_BODY)], Vec::new())).await?;
     assert_traversal_refused_and_nothing_escaped(&outcome, root.path(), "..\\..\\evil.txt");
     Ok(())
 }
@@ -182,7 +182,7 @@ async fn zip_folder_variant_rejects_backslash_traversal_member() -> Result<(), m
 #[tokio::test]
 async fn zip_folder_variant_rejects_absolute_member_name() -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) =
-        sync_with_zip_members(&[("/etc/evil.txt", ESCAPED_BODY)], Vec::new()).await?;
+        Box::pin(sync_with_zip_members(&[("/etc/evil.txt", ESCAPED_BODY)], Vec::new())).await?;
     assert_traversal_refused_and_nothing_escaped(&outcome, root.path(), "/etc/evil.txt");
     Ok(())
 }
@@ -194,7 +194,8 @@ async fn zip_folder_variant_rejects_absolute_member_name() -> Result<(), mediapm
 #[tokio::test]
 async fn zip_folder_variant_extracts_nested_member_under_target()
 -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_with_zip_members(&[("a/b/c.txt", NESTED_BODY)], Vec::new()).await?;
+    let (outcome, root) =
+        Box::pin(sync_with_zip_members(&[("a/b/c.txt", NESTED_BODY)], Vec::new())).await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the nested member must materialize: {summary:?}");
 
@@ -216,13 +217,13 @@ async fn zip_folder_variant_extracts_nested_member_under_target()
 #[tokio::test]
 async fn zip_folder_variant_rejects_rename_rule_emitting_traversal()
 -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_with_zip_members(
+    let (outcome, root) = Box::pin(sync_with_zip_members(
         &[("cover.jpg", ESCAPED_BODY)],
         vec![HierarchyFolderRenameRule {
             pattern: "^cover".to_string(),
             replacement: "../$1".to_string(),
         }],
-    )
+    ))
     .await?;
     assert_traversal_refused_and_nothing_escaped(&outcome, root.path(), "../");
     Ok(())
@@ -234,13 +235,13 @@ async fn zip_folder_variant_rejects_rename_rule_emitting_traversal()
 /// that stays inside one path component.
 #[tokio::test]
 async fn zip_folder_variant_applies_ordinary_rename_rule() -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_with_zip_members(
+    let (outcome, root) = Box::pin(sync_with_zip_members(
         &[("cover.jpg", NESTED_BODY)],
         vec![HierarchyFolderRenameRule {
             pattern: "\\.jpg$".to_string(),
             replacement: ".jpeg".to_string(),
         }],
-    )
+    ))
     .await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the renamed member must materialize: {summary:?}");

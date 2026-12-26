@@ -2084,7 +2084,7 @@ fn strict_playlist_path_mode_rejects_unknown_words() {
 #[test]
 fn strict_v17_sanitize_paths_rejects_true() {
     let err = decode_error_bounded(
-        r#"{ version = 17, runtime = { materialization = { sanitize_paths = true } } }"#,
+        r"{ version = 17, runtime = { materialization = { sanitize_paths = true } } }",
     );
     assert!(
         err.to_ascii_lowercase().contains("sanitize_paths")
@@ -2097,7 +2097,7 @@ fn strict_v17_sanitize_paths_rejects_true() {
 #[test]
 fn strict_v17_sanitize_paths_rejects_null() {
     let err = decode_error_bounded(
-        r#"{ version = 17, runtime = { materialization = { sanitize_paths = null } } }"#,
+        r"{ version = 17, runtime = { materialization = { sanitize_paths = null } } }",
     );
     assert!(
         err.to_ascii_lowercase().contains("sanitize_paths")
@@ -2161,7 +2161,7 @@ fn strict_v17_sanitize_names_rejects_bad_string() {
 /// R1: v17 rejects a fractional version marker.
 #[test]
 fn strict_v17_rejects_fractional_version() {
-    let err = decode_error_bounded(r#"{ version = 17.5 }"#);
+    let err = decode_error_bounded(r"{ version = 17.5 }");
     assert!(!err.is_empty(), "fractional version must be rejected");
 }
 
@@ -2180,7 +2180,7 @@ fn strict_v17_rejects_unknown_top_level_field() {
 /// R2: a minimal v17 document round-trips through the production load path.
 #[test]
 fn regression_v17_minimal_document_round_trips() {
-    let doc = decode_document(r#"{ version = 17 }"#).expect("minimal v17 document must load");
+    let doc = decode_document(r"{ version = 17 }").expect("minimal v17 document must load");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
     assert_eq!(doc.version, 17);
     assert_eq!(
@@ -2193,7 +2193,7 @@ fn regression_v17_minimal_document_round_trips() {
 /// R3: v16 `sanitize_paths = true` migrates to v17 `"default"` and validates.
 #[test]
 fn regression_v16_to_v17_migrates_global_sanitize_true_to_default() {
-    let source = r#"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { sanitize_paths = true } } })"#;
+    let source = r"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { sanitize_paths = true } } })";
     let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
     assert_eq!(migrated["version"].as_f64(), Some(17.0));
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
@@ -2204,7 +2204,7 @@ fn regression_v16_to_v17_migrates_global_sanitize_true_to_default() {
 /// R3: legacy v16 `path_sanitization` name migrates to v17 `sanitize_paths`.
 #[test]
 fn regression_v16_to_v17_migrates_legacy_path_sanitization_name() {
-    let source = r#"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { path_sanitization = true } } })"#;
+    let source = r"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { path_sanitization = true } } })";
     let migrated =
         evaluate_mod_ncl_expression(source).expect("legacy path_sanitization must migrate");
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));

@@ -173,14 +173,13 @@ fn assert_missing(root: &std::path::Path, relative: &str, label: &str) {
     );
 }
 
-#[tokio::test]
-async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
+async fn assert_scenario_a_folder_false_leaf_default() {
     // Scenario A: folder explicit `false` keeps its own disabled policy while
     // leaf `"default"` sanitizes. The disabled folder keeps the reserved char
     // raw (unsanitized) and validation rejects it, proving the folder's own
     // policy was applied rather than the leaf's default. A clean folder name
     // with a default-sanitized leaf proves per-component ownership on commit.
-    let err = sync_expect_error(
+    let err = Box::pin(sync_expect_error(
         "folder false / leaf default (disabled folder rejects reserved char)",
         SanitizePathsConfig::Default,
         vec![folder(
@@ -189,14 +188,14 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
             vec![media_leaf("trackclean.mp4", SanitizeNamesConfig::Default)],
         )],
         BTreeMap::from([("folder_name".to_string(), "Artist?Raw".to_string())]),
-    )
+    ))
     .await;
     assert!(
         err.contains("Artist?Raw"),
         "scenario A: disabled folder must keep its own raw/unsanitized policy: {err}"
     );
 
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "folder false / leaf default",
         SanitizePathsConfig::Default,
         vec![folder(
@@ -205,7 +204,7 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
             vec![media_leaf("${media.metadata.file_name}", SanitizeNamesConfig::Default)],
         )],
         BTreeMap::from([("file_name".to_string(), "track?name.mp4".to_string())]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "ArtistRaw/track_name.mp4", "scenario A");
     assert_missing(
@@ -213,10 +212,12 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
         "ArtistRaw/track?name.mp4",
         "scenario A leaf must be sanitized",
     );
+}
 
+async fn assert_scenario_b_folder_default_leaf_inherit() {
     // Scenario B: folder `"default"` cleans folder while leaf `"inherit"` gets
     // default (inherited from the folder's effective setting, not global).
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "folder default / leaf inherit",
         SanitizePathsConfig::Disabled,
         vec![folder(
@@ -228,15 +229,17 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
             ("folder_name".to_string(), "Dir?One".to_string()),
             ("file_name".to_string(), "file?one.mp4".to_string()),
         ]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "Dir_One/file_one.mp4", "scenario B");
     assert_missing(&hierarchy_root, "Dir?One/file?one.mp4", "scenario B raw path must not exist");
+}
 
+async fn assert_scenario_c_folder_custom_leaf_inherit() {
     // Scenario C: folder custom applies to own component and inherited leaf
     // uses the folder's effective custom map (no global merge / no builtin).
     let folder_map = BTreeMap::from([('?', '-'), ('*', '_')]);
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "folder custom / leaf inherit",
         SanitizePathsConfig::Default,
         vec![folder(
@@ -248,7 +251,7 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
             ("folder_name".to_string(), "Dir?Two".to_string()),
             ("file_name".to_string(), "file?two.mp4".to_string()),
         ]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "Dir-Two/file-two.mp4", "scenario C");
     assert_missing(
@@ -256,10 +259,12 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
         "Dir_Two/file_two.mp4",
         "scenario C must not fall back to builtin map",
     );
+}
 
+async fn assert_scenario_d_folder_default_leaf_custom() {
     // Scenario D: leaf custom does not affect parent folder component.
     let leaf_map = BTreeMap::from([('?', '~')]);
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "folder default / leaf custom",
         SanitizePathsConfig::Default,
         vec![folder(
@@ -271,7 +276,7 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
             ("folder_name".to_string(), "Dir?Three".to_string()),
             ("file_name".to_string(), "file?three.mp4".to_string()),
         ]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "Dir_Three/file~three.mp4", "scenario D");
     assert_missing(
@@ -284,14 +289,16 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
         "Dir_Three/file_three.mp4",
         "scenario D parent default must not affect leaf custom",
     );
+}
 
+async fn assert_scenario_e_topmost_inherit_uses_global() {
     // Scenario E: topmost `"inherit"` uses global paths setting (default).
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "topmost inherit / global default",
         SanitizePathsConfig::Default,
         vec![media_leaf("${media.metadata.file_name}", SanitizeNamesConfig::Inherit)],
         BTreeMap::from([("file_name".to_string(), "file?gdefault.mp4".to_string())]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "file_gdefault.mp4", "scenario E default");
     assert_missing(&hierarchy_root, "file?gdefault.mp4", "scenario E default raw must not exist");
@@ -299,12 +306,12 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
     // Scenario E: topmost `"inherit"` uses global paths setting (false).
     // With global disabled, a reserved char is kept raw (unsanitized) and then
     // rejected by validation, proving inherit resolved to global false.
-    let err = sync_expect_error(
+    let err = Box::pin(sync_expect_error(
         "topmost inherit / global false",
         SanitizePathsConfig::Disabled,
         vec![media_leaf("${media.metadata.file_name}", SanitizeNamesConfig::Inherit)],
         BTreeMap::from([("file_name".to_string(), "file?gfalse.mp4".to_string())]),
-    )
+    ))
     .await;
     assert!(
         err.contains("file?gfalse.mp4") || err.contains("reserved character"),
@@ -314,12 +321,12 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
     // Scenario E: topmost `"inherit"` uses global paths setting (custom map,
     // no builtin layering).
     let global_map = BTreeMap::from([('?', '=')]);
-    let (_root, hierarchy_root) = sync_and_read(
+    let (_root, hierarchy_root) = Box::pin(sync_and_read(
         "topmost inherit / global custom",
         SanitizePathsConfig::Custom(global_map),
         vec![media_leaf("${media.metadata.file_name}", SanitizeNamesConfig::Inherit)],
         BTreeMap::from([("file_name".to_string(), "file?gcustom.mp4".to_string())]),
-    )
+    ))
     .await;
     assert_file(&hierarchy_root, "file=gcustom.mp4", "scenario E custom");
     assert_missing(
@@ -327,4 +334,13 @@ async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
         "file_gcustom.mp4",
         "scenario E custom must not use builtin map",
     );
+}
+
+#[tokio::test]
+async fn sync_hierarchy_applies_per_component_sanitize_ownership() {
+    Box::pin(assert_scenario_a_folder_false_leaf_default()).await;
+    Box::pin(assert_scenario_b_folder_default_leaf_inherit()).await;
+    Box::pin(assert_scenario_c_folder_custom_leaf_inherit()).await;
+    Box::pin(assert_scenario_d_folder_default_leaf_custom()).await;
+    Box::pin(assert_scenario_e_topmost_inherit_uses_global()).await;
 }
