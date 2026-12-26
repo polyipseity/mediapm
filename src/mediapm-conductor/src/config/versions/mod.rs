@@ -61,18 +61,8 @@ pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 /// Source of the v12 Nickel contract.
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
-/// Source of the v13 Nickel contract (assembler).
+/// Source of the v13 Nickel contract.
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
-/// The v13 shared primitive contracts.
-pub(crate) const V13_SHARED_NCL_SOURCE: &str = include_str!("v13/shared.ncl");
-/// The v13 document contract.
-pub(crate) const V13_DOCUMENT_NCL_SOURCE: &str = include_str!("v13/document.ncl");
-/// The v13 runtime contracts.
-pub(crate) const V13_RUNTIME_NCL_SOURCE: &str = include_str!("v13/runtime.ncl");
-/// The v13 tools contracts.
-pub(crate) const V13_TOOLS_NCL_SOURCE: &str = include_str!("v13/tools.ncl");
-/// The v13 workflows contracts.
-pub(crate) const V13_WORKFLOWS_NCL_SOURCE: &str = include_str!("v13/workflows.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -89,25 +79,20 @@ pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 #[must_use]
 pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
     &[
-        ("mod.ncl", MOD_NCL_SOURCE),
-        ("versions/v1.ncl", V1_NCL_SOURCE),
-        ("versions/v2.ncl", V2_NCL_SOURCE),
-        ("versions/v3.ncl", V3_NCL_SOURCE),
-        ("versions/v4.ncl", V4_NCL_SOURCE),
-        ("versions/v5.ncl", V5_NCL_SOURCE),
-        ("versions/v6.ncl", V6_NCL_SOURCE),
-        ("versions/v7.ncl", V7_NCL_SOURCE),
-        ("versions/v8.ncl", V8_NCL_SOURCE),
-        ("versions/v9.ncl", V9_NCL_SOURCE),
-        ("versions/v10.ncl", V10_NCL_SOURCE),
-        ("versions/v11.ncl", V11_NCL_SOURCE),
-        ("versions/v12.ncl", V12_NCL_SOURCE),
-        ("versions/v13.ncl", V13_NCL_SOURCE),
-        ("shared/v13.ncl", V13_SHARED_NCL_SOURCE),
-        ("document/v13.ncl", V13_DOCUMENT_NCL_SOURCE),
-        ("runtime/v13.ncl", V13_RUNTIME_NCL_SOURCE),
-        ("tools/v13.ncl", V13_TOOLS_NCL_SOURCE),
-        ("workflows/v13.ncl", V13_WORKFLOWS_NCL_SOURCE),
+        ("config/mod.ncl", MOD_NCL_SOURCE),
+        ("config/v1.ncl", V1_NCL_SOURCE),
+        ("config/v2.ncl", V2_NCL_SOURCE),
+        ("config/v3.ncl", V3_NCL_SOURCE),
+        ("config/v4.ncl", V4_NCL_SOURCE),
+        ("config/v5.ncl", V5_NCL_SOURCE),
+        ("config/v6.ncl", V6_NCL_SOURCE),
+        ("config/v7.ncl", V7_NCL_SOURCE),
+        ("config/v8.ncl", V8_NCL_SOURCE),
+        ("config/v9.ncl", V9_NCL_SOURCE),
+        ("config/v10.ncl", V10_NCL_SOURCE),
+        ("config/v11.ncl", V11_NCL_SOURCE),
+        ("config/v12.ncl", V12_NCL_SOURCE),
+        ("config/v13.ncl", V13_NCL_SOURCE),
     ]
 }
 
@@ -126,19 +111,19 @@ pub(super) fn resolve_version_contract(
     document_kind: &str,
 ) -> Result<&'static str, ConductorError> {
     match requested_version {
-        1 => Ok("versions/v1.ncl"),
-        2 => Ok("versions/v2.ncl"),
-        3 => Ok("versions/v3.ncl"),
-        4 => Ok("versions/v4.ncl"),
-        5 => Ok("versions/v5.ncl"),
-        6 => Ok("versions/v6.ncl"),
-        7 => Ok("versions/v7.ncl"),
-        8 => Ok("versions/v8.ncl"),
-        9 => Ok("versions/v9.ncl"),
-        10 => Ok("versions/v10.ncl"),
-        11 => Ok("versions/v11.ncl"),
-        12 => Ok("versions/v12.ncl"),
-        13 => Ok("versions/v13.ncl"),
+        1 => Ok("config/v1.ncl"),
+        2 => Ok("config/v2.ncl"),
+        3 => Ok("config/v3.ncl"),
+        4 => Ok("config/v4.ncl"),
+        5 => Ok("config/v5.ncl"),
+        6 => Ok("config/v6.ncl"),
+        7 => Ok("config/v7.ncl"),
+        8 => Ok("config/v8.ncl"),
+        9 => Ok("config/v9.ncl"),
+        10 => Ok("config/v10.ncl"),
+        11 => Ok("config/v11.ncl"),
+        12 => Ok("config/v12.ncl"),
+        13 => Ok("config/v13.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -697,39 +682,27 @@ mod tests {
 
     /// Per-type latest contract files are split by type (not full copies).
     #[test]
-    fn exported_per_type_contract_files_are_split_by_type() {
+    fn exported_config_contracts_are_self_contained_version_files() {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
-        let full = V13_NCL_SOURCE;
-        let per_type = [
-            ("document/v13.ncl", "NickelDocumentV13", "StepRuntimeV6"),
-            ("runtime/v13.ncl", "ConductorRuntimeConfigV13", "WorkflowSpecV6"),
-            ("tools/v13.ncl", "ToolSpecV6", "WorkflowSpecV6"),
-            ("workflows/v13.ncl", "WorkflowSpecV6", "ToolSpecV6"),
-        ];
-        for (name, own_marker, foreign_marker) in per_type {
-            let source = sources.get(name).unwrap_or_else(|| panic!("missing {name}"));
-            assert_ne!(
-                *source, full,
-                "conductor {name} must be a per-type split, not a full-contract copy"
-            );
-            assert!(source.contains(own_marker), "conductor {name} missing {own_marker}");
+        let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
+            .chain((1..=13).map(|version| format!("config/v{version}.ncl")))
+            .collect();
+        expected.sort();
+        let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
+        assert_eq!(actual, expected, "contract sources must be flat config/ version files");
+        for version in 1..=13 {
+            let name = format!("config/v{version}.ncl");
+            let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
-                !source.contains(foreign_marker),
-                "conductor {name} must not contain foreign marker {foreign_marker}"
+                !source.contains("import \"../") && !source.contains("import \"versions/"),
+                "{name} must be self-contained (no fragment/version-dir imports): {name}"
             );
         }
-        for name in ["shared/v13.ncl", "versions/v13.ncl", "mod.ncl"] {
-            assert!(sources.contains_key(name), "missing {name}");
-        }
-        let shared = sources.get("shared/v13.ncl").expect("shared");
+        let mod_ncl = sources.get("config/mod.ncl").expect("missing mod.ncl");
         assert!(
-            shared.contains("NonEmptyStringV6") || shared.contains("drop_field"),
-            "shared/v13.ncl must contain shared helpers"
-        );
-        assert!(
-            sources.contains_key("versions/v1.ncl") && sources.contains_key("versions/v13.ncl"),
-            "version chain must be under versions/"
+            !mod_ncl.contains("import \"versions/"),
+            "mod.ncl must import version files by relative name"
         );
     }
 
@@ -762,8 +735,8 @@ mod tests {
             contract_sources().iter().copied().collect();
         let mut reachable: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-        queue.push_back("mod.ncl".to_string());
-        reachable.insert("mod.ncl".to_string());
+        queue.push_back("config/mod.ncl".to_string());
+        reachable.insert("config/mod.ncl".to_string());
         while let Some(name) = queue.pop_front() {
             let source = published
                 .get(name.as_str())

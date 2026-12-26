@@ -1,74 +1,824 @@
 # ||| Schema version 13 — Unified conductor config document (v13).
 # |||
-# ||| This is the v13 assembler. Type contracts live in per-type modules:
-# ||| shared.ncl, document.ncl, runtime.ncl, tools.ncl, workflows.ncl.
-# ||| This file imports them, defines migration helpers/edges, and exports the
+# ||| This is the self-contained v13 schema contract. It defines the shared
+# ||| primitives, per-type contracts, migration helpers/edges, and exports the
 # ||| aggregate surface consumed by mod.ncl and Rust contract application.
+# |||
+# ||| STRICT VERSION SEPARATION: this file is fully self-contained in its
+# ||| version role. No cross-version imports. `mod.ncl` is the only
+# ||| cross-version file and holds only the registry.
 
-let shared = import "../shared/v13.ncl" in
-let NonEmptyStringV6 = shared.NonEmptyStringV6 in
-let drop_field = shared.drop_field in
-let IntegerNumberV6 = shared.IntegerNumberV6 in
-let NullableCountV6 = shared.NullableCountV6 in
-let SampleDenominatorV6 = shared.SampleDenominatorV6 in
-let NullableRetriesV6 = shared.NullableRetriesV6 in
-let NullableRetentionSecondsV9 = shared.NullableRetentionSecondsV9 in
-let StepOutputPolicyV9 = shared.StepOutputPolicyV9 in
-let count_template_char = shared.count_template_char in
-let starts_with = shared.starts_with in
-let bracket_key_end = shared.bracket_key_end in
-let valid_expression_shape = shared.valid_expression_shape in
-let template_reference_text = shared.template_reference_text in
-let split_template_expressions = shared.split_template_expressions in
-let TemplateStringV10 = shared.TemplateStringV10 in
-let PayloadStagingV6 = shared.PayloadStagingV6 in
-let ConfigPayloadStagingV6 = shared.ConfigPayloadStagingV6 in
-let SaveModeV11 = shared.SaveModeV11 in
-let OutputCaptureSpecV11 = shared.OutputCaptureSpecV11 in
-let InputBindingV6 = shared.InputBindingV6 in
-let runtime = import "../runtime/v13.ncl" in
-let ParameterlessVerifyStrategyV12 = runtime.ParameterlessVerifyStrategyV12 in
-let VerifySampleDenominatorV12 = runtime.VerifySampleDenominatorV12 in
-let SampleVerifyStrategyV12 = runtime.SampleVerifyStrategyV12 in
-let StaleVerifyTimeoutV12 = runtime.StaleVerifyTimeoutV12 in
-let StaleVerifyStrategyV12 = runtime.StaleVerifyStrategyV12 in
-let VerifyOnReadConfigV12 = runtime.VerifyOnReadConfigV12 in
-let VerifyOnReadValueV12 = runtime.VerifyOnReadValueV12 in
-let PlatformInheritedEnvVarsV6 = runtime.PlatformInheritedEnvVarsV6 in
-let RuntimePlatformEnvConfigV6 = runtime.RuntimePlatformEnvConfigV6 in
-let InstanceKeySecretConfigV6 = runtime.InstanceKeySecretConfigV6 in
-let RuntimeConductorConfigV13 = runtime.RuntimeConductorConfigV13 in
-let RuntimePathsConfigV13 = runtime.RuntimePathsConfigV13 in
-let RuntimeLifecycleConfigV12 = runtime.RuntimeLifecycleConfigV12 in
-let RuntimeCasConfigV12 = runtime.RuntimeCasConfigV12 in
-let RuntimeMaterializationConfigV12 = runtime.RuntimeMaterializationConfigV12 in
-let RuntimePathsConfigV12 = runtime.RuntimePathsConfigV12 in
-let ConductorRuntimeConfigV12 = runtime.ConductorRuntimeConfigV12 in
-let ConductorRuntimeConfigV13 = runtime.ConductorRuntimeConfigV13 in
-let tools = import "../tools/v13.ncl" in
-let ToolInputKindV6 = tools.ToolInputKindV6 in
-let ToolInputSpecV6 = tools.ToolInputSpecV6 in
-let ToolContentMapV6 = tools.ToolContentMapV6 in
-let ToolRuntimeV6 = tools.ToolRuntimeV6 in
-let BuiltinOwnedInputContractV7 = tools.BuiltinOwnedInputContractV7 in
-let BuiltinToolSpecV6 = tools.BuiltinToolSpecV6 in
-let ExecutableToolSpecV6 = tools.ExecutableToolSpecV6 in
-let ToolSpecV6 = tools.ToolSpecV6 in
-let RejectBuiltinEnvVarsV6 = tools.RejectBuiltinEnvVarsV6 in
-let workflows = import "../workflows/v13.ncl" in
-let StepRuntimeV6 = workflows.StepRuntimeV6 in
-let WorkflowStepSpecV7 = workflows.WorkflowStepSpecV7 in
-let WorkflowSpecV6 = workflows.WorkflowSpecV6 in
-let ExternalContentRefV6 = workflows.ExternalContentRefV6 in
-let document = import "../document/v13.ncl" in
-let VersionTwelveV12 = document.VersionTwelveV12 in
-let VersionThirteenV13 = document.VersionThirteenV13 in
-let NickelDocumentV6 = document.NickelDocumentV6 in
-let NickelDocumentV12 = document.NickelDocumentV12 in
-let NickelDocumentV13 = document.NickelDocumentV13 in
+# V13 shared primitives/helpers for conductor Nickel config.
+#
+# Common helpers and contracts used by the v13 per-type modules.
 
-# ||| Splits a capture token on the first `:` and returns { prefix, remainder }.
-# ||| If there is no `:`, remainder is "".
+
+# ||| Non-empty string contract.
+# ||| A non-empty string, with a diagnostic that survives migration.
+# |||
+# ||| The migration wrapper rebuilds the document, so a rejected value no longer
+# ||| carries the span it was written at; a `from_predicate` failure would print
+# ||| the value alone with no field name. The custom contract states the reason
+# ||| itself, and the record contract around it names the field.
+let NonEmptyStringV6 =
+  std.contract.custom (fun label value =>
+    if !std.is_string value then
+      'Error { message = "must be a string, not %{std.to_string value}" }
+    else if value == "" then
+      'Error { message = "must not be empty" }
+    else
+      'Ok value
+  )
+in
+
+# ||| Removes a field when the record has one, and leaves it alone otherwise.
+# |||
+# ||| `std.record.remove` requires the field to exist, and a document is free to
+# ||| omit `tools` entirely.
+let drop_field = fun field record =>
+  if std.record.has_field field record then std.record.remove field record else record
+in
+
+# ||| Integer-valued number (not float); defined as a predicate because Nickel
+# ||| `std.number` contracts coerce — we want to reject non‑integer values.
+let IntegerNumberV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value
+  )
+in
+
+# ||| Nullable count contract: `null` means "unlimited" or "inherit".
+let NullableCountV6 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 1
+  ),
+]
+in
+
+# ||| The CAS stores the sample denominator as `u32`. A larger integer would
+# ||| be clamped on the Rust side and silently change the configured rate.
+let SampleDenominatorV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value <= 4294967295
+  )
+in
+
+# ||| Retry count contract: a non-negative integer, `null` meaning "inherit".
+let NullableRetriesV6 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 0
+  ),
+]
+in
+
+# ||| Retention for written step-output run directories.
+# |||
+# ||| `null` means "never expire". Otherwise a whole, non-negative number of
+# ||| seconds: a fractional or negative value is refused here instead of being
+# ||| truncated or wrapped by the Rust side.
+let NullableRetentionSecondsV9 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 0
+  ),
+]
+in
+
+# ||| Step-output policy for the conductor's own outputs directory.
+# |||
+# ||| Both fields are optional: an absent field keeps the documented default
+# ||| (`save` on, seven days of retention), so a document never has to spell out
+# ||| a policy it agrees with.
+let StepOutputPolicyV9 = {
+  save | Bool | optional,
+  retention_seconds | NullableRetentionSecondsV9 | optional,
+}
+in
+
+
+# ||| Template-string contract for fields Rust parses as `${...}` templates.
+# |||
+# ||| A reference cannot be resolved here (the step or hash it names is not
+# ||| part of this document's world), so the contract checks shape only: every
+# ||| `${` closes, no expression is empty, a `step_output` reference uses the
+# ||| bracket form with both names, and every expression names a known
+# ||| reference root. `validate_template` in Rust enforces the same rules on
+# ||| the same fields at load, so a document that passes here is one it can
+# ||| parse.
+# |||
+# ||| The scan state is an array, not a record: `&` refuses to overwrite a
+# ||| field with a different value, so a record could not carry a changing
+# ||| count. `[stack, in_quote, backslash, pending_dollar, error]`.
+let count_template_char = fun stack => fun ch => fun quoted =>
+  if stack == [] then
+    stack
+  else if quoted || std.string.trim ch != "" then
+    [ std.array.first stack + 1 ] @ std.array.drop_first stack
+  else
+    stack
+in
+
+# ||| Prefix test that is total for the empty string: `std.string.split`
+# ||| returns no piece at all when the prefix is the whole string, so a
+# ||| `first`-based test would crash on an expression that starts with `${`.
+let starts_with = fun prefix s =>
+  std.string.length s >= std.string.length prefix
+  && std.string.substring 0 (std.string.length prefix) s == prefix
+in
+
+# ||| Index just past the `"]` that closes one bracket key starting at index
+# ||| 0 of `text` (the text right after the opening `["`), or -1 when the key
+# ||| is not closed by an immediate quote-bracket pair.
+# |||
+# ||| Mirrors the Rust parsers: a quote always ends the key and the next
+# ||| character must be `]`, so no escape can hide a quote inside it. An empty
+# ||| key is refused too.
+let bracket_key_end = fun text =>
+  let quote = (std.string.find "\"" text).index in
+  if quote <= 0 then
+    -1
+  else if quote + 1 >= std.string.length text then
+    -1
+  else if std.string.substring (quote + 1) (quote + 2) text != "]" then
+    -1
+  else
+    quote + 2
+in
+
+# ||| Validates the shape of one `${...}` expression without resolving it.
+# |||
+# ||| Allowed roots are the reference forms the engine defines:
+# ||| `step_output[...]`, `external_data.`, `env.`, `inputs.`, `context.`, and
+# ||| the `*` unpack token. A `step_output` expression must carry a non-empty
+# ||| step id and output name in brackets; a ternary or selector suffix after
+# ||| them is left to Rust's parser.
+let valid_expression_shape = fun expression =>
+  let trimmed = std.string.trim expression in
+  if starts_with "step_output" trimmed then
+    let tail = std.string.substring 11 (std.string.length trimmed) trimmed in
+    if !(starts_with "[\"" tail) then
+      false
+    else
+      let after_id = std.string.substring 2 (std.string.length tail) tail in
+      let id_end = bracket_key_end after_id in
+      if id_end < 0 then
+        false
+      else
+        let after_id_close =
+          if id_end >= std.string.length after_id then
+            ""
+          else
+            std.string.substring id_end (std.string.length after_id) after_id
+        in
+        if !(starts_with "[\"" after_id_close) then
+          false
+        else
+          let after_out =
+            std.string.substring 2 (std.string.length after_id_close) after_id_close
+          in
+          let out_end = bracket_key_end after_out in
+          if out_end < 0 then
+            false
+          else
+            let rest =
+              if out_end >= std.string.length after_out then
+                ""
+              else
+                std.string.substring out_end (std.string.length after_out) after_out
+            in
+            let trimmed_rest = std.string.trim rest in
+            trimmed_rest == ""
+            || starts_with ":" trimmed_rest
+            || starts_with "?" trimmed_rest
+  else
+    starts_with "context." trimmed
+    || starts_with "external_data." trimmed
+    || starts_with "env." trimmed
+    || starts_with "inputs." trimmed
+    || starts_with "*" trimmed
+in
+
+# ||| The text of one expression with quoted spans and parenthesized selector
+# ||| arguments removed, i.e. the part where a reference root can appear.
+let template_reference_text = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let is_quoted = state.quoted in
+        let is_backslash = state.backslash in
+        let paren_depth = state.depth in
+        let buffer = state.text in
+        if is_backslash then
+          { text = if is_quoted || paren_depth > 0 then buffer else buffer ++ ch, quoted = is_quoted, backslash = false, depth = paren_depth }
+        else if ch == "\\" then
+          { text = buffer, quoted = is_quoted, backslash = true, depth = paren_depth }
+        else if is_quoted then
+          if ch == "\"" then
+            { text = buffer, quoted = false, backslash = false, depth = paren_depth }
+          else
+            { text = buffer, quoted = true, backslash = false, depth = paren_depth }
+        else if ch == "\"" then
+          { text = buffer, quoted = true, backslash = false, depth = paren_depth }
+        else if ch == "(" then
+          { text = buffer, quoted = false, backslash = false, depth = paren_depth + 1 }
+        else if ch == ")" then
+          { text = buffer, quoted = false, backslash = false, depth = if paren_depth > 0 then paren_depth - 1 else 0 }
+        else if paren_depth > 0 then
+          { text = buffer, quoted = false, backslash = false, depth = paren_depth }
+        else
+          { text = buffer ++ ch, quoted = false, backslash = false, depth = paren_depth })
+      { text = "", quoted = false, backslash = false, depth = 0 }
+      (std.string.characters text)
+  in
+  final.text
+in
+
+# ||| Splits one template string into alternating literal and expression
+# ||| texts: `[literal, expression, literal, ..., literal]`.
+# |||
+# ||| The walk is sequential, so quote, backslash and brace state belongs to
+# ||| the expression being read: a `${` inside a quoted literal is text, and a
+# ||| quote in literal text outside any expression is an ordinary character.
+# ||| `\${` is the engine's escape for a literal `${`, so an escaped marker
+# ||| stays in the literal text (a doubled backslash before the marker is
+# ||| treated as an escape too, conservatively). An unclosed expression is
+# ||| left as written, folded into the final literal.
+let split_template_expressions = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let in_expr = state.in_expression in
+        let is_quoted = state.quoted in
+        let is_backslash = state.backslash in
+        let brace_depth = state.depth in
+        let literal_text = state.literal in
+        let expression_text = state.expression in
+        if !in_expr then
+          if state.dollar && ch == "{" && !state.escaped_dollar then
+            { pieces = state.pieces, literal = std.string.substring 0 (std.string.length literal_text - 1) literal_text, expression = "", in_expression = true, quoted = false, backslash = false, depth = 1, dollar = false, escaped_dollar = false, last_backslash = false }
+          else
+            { pieces = state.pieces, literal = literal_text ++ ch, expression = expression_text, in_expression = false, quoted = false, backslash = false, depth = 0, dollar = ch == "$", escaped_dollar = ch == "$" && state.last_backslash, last_backslash = ch == "\\" }
+        else if is_backslash then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if ch == "\\" then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = true, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if is_quoted then
+          if ch == "\"" then
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+          else
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = true, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if ch == "\"" then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = true, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if ch == "{" then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth + 1, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if ch == "}" then
+          if brace_depth == 1 then
+            { pieces = state.pieces @ [literal_text, expression_text], literal = "", expression = "", in_expression = false, quoted = false, backslash = false, depth = 0, dollar = false, escaped_dollar = false, last_backslash = false }
+          else
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth - 1, dollar = false, escaped_dollar = false, last_backslash = false }
+        else
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false })
+      { pieces = [], literal = "", expression = "", in_expression = false, quoted = false, backslash = false, depth = 0, dollar = false, escaped_dollar = false, last_backslash = false }
+      (std.string.characters text)
+  in
+  if final.in_expression then
+    final.pieces @ [final.literal ++ "${" ++ final.expression]
+  else
+    final.pieces @ [final.literal]
+in
+
+let TemplateStringV10 =
+  std.contract.custom (fun _label value =>
+    if !std.is_string value then
+      'Error { message = "must be a template string, not %{std.to_string (std.typeof value)}" }
+    else
+      # ||| `\${` is the engine's escape for a literal `${`, so escaped markers
+      # ||| are neutralized first, exactly as Rust's `validate_template` does: a
+      # ||| literal is neither a dotted reference nor an opened expression.
+      let scanned_value =
+        std.string.replace "\\${" "__mediapm_escaped_template_marker__" value
+      in
+      # ||| Pieces alternate literal and expression text, starting and ending
+      # ||| with a literal, so only the expressions are inspected. A `${`
+      # ||| inside a quoted literal stays in its expression's text, so a
+      # ||| comparison string is never mistaken for an opened expression, and
+      # ||| `He said "hi` or a literal `step_output.txt` stays valid.
+      let expression_check =
+        std.array.fold_left
+          (fun acc => fun piece =>
+            let checking = std.array.at 0 acc in
+            let error = std.array.at 1 acc in
+            if error != null || !checking then
+              [ !checking, error ]
+            else if (std.string.find "step_output\\." (template_reference_text piece)).index >= 0 then
+              [ false, "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" ]
+            else if valid_expression_shape piece then
+              [ false, null ]
+            else
+              [ false, "unsupported template expression '${%{std.string.trim piece}}'" ])
+          [ false, null ]
+          (split_template_expressions scanned_value)
+      in
+      let scanned =
+        std.array.fold_left
+          (fun state => fun ch =>
+            let stack = (std.array.at 0 state) in
+            let in_quote = (std.array.at 1 state) in
+            let backslash = (std.array.at 2 state) in
+            let pending_dollar = (std.array.at 3 state) in
+            let error = (std.array.at 4 state) in
+            if error != null then
+              state
+            # ||| Quote and brace state applies only inside an open `${...}`:
+            # ||| a quote in literal text is just a character.
+            else if stack == [] then
+              if pending_dollar && ch == "{" then
+                [ [0] @ stack, false, false, false, error ]
+              else if ch == "$" then
+                [ stack, false, false, true, error ]
+              else
+                [ stack, false, false, false, error ]
+            else if backslash then
+              [ count_template_char stack ch in_quote, in_quote, false, false, error ]
+            else if ch == "\\" then
+              [ count_template_char stack ch in_quote, in_quote, true, false, error ]
+            else if in_quote then
+              if ch == "\"" then
+                [ count_template_char stack ch true, false, false, false, error ]
+              else
+                [ count_template_char stack ch true, true, false, false, error ]
+            else if ch == "\"" then
+              [ count_template_char stack ch false, true, false, false, error ]
+            else if ch == "{" then
+              [ [0] @ stack, false, false, false, error ]
+            else if ch == "}" then
+              if std.array.first stack == 0 then
+                [ stack, false, false, false, "empty '${}' template expression" ]
+              else
+                [ std.array.drop_first stack, false, false, false, error ]
+            else
+              [ count_template_char stack ch false, false, false, false, error ])
+          [ [], false, false, false, null ]
+          (std.string.characters scanned_value)
+      in
+      if (std.array.at 1 expression_check) != null then
+        'Error { message = (std.array.at 1 expression_check) }
+      else if (std.array.at 4 scanned) != null then
+        'Error { message = (std.array.at 4 scanned) }
+      else if (std.array.at 0 scanned) != [] then
+        'Error { message = "unclosed '${' template expression" }
+      else if (std.array.at 1 scanned) then
+        'Error { message = "unterminated quoted name in template expression" }
+      else
+        'Ok value
+  )
+in
+
+# ||| Payload staging strategy: how a step obtains the payload it executes from.
+# ||| `in_place` runs the command under the provisioned payload directory,
+# ||| `hard_link` links that tree into the step sandbox, and `copy` writes a
+# ||| copy of the content map into the sandbox.
+# |||
+# ||| This is the set the document-level default is drawn from: a default has
+# ||| nothing to inherit from, so the contract keeps `inherit` out of it.
+let PayloadStagingV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "in_place"),
+    std.contract.from_predicate (fun value => value == "hard_link"),
+    std.contract.from_predicate (fun value => value == "copy"),
+  ]
+in
+
+# ||| A tool's staging choice: a strategy, or `inherit` for the document's
+# ||| default.
+# |||
+# ||| Absent means `inherit`, and the runtime resolves the choice against
+# ||| `ConductorRuntimeConfigV13.conductor.provisioned_tool_payload_staging` before any
+# ||| step runs, so `inherit` never reaches an executor.
+let ConfigPayloadStagingV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "inherit"),
+    PayloadStagingV6,
+  ]
+in
+
+# ||| Save mode (v11): a boolean, or `"full"` to force full persistence.
+# |||
+# ||| A boolean is the ordinary persistence decision (`false` keeps the bytes
+# ||| only while their producer is reachable, `true` retains them); `"full"`
+# ||| additionally forbids storing the object as a delta. The legacy
+# ||| `"false"`/`"true"` strings are no longer accepted here: the v10 → v11
+# ||| migration rewrites them, so a document that still spells one is rejected
+# ||| rather than silently reinterpreted.
+let SaveModeV11 =
+  std.contract.any_of [
+    Bool,
+    std.contract.from_predicate (fun value => value == "full"),
+  ]
+in
+
+# ||| Output capture specification (v11): `save` takes the boolean form.
+let OutputCaptureSpecV11 = {
+  name | NonEmptyStringV6,
+  capture | NonEmptyStringV6,
+  save | SaveModeV11 | optional,
+  allow_empty | Bool | optional,
+}
+in
+
+# ||| Input binding: a single string or an array of strings.
+# ||| Used in default_inputs to support both scalar and list defaults.
+let InputBindingV6 =
+  std.contract.any_of [
+    TemplateStringV10,
+    Array TemplateStringV10,
+  ]
+in
+
+# --- runtime ---
+
+
+# ||| Verify-on-read trigger parameters shared by the conductor and mediapm.
+# |||
+# ||| The policy is `false` (every strategy off), `true` (the defaults), or an
+# ||| object naming strategies. Each strategy accepts a boolean or an object;
+# ||| `always` and `modified` take no parameters, so their object form must be
+# ||| empty. An unknown strategy name fails the contract.
+let ParameterlessVerifyStrategyV12 =
+  std.contract.any_of [
+    Bool,
+    std.contract.from_predicate (fun value =>
+      std.is_record value && std.record.length value == 0
+    ),
+  ]
+in
+
+# ||| Sample denominator: a whole number at least 1 that the CAS can hold.
+let VerifySampleDenominatorV12 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value
+      && value == std.number.floor value
+      && value >= 1
+      && value <= 4294967295
+  )
+in
+
+# ||| Sample strategy: a boolean, or `{ denominator }`.
+let SampleVerifyStrategyV12 =
+  std.contract.any_of [
+    Bool,
+    { denominator | VerifySampleDenominatorV12 },
+  ]
+in
+
+# ||| Stale timeout: a whole number of seconds at least 1.
+let StaleVerifyTimeoutV12 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 1
+  )
+in
+
+# ||| Stale strategy: a boolean, or `{ timeout_seconds }`.
+let StaleVerifyStrategyV12 =
+  std.contract.any_of [
+    Bool,
+    { timeout_seconds | StaleVerifyTimeoutV12 },
+  ]
+in
+
+# ||| Verify-on-read policy object. Every strategy is optional: a partial
+# ||| object keeps the defaults of the strategies it omits.
+let VerifyOnReadConfigV12 = {
+  always | ParameterlessVerifyStrategyV12 | optional,
+  modified | ParameterlessVerifyStrategyV12 | optional,
+  sample | SampleVerifyStrategyV12 | optional,
+  stale | StaleVerifyStrategyV12 | optional,
+}
+in
+
+# ||| A verify-on-read policy value: `false`, `true`, or the strategy object.
+let VerifyOnReadValueV12 =
+  std.contract.any_of [
+    Bool,
+    VerifyOnReadConfigV12,
+  ]
+in
+
+# ||| Platform-specific inherited environment variable names.
+# ||| Keys are closed to the three supported platforms (S-A5).
+let PlatformInheritedEnvVarsV6 = {
+  windows | Array NonEmptyStringV6 | optional,
+  linux | Array NonEmptyStringV6 | optional,
+  macos | Array NonEmptyStringV6 | optional,
+}
+in
+
+# ||| Conductor platform environment configuration (nested under `environment`).
+let RuntimePlatformEnvConfigV6 = {
+  platform_inherited_env_vars | PlatformInheritedEnvVarsV6 | optional,
+}
+in
+
+# ||| Conductor-owned secret policy: booleans only, never secret material.
+# ||| Both fields default to true; a partial record leaves the unstated one true.
+let InstanceKeySecretConfigV6 = {
+  use_secret | std.contract.from_predicate (fun value => std.is_bool value) | optional,
+  require_generated_format | std.contract.from_predicate (fun value => std.is_bool value) | optional,
+}
+in
+
+# ||| Conductor-owned runtime settings.
+let RuntimeConductorConfigV13 = {
+  provisioned_tool_payload_staging | PayloadStagingV6 | optional,
+}
+in
+
+# ||| Path settings shared by conductor consumers.
+# |||
+# ||| `step_outputs` is resolved at runtime: an explicit relative path against
+# ||| the directory holding the outermost config file, an omitted one to
+# ||| `<conductor dir>/outputs`. The other path fields name conductor-owned
+# ||| config/state/env/schema locations and resolve relative to the outermost
+# ||| config file's directory when stated as relative paths.
+let RuntimePathsConfigV13 = {
+  step_outputs | String | optional,
+  conductor_config | String | optional,
+  conductor_generated_config | String | optional,
+  conductor_state_config | String | optional,
+  conductor_schema_dir | String | optional,
+  env_file | String | optional,
+  env_generated_file | String | optional,
+}
+in
+
+# ||| Lifecycle timings shared by conductor consumers.
+let RuntimeLifecycleConfigV12 = {
+  instance_ttl_seconds | IntegerNumberV6 | optional,
+  conductor_maintenance_interval_seconds | IntegerNumberV6 | optional,
+  cas_maintenance_interval_seconds | IntegerNumberV6 | optional,
+  provisioned_tool_ttl_seconds | IntegerNumberV6 | optional,
+  cas_reconstructed_cache_ttl_seconds | IntegerNumberV6 | optional,
+}
+in
+
+# ||| CAS read-verification settings shared by conductor consumers.
+let RuntimeCasConfigV12 = {
+  verify_on_read | VerifyOnReadValueV12 | optional,
+}
+in
+
+# ||| Historical v12 runtime config (referenced by legacy contract aliases).
+let RuntimeMaterializationConfigV12 = {
+  payload_staging | PayloadStagingV6 | optional,
+}
+in
+
+let RuntimePathsConfigV12 = {
+  step_outputs | String | optional,
+}
+in
+
+let ConductorRuntimeConfigV12 = {
+  environment | RuntimePlatformEnvConfigV6 | optional,
+  materialization | RuntimeMaterializationConfigV12 | optional,
+  paths | RuntimePathsConfigV12 | optional,
+  lifecycle | RuntimeLifecycleConfigV12 | optional,
+  cas | RuntimeCasConfigV12 | optional,
+  step_outputs | StepOutputPolicyV9 | optional,
+  instance_key_secret | InstanceKeySecretConfigV6 | optional,
+}
+in
+
+# ||| Runtime configuration for the conductor itself (not per-tool).
+let ConductorRuntimeConfigV13 = {
+  environment | RuntimePlatformEnvConfigV6 | optional,
+  conductor | RuntimeConductorConfigV13 | optional,
+  paths | RuntimePathsConfigV13 | optional,
+  lifecycle | RuntimeLifecycleConfigV12 | optional,
+  cas | RuntimeCasConfigV12 | optional,
+  # ||| Whether and how long captured step outputs are written. Absent means
+  # ||| the documented defaults.
+  step_outputs | StepOutputPolicyV9 | optional,
+  instance_key_secret | InstanceKeySecretConfigV6 | optional,
+}
+in
+
+# --- tools ---
+
+
+# ||| Tool input kind contract.
+let ToolInputKindV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "string"),
+    std.contract.from_predicate (fun value => value == "content"),
+    std.contract.from_predicate (fun value => value == "env"),
+    std.contract.from_predicate (fun value => value == "string_list"),
+  ]
+in
+
+# ||| One declared tool input spec.
+let ToolInputSpecV6 = {
+  kind | ToolInputKindV6 | optional,
+  required | Bool | optional,
+}
+in
+
+# ||| Tool content map entry: relative path → CAS hash or inline content.
+# ||| Keys ending with `/` unpack ZIP payloads into that directory.
+let ToolContentMapV6 = { _ : NonEmptyStringV6 } in
+
+# ||| Runtime-only tool configuration (not part of tool-call identity).
+let ToolRuntimeV6 = {
+  content_map | ToolContentMapV6 | optional,
+  impure | Bool | optional,
+  inherited_env_vars | Array NonEmptyStringV6 | optional,
+  max_concurrent_calls | NullableCountV6 | optional,
+  max_retries | NullableRetriesV6 | optional,
+  # ||| How this tool asks for its payload to be staged. Absent means
+  # ||| `inherit`, which takes the document's default.
+  payload_staging | ConfigPayloadStagingV6 | optional,
+}
+in
+
+# ||| Rejects a builtin tool spec field that restates the input contract.
+# |||
+# ||| Builtin input names, kinds, and requiredness are owned by the builtin
+# ||| registry in Rust (`tools/mod.rs`), not by the document. Stating them here
+# ||| would fork the contract from the registry.
+let BuiltinOwnedInputContractV7 =
+  std.contract.from_validator (fun _value =>
+    'Error {
+      message = "builtin tool input contract is owned by the builtin registry; do not declare this field on a builtin tool spec",
+      notes = [
+        "Remove `inputs` and `default_inputs` from builtin tool specs. The builtin registry declares the input contract.",
+      ],
+    }
+  )
+in
+
+# ||| Builtin tool kind: identity is builtin_id (e.g. "echo@v1").
+let BuiltinToolSpecV6 = {
+  kind | std.contract.from_predicate (fun value => value == "builtin"),
+  name | NonEmptyStringV6,
+  # ||| Human-readable tool version, shown on progress rows. Absent means the
+  # ||| document makes no version claim, so nothing is rendered.
+  version | NonEmptyStringV6 | optional,
+  builtin_id | NonEmptyStringV6,
+  inputs | BuiltinOwnedInputContractV7 | optional,
+  default_inputs | BuiltinOwnedInputContractV7 | optional,
+  outputs | { _ : OutputCaptureSpecV11 } | optional,
+  runtime | ToolRuntimeV6 | optional,
+}
+in
+
+# ||| Executable tool kind: external command with environment and exit-code policy.
+let ExecutableToolSpecV6 = {
+  kind | std.contract.from_predicate (fun value => value == "executable"),
+  name | NonEmptyStringV6,
+  # ||| Human-readable tool version, shown on progress rows. Absent means the
+  # ||| document makes no version claim, so nothing is rendered.
+  version | NonEmptyStringV6 | optional,
+  command | Array TemplateStringV10,
+  env_vars | { _ : String } | optional,
+  success_codes | Array IntegerNumberV6 | optional,
+  inputs | { _ : ToolInputSpecV6 } | optional,
+  default_inputs | { _ : InputBindingV6 } | optional,
+  outputs | { _ : OutputCaptureSpecV11 } | optional,
+  runtime | ToolRuntimeV6 | optional,
+}
+in
+
+# ||| One tool definition (tagged union by kind).
+let ToolSpecV6 = std.contract.any_of [BuiltinToolSpecV6, ExecutableToolSpecV6] in
+
+# ||| Rejects a builtin tool spec that declares `env_vars`, with a message
+# ||| naming the tool's dictionary key and the field.
+# |||
+# ||| A builtin has no literal environment surface, so a non-empty
+# ||| `tool_configs.<tool>.env_vars` entry or a tools-side
+# ||| `tools.<tool>.env_vars` declaration cannot take effect: the v1-to-v2
+# ||| migration carries both surfaces onto the tool spec (v2.ncl) and this
+# ||| validator fails the load here instead of letting either be dropped in
+# ||| silence.
+# ||| It runs over the `tools` dictionary before the closed record contract,
+# ||| so the message can quote the tool's key where the record contract's
+# ||| `any_of` failure cannot (a migrated record has no source span to name
+# ||| it from). `std.contract.from_validator` rather than `from_predicate`
+# ||| because only a validator customises the error text (nickel-lang-core
+# ||| 0.18.0, `stdlib/std.ncl`).
+let RejectBuiltinEnvVarsV6 =
+  std.contract.from_validator (fun tools =>
+    if std.typeof tools != 'Record then
+      # Not a dictionary: the contract below reports the shape failure.
+      'Ok
+    else
+      std.array.fold_left
+        (fun acc =>
+          fun key =>
+            if acc != 'Ok then
+              acc
+            else
+              let spec = tools."%{key}" in
+              if std.typeof spec == 'Record
+                 && std.record.has_field "kind" spec
+                 && spec.kind == "builtin"
+                 && std.record.has_field "env_vars" spec
+              then
+                'Error {
+                  message = "tool `%{key}` is a builtin and declares `env_vars`",
+                  notes = [
+                    "A builtin has no literal environment surface: remove `env_vars` from this tool's configuration, or make the tool executable.",
+                  ],
+                }
+              else
+                'Ok)
+        'Ok
+        (std.record.fields tools))
+in
+
+# --- workflows ---
+
+
+# ||| What a step may override about its tool's runtime. Impurity and the
+# ||| concurrency cap are absent on purpose: the closed record is what makes
+# ||| stating them a load error.
+let StepRuntimeV6 = {
+  max_retries | NullableRetriesV6 | optional,
+}
+in
+
+# ||| One workflow step (references one tool).
+let WorkflowStepSpecV7 = {
+  id | NonEmptyStringV6,
+  tool | NonEmptyStringV6,
+  inputs | { _ : InputBindingV6 } | optional,
+  outputs | { _ : OutputCaptureSpecV11 } | optional,
+  runtime | StepRuntimeV6 | optional,
+  depends_on | Array NonEmptyStringV6 | optional,
+}
+in
+
+# ||| One workflow definition (ordered steps DAG).
+let WorkflowSpecV6 = {
+  name | NonEmptyStringV6,
+  display_name | NonEmptyStringV6 | optional,
+  description | NonEmptyStringV6 | optional,
+  impure | Bool | optional,
+  steps | Array WorkflowStepSpecV7 | optional,
+}
+in
+
+# ||| External data content reference: a CAS-addressed blob with
+# ||| metadata describing how to persist it.
+let ExternalContentRefV6 = {
+  hash | NonEmptyStringV6 | optional,
+  description | String | optional,
+  save
+    | std.contract.any_of [
+      std.contract.from_predicate (fun value => value == "full"),
+      Bool,
+    ]
+    | optional,
+}
+in
+
+# --- document ---
+
+
+# ||| Version marker for schema v12 (historical contract alias).
+let VersionTwelveV12 = std.contract.from_predicate (fun value => value == 12) in
+
+# ||| Version marker for this schema.
+let VersionThirteenV13 = std.contract.from_predicate (fun value => value == 13) in
+
+# ||| Top-level persisted Nickel document envelope for schema version 11.
+# ||| Closed record: unknown top-level fields are rejected (S-A1).
+let NickelDocumentV6 = {
+  version | VersionTwelveV12,
+  tools | std.contract.Sequence [RejectBuiltinEnvVarsV6, { _ : ToolSpecV6 }] | optional,
+  workflows | Array WorkflowSpecV6 | optional,
+  external_data | { _ : ExternalContentRefV6 } | optional,
+  runtime | ConductorRuntimeConfigV12 | optional,
+}
+in
+
+let NickelDocumentV12 = NickelDocumentV6 in
+
+# ||| Top-level persisted Nickel document envelope for schema version 13.
+# ||| Closed record: unknown top-level fields are rejected (S-A1).
+let NickelDocumentV13 = {
+  version | VersionThirteenV13,
+  tools | std.contract.Sequence [RejectBuiltinEnvVarsV6, { _ : ToolSpecV6 }] | optional,
+  workflows | Array WorkflowSpecV6 | optional,
+  external_data | { _ : ExternalContentRefV6 } | optional,
+  runtime | ConductorRuntimeConfigV13 | optional,
+}
+in
+
+# --- migrations and export ---
+
 let split_capture_token = fun token =>
   let parts = std.string.split ":" token in
   if std.array.length parts <= 1 then

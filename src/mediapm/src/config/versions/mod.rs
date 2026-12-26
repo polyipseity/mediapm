@@ -124,21 +124,9 @@ pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 /// The `v15.ncl` contract, which owns the migration up from `v14` and down
 /// from `v16`.
 pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
-/// The `v16.ncl` assembler, the active version, which owns the migration up
-/// from `v15` and re-exports the per-type v16 contracts.
+/// The `v16.ncl` contract, the active version, which owns the migration up
+/// from `v15`.
 pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
-/// The v16 shared primitive contracts.
-pub(crate) const V16_SHARED_NCL_SOURCE: &str = include_str!("v16/shared.ncl");
-/// The v16 document contract.
-pub(crate) const V16_DOCUMENT_NCL_SOURCE: &str = include_str!("v16/document.ncl");
-/// The v16 runtime contracts.
-pub(crate) const V16_RUNTIME_NCL_SOURCE: &str = include_str!("v16/runtime.ncl");
-/// The v16 hierarchy contracts.
-pub(crate) const V16_HIERARCHY_NCL_SOURCE: &str = include_str!("v16/hierarchy.ncl");
-/// The v16 auth contract.
-pub(crate) const V16_AUTH_NCL_SOURCE: &str = include_str!("v16/auth.ncl");
-/// The v16 media contracts.
-pub(crate) const V16_MEDIA_NCL_SOURCE: &str = include_str!("v16/media.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -147,29 +135,23 @@ pub(crate) const V16_MEDIA_NCL_SOURCE: &str = include_str!("v16/media.ncl");
 /// writes, so the export names no file that the evaluation path does not
 /// compile in. The layout is shared by scratch evaluation and export.
 pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
-    ("mod.ncl", MOD_NCL_SOURCE),
-    ("versions/v1.ncl", V1_NCL_SOURCE),
-    ("versions/v2.ncl", V2_NCL_SOURCE),
-    ("versions/v3.ncl", V3_NCL_SOURCE),
-    ("versions/v4.ncl", V4_NCL_SOURCE),
-    ("versions/v5.ncl", V5_NCL_SOURCE),
-    ("versions/v6.ncl", V6_NCL_SOURCE),
-    ("versions/v7.ncl", V7_NCL_SOURCE),
-    ("versions/v8.ncl", V8_NCL_SOURCE),
-    ("versions/v9.ncl", V9_NCL_SOURCE),
-    ("versions/v10.ncl", V10_NCL_SOURCE),
-    ("versions/v11.ncl", V11_NCL_SOURCE),
-    ("versions/v12.ncl", V12_NCL_SOURCE),
-    ("versions/v13.ncl", V13_NCL_SOURCE),
-    ("versions/v14.ncl", V14_NCL_SOURCE),
-    ("versions/v15.ncl", V15_NCL_SOURCE),
-    ("versions/v16.ncl", V16_NCL_SOURCE),
-    ("shared/v16.ncl", V16_SHARED_NCL_SOURCE),
-    ("document/v16.ncl", V16_DOCUMENT_NCL_SOURCE),
-    ("runtime/v16.ncl", V16_RUNTIME_NCL_SOURCE),
-    ("hierarchy/v16.ncl", V16_HIERARCHY_NCL_SOURCE),
-    ("auth/v16.ncl", V16_AUTH_NCL_SOURCE),
-    ("media/v16.ncl", V16_MEDIA_NCL_SOURCE),
+    ("config/mod.ncl", MOD_NCL_SOURCE),
+    ("config/v1.ncl", V1_NCL_SOURCE),
+    ("config/v2.ncl", V2_NCL_SOURCE),
+    ("config/v3.ncl", V3_NCL_SOURCE),
+    ("config/v4.ncl", V4_NCL_SOURCE),
+    ("config/v5.ncl", V5_NCL_SOURCE),
+    ("config/v6.ncl", V6_NCL_SOURCE),
+    ("config/v7.ncl", V7_NCL_SOURCE),
+    ("config/v8.ncl", V8_NCL_SOURCE),
+    ("config/v9.ncl", V9_NCL_SOURCE),
+    ("config/v10.ncl", V10_NCL_SOURCE),
+    ("config/v11.ncl", V11_NCL_SOURCE),
+    ("config/v12.ncl", V12_NCL_SOURCE),
+    ("config/v13.ncl", V13_NCL_SOURCE),
+    ("config/v14.ncl", V14_NCL_SOURCE),
+    ("config/v15.ncl", V15_NCL_SOURCE),
+    ("config/v16.ncl", V16_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -714,7 +696,7 @@ fn apply_version_contract(
     std::fs::write(
         &wrapper_path,
         format!(
-            "let {version} = import \"versions/{version}.ncl\" in\n\
+            "let {version} = import \"config/{version}.ncl\" in\n\
              let document = import \"document_input.ncl\" in\n\
              {application}\n",
         ),
@@ -1092,12 +1074,12 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         })?;
     }
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
-    std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
+    std::fs::write(&wrapper_path, format!("let shared = import \"config/mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
-            operation: "write registry expression wrapper".to_string(),
-            path: wrapper_path.clone(),
-            source: err,
-        })?;
+        operation: "write registry expression wrapper".to_string(),
+        path: wrapper_path.clone(),
+        source: err,
+    })?;
     super::nickel_io::evaluate_nickel_source_to_json(&wrapper_path)
 }
 
@@ -1111,12 +1093,11 @@ mod tests {
         RuntimePathsConfigLatest,
     };
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V16_AUTH_NCL_SOURCE,
-        V16_DOCUMENT_NCL_SOURCE, V16_HIERARCHY_NCL_SOURCE, V16_MEDIA_NCL_SOURCE,
-        V16_RUNTIME_NCL_SOURCE, V16_SHARED_NCL_SOURCE, apply_v11_contract, apply_v12_contract,
-        apply_v13_contract, evaluate_mod_ncl_expression, explicit_document,
-        resolve_runtime_storage, resolve_strategy_order, runtime_boundary, spelled_path,
-        validate_v9_document, validate_v12_document, validate_v14_document, validate_v16_document,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V16_NCL_SOURCE,
+        apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
+        explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
+        spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
+        validate_v16_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -2311,17 +2292,8 @@ mod tests {
     /// user-content tree, not runtime schema.
     fn v16_document_field_paths() -> BTreeSet<String> {
         let mut definitions = BTreeMap::new();
-        for source in [
-            V16_SHARED_NCL_SOURCE,
-            V16_MEDIA_NCL_SOURCE,
-            V16_HIERARCHY_NCL_SOURCE,
-            V16_RUNTIME_NCL_SOURCE,
-            V16_AUTH_NCL_SOURCE,
-            V16_DOCUMENT_NCL_SOURCE,
-        ] {
-            for (name, body) in nickel_definitions(source) {
-                definitions.entry(name).or_insert(body);
-            }
+        for (name, body) in nickel_definitions(V16_NCL_SOURCE) {
+            definitions.entry(name).or_insert(body);
         }
         let mut paths = BTreeSet::new();
         expand_contract(&definitions, "MediaPmDocumentV16", "", &mut paths, &mut Vec::new());

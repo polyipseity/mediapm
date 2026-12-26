@@ -444,6 +444,86 @@ fn export_schemas_prints_an_exact_result_line() {
     assert_eq!(run.stdout, format!("\u{2713} export schemas    output={output_arg}\n"));
 }
 
+/// `export-schemas` removes stale old-layout NCL files, preserves unknown
+/// files, and is idempotent when run again.
+#[test]
+fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let output = dir.path().join("schemas");
+    let output_arg = output.to_str().expect("output path is utf-8");
+
+    // Old-layout stale files plus unknown files that must be preserved.
+    std::fs::create_dir_all(output.join("versions")).unwrap();
+    std::fs::create_dir_all(output.join("tools")).unwrap();
+    std::fs::create_dir_all(output.join("shared")).unwrap();
+    std::fs::write(output.join("mod.ncl"), "old root").unwrap();
+    std::fs::write(output.join("v13.ncl"), "old flat").unwrap();
+    std::fs::write(output.join("versions/v13.ncl"), "old fragment").unwrap();
+    std::fs::write(output.join("tools/v13.ncl"), "old fragment").unwrap();
+    std::fs::write(output.join("shared/v1.ncl"), "old fragment").unwrap();
+    std::fs::write(output.join("notes.txt"), "keep").unwrap();
+    std::fs::write(output.join("versions/keep.txt"), "keep").unwrap();
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "export-schemas",
+        output_arg,
+    ]);
+    assert!(run.success, "export-schemas failed; stderr: {}", run.stderr);
+
+    // Expected files are written with the exact embedded source content.
+    let conductor_sources: std::collections::BTreeMap<&str, &str> =
+        mediapm_conductor::config::versions::contract_sources().iter().copied().collect();
+    let mut expected: Vec<String> = conductor_sources.keys().map(|n| (*n).to_string()).collect();
+    expected.sort();
+    for name in &expected {
+        let bytes =
+            std::fs::read(output.join(name)).unwrap_or_else(|e| panic!("conductor {name}: {e}"));
+        let text = std::str::from_utf8(&bytes).expect("utf8");
+        assert_eq!(text, *conductor_sources.get(name.as_str()).expect("source"), "{name}");
+    }
+
+    // Stale old-layout NCL files removed.
+    assert!(!output.join("mod.ncl").exists());
+    assert!(!output.join("v13.ncl").exists());
+    assert!(!output.join("versions/v13.ncl").exists());
+    assert!(!output.join("tools/v13.ncl").exists());
+    assert!(!output.join("shared/v1.ncl").exists());
+
+    // Unknown files preserved; non-empty old dir preserved.
+    assert_eq!(std::fs::read_to_string(output.join("notes.txt")).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(output.join("versions/keep.txt")).unwrap(), "keep");
+    assert!(output.join("versions").is_dir(), "non-empty old dir preserved");
+
+    // Empty old dirs pruned.
+    assert!(!output.join("tools").exists());
+    assert!(!output.join("shared").exists());
+
+    // Repeated export is idempotent (no rewrites for unchanged files).
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(output.join("config/v13.ncl")).expect("meta").ino()
+    };
+    let run2 = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "export-schemas",
+        output_arg,
+    ]);
+    assert!(run2.success, "second export-schemas failed; stderr: {}", run2.stderr);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let inode2 = std::fs::metadata(output.join("config/v13.ncl")).expect("meta").ino();
+        assert_eq!(inode2, inode, "unchanged export must not rewrite");
+    }
+}
+
 /// `import tool` was silent before the conversion; it now prints the exact
 /// result line with the defaulted name and the imported file count.
 ///

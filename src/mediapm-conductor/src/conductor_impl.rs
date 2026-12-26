@@ -1203,6 +1203,8 @@ where
         // The registry imports its version files by name, so the export has to
         // carry every one of them: a directory holding `mod.ncl` without a file
         // it imports cannot be evaluated, which is the only reason to write it.
+        let mut written: std::collections::BTreeSet<std::path::PathBuf> =
+            std::collections::BTreeSet::new();
         for (filename, source) in versions::contract_sources() {
             let dest = output.join(filename);
             if let Some(parent) = dest.parent() {
@@ -1212,13 +1214,135 @@ where
                     source,
                 })?;
             }
-            mediapm_utils::fs::write_bytes_atomically(&dest, source.as_bytes()).map_err(
-                |source| ConductorError::Io {
+            let bytes = source.as_bytes();
+            if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
+                written.insert(dest);
+                continue;
+            }
+            mediapm_utils::fs::write_bytes_atomically(&dest, bytes).map_err(|source| {
+                ConductorError::Io {
                     operation: "writing schema file".to_string(),
-                    path: dest,
+                    path: dest.clone(),
                     source,
-                },
-            )?;
+                }
+            })?;
+            written.insert(dest);
+        }
+
+        fn is_generated_ncl_name(name: &str) -> bool {
+            name == "mod.ncl"
+                || (name.starts_with('v')
+                    && name.ends_with(".ncl")
+                    && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
+                    && name.len() > "v.ncl".len())
+        }
+        fn remove_stale_file(path: &std::path::Path) -> Result<(), ConductorError> {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(ConductorError::Io {
+                        operation: "removing stale schema export file".to_string(),
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+            Ok(())
+        }
+        fn prune_empty_dir(path: &std::path::Path) -> Result<(), ConductorError> {
+            match std::fs::remove_dir(path) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+                Err(source) => {
+                    return Err(ConductorError::Io {
+                        operation: "removing stale schema export dir".to_string(),
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+            Ok(())
+        }
+
+        for entry in std::fs::read_dir(output).map_err(|source| ConductorError::Io {
+            operation: "reading schema export directory".to_string(),
+            path: output.to_path_buf(),
+            source,
+        })? {
+            let entry = entry.map_err(|source| ConductorError::Io {
+                operation: "reading schema export directory entry".to_string(),
+                path: output.to_path_buf(),
+                source,
+            })?;
+            let path = entry.path();
+            if written.contains(&path) {
+                continue;
+            }
+            let file_type = entry.file_type().map_err(|source| ConductorError::Io {
+                operation: "reading schema export directory entry type".to_string(),
+                path: path.clone(),
+                source,
+            })?;
+            if file_type.is_file() {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if is_generated_ncl_name(name) {
+                    remove_stale_file(&path)?;
+                }
+            }
+        }
+        for old_dir_name in [
+            "versions",
+            "shared",
+            "document",
+            "runtime",
+            "hierarchy",
+            "auth",
+            "media",
+            "tools",
+            "workflows",
+        ] {
+            let old_dir = output.join(old_dir_name);
+            match std::fs::read_dir(&old_dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(|source| ConductorError::Io {
+                            operation: "reading stale schema export directory entry".to_string(),
+                            path: old_dir.clone(),
+                            source,
+                        })?;
+                        let path = entry.path();
+                        let file_type = entry.file_type().map_err(|source| ConductorError::Io {
+                            operation: "reading stale schema export directory entry type"
+                                .to_string(),
+                            path: path.clone(),
+                            source,
+                        })?;
+                        if !file_type.is_file() {
+                            continue;
+                        }
+                        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                            continue;
+                        };
+                        if is_generated_ncl_name(name) {
+                            remove_stale_file(&path)?;
+                        }
+                    }
+                    prune_empty_dir(&old_dir)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(ConductorError::Io {
+                        operation: "reading stale schema export directory".to_string(),
+                        path: old_dir,
+                        source,
+                    });
+                }
+            }
         }
         Ok(())
     }
