@@ -1205,6 +1205,13 @@ where
         // it imports cannot be evaluated, which is the only reason to write it.
         for (filename, source) in versions::contract_sources() {
             let dest = output.join(filename);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+                    operation: "creating schema export directory".to_string(),
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
             mediapm_utils::fs::write_bytes_atomically(&dest, source.as_bytes()).map_err(
                 |source| ConductorError::Io {
                     operation: "writing schema file".to_string(),
