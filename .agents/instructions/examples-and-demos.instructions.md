@@ -8,7 +8,7 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 ## Example execution policy
 
-Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain `#[test]`.
+Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain `#[test]`. Keep actual stdout/stderr and exit status for offline (hermetic) and owner-authorized online runs; offline proves progress/labels deterministically. Compare online transcripts against reference facts; never call a capture cutoff a code defect without checking the actual file.
 
 - Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, no env route in `main`.
 - `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before tool resolve, naming `--release` (release still runs `--online`); dev optimizes hash crates. One sync call carries all phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); expired phase fails with `MediaPmError::PhaseTimeout`.
@@ -58,19 +58,6 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
 ## Picard parity and online assertions
 
 - Reference: Picard 3.0.4; matches for same tags/sources, diverges only to store more, never drop. D20 allow-list: `builtins::media_tagger::divergences`.
-- Ambiguity: arbitrary selection reports `warn` on a possible wrong tag, `info` when safe but non-obvious; silent discard is a bug.
-- D17 kept divergences (mediapm / Picard; rationale: store more, never drop):
-
-  | Setting | mediapm | Picard |
-  |---|---|---|
-  | `embed_only_one_front_image` | false | true |
-  | `write_images` | all (18 types) | front |
-  | `caa_image_size` | full | 500 |
-  | `write_tags` | all | selected |
-  | ratings | enabled | gated off |
-  | `use_genres` | true | false |
-  | `max_genres` | 100 | 5 |
-  | `min_genre_usage` | 0 | 90 |
-  | `~`/user tags | emitted | private |
-
-- D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts; `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.
+- Ambiguity: arbitrary selection reports `warn` on possible wrong tag, `info` when safe but non-obvious; silent discard is a bug.
+- D17 kept divergences (mediapm/Picard; store more, never drop): `embed_only_one_front_image` false/true; `write_images` all(18)/front; `caa_image_size` full/500; `write_tags` all/selected; ratings enabled/gated off; `use_genres` true/false; `max_genres` 100/5; `min_genre_usage` 0/90; `~`/user tags emitted/private.
+- D18: `Structural` (ffmetadata round-trip/key presence/exit status) aborts; `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.

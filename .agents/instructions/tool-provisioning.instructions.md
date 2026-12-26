@@ -14,11 +14,11 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Coordinator flow
 
-- `reconcile_desired_tools_until()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune; see `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
-- First `ProvisionFailure` aborts, cancels, writes nothing; warnings are non-fatal, reflected by `finish_overall_bar()`. Skip requires the newest record, a hash match, and the workspace map; `report.tool_records` carries the full `ToolRegistryEntry`, one Resolved/Skip entry per tool, and `resolved_field_backfills` provenance.
-- `recheck_seconds`: `always` resolve; `never` reuse a matching record without upstream (info notice if none); `N` until N s old; independent of metadata TTL, including payload-free builtins.
-- `find_active_tool_spec(doc, deployments, tool_name)` is the sole resolver; `ToolDeployments` from `state.json`: newest `deployed_at` wins, key from `content_map_hash`, non-empty-map preference only without a deployment record. Updates clear superseded siblings' maps (one non-empty map per tool); no inline name-match loops.
-- Live set from generated doc at each use (`live_tool_specs`, run's ids); prune stale `"{name}@{old_hash}"` keys/dirs via `retain_only_tool_dirs` on conductor ids. `logical_tool_requires_sync` uses sync's `runtime_storage_overrides.cache_root_override` + metadata handle.
+- `reconcile_desired_tools_until()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool, rewrite generated doc, write env/state, prune.
+- First `ProvisionFailure` aborts/cancels/writes nothing; warnings non-fatal. Skip requires newest record + hash match + workspace map.
+- `recheck_seconds`: `always` resolve; `never` reuse matching record without upstream (info notice if none); `N` until N s old; independent of metadata TTL.
+- `find_active_tool_spec` is the sole resolver; `ToolDeployments` from `state.json` (newest `deployed_at`, key from `content_map_hash`). Updates clear superseded siblings' maps (one non-empty map per tool).
+- Live set from generated doc at each use; prune stale `"{name}@{old_hash}"` keys/dirs via `retain_only_tool_dirs`. `logical_tool_requires_sync` uses sync cache-root override + metadata handle.
 
 ## Identity and composite version
 
@@ -30,52 +30,49 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## 3-phase provisioning
 
-- `PreResolveOutcome::Resolved`/`Skip`; `provision_entry` (`sync/mod.rs`) wraps `fetch_and_import_tool_payload` (`sync/provision.rs`) with pre-resolve, errors, progress; entries parallel via `buffer_unordered`.
-- Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (unpack-and-pack/CAS import, os-conditional selector, per-source bars).
-- Pool: `TaskPool` (`task_pool.rs`) carries run cancellation and CPU parallelism; `spawn_io` starts all unless `MEDIAPM_TOOL_PROVISION_CONCURRENCY`/`MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap, `spawn_cpu` shares one host-sized blocking pool. Archive packing runs via `spawn_cpu` with owned `Bytes` and `PackControl` (shared cancellation flag). Cancellation checked per source, member, 64 KiB chunk; cancelled run writes no payload member or CAS object.
-- Archive limits: ZIP members decode in parallel (independent views, byte-bounded look-ahead, one ordered writer); tar.gz/tar.xz keep one sequential decoder (the gzip/xz stream is never split) and pipeline member preparation to workers under the same byte bound and ordered sink, streaming a member past the bound at its turn. ZIP decoders and tar preparation workers share one process-wide `ArchiveWorkerSlots` gate, capping overlapping archives at host width.
+- `PreResolveOutcome::Resolved`/`Skip`; `provision_entry` wraps `fetch_and_import_tool_payload` with pre-resolve, errors, progress; entries parallel via `buffer_unordered`.
+- Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (unpack-and-pack/CAS import, os-conditional selector, per-source bars). Prefetch probes are independent and may overlap under configured `TaskPool` concurrency (one request per lookup, existing timeout/degradation/cache semantics, deterministic result order); never bypass `http_gate` 4-per-host cap or add concurrency knobs.
+- Pool: `TaskPool` (`task_pool.rs`) carries cancellation/CPU parallelism; `spawn_io` starts all unless `MEDIAPM_TOOL_PROVISION_CONCURRENCY`/`MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap, `spawn_cpu` shares one host-sized blocking pool. Archive packing uses `spawn_cpu` with `Bytes`+`PackControl`; cancellation checked per source/member/64 KiB chunk and cancelled runs write nothing.
+- Archive limits: ZIP members decode in parallel (independent views, byte-bounded look-ahead, one ordered writer); tar.gz/tar.xz keep one sequential decoder and pipeline prep under same bound/ordered sink. ZIP/tar prep share one process-wide `ArchiveWorkerSlots` gate (host width).
 - Bars from conductor callbacks, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve.
 - Payload: content map, os exec paths, human/canonical version, provenance; provision cache: conductor id.
 
 ## Provider dispatch
 
-- `resolve_tool_fetch(tool_id, metadata_cache)` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups; `resolve_latest_github_tag` cache-first, never touches TTL.
-- Source descriptors live in each crate's `tools/provider/`, presets in `tools/preset/`. Mediapm providers carry per-OS source URLs for the five fetched tools with presets (`ffmpeg`, `yt-dlp`, `deno`, `rsgain`, `sd`); `import.rs` and `media_tagger.rs` answer under their own tool ids with no sources. Every `Fetch` provider sets `size_hint_bytes` to an approximate upper bound; builtin providers declare no sources and no size hint (guard `builtin_providers_have_no_sources`).
-- OS-conditional selectors: `build_os_conditional_selector` prepends `{os}/` to a flat binary name, `build_raw_os_conditional_selector` passes an already-qualified path as-is. Companion dep keys `deps/{tool_id}/{os}/{filename}` (dual-arch adds `{arch}`) already carry the OS, so raw selectors avoid double-prefixing.
-- `process_tool_sources` content-map keys: one source is flat (`{os}/` archives, `{os}/{filename}` binaries), two (ffmpeg macOS arches) are arch-segmented (`{os}/{arch}/`), same-OS same-arch duplicates rejected. `os_exec_paths` stays os-keyed; a dual-arch slot records the host-arch path as `{arch}/`. Every key is OS-slot prefixed except the payload root `README.md`, the hashed asset table the generated dotenv skips. Per-source `ArchiveLayout` sets `strip_components` (archives) and `ExecutableName` (upstream or tool id).
-- Counting/progress: `workflow-runtime.instructions.md`.
-- Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade to shorter chain if index/assets unreadable; fetch derivations match resolve (macOS leg probe/URL). Format from bytes (`xz`/`zip`/`gzip`), URL fallback only; unrecognized declared archive stays on extraction and fails loudly.
-- Canonical version: GitHub release commit hash; ffmpeg `"{autobuild_tag}+{macos_leg_version}"` rewritten from the served URL (`canonical_version_after_fetch`); media-tagger build-time git hash. Provenance is `Option<String>` (`None` null, never `""`), informational only.
-- `None` WHY (inline `// WHY:` + module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` (mixed FFmpeg-Builds/martin-riedl/jellyfin sources have no single meaningful version or hash); media-tagger/media-tag-edit `resolved_tag` (no upstream release to tag).
-- ffmpeg: Windows/Linux FFmpeg-Builds autobuild assets with alias fallback; macOS martin-riedl -> jellyfin (dual arch, arch keys, GET+Range probe, URL-time labels, member from index/pointer files). GitHub assets skip the checksum probe on github.com/objects.githubusercontent.com, others are probed. media-tagger/media-tag-edit: self-binary CAS payload; `import` configures `import@v1` (no payload).
+- `resolve_tool_fetch` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups; `resolve_latest_github_tag` cache-first.
+- Fetched providers (`ffmpeg`,`yt-dlp`,`deno`,`rsgain`,`sd`) carry per-OS URLs; `import.rs`/`media_tagger.rs` no sources. `Fetch` providers set `size_hint_bytes`; builtins none.
+- Selectors: `build_os_conditional_selector` prepends `{os}/`; `build_raw_os_conditional_selector` passes qualified path as-is. `process_tool_sources` keys are OS-slot prefixed (except root `README.md`); dual-arch ffmpeg macOS uses `{os}/{arch}/`.
+- Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade to shorter chain when index/assets unreadable. Format from bytes (`xz`/`zip`/`gzip`), URL fallback only; unrecognized declared archive fails loudly.
+- Canonical version: GitHub release commit hash; ffmpeg `"{autobuild_tag}+{macos_leg_version}"` rewritten from served URL; media-tagger build-time git hash. Provenance `Option<String>` (`None` null), informational only.
+- `None` WHY (inline+module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` (mixed sources); media-tagger/media-tag-edit `resolved_tag` (no upstream release).
+- ffmpeg: autobuild assets + alias fallback; macOS martin-riedl -> jellyfin (dual arch, GET+Range probe). Independent lookups may overlap under configured `TaskPool` concurrency: jellyfin index before pointer reads, tag before asset list, tag and jellyfin fallback independent; one request per lookup, same timeout/degradation/cache/AND semantics, deterministic order, no `http_gate` bypass/no new knobs. media-tagger/media-tag-edit: self-binary CAS payload; `import` configures `import@v1`.
 
 ## Preset dispatch and workflows
 
-- `apply_preset(tool_name, content_map, os_exec_paths, slot_limits)` dispatches case-insensitively to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy only in `ToolSpec.runtime`; `ToolDefinition` derives runtime from it, so presets cannot hide policy from generated doc. Unknown tool panics (provision first). Workflows in `tools/workflows/`.
-- Mediapm presets build `(ToolSpec, ToolRuntime)` per tool; fetched-tool presets delegate to `workflows::*::build_*_spec()`, `media_tagger.rs` to `workflows::media_tagger::build_media_tagger_spec()`, declaring the gated cross-step dependency. Conductor presets expose `apply()` per file for `sd`, `echo`, `archive`, `export`, `fs`, `import`.
-- Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Content-map keys payload-relative. Capture shape resolver-owned: kind from variant, subtitle selection scopes token for file/folder captures, zip binding only where declared, invalid combos `MPM-E011`.
-- Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep impure flags, concurrency/retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
+- `apply_preset(...)` dispatches to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy lives only in `ToolSpec.runtime`; `ToolDefinition` derives runtime. Unknown tool panics.
+- Mediapm presets build `(ToolSpec, ToolRuntime)`; fetched-tool presets delegate to `workflows::*::build_*_spec()`, `media_tagger.rs` to `workflows::media_tagger::build_media_tagger_spec()`. Conductor presets expose `apply()` for `sd`,`echo`,`archive`,`export`,`fs`,`import`.
+- Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Capture shape resolver-owned; invalid combos `MPM-E011`. Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep impure flags/concurrency/retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
 
 ## Tool requirements
 
-- `ToolRequirement` (config/mod.rs): `version_spec` (`ConfigVersionSpec`: `Latest`/`Inherit`/`Exact{vcs_hash?,version?,tag?}`), flattened `dependencies: BTreeMap<String, ConfigVersionSpec>`, recheck/slot fields, staging per code. `Inherit` resolves at boundaries to internal `VersionSpec` (never serialized); no `.deps` wrapper/user dep type.
-- Normalization keeps entries with set `version_spec`; dependency `Inherit` resolves at provision time; roles from preset `known_dependency_type()`. `spec_matches_entry`: `Latest` = re-resolve (`false`), `Exact` = exact match on specified fields, stored `None` = never.
+- `ToolRequirement` (config/mod.rs): `version_spec` (`Latest`/`Inherit`/`Exact{vcs_hash?,version?,tag?}`), flattened `dependencies`, recheck/slot fields. `Inherit` resolves at boundaries to internal `VersionSpec` (never serialized); no `.deps` wrapper.
+- Normalization keeps entries with set `version_spec`; dependency `Inherit` resolves at provision time; roles from preset `known_dependency_type()`. `spec_matches_entry`: `Latest` = re-resolve, `Exact` = exact match on specified fields.
 
 ## Cache and HTTP
 
-- User cache (`default_mediapm_user_download_cache_root()`): content `tools.json` (7d last-use, bytes by URI + identity), metadata `tool_metadata.json` (1d creation TTL, untouched), provision (`lifecycle.provisioned_tool_ttl_seconds`, 24h default, binaries in the workspace tools dir). Workspace and user cache roots are never interchangeable.
+- User cache (`default_mediapm_user_download_cache_root()`): content `tools.json` (7d last-use, bytes by URI+identity), metadata `tool_metadata.json` (1d creation TTL), provision (`lifecycle.provisioned_tool_ttl_seconds`, 24h default, workspace tools dir). Workspace and user cache roots never interchangeable.
 - `OnceLock` clients: conductor async (30s connect, 30 min request, shared UA, no-redirect), import blocking (`fetch`, 60s/60s); `MEDIAPM_HTTP_TIMEOUT_SECONDS` min 30s. Call sites keep the HTTP policy docstring.
-- Per-host gate: one process-wide `HostGate` (`mediapm_utils::http_gate`) shared by every async/blocking HTTP client, keyed `host:port` (explicit or scheme default); `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` (positive integer, default 4; zero/invalid -> 4) read once per process. Permit spans body lifetime; `send_gated` (`mediapm-conductor/src/http/`) follows redirects hop by hop, re-acquiring per host.
-- `mediapm-conductor/src/http/` self-contained: no `use crate::`, no `ConductorError`, copy + Cargo.toml extractable (with `http_gate`), errors mapped at call sites, `build.rs` enforces; MediaPM/tagger use shared client.
+- Per-host gate: one process-wide `HostGate` (`mediapm_utils::http_gate`) per async/blocking client, keyed `host:port`; `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` (default 4, zero/invalid->4) read once. Permit spans body lifetime; `send_gated` follows redirects hop by hop.
+- `mediapm-conductor/src/http/` self-contained (no `use crate::`/`ConductorError`, extractable with `http_gate`); errors mapped at call sites, `build.rs` enforces.
 
 ## Credentials and login gates
 
-- `resolve_gate` (`builtins/media_tagger/gate.rs`) at point of need: `Need::None` or a disabled `enable_logged_in_features_<service>` never reads auth state (a wanted field under it is dropped with an info log, a required need errors); an enabled wanted/required need with no login errors. No startup precheck or unauthenticated fallback.
-- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid|github>` into `<workspace>/.mediapm/auth.json` (`--auth-file`/`MEDIAPM_AUTH_FILE` override, relative to `mediapm.ncl` parent); `mediapm auth status` reports all. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op. `--offline` skips validation/revocation; AcoustID/GitHub logout cannot revoke. Flows: MusicBrainz browser OAuth loopback (`--oauth-callback-port`/`MEDIAPM_OAUTH_CALLBACK_PORT`, flag>env>ephemeral 0, MusicBrainz-only), AcoustID API keys, GitHub PAT. `MEDIAPM_ACOUSTID_BASE` debug-only, per-call, release-ignored; canonical endpoint in `auth::acoustid` needs no `media-tagger`.
+- `resolve_gate` (`builtins/media_tagger/gate.rs`) at point of need: `Need::None` or disabled `enable_logged_in_features_<service>` never reads auth state (wanted field dropped with info log; required errors). Enabled wanted/required with no login errors. No startup precheck/unauthenticated fallback.
+- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid|github>` into `<workspace>/.mediapm/auth.json` (`--auth-file`/`MEDIAPM_AUTH_FILE`, relative to `mediapm.ncl` parent); `mediapm auth status` reports all. No API-key/OAuth env fallback; missing hard-errors naming login + MusicBrainz URL. `--offline` skips validation/revocation; AcoustID/GitHub logout cannot revoke. Flows: MusicBrainz OAuth loopback (`--oauth-callback-port`/`MEDIAPM_OAUTH_CALLBACK_PORT`, flag>env>ephemeral 0), AcoustID keys, GitHub PAT. `MEDIAPM_ACOUSTID_BASE` debug-only, per-call, release-ignored.
 
 ## Conductor instance-key switches
 
-Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_` + `USE_INSTANCE_KEY_SECRET` / `NO_USE_INSTANCE_KEY_SECRET` / `REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT` / `FORCE_GENERATE_INSTANCE_KEY_SECRET` / `FORCE_DISABLE_INSTANCE_KEY_SECRET`. Use pair + config combine restrictively; semantics in `src/mediapm-conductor/AGENTS.md`.
+Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_` + `USE_INSTANCE_KEY_SECRET` / `NO_USE_INSTANCE_KEY_SECRET` / `REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT` / `FORCE_GENERATE_INSTANCE_KEY_SECRET` / `FORCE_DISABLE_INSTANCE_KEY_SECRET`. Combine restrictively; semantics in `src/mediapm-conductor/AGENTS.md`.
 
 ## Testing and pointers
 

@@ -8,8 +8,8 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Integer versioning
 
-- Schema, wire, domain-separator, key-scheme, migration versions are integers: `v1 -> v2 -> v3`; never `v2.1`. SemVer packages/upstream tags out of scope. Scheme change = new integer; delete compatibility branches for unreleased revisions.
-- Keep scheme/schema versions separate when independent; runtime scheme constant belongs to deriving module, not `versions/` wire module.
+- Schema, wire, domain-separator, key-scheme, migration versions are integers: `v1 -> v2 -> v3`; never `v2.1`, never invented/renumbered. SemVer packages/upstream tags out of scope. Scheme change = new integer; delete compatibility branches for unreleased revisions.
+- Keep scheme/schema versions separate when independent; runtime scheme constant belongs to deriving module, not `versions/` wire module. Historical decode/test formats are real versions: export schema (e.g. materialization cache v1 schema-only, current `CACHE_VERSION = 2`), never rename current data.
 
 ## Conductor state v7 and instance keys
 
@@ -25,11 +25,12 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Credentials outside state
 
-Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside the runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v6 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v5 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside the runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
 
 ## mediapm state shape
 
-- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 17`; V1-V4 migrated read-only, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map. v17 sanitize: `sanitize_paths` `"default"`/`false`/object; `sanitize_names` `"inherit"`/`"default"`/`false`/object.
+- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 17`; V1-V4 migrated read-only, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files`, `managed_tools`; no per-media progress map. v17 sanitize: `sanitize_paths` `"default"`/`false`/object; `sanitize_names` `"inherit"`/`"default"`/`false`/object; ownership per node/component (folder/leaf independent; child `"inherit"` takes parent node's effective setting).
+- Current config docs: mediapm v17, conductor v13 (F3 bumps to v18/v14). Export ownership: mediapm exports mediapm-owned schemas; conductor exports conductor-owned+CAS-owned schemas (CAS semantic owner, conductor closest config-bearing exporter). CAS metadata omits `$schema` (F4/F5 exception).
 - Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
 - No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
@@ -50,25 +51,26 @@ One unversioned source of truth per surface; each version in its own `versions/`
 ## Nickel conventions
 
 - `# |||` docs, `#` headers/notes, 2-space indent, no tabs, export record `{ ... }`; persisted docs have numeric top-level `version`.
-- `vN.ncl` exports `validate_document_vN`, `envelope_contract_vN`, migration; `mod.ncl` registry only (`current_version`, `supported_versions`, `migrate_to`, `SupportedVersion`, unversioned aliases). Each `vN.ncl` self-contained with its own `*VN` contracts; `mod.ncl` sole multi-version importer.
+- `vN.ncl` exports `validate_document_vN`, `envelope_contract_vN`, migration; `mod.ncl` registry only (`current_version`, `supported_versions`, `migrate_to`, `SupportedVersion`, unversioned aliases). Config NCL is self-contained per version: `config/mod.ncl` + `config/vN.ncl` (no `versions/`/fragment dirs); each `vN.ncl` owns its full contract and `mod.ncl` is the sole multi-version importer.
 - Migration into a version lives there (`v2.ncl` -> `migrate_v1_to_v2`, `v1.ncl` -> `migrate_v2_to_v1`); fresh records via `std.record.remove "version"` + `& { version = N }`.
 - Contracts: `std.contract.from_predicate`, `std.contract.any_of`, `{ _ : Type }`, `{ .. }` only with `# |||` why-comment, `{ field | Contract | optional }`, `| default = value`, `Dyn` only where no closed set exists.
+- Schema export is flat one level under the owner root: every readable version as `config/vN.ncl` or `<type>/vN.schema.json`; compound type folders hyphenated (`cas-metadata/`, `cache-materialization/`); never `versions/`/`contracts/` nesting.
 
 ## Nickel strictness S1-S13
 
-S1 closed records (no `..` without why-comment); S2 tag-like fields mirror Rust enums (`from_predicate`/`any_of`); S3 integer guards (`std.number.is_integer`/floor equality); S4 top-level `version` on persisted contracts; S5 per-version exports + docs + record; S6 `mod.ncl` registry aliases; S7 `#[serde(deny_unknown_fields)]` on Rust boundaries; S8 no `Value`/`Dyn`/bare dict for closed shapes, typed untagged enums with per-variant `deny_unknown_fields`; S9 fail fast on unknown names; S10 contracts evaluated (`export_config_contracts` writes, runtime never reads); S11 migration satisfies the target contract (round-trip); S12 parity tests assert strictness; S13 new schemas follow the cycle + coverage matrix.
+S1 closed records (no `..` without why-comment); S2 tag fields mirror Rust enums; S3 integer guards; S4 top-level `version`; S5 per-version exports/docs/record; S6 `mod.ncl` registry aliases; S7 `#[serde(deny_unknown_fields)]` on boundaries; S8 no `Value`/`Dyn`/bare dict for closed shapes, typed untagged enums with per-variant deny; S9 fail fast on unknown names; S10 contracts evaluated (`export_config_contracts` writes, runtime never reads); S11 migration satisfies target (round-trip); S12 parity tests assert strictness; S13 new schemas follow cycle + coverage matrix.
 
 ## Nickel pitfalls
 
-Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18 (use `std.is_string`). Contracts: `std.contract.from_predicate`; `from_validator` expects `'Ok`/`'Error`. No shorthand self-reference; use `let` export. Contracts are not JSON-serializable.
+Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18 (use `std.is_string`). Contracts: `std.contract.from_predicate`; `from_validator` expects `'Ok`/`'Error`. No shorthand self-reference; use `let` export. Contracts not JSON-serializable.
 
 ## Migration and identifier policy
 
-- D8: each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`); migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never in-place alias.
-- Step option overrides reuse flat source key names (no dot parsing). No namespace prefix; cross-tool key collisions are unsupported.
-- Wire spellings stay pinned and case-sensitive (`musicbrainz`, `acoustid`) across identifier renames (`rust-workflow.instructions.md`); clap/serde/config tests cover the mapping.
+- D8: each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`); migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never alias.
+- Step option overrides reuse flat source key names (no dot parsing). No namespace prefix; cross-tool key collisions unsupported.
+- Wire spellings stay pinned/case-sensitive (`musicbrainz`, `acoustid`) across identifier renames; clap/serde/config tests cover mapping.
 
 ## Hash, checksum, and normalization
 
-- Multihash via `Hash` helpers + `multihash`; no hand-rolled varint. Tie integrity field to bytes covered, verify where envelope validated; older unverified field read as-is, no new field.
+- Multihash via `Hash` helpers + `multihash`; no hand-rolled varint. Tie integrity field to bytes covered, verify where envelope validated; older unverified field read as-is.
 - No NFD in versioned structs/envelopes; NFD only for mediapm internal filepath handling.

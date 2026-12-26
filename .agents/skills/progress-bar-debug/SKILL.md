@@ -88,3 +88,11 @@ jq -c 'select(.bars[] | .status != "Active")' progress-debug-*.jsonl
 - Debug output goes to a **file**, not stderr — it never competes with terminal rendering.
 - The ticker thread races with manual `group.tick()` calls, so lines may arrive out of phase with wall-clock ticks.
 - Stderr output is intentionally unsupported to avoid interfering with the progress bar renderer.
+
+## Stuck at hint denominator with `Finalizing`
+
+When a row shows `actual/hint` then `Finalizing` but the displayed total never drops to the measured total:
+
+- Inspect `bars[].position` and `bars[].total` snapshots and the final `Finalizing` status in the JSONL. The provider reports the measured total at completion; the relay/display decides what denominator to show.
+- Distinguish the opening hint (seed, not truth) from the provider-reported measured served/cache total.
+- A denominator that stays at the hint means the UI relay clamped upward (e.g. `max` with the hint). A denominator that drops before completion means the provider total changed mid-flight. Fix the provider/relay boundary that owns the wrong value; do not patch the symptom in the renderer.
