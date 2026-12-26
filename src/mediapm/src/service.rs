@@ -2005,7 +2005,7 @@ impl MediaPmService<FileSystemCas> {
     /// Delegates to
     /// [`sync_library_with_tag_update_checks`](Self::sync_library_with_tag_update_checks).
     pub async fn sync_library(&mut self) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_tag_update_checks(None, false).await
+        Box::pin(self.sync_library_with_tag_update_checks(None, false)).await
     }
 
     /// Runs a full library sync with options and an optional phase observer.
@@ -2022,7 +2022,10 @@ impl MediaPmService<FileSystemCas> {
         &mut self,
         options: crate::SyncLibraryOptions,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(options, SyncProgressOverrides::default()).await
+        Box::pin(
+            self.sync_library_with_progress_overrides(options, SyncProgressOverrides::default()),
+        )
+        .await
     }
 
     /// Runs a full library sync with an optional CLI recheck override.
@@ -2036,7 +2039,7 @@ impl MediaPmService<FileSystemCas> {
         recheck_override: Option<ToolRecheck>,
         no_progress: bool,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(
+        Box::pin(self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
                 recheck_override,
                 no_progress,
@@ -2047,7 +2050,7 @@ impl MediaPmService<FileSystemCas> {
                 cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
-        )
+        ))
         .await
     }
 
@@ -2063,7 +2066,7 @@ impl MediaPmService<FileSystemCas> {
         no_progress: bool,
         observer: Option<std::sync::Arc<dyn crate::SyncPhaseObserver + Send + Sync>>,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(
+        Box::pin(self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
                 recheck_override,
                 no_progress,
@@ -2074,7 +2077,7 @@ impl MediaPmService<FileSystemCas> {
                 cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
-        )
+        ))
         .await
     }
 
@@ -2988,7 +2991,7 @@ mod tests {
                 .expect("service opens on a temp root");
         let options = || crate::SyncLibraryOptions { no_progress: true, ..Default::default() };
 
-        service.sync_library_with_options(options()).await.expect("first sync");
+        Box::pin(service.sync_library_with_options(options())).await.expect("first sync");
         let _ = crate::config::nickel_io::document_evaluations::take();
         let _ = materialize_document_reloads::take();
         let first_hint_resolutions = hint_resolutions::take();
@@ -2998,7 +3001,8 @@ mod tests {
              {first_hint_resolutions}"
         );
 
-        let second = service.sync_library_with_options(options()).await.expect("second sync");
+        let second =
+            Box::pin(service.sync_library_with_options(options())).await.expect("second sync");
         let evaluations = crate::config::nickel_io::document_evaluations::take();
         let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
         let second_hint_resolutions = hint_resolutions::take();
@@ -3707,24 +3711,22 @@ mod tests {
             MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
                 .await
                 .expect("service opens on a temp root");
-        service
-            .sync_library_with_options(crate::SyncLibraryOptions {
-                no_progress: true,
-                ..Default::default()
-            })
-            .await
-            .expect("first sync");
+        Box::pin(service.sync_library_with_options(crate::SyncLibraryOptions {
+            no_progress: true,
+            ..Default::default()
+        }))
+        .await
+        .expect("first sync");
         let _ = materialize_document_reloads::take();
         let paths = service.paths().clone();
 
-        service
-            .sync_library_with_options(crate::SyncLibraryOptions {
-                no_progress: true,
-                observer: Some(Arc::new(RewritingObserver { paths })),
-                ..Default::default()
-            })
-            .await
-            .expect("second sync");
+        Box::pin(service.sync_library_with_options(crate::SyncLibraryOptions {
+            no_progress: true,
+            observer: Some(Arc::new(RewritingObserver { paths })),
+            ..Default::default()
+        }))
+        .await
+        .expect("second sync");
 
         let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
         assert_eq!(
