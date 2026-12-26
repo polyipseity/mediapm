@@ -2751,6 +2751,29 @@ fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 /// every conductor-owned setting from it on the generated document it writes,
 /// so the conductor run that follows sees the same values the user document
 /// states, even in a workspace whose generated document did not exist at boot.
+
+/// Opens the download cache for a short-lived tool-sync phase.
+///
+/// The phase shuts the cache down before returning, so it does not need the
+/// background prune loop. Opening without background avoids an immediate prune
+/// pass whose completion the shutdown would wait for. Expired entries are still
+/// treated as misses on read.
+async fn open_tool_sync_download_cache(
+    cache_root: &Path,
+    domains: &[mediapm_conductor::cache::CacheDomainConfig],
+    verify_strategies: Vec<mediapm_cas::VerifyTriggerStrategy>,
+    reconstructed_cache_ttl: std::time::Duration,
+) -> Result<ToolDownloadCache, MediaPmError> {
+    Cache::open_without_background_with_strategies_and_cache_ttl(
+        cache_root,
+        domains,
+        verify_strategies,
+        reconstructed_cache_ttl,
+    )
+    .await
+    .map(ToolDownloadCache::from_cache)
+    .map_err(|e| MediaPmError::Workflow(format!("failed to open tool download cache: {e}")))
+}
 #[expect(
     clippy::too_many_lines,
     reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
@@ -2888,16 +2911,13 @@ pub(crate) async fn reconcile_desired_tools_until(
     // pool's captured failure — is infallible, so every exit that holds a
     // handle still passes through that shutdown.
     let (verify_strategies, reconstructed_cache_ttl) = runtime.cas_open_policy();
-    let cache = Cache::open_with_strategies_cache_ttl_and_prune_interval(
+    let cache = open_tool_sync_download_cache(
         &cache_root,
         &[content_domain, metadata_domain],
         verify_strategies,
         reconstructed_cache_ttl,
-        std::time::Duration::from_secs(cache_ttls.prune_interval_seconds),
     )
-    .await
-    .map(ToolDownloadCache::from_cache)
-    .map_err(|e| MediaPmError::Workflow(format!("failed to open tool download cache: {e}")))?;
+    .await?;
 
     // Progress bar for the per-tool provisioning loop.
     let total_tools = entries.len() as u64;
@@ -3506,6 +3526,8 @@ mod tests_skip_path;
 mod tests_tool_change_counts;
 #[cfg(test)]
 mod tests_tool_pinning;
+#[cfg(test)]
+mod tests_tool_sync_cache;
 
 /// A hermetic self-binary fixture root owned by one caller's scope.
 ///

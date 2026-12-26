@@ -128,6 +128,15 @@ impl UserLevelCache {
         Self(cache)
     }
 
+    /// Reports whether a background prune loop is running for this cache.
+    ///
+    /// Short-lived callers that open without background use this to prove the
+    /// no-background contract.
+    #[must_use]
+    pub fn has_background_prune_guard(&self) -> bool {
+        self.0.get_bg_guard().is_some()
+    }
+
     /// Opens at an explicit root with custom index file and TTL.
     ///
     /// # Errors

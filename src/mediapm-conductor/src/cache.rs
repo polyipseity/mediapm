@@ -1299,6 +1299,15 @@ impl TestClock {
     }
 }
 
+impl Cache {
+    /// Returns a clone of the background guard Arc, when the background prune
+    /// loop is running.
+    #[must_use]
+    pub(crate) fn get_bg_guard(&self) -> Option<Arc<BackgroundMaintenanceGuard>> {
+        self.bg_guard.clone()
+    }
+}
+
 /// Flushes all domain indexes on drop so throttle-deferred writes are not lost.
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -1374,12 +1383,6 @@ impl Cache {
     pub(crate) fn get_entry_hash(&self, domain: &str, key: &str) -> Option<String> {
         let domain_state = self.domains.get(domain)?;
         domain_state.index.lock().ok()?.entries.get(key).map(|e| e.hash.clone())
-    }
-
-    /// Test-only: returns a clone of the background guard Arc.
-    #[must_use]
-    pub(crate) fn get_bg_guard(&self) -> Option<Arc<BackgroundMaintenanceGuard>> {
-        self.bg_guard.clone()
     }
 
     /// Test-only: cancels the prune loop through its own signal without
