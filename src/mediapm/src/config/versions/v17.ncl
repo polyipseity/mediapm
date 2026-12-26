@@ -747,6 +747,80 @@ let migrate_v16_to_v17_fn = fun data =>
   & { version = 17, runtime = runtime_v17 } & hierarchy
 in
 
+# ||| Migrates one v18 mediapm document back to v17.
+# |||
+# ||| Lossy: v18-only path fields with no v17 representation
+# ||| (`conductor_cache_dir`, `mediapm_cache_dir`, `conductor_gitignore_file`,
+# ||| `conductor_env_example_file`, `cas_store_dir`,
+# ||| `conductor_provisioned_tools_dir`) are dropped, so explicit custom values
+# ||| for those fields cannot round-trip to v17. The generated-env path is
+# ||| preserved when present (`mediapm_env_generated_file` -> `env_generated_file`).
+let migrate_v18_to_v17_fn = fun data =>
+  let runtime = field_or_v17 "runtime" {} data in
+  let paths = field_or_v17 "paths" {} runtime in
+  let cas = field_or_v17 "cas" {} runtime in
+  let conductor = field_or_v17 "conductor" {} runtime in
+  let mediapm = field_or_v17 "mediapm" {} runtime in
+  let mediapm_auth = field_or_v17 "auth" {} mediapm in
+  let mediapm_materialization = field_or_v17 "materialization" {} mediapm in
+  let provisioned_tools = field_or_v17 "provisioned_tools" {} conductor in
+
+  let paths_v17 =
+    (if std.record.has_field "conductor_step_outputs_dir" paths then { step_outputs = paths.conductor_step_outputs_dir } else {})
+    & (if std.record.has_field "conductor_config_file" paths then { conductor_config = paths.conductor_config_file } else {})
+    & (if std.record.has_field "mediapm_generated_conductor_config_file" paths then { conductor_generated_config = paths.mediapm_generated_conductor_config_file } else {})
+    & (if std.record.has_field "conductor_state_config_file" paths then { conductor_state_config = paths.conductor_state_config_file } else {})
+    & (if std.record.has_field "conductor_schema_dir" paths then { conductor_schema_dir = paths.conductor_schema_dir } else {})
+    & (if std.record.has_field "conductor_env_file" paths then { env_file = paths.conductor_env_file } else {})
+    & (if std.record.has_field "mediapm_env_generated_file" paths then { env_generated_file = paths.mediapm_env_generated_file } else {})
+    & (if std.record.has_field "mediapm_dir" paths then { mediapm_dir = paths.mediapm_dir } else {})
+    & (if std.record.has_field "mediapm_hierarchy_root_dir" paths then { hierarchy_root_dir = paths.mediapm_hierarchy_root_dir } else {})
+    & (if std.record.has_field "mediapm_state_config_file" paths then { mediapm_state_config = paths.mediapm_state_config_file } else {})
+    & (if std.record.has_field "mediapm_schema_dir" paths then { mediapm_schema_dir = paths.mediapm_schema_dir } else {})
+  in
+
+  let lifecycle_v17 =
+    (if std.record.has_field "instance_ttl_seconds" conductor then { instance_ttl_seconds = conductor.instance_ttl_seconds } else {})
+    & (if std.record.has_field "maintenance_interval_seconds" conductor then { conductor_maintenance_interval_seconds = conductor.maintenance_interval_seconds } else {})
+    & (if std.record.has_field "maintenance_interval_seconds" cas then { cas_maintenance_interval_seconds = cas.maintenance_interval_seconds } else {})
+    & (if std.record.has_field "ttl_seconds" provisioned_tools then { provisioned_tool_ttl_seconds = provisioned_tools.ttl_seconds } else {})
+    & (if std.record.has_field "reconstructed_cache_ttl_seconds" cas then { cas_reconstructed_cache_ttl_seconds = cas.reconstructed_cache_ttl_seconds } else {})
+    & (if std.record.has_field "metadata_cache_ttl_seconds" mediapm then { mediapm_metadata_cache_ttl_seconds = mediapm.metadata_cache_ttl_seconds } else {})
+  in
+
+  let conductor_v17 =
+    if std.record.has_field "payload_staging_strategy" provisioned_tools then
+      { provisioned_tool_payload_staging = provisioned_tools.payload_staging_strategy }
+    else
+      {}
+  in
+
+  let cas_v17 =
+    if std.record.has_field "verify_on_read" cas then { verify_on_read = cas.verify_on_read } else {}
+  in
+
+  let auth_v17 =
+    (if std.record.has_field "mediapm_auth_file" paths then { file = paths.mediapm_auth_file } else {})
+    & (if std.record.has_field "refresh_expired_login" mediapm_auth then { auto_refresh = mediapm_auth.refresh_expired_login } else {})
+    & (if std.record.has_field "cache_ttl_seconds" mediapm_auth then { identity_cache_ttl_seconds = mediapm_auth.cache_ttl_seconds } else {})
+  in
+
+  let runtime_v17 =
+    { paths = paths_v17 }
+    & (if std.record.has_field "materialization" mediapm then { materialization = mediapm_materialization } else {})
+    & (if lifecycle_v17 != {} then { lifecycle = lifecycle_v17 } else {})
+    & (if std.record.has_field "environment" conductor then { environment = conductor.environment } else {})
+    & (if conductor_v17 != {} then { conductor = conductor_v17 } else {})
+    & (if cas_v17 != {} || std.record.has_field "cas" runtime then { cas = cas_v17 } else {})
+    & (if std.record.has_field "step_outputs" conductor then { step_outputs = conductor.step_outputs } else {})
+    & (if std.record.has_field "instance_key_secret" conductor then { instance_key_secret = conductor.instance_key_secret } else {})
+  in
+
+  let base = drop_field_v17 "version" (drop_field_v17 "runtime" data) in
+  base & { version = 17, runtime = runtime_v17 }
+  & (if auth_v17 != {} then { auth = auth_v17 } else {})
+in
+
 {
   # ||| Validates one V17 mediapm document, filling in defaults.
   validate_document_v17 = fun document => document | _media_pm_document_v17,
@@ -754,6 +828,8 @@ in
   envelope_contract_v17 = _media_pm_document_v17,
   # ||| Migrates one V16 document to V17.
   migrate_v16_to_v17 = migrate_v16_to_v17_fn,
+  # ||| Migrates one V18 document back to V17.
+  migrate_v18_to_v17 = migrate_v18_to_v17_fn,
   MbidV17 = MbidV17,
   IsrcV17 = IsrcV17,
   DiscIdV17 = DiscIdV17,

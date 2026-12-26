@@ -130,6 +130,9 @@ pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
 /// The `v17.ncl` contract, the active version, which owns the migration up
 /// from `v16`.
 pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
+/// The `v18.ncl` contract, wired into dispatch but not yet active, which owns
+/// the migration up from `v17`.
+pub(crate) const V18_NCL_SOURCE: &str = include_str!("v18.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -156,6 +159,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("config/v15.ncl", V15_NCL_SOURCE),
     ("config/v16.ncl", V16_NCL_SOURCE),
     ("config/v17.ncl", V17_NCL_SOURCE),
+    ("config/v18.ncl", V18_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
