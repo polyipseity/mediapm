@@ -63,6 +63,8 @@ pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
 /// Source of the v13 Nickel contract.
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
+/// Source of the v14 Nickel contract.
+pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -93,6 +95,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("config/v11.ncl", V11_NCL_SOURCE),
         ("config/v12.ncl", V12_NCL_SOURCE),
         ("config/v13.ncl", V13_NCL_SOURCE),
+        ("config/v14.ncl", V14_NCL_SOURCE),
     ]
 }
 
@@ -102,7 +105,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file
 /// relative path within the scratch/export layout.
@@ -124,6 +127,7 @@ pub(super) fn resolve_version_contract(
         11 => Ok("config/v11.ncl"),
         12 => Ok("config/v12.ncl"),
         13 => Ok("config/v13.ncl"),
+        14 => Ok("config/v14.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -686,12 +690,12 @@ mod tests {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
         let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
-            .chain((1..=13).map(|version| format!("config/v{version}.ncl")))
+            .chain((1..=14).map(|version| format!("config/v{version}.ncl")))
             .collect();
         expected.sort();
         let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(actual, expected, "contract sources must be flat config/ version files");
-        for version in 1..=13 {
+        for version in 1..=14 {
             let name = format!("config/v{version}.ncl");
             let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
@@ -3025,6 +3029,250 @@ mod tests {
         assert!(
             format!("{error}").contains("instance_ttl_seconds"),
             "the conflict must name the field: {error}"
+        );
+    }
+
+    fn evaluate_v14_contract_expression(expr: &str) -> Result<serde_json::Value, ConductorError> {
+        let workspace =
+            mediapm_utils::temp::output_dir().map_err(|source_err| ConductorError::Io {
+                operation: "creating Nickel workspace for v14 contract test".to_string(),
+                path: std::env::temp_dir(),
+                source: source_err,
+            })?;
+        for (name, source) in contract_sources() {
+            let path = workspace.path().join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| ConductorError::Io {
+                    operation: format!("create contract dir for {name}"),
+                    path: parent.to_path_buf(),
+                    source: err,
+                })?;
+            }
+            std::fs::write(&path, source).map_err(|err| ConductorError::Io {
+                operation: format!("write embedded {name}"),
+                path,
+                source: err,
+            })?;
+        }
+        let wrapper_path = workspace.path().join("evaluate_expr.ncl");
+        std::fs::write(&wrapper_path, format!("let v14 = import \"config/v14.ncl\" in\n{expr}\n"))
+            .map_err(|err| ConductorError::Io {
+                operation: "write v14 expression wrapper".to_string(),
+                path: wrapper_path.clone(),
+                source: err,
+            })?;
+        super::super::nickel_io::evaluate_main_file_as(
+            &wrapper_path,
+            "evaluating v14 contract expression",
+        )
+    }
+
+    /// v14 contract accepts a minimal document and rejects wrong-context/removed keys.
+    #[test]
+    fn v14_contract_rejects_wrong_context_and_removed_keys() {
+        evaluate_v14_contract_expression("v14.validate_document_v14 ({ version = 14 })")
+            .expect("minimal v14 document must validate");
+
+        for (name, source) in [
+            (
+                "mediapm_dir rejected in conductor context",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { paths = { mediapm_dir = ".mediapm" } } })"#,
+            ),
+            (
+                "mediapm_* key rejected in conductor context",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { paths = { mediapm_cache_dir = ".mediapm/cache" } } })"#,
+            ),
+            (
+                "env_generated_file removed",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { paths = { env_generated_file = ".env.generated" } } })"#,
+            ),
+            (
+                "old lifecycle group removed",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { lifecycle = {} } })"#,
+            ),
+            (
+                "old top-level step_outputs removed",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { step_outputs = { save = true } } })"#,
+            ),
+            (
+                "old top-level instance_key_secret removed",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { instance_key_secret = { use_secret = true } } })"#,
+            ),
+        ] {
+            let err = evaluate_v14_contract_expression(source).expect_err(name);
+            let msg = err.to_string();
+            assert!(!msg.is_empty(), "{name}: error must not be empty");
+        }
+    }
+
+    /// v13 -> v14 migration preserves explicit values and moves fields.
+    #[test]
+    fn v13_to_v14_migration_preserves_explicit_values() {
+        let source = r#"{
+  version = 13,
+  runtime = {
+    environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
+    conductor = { provisioned_tool_payload_staging = "copy" },
+    paths = {
+      step_outputs = ".conductor/outputs",
+      conductor_config = "conductor.ncl",
+      conductor_generated_config = "conductor.generated.ncl",
+      conductor_state_config = ".conductor/state.json",
+      conductor_schema_dir = ".conductor/config/conductor",
+      env_file = ".conductor/.env",
+      env_generated_file = ".conductor/.env.generated",
+    },
+    lifecycle = {
+      instance_ttl_seconds = 11,
+      conductor_maintenance_interval_seconds = 22,
+      cas_maintenance_interval_seconds = 33,
+      provisioned_tool_ttl_seconds = 44,
+      cas_reconstructed_cache_ttl_seconds = 55,
+    },
+    cas = { verify_on_read = true },
+    step_outputs = { save = false, retention_seconds = 9 },
+    instance_key_secret = { use_secret = false, require_generated_format = true },
+  },
+}"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(source, 14, "configuration document")
+        .expect("v13->v14 migration must evaluate");
+        assert_eq!(migrated["version"].as_f64(), Some(14.0));
+        let runtime = &migrated["runtime"];
+        assert!(runtime.get("lifecycle").is_none());
+        assert!(runtime.get("environment").is_none());
+        assert!(runtime.get("step_outputs").is_none());
+        assert!(runtime.get("instance_key_secret").is_none());
+
+        let paths = &runtime["paths"];
+        assert_eq!(paths["conductor_step_outputs_dir"].as_str(), Some(".conductor/outputs"));
+        assert_eq!(paths["conductor_config_file"].as_str(), Some("conductor.ncl"));
+        assert_eq!(paths["conductor_state_config_file"].as_str(), Some(".conductor/state.json"));
+        assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".conductor/config/conductor"));
+        assert_eq!(paths["conductor_env_file"].as_str(), Some(".conductor/.env"));
+        assert!(paths.get("env_generated_file").is_none(), "env_generated_file must be dropped");
+        assert!(
+            paths.get("conductor_generated_config").is_none(),
+            "conductor_generated_config must be dropped"
+        );
+
+        let cas = &runtime["cas"];
+        assert_eq!(cas["verify_on_read"].as_bool(), Some(true));
+        assert_eq!(cas["maintenance_interval_seconds"].as_f64(), Some(33.0));
+        assert_eq!(cas["reconstructed_cache_ttl_seconds"].as_f64(), Some(55.0));
+
+        let conductor = &runtime["conductor"];
+        assert_eq!(conductor["instance_ttl_seconds"].as_f64(), Some(11.0));
+        assert_eq!(conductor["maintenance_interval_seconds"].as_f64(), Some(22.0));
+        assert_eq!(conductor["provisioned_tools"]["ttl_seconds"].as_f64(), Some(44.0));
+        assert_eq!(
+            conductor["provisioned_tools"]["payload_staging_strategy"].as_str(),
+            Some("copy")
+        );
+        assert_eq!(conductor["step_outputs"]["save"].as_bool(), Some(false));
+        assert_eq!(conductor["step_outputs"]["retention_seconds"].as_f64(), Some(9.0));
+        assert_eq!(conductor["instance_key_secret"]["use_secret"].as_bool(), Some(false));
+        assert_eq!(
+            conductor["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(),
+            Some("PATH")
+        );
+
+        evaluate_v14_contract_expression(
+            "v14.validate_document_v14 (let shared = (import \"config/mod.ncl\") in shared.migrate_to 14 ({ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 11 } } }))",
+        )
+        .expect("migrated v14 document must satisfy v14 contract");
+    }
+
+    /// v14 -> v13 down-migration preserves representable values and drops lossy v14-only fields.
+    #[test]
+    fn v14_to_v13_migration_is_lossy_only_for_new_or_derived_path_fields() {
+        let source = r#"{
+  version = 14,
+  runtime = {
+    paths = {
+      conductor_dir = ".conductor",
+      conductor_cache_dir = ".conductor/cache",
+      conductor_config_file = "conductor.ncl",
+      conductor_schema_dir = ".conductor/config/conductor",
+      conductor_state_config_file = ".conductor/state.json",
+      conductor_env_file = ".conductor/.env",
+      conductor_step_outputs_dir = ".conductor/outputs",
+      conductor_gitignore_file = ".conductor/.gitignore",
+      conductor_env_example_file = ".conductor/.env.example",
+      cas_store_dir = ".conductor/store",
+      conductor_provisioned_tools_dir = ".conductor/tools",
+    },
+    cas = {
+      verify_on_read = true,
+      maintenance_interval_seconds = 33,
+      reconstructed_cache_ttl_seconds = 55,
+    },
+    conductor = {
+      environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
+      provisioned_tools = { payload_staging_strategy = "copy", ttl_seconds = 44 },
+      instance_key_secret = { use_secret = false, require_generated_format = true },
+      step_outputs = { save = false, retention_seconds = 9 },
+      instance_ttl_seconds = 11,
+      maintenance_interval_seconds = 22,
+    },
+  },
+}"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(source, 13, "configuration document")
+        .expect("v14->v13 migration must evaluate");
+        assert_eq!(migrated["version"].as_f64(), Some(13.0));
+        let runtime = &migrated["runtime"];
+
+        let paths = &runtime["paths"];
+        assert_eq!(paths["conductor_config"].as_str(), Some("conductor.ncl"));
+        assert_eq!(paths["conductor_state_config"].as_str(), Some(".conductor/state.json"));
+        assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".conductor/config/conductor"));
+        assert_eq!(paths["env_file"].as_str(), Some(".conductor/.env"));
+        assert_eq!(paths["step_outputs"].as_str(), Some(".conductor/outputs"));
+        assert!(
+            paths.get("env_generated_file").is_none(),
+            "env_generated_file is not representable in v14/v13 round-trip"
+        );
+        assert!(
+            paths.get("conductor_generated_config").is_none(),
+            "generated conductor config path is not representable in v14 conductor context"
+        );
+        assert!(paths.get("conductor_dir").is_none(), "lossy v14-only path must be dropped");
+        assert!(paths.get("conductor_cache_dir").is_none(), "lossy v14-only path must be dropped");
+        assert!(
+            paths.get("conductor_gitignore_file").is_none(),
+            "lossy v14-only path must be dropped"
+        );
+        assert!(
+            paths.get("conductor_env_example_file").is_none(),
+            "lossy v14-only path must be dropped"
+        );
+        assert!(paths.get("cas_store_dir").is_none(), "lossy v14-only path must be dropped");
+        assert!(
+            paths.get("conductor_provisioned_tools_dir").is_none(),
+            "lossy v14-only path must be dropped"
+        );
+
+        assert_eq!(runtime["lifecycle"]["instance_ttl_seconds"].as_f64(), Some(11.0));
+        assert_eq!(
+            runtime["lifecycle"]["conductor_maintenance_interval_seconds"].as_f64(),
+            Some(22.0)
+        );
+        assert_eq!(runtime["lifecycle"]["cas_maintenance_interval_seconds"].as_f64(), Some(33.0));
+        assert_eq!(runtime["lifecycle"]["provisioned_tool_ttl_seconds"].as_f64(), Some(44.0));
+        assert_eq!(
+            runtime["lifecycle"]["cas_reconstructed_cache_ttl_seconds"].as_f64(),
+            Some(55.0)
+        );
+        assert_eq!(runtime["conductor"]["provisioned_tool_payload_staging"].as_str(), Some("copy"));
+        assert_eq!(runtime["cas"]["verify_on_read"].as_bool(), Some(true));
+        assert_eq!(runtime["step_outputs"]["save"].as_bool(), Some(false));
+        assert_eq!(runtime["instance_key_secret"]["use_secret"].as_bool(), Some(false));
+        assert_eq!(
+            runtime["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(),
+            Some("PATH")
         );
     }
 }
