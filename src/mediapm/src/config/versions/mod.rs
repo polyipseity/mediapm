@@ -727,6 +727,12 @@ fn apply_version_contract(
     super::nickel_io::evaluate_nickel_source_to_json(&wrapper_path)
 }
 
+/// Applies one V1 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
 pub fn apply_v1_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
     apply_version_contract("v1", contract_name, source)
 }

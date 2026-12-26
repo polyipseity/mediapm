@@ -752,7 +752,6 @@ mod tests {
                     std::path::Component::ParentDir => {
                         parts.pop();
                     }
-                    std::path::Component::CurDir => {}
                     _ => {}
                 }
             }

@@ -951,7 +951,7 @@ async fn generate_demo_outputs_body(
         // `LockContention` because the service already holds it. Cloning the
         // `Arc<FileSystemCas>` shares the same `DirectoryLockGuard`.
         let cas = service.conductor().cas().clone();
-        let source_hash = seed_object_into_cas(&cas, &source_bytes).await?;
+        let source_hash = seed_object_into_cas(&cas, source_bytes).await?;
         let scratch_hash = seed_object_into_cas(&cas, OFFLINE_DEMO_SCRATCH_PAYLOAD).await?;
         (source_hash.to_string(), scratch_hash.to_string())
     };
@@ -979,7 +979,7 @@ async fn generate_demo_outputs_body(
     }
 
     let (configured_tool_count, configured_step_count) = configure_document_for_local_tool_chain(
-        &workspace_root,
+        workspace_root,
         &source_hash_text,
         &scratch_hash_text,
     )?;

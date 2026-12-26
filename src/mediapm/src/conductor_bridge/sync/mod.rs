@@ -2731,27 +2731,6 @@ fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
     MediaPmError::PhaseTimeout { phase: crate::SyncStep::Tools, budget_secs: deadline.budget_secs }
 }
 
-/// Runs tool reconciliation under a phase deadline.
-///
-/// The caller's budget bounds the provisioning pool (resolve, fetch, and
-/// process): expiring there drops the pool future and returns
-/// [`MediaPmError::PhaseTimeout`] naming [`crate::SyncStep::Tools`]. The
-/// download cache is always shut down before the timeout is reported, so no
-/// expiry path drops an open cache. That shutdown is not deadline-bounded (a
-/// dispatched index write cannot be cancelled), so it can extend the overrun
-/// past the budget.
-///
-/// The deadline is checked once more after the shutdown and before any outcome
-/// is applied. Everything after that check -- the apply loop, document save,
-/// env write, state save, and prune -- runs without a deadline: a pool that
-/// succeeded within the budget finishes its writes, because a timeout reported
-/// after committed writes would call committed work a failure.
-///
-/// `runtime` is mediapm's already-resolved runtime storage. The phase stamps
-/// every conductor-owned setting from it on the generated document it writes,
-/// so the conductor run that follows sees the same values the user document
-/// states, even in a workspace whose generated document did not exist at boot.
-
 /// Opens the download cache for a short-lived tool-sync phase.
 ///
 /// The phase shuts the cache down before returning, so it does not need the
@@ -2774,6 +2753,25 @@ async fn open_tool_sync_download_cache(
     .map(ToolDownloadCache::from_cache)
     .map_err(|e| MediaPmError::Workflow(format!("failed to open tool download cache: {e}")))
 }
+
+/// The caller's budget bounds the provisioning pool (resolve, fetch, and
+/// process): expiring there drops the pool future and returns
+/// [`MediaPmError::PhaseTimeout`] naming [`crate::SyncStep::Tools`]. The
+/// download cache is always shut down before the timeout is reported, so no
+/// expiry path drops an open cache. That shutdown is not deadline-bounded (a
+/// dispatched index write cannot be cancelled), so it can extend the overrun
+/// past the budget.
+///
+/// The deadline is checked once more after the shutdown and before any outcome
+/// is applied. Everything after that check -- the apply loop, document save,
+/// env write, state save, and prune -- runs without a deadline: a pool that
+/// succeeded within the budget finishes its writes, because a timeout reported
+/// after committed writes would call committed work a failure.
+///
+/// `runtime` is mediapm's already-resolved runtime storage. The phase stamps
+/// every conductor-owned setting from it on the generated document it writes,
+/// so the conductor run that follows sees the same values the user document
+/// states, even in a workspace whose generated document did not exist at boot.
 #[expect(
     clippy::too_many_lines,
     reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"

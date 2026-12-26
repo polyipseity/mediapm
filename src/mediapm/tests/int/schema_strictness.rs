@@ -1098,15 +1098,24 @@ fn regression_runtime_open_record_no_longer_accepted() {
 /// document was actually validated against. A regenerated, hand-edited, or
 /// separately authored schema would fail here even if it described the same
 /// rules, because the export's only job is to publish these exact bytes.
-#[test]
-fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
-    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
-    let export_dir = dir.path().join("mediapm");
-    let conductor_dir = dir.path().join("conductor");
-    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
-        .expect("export contracts");
+fn assert_exported_sources(export_dir: &std::path::Path, label: &str, expected: &[(&str, String)]) {
+    for (name, source) in expected {
+        let written_raw = std::fs::read_to_string(export_dir.join(name))
+            .unwrap_or_else(|error| panic!("read exported {label} {name}: {error}"));
+        assert!(
+            written_raw.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
+            "exported {label} {name} must carry the generated banner"
+        );
+        let written = ncl(written_raw
+            .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
+            .expect("banner prefix"));
+        assert_eq!(written, *source, "exported {label} {name} must be the evaluated source");
+        assert!(source.contains('{'), "the embedded {label} {name} must be a Nickel module");
+    }
+}
 
-    let mediapm_expected: Vec<(&str, String)> = vec![
+fn mediapm_expected_exported_sources() -> Vec<(&'static str, String)> {
+    vec![
         ("mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
         ("versions/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
         ("versions/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
@@ -1130,22 +1139,11 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
         ("hierarchy/v16.ncl", ncl(include_str!("../../src/config/versions/v16/hierarchy.ncl"))),
         ("auth/v16.ncl", ncl(include_str!("../../src/config/versions/v16/auth.ncl"))),
         ("media/v16.ncl", ncl(include_str!("../../src/config/versions/v16/media.ncl"))),
-    ];
-    for (name, source) in &mediapm_expected {
-        let written_raw = std::fs::read_to_string(export_dir.join(name))
-            .unwrap_or_else(|error| panic!("read exported mediapm {name}: {error}"));
-        assert!(
-            written_raw.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
-            "exported mediapm {name} must carry the generated banner"
-        );
-        let written = ncl(written_raw
-            .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
-            .expect("banner prefix"));
-        assert_eq!(written, *source, "exported mediapm {name} must be the evaluated source");
-        assert!(source.contains('{'), "the embedded mediapm {name} must be a Nickel module");
-    }
+    ]
+}
 
-    let conductor_expected: Vec<(&str, String)> = vec![
+fn conductor_expected_exported_sources() -> Vec<(&'static str, String)> {
+    vec![
         ("mod.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl"))),
         (
             "versions/v1.ncl",
@@ -1219,23 +1217,20 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
             "workflows/v13.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/workflows.ncl")),
         ),
-    ];
-    for (name, source) in &conductor_expected {
-        let written_raw = std::fs::read_to_string(conductor_dir.join(name))
-            .unwrap_or_else(|error| panic!("read exported conductor {name}: {error}"));
-        assert!(
-            written_raw.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
-            "exported conductor {name} must carry the generated banner"
-        );
-        let written = ncl(written_raw
-            .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
-            .expect("banner prefix"));
-        assert_eq!(written, *source, "exported conductor {name} must be the evaluated source");
-        assert!(source.contains('{'), "the embedded conductor {name} must be a Nickel module");
-    }
+    ]
+}
 
-    // The exported registry imports what sits beside it, so the set is
-    // evaluable on its own only when every version file came along.
+#[test]
+fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
+    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
+    let export_dir = dir.path().join("mediapm");
+    let conductor_dir = dir.path().join("conductor");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
+
+    assert_exported_sources(&export_dir, "mediapm", &mediapm_expected_exported_sources());
+    assert_exported_sources(&conductor_dir, "conductor", &conductor_expected_exported_sources());
+
     let mediapm_registry =
         std::fs::read_to_string(export_dir.join("mod.ncl")).expect("read mod.ncl");
     for version in 1..=16 {
