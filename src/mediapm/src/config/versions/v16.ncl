@@ -1,4 +1,4 @@
-# V16 document schema contracts for mediapm Nickel config (active version).
+# V16 document schema contracts for mediapm Nickel config.
 #
 # STRICT closed-contract surface (S-C1..S-C7 shape): every record is closed
 # (unknown fields are rejected at evaluation time instead of being silently
@@ -710,6 +710,76 @@ let rec migrate_hierarchy_node_v16 = fun node =>
   (drop_field_v16 "children" (drop_field_v16 "sanitize_names" node)) & sanitize & children
 in
 
+# ||| Migration edge DOWN from V17 into V16 (placement policy: each version
+# ||| file owns the migrations that touch it; v16 owns down from v17).
+# |||
+# ||| Lossy projection: v17 can represent "default" (independent built-in map)
+# ||| distinctly from "inherit" (follow global path policy). v16 has no such
+# ||| distinction, so node "default" is projected to an explicit built-in map.
+# ||| This preserves default sanitization behavior but makes the downgraded
+# ||| document more explicit than the v17 source.
+
+let migrate_sanitize_paths_v17_to_v16 = fun value =>
+  if value == "default" then true
+  else value
+in
+
+let builtin_sanitize_name_map_v16 = {
+  "<" = "_",
+  ">" = "_",
+  ":" = "_",
+  "\"" = "_",
+  "|" = "_",
+  "?" = "_",
+  "*" = "_",
+  "/" = "_",
+  "\\" = "_",
+}
+in
+
+let migrate_sanitize_names_v17_to_v16 = fun value =>
+  if value == "inherit" then true
+  else if value == "default" then builtin_sanitize_name_map_v16
+  else value
+in
+
+let rec migrate_hierarchy_node_v17_to_v16 = fun node =>
+  let children =
+    if std.record.has_field "children" node then
+      { children = std.array.map migrate_hierarchy_node_v17_to_v16 node.children }
+    else
+      {}
+  in
+  let sanitize =
+    if std.record.has_field "sanitize_names" node then
+      { sanitize_names = migrate_sanitize_names_v17_to_v16 node.sanitize_names }
+    else
+      {}
+  in
+  (drop_field_v16 "children" (drop_field_v16 "sanitize_names" node)) & sanitize & children
+in
+
+let migrate_v17_to_v16_fn = fun data =>
+  let runtime = field_or_v16 "runtime" {} data in
+  let materialization = field_or_v16 "materialization" {} runtime in
+  let sanitize =
+    if std.record.has_field "sanitize_paths" materialization then
+      { sanitize_paths = migrate_sanitize_paths_v17_to_v16 materialization.sanitize_paths }
+    else
+      {}
+  in
+  let materialization_v16 = (drop_field_v16 "sanitize_paths" materialization) & sanitize in
+  let runtime_v16 = (drop_field_v16 "materialization" runtime) & { materialization = materialization_v16 } in
+  let hierarchy =
+    if std.record.has_field "hierarchy" data then
+      { hierarchy = std.array.map migrate_hierarchy_node_v17_to_v16 data.hierarchy }
+    else
+      {}
+  in
+  (drop_field_v16 "version" (drop_field_v16 "runtime" (drop_field_v16 "hierarchy" data)))
+  & { version = 16, runtime = runtime_v16 } & hierarchy
+in
+
 let migrate_v15_to_v16_fn = fun data =>
   let runtime = field_or_v16 "runtime" {} data in
   let materialization = field_or_v16 "materialization" {} runtime in
@@ -758,6 +828,8 @@ in
   envelope_contract_v16 = _media_pm_document_v16,
   # ||| Migrates one V15 document to V16.
   migrate_v15_to_v16 = migrate_v15_to_v16_fn,
+  # ||| Migrates one V17 document down to V16.
+  migrate_v17_to_v16 = migrate_v17_to_v16_fn,
   MbidV16 = MbidV16,
   IsrcV16 = IsrcV16,
   DiscIdV16 = DiscIdV16,

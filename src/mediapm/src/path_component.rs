@@ -70,19 +70,6 @@ impl SanitizePolicy {
         Self { replacements: BTreeMap::new() }
     }
 
-    /// Returns the policy that rewrites reserved characters, layering
-    /// `custom` over `default_replacements`.
-    pub(crate) fn with_replacements(
-        default_replacements: &BTreeMap<char, char>,
-        custom: Option<&BTreeMap<char, char>>,
-    ) -> Self {
-        let mut replacements = default_replacements.clone();
-        if let Some(custom) = custom {
-            replacements.extend(custom.iter().map(|(k, v)| (*k, *v)));
-        }
-        Self { replacements }
-    }
-
     /// Returns a policy that uses exactly `replacements` (no built-in layering).
     pub(crate) fn from_replacements(replacements: BTreeMap<char, char>) -> Self {
         Self { replacements }
@@ -290,7 +277,7 @@ mod tests {
         assert!(err.to_string().contains("control characters"));
         let err = PathComponent::parse(
             "a\u{7}b",
-            &SanitizePolicy::with_replacements(&BTreeMap::from([('<', '_')]), None),
+            &SanitizePolicy::from_replacements(BTreeMap::from([('<', '_')])),
         )
         .unwrap_err();
         assert!(err.to_string().contains("control characters"));

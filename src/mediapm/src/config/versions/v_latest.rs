@@ -15,7 +15,7 @@
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v16.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v17.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use mediapm_conductor::config::{InstanceKeySecretConfig, RuntimeCasConfig, StepOutputPolicy};
 
 use super::super::{
-    MaterializationMethod, MediaRuntimeStorage, RuntimeBasePaths, SanitizeNamesConfig,
+    MaterializationMethod, MediaRuntimeStorage, RuntimeBasePaths, SanitizePathsConfig,
     ToolRequirement, defaults,
 };
 
@@ -93,9 +93,13 @@ pub struct RuntimeMaterializationConfigLatest {
         deserialize_with = "deserialize_optional_strategy_order"
     )]
     pub strategy_order: Option<Vec<MaterializationMethod>>,
-    /// Global path sanitization (`bool | object`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sanitize_paths: Option<SanitizeNamesConfig>,
+    /// Global path sanitization (`"default"` | `false` | object).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_sanitize_paths"
+    )]
+    pub sanitize_paths: Option<SanitizePathsConfig>,
 }
 
 /// Deserializes the boundary's optional materialization strategy order.
@@ -112,6 +116,53 @@ where
     }
 
     Ok(methods)
+}
+
+/// Deserializes the optional global path-sanitization policy, rejecting explicit null.
+fn deserialize_optional_sanitize_paths<'de, D>(
+    deserializer: D,
+) -> Result<Option<SanitizePathsConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptionalSanitizePathsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptionalSanitizePathsVisitor {
+        type Value = Option<SanitizePathsConfig>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(
+                r#""default", false, or a replacement map (omit the field for the default; null is not allowed)"#,
+            )
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Err(serde::de::Error::custom(
+                "sanitize_paths does not accept null; use \"default\", false, or a replacement map",
+            ))
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Err(serde::de::Error::custom(
+                "sanitize_paths does not accept null; use \"default\", false, or a replacement map",
+            ))
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            SanitizePathsConfig::deserialize(deserializer).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(OptionalSanitizePathsVisitor)
 }
 
 /// Resolves the materialization strategy order a boundary value names.

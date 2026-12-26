@@ -769,10 +769,9 @@ mod tests {
     fn save_round_trips_every_sanitization_form_the_contract_admits() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let policies = [
-            crate::config::SanitizeNamesConfig::Default,
-            crate::config::SanitizeNamesConfig::Default,
-            crate::config::SanitizeNamesConfig::Disabled,
-            crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([
+            crate::config::SanitizePathsConfig::Default,
+            crate::config::SanitizePathsConfig::Disabled,
+            crate::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([
                 ('<', '_'),
                 (':', '-'),
             ])),

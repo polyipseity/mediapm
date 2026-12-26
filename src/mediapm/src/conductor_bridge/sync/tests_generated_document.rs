@@ -472,7 +472,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         },
         materialization: crate::config::RuntimeMaterializationConfig {
             strategy_order: vec![crate::config::MaterializationMethod::Copy],
-            sanitize_paths: crate::config::SanitizeNamesConfig::Default,
+            sanitize_paths: crate::config::SanitizePathsConfig::Default,
         },
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             provisioned_tool_payload_staging: PayloadStaging::HardLink,

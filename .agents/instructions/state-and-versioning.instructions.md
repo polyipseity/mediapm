@@ -29,7 +29,7 @@ Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), 
 
 ## mediapm state shape
 
-- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 15`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
+- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 17`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map. v17 sanitize wire: global `sanitize_paths` `"default"`/`false`/object; per-node `sanitize_names` `"inherit"`/`"default"`/`false`/object (no `true`/`null`).
 - Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
 - No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.

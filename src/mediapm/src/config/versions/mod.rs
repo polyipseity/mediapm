@@ -124,9 +124,12 @@ pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 /// The `v15.ncl` contract, which owns the migration up from `v14` and down
 /// from `v16`.
 pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
-/// The `v16.ncl` contract, the active version, which owns the migration up
-/// from `v15`.
+/// The `v16.ncl` contract, which owns the migration up from `v15` and down
+/// from `v17`.
 pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
+/// The `v17.ncl` contract, the active version, which owns the migration up
+/// from `v16`.
+pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -152,6 +155,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("config/v14.ncl", V14_NCL_SOURCE),
     ("config/v15.ncl", V15_NCL_SOURCE),
     ("config/v16.ncl", V16_NCL_SOURCE),
+    ("config/v17.ncl", V17_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -210,9 +214,9 @@ pub fn resolve_strategy_order(
 
 /// Resolves the global path-sanitization policy a document asks for.
 ///
-/// Unset means [`defaults::default_sanitize_paths`] (`true` = default map).
+/// Unset means [`defaults::default_sanitize_paths`] (`"default"` = built-in map).
 #[must_use]
-pub fn resolve_sanitize_paths(latest: &MediaRuntimeStorageLatest) -> super::SanitizeNamesConfig {
+pub fn resolve_sanitize_paths(latest: &MediaRuntimeStorageLatest) -> super::SanitizePathsConfig {
     latest.materialization.sanitize_paths.clone().unwrap_or_else(defaults::default_sanitize_paths)
 }
 
@@ -262,8 +266,8 @@ pub struct RuntimeBoundaryDeviations {
 
     /// Value for `materialization.sanitize_paths`.
     ///
-    /// Unset leaves the default (`true`) in effect.
-    pub sanitize_paths: Option<super::SanitizeNamesConfig>,
+    /// Unset leaves the default (`"default"`) in effect.
+    pub sanitize_paths: Option<super::SanitizePathsConfig>,
 
     /// Value for `environment.platform_inherited_env_vars`.
     ///
@@ -1045,6 +1049,27 @@ pub fn validate_v16_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v16_contract("validate_document_v16", source)
 }
 
+/// Applies one V17 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v17_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v17", contract_name, source)
+}
+
+/// Validates one V17 mediapm document source against the embedded `v17.ncl`
+/// `MediaPmDocumentV17` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v17_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v17_contract("validate_document_v17", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing every file in `CONTRACT_SOURCES`).
 ///
@@ -1097,7 +1122,7 @@ mod tests {
         apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
         explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
         spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
-        validate_v16_document,
+        validate_v17_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -1177,7 +1202,7 @@ mod tests {
 
         assert_eq!(
             resolved.materialization.sanitize_paths,
-            crate::config::SanitizeNamesConfig::default()
+            crate::config::SanitizePathsConfig::default()
         );
         assert_eq!(
             resolved.materialization.strategy_order,
@@ -1522,10 +1547,9 @@ mod tests {
             runtime: runtime_boundary(RuntimeBoundaryDeviations::default()),
             ..MediaPmDocument::default()
         };
-        // `sanitize_paths` serializes as null through its enum shape in
-        // some forms; keep this test focused on the auth/path surface.
+        // Keep this test focused on the auth/path surface.
         document.runtime.materialization.sanitize_paths =
-            Some(crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([(
+            Some(crate::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
                 '<', '_',
             )])));
 
@@ -1538,7 +1562,7 @@ mod tests {
             "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v16_document(&source)
+        let validated = validate_v17_document(&source)
             .expect("a boundary-built document must satisfy the active contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
@@ -2183,15 +2207,15 @@ mod tests {
         assert_eq!(value["version"], 14);
     }
 
-    /// The unversioned registry aliases resolve to the active V16 contract.
+    /// The unversioned registry aliases resolve to the active V17 contract.
     #[test]
-    fn active_registry_aliases_resolve_to_v16() {
+    fn active_registry_aliases_resolve_to_v17() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 16);
-        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 16 }")
-            .expect("the active alias validates a v16 document");
-        assert_eq!(validated["version"], 16);
+        assert_eq!(current, 17);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 17 }")
+            .expect("the active alias validates a v17 document");
+        assert_eq!(validated["version"], 17);
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,

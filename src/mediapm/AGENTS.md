@@ -32,7 +32,7 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
 | `state.json` | Machine | Files/tool deployments |
 
-Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; current document version 15 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
+Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; current document version 17 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
 
 Only workspace-scope settings enter workspace documents. User-scope settings use `dirs::config_dir()/mediapm/config.json` (generated when missing, integer `version`), `MEDIAPM_USER_*` env, or `--user-*` flags; names always carry `user_` (workspace names never do), precedence CLI > env > JSON (`config/user_config.rs`).
 

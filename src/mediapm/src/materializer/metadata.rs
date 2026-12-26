@@ -218,9 +218,9 @@ pub(super) async fn resolve_interpolated_folder_rename_rules(
 /// Resolves hierarchy path templates for one flattened entry.
 ///
 /// `template_components` is the entry's declared or interpolated component
-/// text. The result is still that text: interpolated values come from tag
-/// metadata, ffprobe output, and upstream sources, none of which the user
-/// controls, so nothing here has been through
+/// text. The result preserves each component's sanitization policy: interpolated
+/// values come from tag metadata, ffprobe output, and upstream sources, none of
+/// which the user controls, so nothing here has been through
 /// [`crate::path_component::PathComponent::parse`] yet. Parsing is the
 /// materializer's next step, and only that step turns the text into something a
 /// read site may hold.
@@ -231,14 +231,14 @@ pub(super) async fn resolve_interpolated_folder_rename_rules(
 /// binds no media id, or names a media id the document does not define.
 pub(super) async fn resolve_materialized_path_components(
     entry: &FlattenedHierarchyEntry,
-    template_components: &[String],
+    template_components: &[crate::config::hierarchy_types::FlattenedPathComponent],
     document: &MediaPmDocument,
     lookup_context: &MaterializationLookupContext,
-) -> Result<Vec<String>, MediaPmError> {
+) -> Result<Vec<crate::config::hierarchy_types::FlattenedPathComponent>, MediaPmError> {
     // A path with no placeholder needs no metadata lookup, and an entry that
     // binds a media id the document does not define is not this function's
     // error to raise.
-    if template_components.iter().all(|component| !component.contains("${")) {
+    if template_components.iter().all(|component| !component.text.contains("${")) {
         return Ok(template_components.to_vec());
     }
 
@@ -263,12 +263,15 @@ pub(super) async fn resolve_materialized_path_components(
 
     let mut resolved_components = Vec::with_capacity(template_components.len());
     for component in template_components {
-        let resolved = if component.contains("${") {
-            interpolate_path_template(component, media_id, source, lookup_context).await?
+        let resolved_text = if component.text.contains("${") {
+            interpolate_path_template(&component.text, media_id, source, lookup_context).await?
         } else {
-            component.clone()
+            component.text.clone()
         };
-        resolved_components.push(resolved);
+        resolved_components.push(crate::config::hierarchy_types::FlattenedPathComponent::new(
+            resolved_text,
+            component.sanitize_names.clone(),
+        ));
     }
 
     Ok(resolved_components)
