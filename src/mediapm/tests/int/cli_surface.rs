@@ -101,13 +101,12 @@ fn every_declared_subcommand_is_routed_by_the_binary() {
 /// name, including its extension, because on Windows that differs from the
 /// crate-derived name.
 ///
-/// The expected string comes from `render_help` rather than `render_long_help`
-/// because that is what clap prints for a command where no argument carries a
-/// `long_help`: `--help` falls back to the short renderer.
+/// The expected string comes from `render_long_help` because that is what clap
+/// prints for `--help`.
 #[test]
 fn the_binary_renders_the_definition_it_ships() {
     let file_name = binary_name();
-    let expected = mediapm_cli::command().bin_name(&file_name).render_help().to_string();
+    let expected = mediapm_cli::command().bin_name(&file_name).render_long_help().to_string();
     let (status, help) = run_help(&["--help"]);
     assert!(status.success(), "`mediapm --help` must succeed:\n{help}");
     assert_eq!(help, expected);

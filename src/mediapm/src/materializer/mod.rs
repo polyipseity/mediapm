@@ -224,7 +224,7 @@ struct SyncSharedState {
     recorded_hashes: BTreeMap<String, String>,
     /// What earlier runs proved about the outputs that share no inode with
     /// their CAS object, so a run that finds a library unchanged does not read
-    /// it to learn that. Consulted and recorded by [`Self::separate_output_holds`]
+    /// it to learn that. Consulted and recorded by [`Self::planned_file_is_current`]
     /// and by the write path, and written out once by [`sync_hierarchy_until`].
     outputs: OutputCache,
     /// File accounting for the overall row, shared by every entry worker.

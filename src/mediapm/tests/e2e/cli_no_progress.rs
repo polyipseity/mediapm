@@ -115,8 +115,9 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         !["GitHub: ", "MusicBrainz: ", "AcoustID: "].iter().any(|service| stdout.contains(service)),
         "logged out means the banner is silent, not a 'none' line; stdout:\n{stdout}"
     );
-    let report_at =
-        stdout.find("workflow     executed=").expect("the workflow report line was asserted above");
+    let report_at = stdout
+        .find(SYNC_REPORT_STEP_MARKERS[1])
+        .expect("the workflow report line was asserted above");
     // This minimal config manages no workflow, so no run folder is allocated
     // and the step-outputs note never prints. The note is per run, not a root
     // announcement: a config with no run has nothing to announce.

@@ -96,11 +96,15 @@ async fn regression_state_only_churn_does_not_touch_conductor_file() {
     // Simulate metadata churn: modify canonical_version in state.json.
     // A full-blown canonical_version change would affect the tool's resolved
     // value; we simulate by modifying state.json directly and re-saving.
-    let mut state: mediapm::MediaPmState =
+    let mut state: serde_json::Value =
         serde_json::from_str(&baseline_state).expect("deserialize state.json");
-    if let Some(entry) = state.managed_tools.iter_mut().find(|e| e.tool_id == "media-tagger") {
-        entry.canonical_version = "simulated-churn-v2".to_string();
-    }
+    let entry = state["managed_tools"]
+        .as_array_mut()
+        .expect("managed_tools is an array")
+        .iter_mut()
+        .find(|entry| entry["tool_id"] == "media-tagger")
+        .expect("media-tagger entry exists");
+    entry["canonical_version"] = serde_json::Value::String("simulated-churn-v2".to_string());
     let modified_json = serde_json::to_string_pretty(&state).expect("serialize modified state");
     std::fs::write(&state_path, &modified_json).expect("write modified state.json");
 
