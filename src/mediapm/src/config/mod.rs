@@ -34,9 +34,10 @@ pub mod user_config;
 pub mod versions;
 
 pub use hierarchy_types::{
-    HierarchyEntry, HierarchyEntryKind, HierarchyFolderRenameRule, HierarchyNode,
-    HierarchyNodeKind, HierarchyPath, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode,
-    SanitizeNamesConfig, flatten_hierarchy_value, nest_hierarchy_value, regex_variant_selector,
+    FlattenedPathComponent, HierarchyEntry, HierarchyEntryKind, HierarchyFolderRenameRule,
+    HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat, PlaylistItemRef,
+    PlaylistOutputMode, SanitizeNamesConfig, SanitizePathsConfig, flatten_hierarchy_value,
+    nest_hierarchy_value, regex_variant_selector,
 };
 pub use nickel_io::{
     load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
@@ -258,9 +259,9 @@ pub struct RuntimeMaterializationConfig {
         deserialize_with = "deserialize_strategy_order"
     )]
     pub strategy_order: Vec<MaterializationMethod>,
-    /// Global path sanitization (`bool | object`).
+    /// Global path sanitization (`"default"` | `false` | object).
     #[serde(default = "defaults::default_sanitize_paths")]
-    pub sanitize_paths: SanitizeNamesConfig,
+    pub sanitize_paths: SanitizePathsConfig,
 }
 
 impl Default for RuntimeMaterializationConfig {

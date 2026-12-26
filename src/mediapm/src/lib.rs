@@ -427,14 +427,9 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// Writes the Nickel contract sources each document is validated against into
 /// the directories a reader opens.
 ///
-/// The export is nested by type: each root keeps `mod.ncl` at its top level,
-/// a `versions/` directory with the migration chain (`v1.ncl` ... `vN.ncl`),
-/// a `shared/` module for the latest version, and one per-type directory for
-/// the latest version contract. Mediapm exports `document`, `runtime`,
-/// `hierarchy`, `auth`, and `media`; conductor exports `document`, `runtime`,
-/// `tools`, and `workflows`. The latest per-type files are split by type (not
-/// monolithic copies) and import `../shared/<version>.ncl`; `versions/vN.ncl`
-/// is the latest assembler that imports the split modules.
+/// Each root exports a flat `config/` tree: `config/mod.ncl` and self-contained
+/// `config/v1.ncl` ... `config/vN.ncl` version files. `mod.ncl` is the only
+/// composer and imports version files by relative name.
 ///
 /// The bytes written are the ones the runtime evaluates, embedded at compile
 /// time, so an exported contract cannot describe a rule the process does not
@@ -469,41 +464,151 @@ pub fn export_config_contracts(
 }
 
 fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
-    let files: Vec<(PathBuf, serde_json::Value)> = vec![
-        (dir.join("state").join("v5.schema.json"), crate::state::ser::json_schema_value()),
-        (dir.join("auth").join("v6.schema.json"), crate::auth::json_schema_value()),
-        (
-            dir.join("cache").join("materialization").join("v2.schema.json"),
-            crate::materializer::outputs::json_schema_value(),
-        ),
-        (
-            dir.join("cas").join("metadata").join("v3.schema.json"),
-            mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_value(),
-        ),
-        (
-            dir.join("user-config").join("v1.schema.json"),
-            crate::config::user_config::json_schema_value(),
-        ),
-    ];
-    for (path, value) in files {
-        write_json_schema_file(&path, &value)?;
+    let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    for (version, schema) in crate::state::ser::json_schema_values() {
+        files.push((dir.join("state").join(format!("v{version}.schema.json")), schema));
     }
+    for (version, schema) in crate::auth::json_schema_values() {
+        files.push((dir.join("auth").join(format!("v{version}.schema.json")), schema));
+    }
+    for (version, schema) in crate::materializer::outputs::json_schema_values() {
+        files.push((
+            dir.join("cache-materialization").join(format!("v{version}.schema.json")),
+            schema,
+        ));
+    }
+    for (version, schema) in
+        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
+    {
+        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
+    }
+    for (version, schema) in crate::config::user_config::json_schema_values() {
+        files.push((dir.join("user-config").join(format!("v{version}.schema.json")), schema));
+    }
+    for (path, value) in &files {
+        write_json_schema_file(path, value)?;
+    }
+    remove_stale_mediapm_json_schema_paths(dir, &files)?;
     Ok(())
 }
 
 fn export_conductor_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
-    let files: Vec<(PathBuf, serde_json::Value)> = vec![
-        (
-            dir.join("state").join("v7.schema.json"),
-            mediapm_conductor::state::versions::json_schema_value(),
-        ),
-        (
-            dir.join("cas").join("metadata").join("v3.schema.json"),
-            mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_value(),
-        ),
-    ];
-    for (path, value) in files {
-        write_json_schema_file(&path, &value)?;
+    let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    for (version, schema) in mediapm_conductor::state::versions::json_schema_values() {
+        files.push((dir.join("state").join(format!("v{version}.schema.json")), schema));
+    }
+    for (version, schema) in
+        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
+    {
+        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
+    }
+    for (path, value) in &files {
+        write_json_schema_file(path, value)?;
+    }
+    remove_stale_conductor_json_schema_paths(dir, &files)?;
+    Ok(())
+}
+
+fn is_generated_json_schema_name(name: &str) -> bool {
+    name.starts_with('v')
+        && name.ends_with(".schema.json")
+        && name[1..name.len() - ".schema.json".len()].chars().all(|ch| ch.is_ascii_digit())
+        && name.len() > "v.schema.json".len()
+}
+
+fn remove_stale_schema_file(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(MediaPmError::Io {
+            operation: "remove stale json schema".to_string(),
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn remove_empty_dir_if_present(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                || error.kind() == std::io::ErrorKind::AlreadyExists =>
+        {
+            Ok(())
+        }
+        Err(source) => Err(MediaPmError::Io {
+            operation: "remove empty stale json schema dir".to_string(),
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn remove_stale_generated_schema_files_in_dir(
+    dir: &Path,
+    written: &std::collections::BTreeSet<PathBuf>,
+) -> Result<(), MediaPmError> {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries {
+            let entry = entry.map_err(|source| MediaPmError::Io {
+                operation: "read stale json schema dir".to_string(),
+                path: dir.to_path_buf(),
+                source,
+            })?;
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if is_generated_json_schema_name(name) && !written.contains(&path) {
+                remove_stale_schema_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_nested_schema_dir(
+    parent: &Path,
+    name: &str,
+    written: &std::collections::BTreeSet<PathBuf>,
+) -> Result<(), MediaPmError> {
+    let nested = parent.join(name);
+    remove_stale_generated_schema_files_in_dir(&nested, written)?;
+    remove_empty_dir_if_present(&nested)?;
+    Ok(())
+}
+
+fn remove_stale_mediapm_json_schema_paths(
+    dir: &Path,
+    written_files: &[(PathBuf, serde_json::Value)],
+) -> Result<(), MediaPmError> {
+    let written: std::collections::BTreeSet<PathBuf> =
+        written_files.iter().map(|(p, _)| p.clone()).collect();
+    // Old nested layout: cache/materialization/vN.schema.json and cas/metadata/vN.schema.json.
+    cleanup_nested_schema_dir(&dir.join("cache"), "materialization", &written)?;
+    remove_empty_dir_if_present(&dir.join("cache"))?;
+    cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
+    remove_empty_dir_if_present(&dir.join("cas"))?;
+    // Remove stale generated version files in current flat type dirs (keep unknown files).
+    for type_dir in ["state", "auth", "cache-materialization", "cas-metadata", "user-config"] {
+        remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
+    }
+    Ok(())
+}
+
+fn remove_stale_conductor_json_schema_paths(
+    dir: &Path,
+    written_files: &[(PathBuf, serde_json::Value)],
+) -> Result<(), MediaPmError> {
+    let written: std::collections::BTreeSet<PathBuf> =
+        written_files.iter().map(|(p, _)| p.clone()).collect();
+    cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
+    remove_empty_dir_if_present(&dir.join("cas"))?;
+    for type_dir in ["state", "cas-metadata"] {
+        remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
     Ok(())
 }
@@ -530,13 +635,15 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
     })
 }
 
-/// Writes one contract-source set as a nested, per-type schema tree.
+/// Writes one contract-source set as a flat `config/` schema tree.
 ///
-/// The tree layout is encoded in the source names: `mod.ncl` at root,
-/// `versions/<version-file>` for the migration chain, and `<type>/<version-file>`
-/// for the latest per-type split. Every file is stamped with the shared
+/// The tree layout is encoded in the source names: `config/mod.ncl` and
+/// `config/vN.ncl` version files. Every file is stamped with the shared
 /// generated banner and is written atomically; a file whose bytes are already
 /// identical is left untouched.
+///
+/// Stale NCL files from previous exporter layouts are removed when they match a
+/// known-old generated path; unknown files are preserved.
 fn write_contract_schema_tree(
     dir: &Path,
     sources: &[(&'static str, &'static str)],
@@ -555,36 +662,139 @@ fn write_contract_schema_tree(
         written.insert(path);
     }
 
-    // Remove stale flat-layout version files left by the previous exporter.
-    for (name, _) in sources {
-        let file_name =
-            std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
-        if file_name == "mod.ncl" || !file_name.starts_with('v') {
+    remove_stale_root_contract_files(dir, &written)?;
+    remove_stale_contract_subdirs(dir)
+}
+
+fn is_generated_contract_ncl_name(name: &str) -> bool {
+    if name == "mod.ncl" {
+        return true;
+    }
+    let has_ncl_ext =
+        std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"));
+    name.starts_with('v')
+        && has_ncl_ext
+        && name.len() > "v.ncl".len()
+        && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn remove_stale_contract_file(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source_err) => {
+            return Err(MediaPmError::Io {
+                operation: "remove stale contract export".to_string(),
+                path: path.to_path_buf(),
+                source: source_err,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn prune_empty_contract_dir(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(source_err) => {
+            return Err(MediaPmError::Io {
+                operation: "remove stale contract export dir".to_string(),
+                path: path.to_path_buf(),
+                source: source_err,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_root_contract_files(
+    dir: &Path,
+    written: &std::collections::BTreeSet<std::path::PathBuf>,
+) -> Result<(), MediaPmError> {
+    for entry in std::fs::read_dir(dir).map_err(|error| MediaPmError::Io {
+        operation: "read contract export dir".to_string(),
+        path: dir.to_path_buf(),
+        source: error,
+    })? {
+        let entry = entry.map_err(|error| MediaPmError::Io {
+            operation: "read contract export dir entry".to_string(),
+            path: dir.to_path_buf(),
+            source: error,
+        })?;
+        let path = entry.path();
+        if written.contains(&path) {
             continue;
         }
-        if !std::path::Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"))
-        {
+        let file_type = entry.file_type().map_err(|error| MediaPmError::Io {
+            operation: "read contract export dir entry type".to_string(),
+            path: path.clone(),
+            source: error,
+        })?;
+        if !file_type.is_file() {
             continue;
         }
-        let stale = dir.join(file_name);
-        if written.contains(&stale) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
+        };
+        if is_generated_contract_ncl_name(name) {
+            remove_stale_contract_file(&path)?;
         }
-        match std::fs::remove_file(&stale) {
-            Ok(()) => {}
+    }
+    Ok(())
+}
+
+fn remove_stale_contract_subdirs(dir: &Path) -> Result<(), MediaPmError> {
+    for old_dir_name in [
+        "versions",
+        "shared",
+        "document",
+        "runtime",
+        "hierarchy",
+        "auth",
+        "media",
+        "tools",
+        "workflows",
+    ] {
+        let old_dir = dir.join(old_dir_name);
+        match std::fs::read_dir(&old_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|error| MediaPmError::Io {
+                        operation: "read stale contract export dir entry".to_string(),
+                        path: old_dir.clone(),
+                        source: error,
+                    })?;
+                    let path = entry.path();
+                    let file_type = entry.file_type().map_err(|error| MediaPmError::Io {
+                        operation: "read stale contract export dir entry type".to_string(),
+                        path: path.clone(),
+                        source: error,
+                    })?;
+                    if !file_type.is_file() {
+                        continue;
+                    }
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if is_generated_contract_ncl_name(name) {
+                        remove_stale_contract_file(&path)?;
+                    }
+                }
+                prune_empty_contract_dir(&old_dir)?;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(source_err) => {
                 return Err(MediaPmError::Io {
-                    operation: "remove stale flat contract export".to_string(),
-                    path: stale,
+                    operation: "read stale contract export dir".to_string(),
+                    path: old_dir,
                     source: source_err,
                 });
             }
         }
     }
-
     Ok(())
 }
 
@@ -1020,21 +1230,13 @@ mod tests {
     #[test]
     fn a_repeated_contract_export_rewrites_no_file() {
         let dir = mediapm_utils::temp::output_dir().expect("contract dir");
-        let sources: &[(&str, &str)] = &[
-            ("mod.ncl", "{ }"),
-            ("versions/v1.ncl", "{ version = 1 }"),
-            ("document/v1.ncl", "{ document = 1 }"),
-            ("runtime/v1.ncl", "{ runtime = 1 }"),
-        ];
+        let sources: &[(&str, &str)] =
+            &[("config/mod.ncl", "{ }"), ("config/v1.ncl", "{ version = 1 }")];
 
         write_contract_schema_tree(dir.path(), sources).expect("first export");
 
-        let expected_files = [
-            "mod.ncl".to_string(),
-            "versions/v1.ncl".to_string(),
-            "document/v1.ncl".to_string(),
-            "runtime/v1.ncl".to_string(),
-        ];
+        #[cfg(unix)]
+        let expected_files = ["config/mod.ncl", "config/v1.ncl"];
         #[cfg(unix)]
         let inodes: Vec<u64> = expected_files
             .iter()
@@ -1068,82 +1270,110 @@ mod tests {
         }
     }
 
-    /// Per-type latest contract files are split by type (not full copies).
+    /// Exported config contracts are flat, self-contained version files.
     #[test]
-    fn exported_per_type_contract_files_are_split_by_type() {
-        let dir = mediapm_utils::temp::output_dir().expect("contract dir");
-        let mediapm_dir = dir.path().join("mediapm");
-        export_config_contracts(Some(&mediapm_dir), None).expect("export");
-
-        let full = crate::config::versions::V16_NCL_SOURCE;
-        let per_type = [
-            ("document/v16.ncl", "MediaPmDocumentV16", "MediaMetadataValueV16"),
-            ("runtime/v16.ncl", "MediaRuntimeStorageV16", "MediaPmDocumentV16"),
-            ("hierarchy/v16.ncl", "HierarchyNodeV16", "MediaSourceSpecV16"),
-            ("auth/v16.ncl", "AuthConfigV16", "MediaSourceSpecV16"),
-            ("media/v16.ncl", "MediaSourceSpecV16", "HierarchyNodeV16"),
-        ];
-        for (name, own_marker, foreign_marker) in per_type {
-            let bytes = std::fs::read(mediapm_dir.join(name))
-                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
-            let text = std::str::from_utf8(&bytes).expect("utf8");
-            assert!(
-                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
-                "mediapm {name} missing banner"
-            );
-            let body = text
-                .strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER)
-                .expect("banner prefix");
-            assert_ne!(
-                body, full,
-                "mediapm {name} must be a per-type split, not a full-contract copy"
-            );
-            assert!(
-                body.contains(own_marker),
-                "mediapm {name} must contain its own marker {own_marker}"
-            );
-            assert!(
-                !body.contains(foreign_marker),
-                "mediapm {name} must not contain foreign marker {foreign_marker}"
-            );
-        }
-        for name in ["shared/v16.ncl", "versions/v16.ncl", "mod.ncl"] {
-            let bytes = std::fs::read(mediapm_dir.join(name))
-                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
-            let text = std::str::from_utf8(&bytes).expect("utf8");
-            assert!(
-                text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
-                "mediapm {name} missing banner"
-            );
-        }
-        let shared = std::fs::read_to_string(mediapm_dir.join("shared/v16.ncl")).expect("shared");
-        let shared_body =
-            shared.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
-        assert!(
-            shared_body.contains("EnumV16") || shared_body.contains("NonEmptyStringV16"),
-            "shared/v16.ncl must contain shared primitives"
-        );
-    }
-
-    /// The real export writes the nested per-type layout with banners and is
-    /// idempotent on repeat.
-    #[test]
-    fn export_config_contracts_writes_nested_per_type_layout_with_banner() {
+    fn exported_config_contracts_are_self_contained_version_files() {
         let dir = mediapm_utils::temp::output_dir().expect("contract dir");
         let mediapm_dir = dir.path().join("mediapm");
         let conductor_dir = dir.path().join("conductor");
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
 
-        for name in [
-            "mod.ncl",
-            "versions/v1.ncl",
-            "versions/v16.ncl",
-            "document/v16.ncl",
-            "runtime/v16.ncl",
-            "hierarchy/v16.ncl",
-            "auth/v16.ncl",
-            "media/v16.ncl",
-        ] {
+        let mediapm_sources: std::collections::BTreeMap<&str, &str> =
+            crate::config::versions::CONTRACT_SOURCES.iter().copied().collect();
+        let mut mediapm_expected: Vec<String> =
+            mediapm_sources.keys().map(|n| (*n).to_string()).collect();
+        mediapm_expected.sort();
+        for name in &mediapm_expected {
+            let bytes = std::fs::read(mediapm_dir.join(name))
+                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            assert!(text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER));
+            let body =
+                text.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
+            assert_eq!(body, *mediapm_sources.get(name.as_str()).expect("source"), "{name}");
+            if name != "config/mod.ncl" {
+                assert!(!body.contains("import \""), "{name} must be self-contained: {body}");
+            }
+        }
+        let mod_body = std::fs::read_to_string(mediapm_dir.join("config/mod.ncl")).expect("mod");
+        let mod_body =
+            mod_body.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
+        for version in 1..=16 {
+            assert!(
+                mod_body.contains(&format!("import \"v{version}.ncl\"")),
+                "mod.ncl must import v{version}.ncl by relative name"
+            );
+        }
+        assert!(!mod_body.contains("import \"versions/"));
+        assert!(!mediapm_dir.join("mod.ncl").exists());
+        assert!(!mediapm_dir.join("versions").exists());
+        assert!(!mediapm_dir.join("shared").exists());
+
+        let conductor_sources: std::collections::BTreeMap<&str, &str> =
+            mediapm_conductor::config::versions::contract_sources().iter().copied().collect();
+        let mut conductor_expected: Vec<String> =
+            conductor_sources.keys().map(|n| (*n).to_string()).collect();
+        conductor_expected.sort();
+        for name in &conductor_expected {
+            let bytes = std::fs::read(conductor_dir.join(name))
+                .unwrap_or_else(|e| panic!("conductor {name}: {e}"));
+            let text = std::str::from_utf8(&bytes).expect("utf8");
+            let body =
+                text.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
+            assert_eq!(body, *conductor_sources.get(name.as_str()).expect("source"), "{name}");
+            if name != "config/mod.ncl" {
+                assert!(!body.contains("import \""), "{name} must be self-contained");
+            }
+        }
+        let cmod = std::fs::read_to_string(conductor_dir.join("config/mod.ncl")).expect("mod");
+        let cmod =
+            cmod.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
+        for version in 1..=13 {
+            assert!(cmod.contains(&format!("import \"v{version}.ncl\"")));
+        }
+        assert!(!cmod.contains("import \"versions/"));
+        assert!(!conductor_dir.join("mod.ncl").exists());
+        assert!(!conductor_dir.join("versions").exists());
+    }
+
+    /// The real export writes the flat config layout with banners, cleans stale
+    /// old-layout files, preserves unknown files, and is idempotent.
+    #[test]
+    fn export_config_contracts_writes_flat_config_layout_with_banner() {
+        let dir = mediapm_utils::temp::output_dir().expect("contract dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+
+        // Old-layout stale files plus unknown files that must be preserved.
+        std::fs::create_dir_all(mediapm_dir.join("versions")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("shared")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("document")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("runtime")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("hierarchy")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("auth")).unwrap();
+        std::fs::create_dir_all(mediapm_dir.join("media")).unwrap();
+        std::fs::write(mediapm_dir.join("mod.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("v16.ncl"), "old flat").unwrap();
+        std::fs::write(mediapm_dir.join("versions/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("shared/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("document/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("runtime/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("hierarchy/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("auth/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("media/v16.ncl"), "old").unwrap();
+        std::fs::write(mediapm_dir.join("versions/keep.txt"), "keep").unwrap();
+        std::fs::write(mediapm_dir.join("notes.txt"), "keep").unwrap();
+
+        std::fs::create_dir_all(conductor_dir.join("versions")).unwrap();
+        std::fs::create_dir_all(conductor_dir.join("tools")).unwrap();
+        std::fs::write(conductor_dir.join("mod.ncl"), "old").unwrap();
+        std::fs::write(conductor_dir.join("versions/v13.ncl"), "old").unwrap();
+        std::fs::write(conductor_dir.join("tools/v13.ncl"), "old").unwrap();
+        std::fs::write(conductor_dir.join("versions/keep.txt"), "keep").unwrap();
+
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        for name in ["config/mod.ncl", "config/v1.ncl", "config/v16.ncl"] {
             let bytes = std::fs::read(mediapm_dir.join(name))
                 .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
@@ -1152,15 +1382,7 @@ mod tests {
                 "mediapm {name} missing banner"
             );
         }
-        for name in [
-            "mod.ncl",
-            "versions/v1.ncl",
-            "versions/v13.ncl",
-            "document/v13.ncl",
-            "runtime/v13.ncl",
-            "tools/v13.ncl",
-            "workflows/v13.ncl",
-        ] {
+        for name in ["config/mod.ncl", "config/v1.ncl", "config/v13.ncl"] {
             let bytes = std::fs::read(conductor_dir.join(name))
                 .unwrap_or_else(|e| panic!("conductor {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
@@ -1170,19 +1392,234 @@ mod tests {
             );
         }
 
+        // Stale old-layout NCL files removed.
+        assert!(!mediapm_dir.join("mod.ncl").exists());
+        assert!(!mediapm_dir.join("v16.ncl").exists());
+        assert!(!mediapm_dir.join("versions/v16.ncl").exists());
+        assert!(!mediapm_dir.join("shared/v16.ncl").exists());
+        assert!(!mediapm_dir.join("document/v16.ncl").exists());
+        assert!(!mediapm_dir.join("runtime/v16.ncl").exists());
+        assert!(!mediapm_dir.join("hierarchy/v16.ncl").exists());
+        assert!(!mediapm_dir.join("auth/v16.ncl").exists());
+        assert!(!mediapm_dir.join("media/v16.ncl").exists());
+        assert!(!conductor_dir.join("mod.ncl").exists());
+        assert!(!conductor_dir.join("versions/v13.ncl").exists());
+        assert!(!conductor_dir.join("tools/v13.ncl").exists());
+
+        // Unknown files preserved; non-empty old dirs preserved.
+        assert_eq!(std::fs::read_to_string(mediapm_dir.join("notes.txt")).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(mediapm_dir.join("versions/keep.txt")).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(conductor_dir.join("versions/keep.txt")).unwrap(),
+            "keep"
+        );
+        assert!(mediapm_dir.join("versions").is_dir(), "non-empty old dir preserved");
+        // Stale old-layout NCL files removed even when dir has other generated files.
+        assert!(!mediapm_dir.join("auth/v16.ncl").exists());
+        assert!(mediapm_dir.join("auth").is_dir(), "auth dir kept (json schema lives here)");
+        // Empty old dirs pruned.
+        for d in ["shared", "document", "runtime", "hierarchy", "media"] {
+            let p = mediapm_dir.join(d);
+            if p.exists() {
+                let kids: Vec<_> =
+                    std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()).collect();
+                panic!("{d} still exists with {kids:?}");
+            }
+        }
+        assert!(!conductor_dir.join("tools").exists());
+
         #[cfg(unix)]
         let inode = {
             use std::os::unix::fs::MetadataExt as _;
-            std::fs::metadata(mediapm_dir.join("document/v16.ncl")).expect("meta").ino()
+            std::fs::metadata(mediapm_dir.join("config/v16.ncl")).expect("meta").ino()
         };
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let inode2 =
-                std::fs::metadata(mediapm_dir.join("document/v16.ncl")).expect("meta").ino();
+            let inode2 = std::fs::metadata(mediapm_dir.join("config/v16.ncl")).expect("meta").ino();
             assert_eq!(inode2, inode, "unchanged export must not rewrite");
         }
+    }
+
+    fn collect_schema_json_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                .map(|entry| entry.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for child in entries {
+                if child.is_dir() {
+                    stack.push(child);
+                } else if child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".schema.json"))
+                {
+                    out.push(child);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn assert_flat_schema_layout(
+        root: &std::path::Path,
+        files: &[std::path::PathBuf],
+        allowed: &[&str],
+    ) {
+        for path in files {
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let parts: Vec<String> =
+                rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+            assert_eq!(
+                parts.len(),
+                2,
+                "flat schema path expected <type>/vN.schema.json: {}",
+                rel.display()
+            );
+            assert!(
+                allowed.contains(&parts[0].as_str()),
+                "unexpected type dir {} in {}",
+                parts[0],
+                rel.display()
+            );
+            let name = &parts[1];
+            assert!(
+                name.starts_with('v') && name.ends_with(".schema.json"),
+                "unexpected schema name: {}",
+                rel.display()
+            );
+            let n = &name[1..name.len() - ".schema.json".len()];
+            assert!(
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()),
+                "non-numeric version in {}",
+                rel.display()
+            );
+        }
+    }
+
+    fn assert_schema_provenance_and_shape(files: &[std::path::PathBuf], root_name: &str) {
+        let mut titles = std::collections::BTreeSet::new();
+        for path in files {
+            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("json schema parses");
+            assert_eq!(
+                value.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "meta-schema: {}",
+                path.display()
+            );
+            let title = value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let description =
+                value.get("description").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            assert!(!title.is_empty(), "missing title {}", path.display());
+            assert!(!description.is_empty(), "missing description {}", path.display());
+            assert!(
+                titles.insert(title.clone()),
+                "duplicate schema title in {root_name} root: {title}"
+            );
+            assert_eq!(
+                value.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "{}",
+                path.display()
+            );
+            assert!(
+                value.get("properties").is_some() || value.get("anyOf").is_some(),
+                "schema shape missing: {}",
+                path.display()
+            );
+        }
+    }
+
+    fn assert_schema_version_specific_properties(mediapm_dir: &std::path::Path) {
+        let read = |p: &std::path::Path| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+        };
+        let cache_v1 = read(&mediapm_dir.join("cache-materialization/v1.schema.json"));
+        let cache_v2 = read(&mediapm_dir.join("cache-materialization/v2.schema.json"));
+        assert_eq!(cache_v1.pointer("/properties/version/const"), Some(&serde_json::json!(1)));
+        assert_eq!(cache_v2.pointer("/properties/version/const"), Some(&serde_json::json!(2)));
+        let record_props =
+            |root: &serde_json::Value| -> serde_json::Map<String, serde_json::Value> {
+                let ap = root
+                    .pointer("/properties/outputs/additionalProperties")
+                    .expect("outputs.additionalProperties");
+                let schema = if let Some(r) = ap.get("$ref").and_then(|s| s.as_str()) {
+                    let name = r.rsplit('/').next().expect("$ref name");
+                    root.pointer(&format!("/$defs/{name}"))
+                        .unwrap_or_else(|| panic!("missing $defs/{name}"))
+                } else {
+                    ap
+                };
+                schema
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .expect("record properties")
+                    .clone()
+            };
+        let v1_rec = record_props(&cache_v1);
+        let v2_rec = record_props(&cache_v2);
+        assert!(
+            !v1_rec.contains_key("zip_member_source"),
+            "cache v1 must not have zip_member_source"
+        );
+        assert!(v2_rec.contains_key("zip_member_source"), "cache v2 must have zip_member_source");
+
+        let state_v1 = read(&mediapm_dir.join("state/v1.schema.json"));
+        let any_of = state_v1.get("anyOf").and_then(|v| v.as_array()).expect("state v1 anyOf");
+        assert!(
+            any_of.iter().any(|v| v.pointer("/properties/state").is_some()),
+            "state v1 wrapper form described"
+        );
+        assert!(
+            any_of
+                .iter()
+                .any(|v| v.pointer("/properties/managed_files/type").and_then(|t| t.as_str())
+                    == Some("object")),
+            "state v1 flat-map form described"
+        );
+        assert!(
+            any_of
+                .iter()
+                .any(|v| v.pointer("/properties/managed_files/type").and_then(|t| t.as_str())
+                    == Some("array")),
+            "state v1 flat-set form described"
+        );
+    }
+
+    fn assert_stale_nested_schema_cleanup(
+        mediapm_dir: &std::path::Path,
+        conductor_dir: &std::path::Path,
+    ) {
+        let stale_nested = mediapm_dir.join("cache/materialization/v2.schema.json");
+        let stale_nested_dir = mediapm_dir.join("cache/materialization");
+        std::fs::create_dir_all(&stale_nested_dir).unwrap();
+        std::fs::write(&stale_nested, "{}\n").unwrap();
+        std::fs::write(stale_nested_dir.join("keep.txt"), "keep").unwrap();
+        let stale_cas = mediapm_dir.join("cas/metadata/v3.schema.json");
+        std::fs::create_dir_all(stale_cas.parent().unwrap()).unwrap();
+        std::fs::write(&stale_cas, "{}\n").unwrap();
+        export_config_contracts(Some(mediapm_dir), Some(conductor_dir))
+            .expect("re-export with stale nested");
+        assert!(!stale_nested.exists(), "stale nested cache schema removed");
+        assert!(!stale_cas.exists(), "stale nested cas schema removed");
+        assert_eq!(std::fs::read_to_string(stale_nested_dir.join("keep.txt")).unwrap(), "keep");
+        assert!(
+            mediapm_dir.join("cache/materialization").exists(),
+            "non-empty nested cache/materialization preserved"
+        );
+        assert!(mediapm_dir.join("cache").exists(), "non-empty nested cache parent preserved");
+        assert!(!mediapm_dir.join("cas/metadata").exists(), "emptied nested cas/metadata pruned");
+        assert!(!mediapm_dir.join("cas").exists(), "emptied nested cas pruned");
     }
 
     #[test]
@@ -1192,47 +1629,54 @@ mod tests {
         let conductor_dir = dir.path().join("conductor");
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
 
-        let expected = [
-            mediapm_dir.join("state/v5.schema.json"),
-            mediapm_dir.join("auth/v6.schema.json"),
-            mediapm_dir.join("cache/materialization/v2.schema.json"),
-            mediapm_dir.join("cas/metadata/v3.schema.json"),
-            mediapm_dir.join("user-config/v1.schema.json"),
-            conductor_dir.join("state/v7.schema.json"),
-            conductor_dir.join("cas/metadata/v3.schema.json"),
-        ];
-        for path in &expected {
-            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let value: serde_json::Value =
-                serde_json::from_slice(&bytes).expect("json schema parses");
-            assert_eq!(
-                value.get("type").and_then(|v| v.as_str()),
-                Some("object"),
-                "{}",
-                path.display()
-            );
-            assert!(
-                value.get("title").and_then(|v| v.as_str()).is_some(),
-                "missing title {}",
-                path.display()
-            );
-            assert!(
-                value.get("description").and_then(|v| v.as_str()).is_some(),
-                "missing description {}",
-                path.display()
-            );
+        let mut expected_mediapm: Vec<std::path::PathBuf> = Vec::new();
+        for (name, versions) in [
+            ("state", 5u32),
+            ("auth", 6u32),
+            ("cache-materialization", 2u32),
+            ("cas-metadata", 3u32),
+            ("user-config", 1u32),
+        ] {
+            for v in 1..=versions {
+                expected_mediapm.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
+            }
         }
+        expected_mediapm.sort();
+        let mut expected_conductor: Vec<std::path::PathBuf> = Vec::new();
+        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
+            for v in 1..=versions {
+                expected_conductor.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
+            }
+        }
+        expected_conductor.sort();
+
+        let actual_mediapm = collect_schema_json_files(&mediapm_dir);
+        let actual_conductor = collect_schema_json_files(&conductor_dir);
+        assert_eq!(actual_mediapm, expected_mediapm, "mediapm JSON schema tree");
+        assert_eq!(actual_conductor, expected_conductor, "conductor JSON schema tree");
+        assert_flat_schema_layout(
+            &mediapm_dir,
+            &actual_mediapm,
+            &["state", "auth", "cache-materialization", "cas-metadata", "user-config"],
+        );
+        assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
+
+        assert_schema_provenance_and_shape(&actual_mediapm, "mediapm");
+        assert_schema_provenance_and_shape(&actual_conductor, "conductor");
+        assert_schema_version_specific_properties(&mediapm_dir);
+        assert_stale_nested_schema_cleanup(&mediapm_dir, &conductor_dir);
 
         #[cfg(unix)]
         let inode = {
             use std::os::unix::fs::MetadataExt as _;
-            std::fs::metadata(&expected[0]).expect("meta").ino()
+            std::fs::metadata(mediapm_dir.join("state/v5.schema.json")).expect("meta").ino()
         };
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let inode2 = std::fs::metadata(&expected[0]).expect("meta").ino();
+            let inode2 =
+                std::fs::metadata(mediapm_dir.join("state/v5.schema.json")).expect("meta").ino();
             assert_eq!(inode2, inode, "unchanged json schema export must not rewrite");
         }
     }
@@ -1247,11 +1691,11 @@ mod tests {
         let schema_cases = [
             mediapm_dir.join("state/v5.schema.json"),
             mediapm_dir.join("auth/v6.schema.json"),
-            mediapm_dir.join("cache/materialization/v2.schema.json"),
-            mediapm_dir.join("cas/metadata/v3.schema.json"),
+            mediapm_dir.join("cache-materialization/v2.schema.json"),
+            mediapm_dir.join("cas-metadata/v3.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
-            conductor_dir.join("cas/metadata/v3.schema.json"),
+            conductor_dir.join("cas-metadata/v3.schema.json"),
         ];
         for path in &schema_cases {
             let schema: serde_json::Value =
@@ -1266,7 +1710,11 @@ mod tests {
             assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("object"));
             assert!(schema.get("title").and_then(|v| v.as_str()).is_some());
             assert!(schema.get("description").and_then(|v| v.as_str()).is_some());
-            assert!(schema.get("properties").is_some(), "properties: {}", path.display());
+            assert!(
+                schema.get("properties").is_some() || schema.get("anyOf").is_some(),
+                "shape: {}",
+                path.display()
+            );
         }
 
         // mediapm state sample round-trip + $schema
@@ -1347,15 +1795,23 @@ mod tests {
         schema_paths.dedup();
         assert!(!schema_paths.is_empty(), "expected exported JSON schemas in both roots");
 
-        let expected = [
-            mediapm_dir.join("state/v5.schema.json"),
-            mediapm_dir.join("auth/v6.schema.json"),
-            mediapm_dir.join("cache/materialization/v2.schema.json"),
-            mediapm_dir.join("cas/metadata/v3.schema.json"),
-            mediapm_dir.join("user-config/v1.schema.json"),
-            conductor_dir.join("state/v7.schema.json"),
-            conductor_dir.join("cas/metadata/v3.schema.json"),
-        ];
+        let mut expected = Vec::new();
+        for (name, versions) in [
+            ("state", 5u32),
+            ("auth", 6u32),
+            ("cache-materialization", 2u32),
+            ("cas-metadata", 3u32),
+            ("user-config", 1u32),
+        ] {
+            for v in 1..=versions {
+                expected.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
+            }
+        }
+        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
+            for v in 1..=versions {
+                expected.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
+            }
+        }
         for path in &expected {
             assert!(
                 schema_paths.contains(path),
@@ -1391,8 +1847,8 @@ mod tests {
                 path.display()
             );
             assert!(
-                schema.get("properties").is_some(),
-                "provenance: properties present: {}",
+                schema.get("properties").is_some() || schema.get("anyOf").is_some(),
+                "provenance: schema shape present: {}",
                 path.display()
             );
         }

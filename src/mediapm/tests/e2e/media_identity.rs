@@ -144,7 +144,8 @@ fn read_synced_state(
 async fn sync_rejects_media_id_with_splitting_shape_and_writes_nothing()
 -> Result<(), mediapm::MediaPmError> {
     for (media_id, rule, sanitized_spelling) in SPLITTING_MEDIA_IDS {
-        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Default).await?;
+        let (outcome, root) =
+            Box::pin(sync_media_id(media_id, SanitizeNamesConfig::Default)).await?;
 
         let error = outcome
             .as_ref()
@@ -184,7 +185,8 @@ async fn sync_rejects_media_id_with_splitting_shape_and_writes_nothing()
 async fn refused_media_id_leaves_no_state_row_under_either_spelling()
 -> Result<(), mediapm::MediaPmError> {
     for (media_id, _rule, sanitized_spelling) in SPLITTING_MEDIA_IDS {
-        let (outcome, root) = sync_media_id(media_id, SanitizeNamesConfig::Default).await?;
+        let (outcome, root) =
+            Box::pin(sync_media_id(media_id, SanitizeNamesConfig::Default)).await?;
         assert!(
             outcome.is_err(),
             "the splitting media id '{media_id}' must be refused, got {outcome:?}"
@@ -266,7 +268,7 @@ async fn sync_unreferenced_media_id(
 async fn sync_rejects_unreferenced_media_id_with_splitting_shape()
 -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) =
-        sync_unreferenced_media_id(UNREFERENCED_SPLITTING_MEDIA_ID_PLACEHOLDER).await?;
+        Box::pin(sync_unreferenced_media_id(UNREFERENCED_SPLITTING_MEDIA_ID_PLACEHOLDER)).await?;
 
     let error = outcome.as_ref().err().unwrap_or_else(|| {
         panic!(
@@ -298,7 +300,7 @@ async fn sync_rejects_unreferenced_media_id_with_splitting_shape()
 /// are refused, so the ids the tree already uses keep working.
 #[tokio::test]
 async fn sync_accepts_plain_media_id() -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default).await?;
+    let (outcome, root) = Box::pin(sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default)).await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
     assert!(
@@ -321,7 +323,7 @@ async fn sync_accepts_plain_media_id() -> Result<(), mediapm::MediaPmError> {
 #[tokio::test]
 async fn state_key_and_materialized_path_share_one_media_id_spelling()
 -> Result<(), mediapm::MediaPmError> {
-    let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default).await?;
+    let (outcome, root) = Box::pin(sync_media_id(MEDIA_ID, SanitizeNamesConfig::Default)).await?;
     let summary = outcome?;
     assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
 

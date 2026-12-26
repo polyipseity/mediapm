@@ -11,6 +11,9 @@ mod demo_hierarchy_golden;
 mod demo_online;
 /// A local media source stages the bytes its content hash names.
 mod local_source_staging;
+/// End-to-end sanitize ownership: per-component flatten/interpolate/validate/commit.
+#[cfg(unix)]
+mod materialization_sanitize_ownership;
 /// The committed media fixture the offline demo asserts against.
 mod media_fixture;
 /// Hermetic media-tagger metadata-stage tests over a mocked network.

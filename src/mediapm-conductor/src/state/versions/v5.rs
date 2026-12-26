@@ -47,6 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_cas::Hash;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::v4;
@@ -71,7 +72,7 @@ pub(crate) const fn is_conductor_state_version_v5(marker: u32) -> bool {
 ///
 /// Mirrors the runtime `SaveMode` spelling (`"false"`, `"true"`, `"full"`) so a
 /// spec written by one representation decodes into the other unchanged.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SaveModeV5 {
     /// Do not persist this output.
@@ -100,7 +101,7 @@ const fn is_save_mode_true_v5(mode: &SaveModeV5) -> bool {
 /// The shape is the runtime `OutputCaptureSpec` as persisted with the entry
 /// that recorded it. `save` is omitted when it is the default, matching the
 /// config document's own serialization so a spec has one spelling everywhere.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutputCaptureSpecV5 {
     /// Logical output name.
@@ -133,14 +134,14 @@ const fn default_include_topmost_folder_v5() -> bool {
 ///
 /// A tuple struct has no map for serde to reject unknown keys in, so the
 /// strictness lives on the structs that contain it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct WireTimestampV5(
     /// Nanoseconds since Unix epoch.
     pub u64,
 );
 
 /// One step, named by the workflow it belongs to and the id it has inside it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepRefV5 {
     /// Workflow the step belongs to.
@@ -157,7 +158,7 @@ pub(crate) struct StepRefV5 {
 /// `capture: None` is the migration's "spec unknown" sentinel: an entry
 /// carried over from V2 recorded no spec, and no declared spec equals `None`,
 /// so such an entry never satisfies a capture request that names a spec.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapturedOutputV5 {
     /// CAS content hash of the captured bytes.
@@ -168,7 +169,7 @@ pub(crate) struct CapturedOutputV5 {
 }
 
 /// V5 tool-call instance, filed under its own content-addressed key.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolCallInstanceV5 {
     /// Tool call identifier: the unified tools-catalog map key.
@@ -214,7 +215,7 @@ pub(crate) struct ToolCallInstanceV5 {
 }
 
 /// V5 auxiliary metadata: the GC epoch and the GC seed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AuxDataV5 {
     /// Conductor GC epoch: the clock reference ages are measured from.
@@ -232,8 +233,12 @@ impl Default for AuxDataV5 {
 }
 
 /// V5 orchestration state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor state v5",
+    description = "Conductor persisted orchestration state (version 5, historical). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct ConductorStateV5 {
     /// Schema version marker; always [`CONDUCTOR_STATE_VERSION_V5`] when this
     /// build writes, and the dispatch key a reader selects on.
@@ -242,6 +247,32 @@ pub(crate) struct ConductorStateV5 {
     pub tool_call_instances: BTreeMap<Hash, ToolCallInstanceV5>,
     /// Auxiliary metadata: the GC epoch and the GC seed.
     pub aux: AuxDataV5,
+}
+
+/// Returns the JSON Schema for the conductor state v5 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ConductorStateV5))
+        .expect("conductor state v5 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor state v5".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor persisted orchestration state (version 5, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":5,"format":"uint32","minimum":0,"description":"Schema version marker."}),
+            );
+        }
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------

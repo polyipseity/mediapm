@@ -376,14 +376,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (16 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 16"
+        mod_source.contains("current_version = (17 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 17"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]"
         ),
-        "mod.ncl must export supported_versions through 16"
+        "mod.ncl must export supported_versions through 17"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,16 +391,16 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v16_migration.validate_document_v16"),
+        mod_source.contains("validate_document = v17_migration.validate_document_v17"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v16_migration.envelope_contract_v16"),
+        mod_source.contains("envelope_contract = v17_migration.envelope_contract_v17"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("import \"versions/v16.ncl\""),
-        "mod.ncl must import the active version through the versions/ layout"
+        mod_source.contains("import \"v17.ncl\""),
+        "mod.ncl must import the active version file by relative name"
     );
     assert!(
         mod_source.contains("std.number.is_integer"),
@@ -1116,106 +1116,84 @@ fn assert_exported_sources(export_dir: &std::path::Path, label: &str, expected: 
 
 fn mediapm_expected_exported_sources() -> Vec<(&'static str, String)> {
     vec![
-        ("mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
-        ("versions/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
-        ("versions/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
-        ("versions/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
-        ("versions/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
-        ("versions/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
-        ("versions/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
-        ("versions/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
-        ("versions/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
-        ("versions/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
-        ("versions/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
-        ("versions/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
-        ("versions/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
-        ("versions/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
-        ("versions/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
-        ("versions/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
-        ("versions/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
-        ("shared/v16.ncl", ncl(include_str!("../../src/config/versions/v16/shared.ncl"))),
-        ("document/v16.ncl", ncl(include_str!("../../src/config/versions/v16/document.ncl"))),
-        ("runtime/v16.ncl", ncl(include_str!("../../src/config/versions/v16/runtime.ncl"))),
-        ("hierarchy/v16.ncl", ncl(include_str!("../../src/config/versions/v16/hierarchy.ncl"))),
-        ("auth/v16.ncl", ncl(include_str!("../../src/config/versions/v16/auth.ncl"))),
-        ("media/v16.ncl", ncl(include_str!("../../src/config/versions/v16/media.ncl"))),
+        ("config/mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
+        ("config/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
+        ("config/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
+        ("config/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
+        ("config/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
+        ("config/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
+        ("config/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
+        ("config/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
+        ("config/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
+        ("config/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
+        ("config/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
+        ("config/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
+        ("config/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
+        ("config/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
+        ("config/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
+        ("config/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
+        ("config/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
+        ("config/v17.ncl", ncl(include_str!("../../src/config/versions/v17.ncl"))),
     ]
 }
 
 fn conductor_expected_exported_sources() -> Vec<(&'static str, String)> {
     vec![
-        ("mod.ncl", ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl"))),
         (
-            "versions/v1.ncl",
+            "config/mod.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl")),
+        ),
+        (
+            "config/v1.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v1.ncl")),
         ),
         (
-            "versions/v2.ncl",
+            "config/v2.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v2.ncl")),
         ),
         (
-            "versions/v3.ncl",
+            "config/v3.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v3.ncl")),
         ),
         (
-            "versions/v4.ncl",
+            "config/v4.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v4.ncl")),
         ),
         (
-            "versions/v5.ncl",
+            "config/v5.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v5.ncl")),
         ),
         (
-            "versions/v6.ncl",
+            "config/v6.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v6.ncl")),
         ),
         (
-            "versions/v7.ncl",
+            "config/v7.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v7.ncl")),
         ),
         (
-            "versions/v8.ncl",
+            "config/v8.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v8.ncl")),
         ),
         (
-            "versions/v9.ncl",
+            "config/v9.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v9.ncl")),
         ),
         (
-            "versions/v10.ncl",
+            "config/v10.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v10.ncl")),
         ),
         (
-            "versions/v11.ncl",
+            "config/v11.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v11.ncl")),
         ),
         (
-            "versions/v12.ncl",
+            "config/v12.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v12.ncl")),
         ),
         (
-            "versions/v13.ncl",
+            "config/v13.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13.ncl")),
-        ),
-        (
-            "shared/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/shared.ncl")),
-        ),
-        (
-            "document/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/document.ncl")),
-        ),
-        (
-            "runtime/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/runtime.ncl")),
-        ),
-        (
-            "tools/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/tools.ncl")),
-        ),
-        (
-            "workflows/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13/workflows.ncl")),
         ),
     ]
 }
@@ -1232,21 +1210,21 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
     assert_exported_sources(&conductor_dir, "conductor", &conductor_expected_exported_sources());
 
     let mediapm_registry =
-        std::fs::read_to_string(export_dir.join("mod.ncl")).expect("read mod.ncl");
+        std::fs::read_to_string(export_dir.join("config/mod.ncl")).expect("read mod.ncl");
     for version in 1..=16 {
-        let import = format!("\"versions/v{version}.ncl\"");
+        let import = format!("import \"v{version}.ncl\"");
         assert!(
             mediapm_registry.contains(&import),
-            "mediapm mod.ncl must import {import}, so the export must carry it"
+            "mediapm mod.ncl must import v{version}.ncl by relative name"
         );
     }
     let conductor_registry =
-        std::fs::read_to_string(conductor_dir.join("mod.ncl")).expect("read mod.ncl");
+        std::fs::read_to_string(conductor_dir.join("config/mod.ncl")).expect("read mod.ncl");
     for version in 1..=13 {
-        let import = format!("\"versions/v{version}.ncl\"");
+        let import = format!("import \"v{version}.ncl\"");
         assert!(
             conductor_registry.contains(&import),
-            "conductor mod.ncl must import {import}, so the export must carry it"
+            "conductor mod.ncl must import v{version}.ncl by relative name"
         );
     }
 }
@@ -1254,7 +1232,7 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
 /// The export publishes Nickel contract sources and generated JSON schema
 /// companions; no other file kind survives beside them.
 #[test]
-fn regression_no_json_schema_is_exported() {
+fn regression_export_contains_only_contracts_and_json_schemas() {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read export dir") {
             let path = entry.expect("export dir entry").path();
@@ -1305,7 +1283,7 @@ fn partial_export_writes_only_the_requested_contract_set() {
     let omitted_mediapm = dir.path().join("mediapm-omitted");
     mediapm::export_config_contracts(None, Some(&conductor_only)).expect("export conductor only");
     assert!(
-        conductor_only.join("mod.ncl").is_file(),
+        conductor_only.join("config").join("mod.ncl").is_file(),
         "the requested conductor contract must be exported"
     );
     assert!(
@@ -1317,7 +1295,7 @@ fn partial_export_writes_only_the_requested_contract_set() {
     let omitted_conductor = dir.path().join("conductor-omitted");
     mediapm::export_config_contracts(Some(&mediapm_only), None).expect("export mediapm only");
     assert!(
-        mediapm_only.join("mod.ncl").is_file(),
+        mediapm_only.join("config").join("mod.ncl").is_file(),
         "the requested mediapm contract must be exported"
     );
     assert!(
@@ -2096,4 +2074,283 @@ fn strict_playlist_path_mode_rejects_unknown_words() {
         let result = decode_document_bounded(&doc);
         assert_eq!(result.is_ok(), ok, "path = {mode:?} must be {ok} to load");
     }
+}
+
+// ---------------------------------------------------------------------------
+// V17 sanitize ownership (E7 / R1-R6)
+// ---------------------------------------------------------------------------
+
+/// R1: v17 rejects a global `sanitize_paths = true` (legacy bool).
+#[test]
+fn strict_v17_sanitize_paths_rejects_true() {
+    let err = decode_error_bounded(
+        r"{ version = 17, runtime = { materialization = { sanitize_paths = true } } }",
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_paths")
+            || err.to_ascii_lowercase().contains("default"),
+        "v17 must reject sanitize_paths = true: {err}"
+    );
+}
+
+/// R1: v17 rejects a global `sanitize_paths = null`.
+#[test]
+fn strict_v17_sanitize_paths_rejects_null() {
+    let err = decode_error_bounded(
+        r"{ version = 17, runtime = { materialization = { sanitize_paths = null } } }",
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_paths")
+            || err.to_ascii_lowercase().contains("default"),
+        "v17 must reject sanitize_paths = null: {err}"
+    );
+}
+
+/// R1: v17 rejects an unknown string for global `sanitize_paths`.
+#[test]
+fn strict_v17_sanitize_paths_rejects_bad_string() {
+    let err = decode_error_bounded(
+        r#"{ version = 17, runtime = { materialization = { sanitize_paths = "inherit" } } }"#,
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_paths")
+            || err.to_ascii_lowercase().contains("inherit"),
+        "v17 must reject sanitize_paths = \"inherit\": {err}"
+    );
+}
+
+/// R1: v17 rejects a per-node `sanitize_names = true`.
+#[test]
+fn strict_v17_sanitize_names_rejects_true() {
+    let err = decode_error_bounded(
+        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = true }] }"#,
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_names")
+            || err.to_ascii_lowercase().contains("inherit"),
+        "v17 must reject sanitize_names = true: {err}"
+    );
+}
+
+/// R1: v17 rejects a per-node `sanitize_names = null`.
+#[test]
+fn strict_v17_sanitize_names_rejects_null() {
+    let err = decode_error_bounded(
+        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = null }] }"#,
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_names")
+            || err.to_ascii_lowercase().contains("inherit"),
+        "v17 must reject sanitize_names = null: {err}"
+    );
+}
+
+/// R1: v17 rejects an unknown string for per-node `sanitize_names`.
+#[test]
+fn strict_v17_sanitize_names_rejects_bad_string() {
+    let err = decode_error_bounded(
+        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = "bogus" }] }"#,
+    );
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_names")
+            || err.to_ascii_lowercase().contains("bogus"),
+        "v17 must reject sanitize_names = \"bogus\": {err}"
+    );
+}
+
+/// R1: v17 rejects a fractional version marker.
+#[test]
+fn strict_v17_rejects_fractional_version() {
+    let err = decode_error_bounded(r"{ version = 17.5 }");
+    assert!(!err.is_empty(), "fractional version must be rejected");
+}
+
+/// R1: v17 rejects an unknown field at the top level (containment/closed record).
+#[test]
+fn strict_v17_rejects_unknown_top_level_field() {
+    let err = decode_error_bounded(r#"{ version = 17, sanitize_paths = "default" }"#);
+    assert!(
+        err.to_ascii_lowercase().contains("sanitize_paths")
+            || err.to_ascii_lowercase().contains("unknown")
+            || err.to_ascii_lowercase().contains("extra"),
+        "v17 must reject unknown top-level field: {err}"
+    );
+}
+
+/// R2: a minimal v17 document round-trips through the production load path.
+#[test]
+fn regression_v17_minimal_document_round_trips() {
+    let doc = decode_document(r"{ version = 17 }").expect("minimal v17 document must load");
+    assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
+    assert_eq!(doc.version, 17);
+    assert_eq!(
+        mediapm::config::versions::resolve_sanitize_paths(&doc.runtime),
+        mediapm::config::SanitizePathsConfig::Default,
+        "default global sanitize_paths must be \"default\""
+    );
+}
+
+/// R3: v16 `sanitize_paths = true` migrates to v17 `"default"` and validates.
+#[test]
+fn regression_v16_to_v17_migrates_global_sanitize_true_to_default() {
+    let source = r"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { sanitize_paths = true } } })";
+    let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
+    assert_eq!(migrated["version"].as_f64(), Some(17.0));
+    assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
+    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
+        .expect("migrated document must satisfy v17 contract");
+}
+
+/// R3: legacy v16 `path_sanitization` name migrates to v17 `sanitize_paths`.
+#[test]
+fn regression_v16_to_v17_migrates_legacy_path_sanitization_name() {
+    let source = r"shared.migrate_to 17 ({ version = 16, runtime = { materialization = { path_sanitization = true } } })";
+    let migrated =
+        evaluate_mod_ncl_expression(source).expect("legacy path_sanitization must migrate");
+    assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
+    assert!(migrated["runtime"]["materialization"].get("path_sanitization").is_none());
+    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
+        .expect("migrated document must satisfy v17 contract");
+}
+
+/// R3: v16 node `sanitize_names = true` migrates recursively to `"inherit"`.
+#[test]
+fn regression_v16_to_v17_migrates_node_sanitize_true_to_inherit_recursively() {
+    let source = r#"shared.migrate_to 17 ({
+          version = 16,
+          hierarchy = [
+            { kind = "folder", path = "A", sanitize_names = true, children = [
+              { kind = "media", path = "b", sanitize_names = true, media_id = "m", variant = "v" },
+              { kind = "folder", path = "C", sanitize_names = false, children = [
+                { kind = "media", path = "d", media_id = "m2", variant = "v" }
+              ] }
+            ] }
+          ]
+        })"#;
+    let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
+    assert_eq!(migrated["version"].as_f64(), Some(17.0));
+    assert_eq!(migrated["hierarchy"][0]["sanitize_names"].as_str(), Some("inherit"));
+    assert_eq!(migrated["hierarchy"][0]["children"][0]["sanitize_names"].as_str(), Some("inherit"));
+    assert_eq!(migrated["hierarchy"][0]["children"][1]["sanitize_names"].as_bool(), Some(false));
+    assert!(
+        migrated["hierarchy"][0]["children"][1]["children"][0].get("sanitize_names").is_none(),
+        "missing sanitize_names must remain missing"
+    );
+    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
+        .expect("migrated document must satisfy v17 contract");
+}
+
+/// R3: v16 false/object/missing sanitize settings are preserved by migration.
+#[test]
+fn regression_v16_to_v17_preserves_false_object_and_missing_sanitize() {
+    let source = r#"shared.migrate_to 17 ({
+          version = 16,
+          runtime = { materialization = { sanitize_paths = false } },
+          hierarchy = [
+            { kind = "folder", path = "A", sanitize_names = { ":" = "_" }, children = [
+              { kind = "media", path = "b", media_id = "m", variant = "v" }
+            ] }
+          ]
+        })"#;
+    let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
+    assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_bool(), Some(false));
+    assert_eq!(migrated["hierarchy"][0]["sanitize_names"][":"].as_str(), Some("_"));
+    assert!(migrated["hierarchy"][0]["children"][0].get("sanitize_names").is_none());
+    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
+        .expect("migrated document must satisfy v17 contract");
+}
+
+/// R3/R2: v16->v17->v16 round trip preserves legacy sanitize fixtures.
+#[test]
+fn regression_v16_v17_v16_round_trip_preserves_sanitize_fixtures() {
+    let round_tripped = evaluate_mod_ncl_expression(
+        r#"shared.migrate_to 16 (shared.migrate_to 17 ({
+          version = 16,
+          runtime = { materialization = { sanitize_paths = true } },
+          hierarchy = [
+            { kind = "folder", path = "A", sanitize_names = true, children = [
+              { kind = "folder", path = "B", sanitize_names = false }
+            ] }
+          ]
+        }))"#,
+    )
+    .expect("v16->v17->v16 round trip must evaluate");
+    assert_eq!(round_tripped["version"].as_f64(), Some(16.0));
+    assert_eq!(round_tripped["runtime"]["materialization"]["sanitize_paths"].as_bool(), Some(true));
+    assert_eq!(round_tripped["hierarchy"][0]["sanitize_names"].as_bool(), Some(true));
+    assert_eq!(
+        round_tripped["hierarchy"][0]["children"][0]["sanitize_names"].as_bool(),
+        Some(false)
+    );
+}
+
+/// R3: v17->v16 projects node `"default"` to explicit built-in map (documented lossy projection).
+#[test]
+fn regression_v17_to_v16_projects_node_default_to_builtin_map() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"shared.migrate_to 16 ({
+          version = 17,
+          runtime = { materialization = { sanitize_paths = "default" } },
+          hierarchy = [
+            { kind = "folder", path = "A", sanitize_names = "default" },
+            { kind = "folder", path = "B", sanitize_names = "inherit" }
+          ]
+        })"#,
+    )
+    .expect("v17->v16 migration must evaluate");
+    assert_eq!(migrated["version"].as_f64(), Some(16.0));
+    assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_bool(), Some(true));
+    assert_eq!(migrated["hierarchy"][0]["sanitize_names"]["/"].as_str(), Some("_"));
+    assert_eq!(migrated["hierarchy"][0]["sanitize_names"]["\\"].as_str(), Some("_"));
+    assert_eq!(migrated["hierarchy"][0]["sanitize_names"][":"].as_str(), Some("_"));
+    assert_eq!(migrated["hierarchy"][1]["sanitize_names"].as_bool(), Some(true));
+}
+
+/// R4 parity: v17 contract source exposes v17 sanitize contract names and migration.
+#[test]
+fn parity_v17_ncl_exports_sanitize_contracts_and_migration() {
+    let schema = ncl(include_str!("../../src/config/versions/v17.ncl"));
+    assert!(schema.contains("validate_document_v17"), "v17 must export validate_document_v17");
+    assert!(schema.contains("migrate_v16_to_v17"), "v17 must export migrate_v16_to_v17");
+    assert!(schema.contains("SanitizePathsConfigV17"), "v17 must define SanitizePathsConfigV17");
+    assert!(schema.contains("SanitizeNamesConfigV17"), "v17 must define SanitizeNamesConfigV17");
+    assert!(
+        schema.contains("sanitize_paths | SanitizePathsConfigV17"),
+        "v17 must wire global sanitize_paths to SanitizePathsConfigV17"
+    );
+    assert!(
+        schema.contains("sanitize_names | SanitizeNamesConfigV17"),
+        "v17 must wire node sanitize_names to SanitizeNamesConfigV17"
+    );
+}
+
+/// R4 parity: v16 keeps down-migration from v17 and documents lossy projection.
+#[test]
+fn parity_v16_ncl_exports_migration_down_from_v17() {
+    let schema = ncl(include_str!("../../src/config/versions/v16.ncl"));
+    assert!(schema.contains("migrate_v17_to_v16"), "v16 must own down-migration from v17");
+    assert!(
+        schema.contains("Lossy projection"),
+        "v16 down-migration must document lossy projection"
+    );
+}
+
+/// R5: v17 accepts the new sanitize wire values through the production load path.
+#[test]
+fn strict_v17_accepts_new_sanitize_wire_values() {
+    let doc = decode_document(
+        r#"{
+          version = 17,
+          runtime = { materialization = { sanitize_paths = "default" } },
+          hierarchy = [
+            { kind = "folder", path = "A", sanitize_names = "inherit", children = [
+              { kind = "folder", path = "B", sanitize_names = "default" },
+              { kind = "folder", path = "C", sanitize_names = false },
+              { kind = "folder", path = "D", sanitize_names = { ":" = "_" } }
+            ] }
+          ]
+        }"#,
+    )
+    .expect("v17 sanitize wire values must load");
+    assert_eq!(doc.version, 17);
 }

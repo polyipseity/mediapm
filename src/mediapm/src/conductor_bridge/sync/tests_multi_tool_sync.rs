@@ -109,14 +109,11 @@ fn assert_overall_position_reaches_total(
 /// Replays the ops recorded for `bar` and returns
 /// `(added_total, final_total, final_position, set_total_count)`.
 ///
-/// The row's contract is one-way: its total never shrinks and its fill never
-/// recedes. `added_total` is the denominator the row was born with, and the
-/// two finals are what its last op left behind. Any op that moves the row
-/// backward fails here with the recorded values. `set_total_count` lets a
-/// caller require that the total was actually re-set: the recording handle
-/// records every call, unchanged values included, so a zero count means the
-/// monotonicity half of the check judged nothing.
-fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64, u64) {
+/// The row's fill never recedes. Its total is provider-reported and may be
+/// reconciled downward from an initial hint to the measured value, so this
+/// replay does not require monotonic totals. `added_total` is the denominator
+/// the row was born with, and the two finals are what its last op left behind.
+fn replay_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64, u64) {
     let mut added_total = None;
     let mut total = 0u64;
     let mut position = 0u64;
@@ -129,7 +126,6 @@ fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64
             }
             ProgressOp::SetTotal { total: next } => {
                 set_total_count += 1;
-                assert!(*next >= total, "the bar total moved backward: {next} < {total}");
                 total = *next;
             }
             ProgressOp::SetPosition { pos } => {
@@ -142,13 +138,12 @@ fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64
     (added_total.expect("the bar was added"), total, position, set_total_count)
 }
 
-/// Asserts the fetch row's one-way contract against the bytes the fixture served.
+/// Asserts the fetch row's contract against the bytes the fixture served.
 ///
-/// The row opens on the providers' soft size hints, so its `AddBar` total is a
-/// positive upper bound rather than the source count; a measured size can only
-/// undercut it. Replaying the row proves the total never shrank and the fill
-/// never receded, and the fill must end on the served bytes without passing the
-/// hint ceiling.
+/// The row opens on the providers' soft size hints, then reconciles to the
+/// provider-reported measured total (which may shrink from the hint). The fill
+/// never recedes, and the final total/position must equal the measured served
+/// bytes with position <= total.
 fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64) {
     let fetch_bar = recorded
         .iter()
@@ -158,15 +153,15 @@ fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64)
         })
         .expect("the fetch row was added");
     let (hint_total, final_total, final_position, set_total_count) =
-        replay_monotone_bar(recorded, fetch_bar);
+        replay_bar(recorded, fetch_bar);
     assert!(
         set_total_count > 0,
-        "the fetch row never re-set its total, so the replay proves no monotonicity"
+        "the fetch row never re-set its total, so the replay saw no reconciliation"
     );
     assert!(hint_total > 0, "the fetch row opens on the providers' size hints, got 0");
     assert_eq!(
-        final_total, hint_total,
-        "the served size undercuts the hint, so the hint stays the total"
+        final_total, served_bytes,
+        "the fetch row total must reconcile to the measured served bytes"
     );
     assert_eq!(
         final_position, served_bytes,
@@ -316,10 +311,10 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         }
     }
 
-    // The fetch row's denominator is a soft upper bound (the providers' size
-    // hints), not the source count: a measured size may undercut it. What the
-    // contract guarantees is one-way motion, so replay the row instead of
-    // pinning the hint number.
+    // The fetch row opens on the providers' soft size hints, then reconciles
+    // to the provider-reported measured total (which may shrink from the
+    // hint). The fill never recedes, and the final total/position land on the
+    // measured served bytes.
     assert_fetch_bar_contract(&tracker.recorded(), served_bytes);
 
     assert_cas_bar_totals_the_payload(&tracker, served_bytes);

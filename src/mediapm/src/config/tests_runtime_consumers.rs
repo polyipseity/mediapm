@@ -127,7 +127,7 @@ fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     boundary.paths.conductor.step_outputs = std::path::PathBuf::from("outputs");
     boundary.conductor.provisioned_tool_payload_staging =
         mediapm_conductor::PayloadStaging::InPlace;
-    boundary.materialization.sanitize_paths = Some(crate::config::SanitizeNamesConfig::Default);
+    boundary.materialization.sanitize_paths = Some(crate::config::SanitizePathsConfig::Default);
     boundary.environment.platform_inherited_env_vars =
         Some(mediapm_conductor::config::PlatformInheritedEnvVars {
             windows: vec!["PATH".to_string()],

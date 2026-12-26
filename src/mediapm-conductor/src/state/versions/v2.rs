@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_cas::{CasApi, Hash};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::v1;
@@ -47,7 +48,7 @@ pub(crate) const fn is_conductor_state_version_v2(marker: u32) -> bool {
 
 /// V2 persistence save-mode (serde round-trips identically to runtime
 /// [`super::super::OutputSaveMode`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) enum OutputSaveModeV2 {
     #[serde(rename = "Unsaved")]
     Unsaved,
@@ -59,14 +60,14 @@ pub(crate) enum OutputSaveModeV2 {
 
 /// V2 impure timestamp (nanoseconds since Unix epoch, matching runtime
 /// [`mediapm_utils::Timestamp`] wire repr).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct ImpureTimestampV2(
     /// Nanoseconds since Unix epoch.
     pub u64,
 );
 
 /// V2 content-addressed value record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct HashedValueRecordV2 {
     /// CAS content hash of the recorded value.
     pub hash: Hash,
@@ -80,7 +81,7 @@ pub(crate) struct HashedValueRecordV2 {
 /// execution environment, materialized inputs, and captured outputs. Values
 /// are content-addressed (never stored literally); only deterministic
 /// records participate in the instance key.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct ToolCallInstanceV2 {
     /// Content-addressed instance key (see
     /// [`crate::instance_key::derive_instance_key`]).
@@ -119,7 +120,7 @@ pub(crate) struct ToolCallInstanceV2 {
 }
 
 /// V2 per-instance auxiliary metadata (save modes + GC lifecycle).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct InstanceAuxV2 {
     /// Per-output persistence modes keyed by output name.
     pub save_modes: BTreeMap<String, OutputSaveModeV2>,
@@ -134,7 +135,7 @@ impl Default for InstanceAuxV2 {
 }
 
 /// V2 auxiliary metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct AuxDataV2 {
     pub tool_call_instance_counter: u64,
     pub conductor_gc_epoch: ImpureTimestampV2,
@@ -153,11 +154,41 @@ impl Default for AuxDataV2 {
 }
 
 /// V2 inline orchestration state (plain JSON, no CAS envelope).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(
+    title = "mediapm conductor state v2",
+    description = "Conductor persisted orchestration state (version 2, historical). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct ConductorStateV2 {
     pub version: u32,
     pub tool_call_instances: BTreeMap<Hash, ToolCallInstanceV2>,
     pub aux: AuxDataV2,
+}
+
+/// Returns the JSON Schema for the conductor state v2 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ConductorStateV2))
+        .expect("conductor state v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor state v2".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor persisted orchestration state (version 2, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":2,"format":"uint32","minimum":0,"description":"Schema version marker."}),
+            );
+        }
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -174,14 +205,14 @@ pub(crate) struct ConductorStateV2 {
 /// record, so a legacy blob must parse with these fields present and then
 /// drop them. [`legacy_instance_into_v2`] never reads them, which is what the
 /// migration's documented one-way guarantee means.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 struct LegacyResolvedInputV2 {
     key: String,
     value: String,
 }
 
 /// Legacy V2 output reference (pre-redesign shape).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 struct LegacyOutputRefV2 {
     name: String,
     hash: Hash,
@@ -207,7 +238,7 @@ struct LegacyOutputRefV2 {
 /// [`legacy_instance_into_v2`] is where that substitution happens, and it is
 /// the documented one-way guarantee of this migration — nothing the new schema
 /// can use is lost, and nothing is read back out of these fields.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 struct LegacyToolCallInstanceV2 {
     instance_key: String,
     tool_id: String,

@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_cas::Hash;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::v5;
@@ -52,14 +53,16 @@ pub(crate) const fn is_conductor_state_version_v6(marker: u32) -> bool {
 }
 
 /// V6 timestamp (nanoseconds since Unix epoch).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 pub(crate) struct WireTimestampV6(
     /// Nanoseconds since Unix epoch.
     pub u64,
 );
 
 /// V6 env var provenance tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EnvVarSourceV6 {
     /// The document fixed the value as a non-empty literal.
@@ -69,7 +72,7 @@ pub(crate) enum EnvVarSourceV6 {
 }
 
 /// V6 env var record: hashed value and optional provenance tag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvVarEntryV6 {
     /// Hash of the env var value (key material for literal entries).
@@ -80,7 +83,7 @@ pub(crate) struct EnvVarEntryV6 {
 }
 
 /// V6 captured output: capture token, nullable hash fact, and retention fact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapturedOutputV6 {
     /// Capture token/kind string (for example `file:downloads/out.mkv`,
@@ -94,7 +97,7 @@ pub(crate) struct CapturedOutputV6 {
 }
 
 /// V6 step reference, qualified by workflow.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepRefV6 {
     /// Workflow the step belongs to.
@@ -105,7 +108,7 @@ pub(crate) struct StepRefV6 {
 }
 
 /// V6 tool-call instance record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolCallInstanceV6 {
     /// Version whose derivation produced the stored key.
@@ -136,8 +139,12 @@ pub(crate) struct ToolCallInstanceV6 {
 }
 
 /// V6 orchestration state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor state v6",
+    description = "Conductor persisted orchestration state (version 6, historical). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct ConductorStateV6 {
     /// Schema version marker.
     pub version: u32,
@@ -148,6 +155,32 @@ pub(crate) struct ConductorStateV6 {
     pub step_instances: BTreeMap<String, BTreeMap<String, Hash>>,
     /// Recorded tool-call instances keyed by instance key.
     pub tool_call_instances: BTreeMap<Hash, ToolCallInstanceV6>,
+}
+
+/// Returns the JSON Schema for the conductor state v6 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ConductorStateV6))
+        .expect("conductor state v6 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor state v6".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor persisted orchestration state (version 6, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":6,"format":"uint32","minimum":0,"description":"Schema version marker."}),
+            );
+        }
+    }
+    value
 }
 
 /// Migrates a V5 state into the V6 wire shape.

@@ -198,21 +198,16 @@ fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
     }
 }
 
-/// Returns the JSON Schema for the auth v6 wire record.
-pub(crate) fn json_schema_value() -> serde_json::Value {
-    let mut value = serde_json::to_value(schemars::schema_for!(v6::AuthFileV6))
-        .expect("auth schema serializes");
-    if let Some(object) = value.as_object_mut() {
-        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v6".to_owned()));
-        object.insert(
-            "description".to_owned(),
-            serde_json::Value::String(
-                "Mediapm unified credential store (version 6). Generated schema; edit auth.json via mediapm auth commands, not this file."
-                    .to_owned(),
-            ),
-        );
-    }
-    value
+/// Returns JSON Schemas for every readable auth file version.
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![
+        (1, v1::json_schema_value()),
+        (2, v2::json_schema_value()),
+        (3, v3::json_schema_value()),
+        (4, v4::json_schema_value()),
+        (5, v5::json_schema_value()),
+        (6, v6::json_schema_value()),
+    ]
 }
 
 /// Encodes domain types as pretty version-6 JSON terminated by a newline.

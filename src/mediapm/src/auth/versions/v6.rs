@@ -167,6 +167,29 @@ fn default_token_type() -> String {
     "Bearer".to_owned()
 }
 
+/// Returns the JSON Schema for the mediapm auth v6 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(AuthFileV6)).expect("auth v6 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v6".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm unified credential store (version 6). Generated schema; edit auth.json via mediapm auth commands, not this file."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":6,"format":"uint32","minimum":0,"description":"Integer schema version."}),
+            );
+        }
+    }
+    value
+}
+
 impl From<v5::AuthFileV5> for AuthFileV6 {
     fn from(old: v5::AuthFileV5) -> Self {
         let cache = old

@@ -20,7 +20,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::hierarchy_types::SanitizeNamesConfig;
+use crate::config::hierarchy_types::{
+    FlattenedPathComponent, SanitizeNamesConfig, SanitizePathsConfig,
+};
 use crate::error::MediaPmError;
 use crate::path_component::{PathComponent, SanitizePolicy};
 
@@ -351,45 +353,41 @@ pub(super) fn default_sanitize_replacements() -> BTreeMap<char, char> {
     SANITIZED_RESERVED_CHARS.into_iter().map(|ch| (ch, '_')).collect()
 }
 
-/// Builds the [`SanitizePolicy`] for one hierarchy entry.
+/// Builds the [`SanitizePolicy`] for one hierarchy path component.
 ///
-/// Resolution follows the plan's sanitize model:
-/// - per-entry `Default` (`true`) inherits the global policy
-/// - per-entry `Disabled` (`false`) disables sanitization
-/// - per-entry `Custom` overrides the effective global map
-/// - global `Default` uses the built-in reserved-character map
-/// - global `Disabled` disables sanitization
-/// - global `Custom` replaces the built-in map (it does not layer over it)
-pub(super) fn sanitize_policy_for_entry(
-    entry: &SanitizeNamesConfig,
-    global: &SanitizeNamesConfig,
+/// Resolution follows the v17 per-node ownership model:
+/// - component `Inherit` follows the global path policy by construction;
+/// - component `Default` uses the built-in reserved-character map;
+/// - component `Disabled` disables sanitization;
+/// - component `Custom` replaces the map directly (no layering/merging).
+pub(super) fn sanitize_policy_for_component(
+    component_sanitize: &SanitizeNamesConfig,
+    global_sanitize: &SanitizePathsConfig,
     builtin_replacements: &BTreeMap<char, char>,
 ) -> SanitizePolicy {
-    let effective = match entry {
-        SanitizeNamesConfig::Default => global,
-        other => other,
-    };
-    match effective {
+    match component_sanitize {
+        SanitizeNamesConfig::Inherit => {
+            sanitize_policy_for_global_paths(global_sanitize, builtin_replacements)
+        }
         SanitizeNamesConfig::Default => {
-            SanitizePolicy::with_replacements(builtin_replacements, None)
+            SanitizePolicy::from_replacements(builtin_replacements.clone())
         }
         SanitizeNamesConfig::Disabled => SanitizePolicy::disabled(),
-        SanitizeNamesConfig::Custom(map) => {
-            if matches!(entry, SanitizeNamesConfig::Custom(_)) {
-                // Per-entry custom overrides the effective global base.
-                let base: BTreeMap<char, char> = match global {
-                    SanitizeNamesConfig::Default => builtin_replacements.clone(),
-                    SanitizeNamesConfig::Disabled => BTreeMap::new(),
-                    SanitizeNamesConfig::Custom(g) => g.clone(),
-                };
-                let mut replacements = base;
-                replacements.extend(map.iter().map(|(source, target)| (*source, *target)));
-                SanitizePolicy::from_replacements(replacements)
-            } else {
-                // Global custom replaces the built-in map.
-                SanitizePolicy::from_replacements(map.clone())
-            }
+        SanitizeNamesConfig::Custom(map) => SanitizePolicy::from_replacements(map.clone()),
+    }
+}
+
+/// Builds the [`SanitizePolicy`] for the global path-sanitization setting.
+fn sanitize_policy_for_global_paths(
+    global: &SanitizePathsConfig,
+    builtin_replacements: &BTreeMap<char, char>,
+) -> SanitizePolicy {
+    match global {
+        SanitizePathsConfig::Default => {
+            SanitizePolicy::from_replacements(builtin_replacements.clone())
         }
+        SanitizePathsConfig::Disabled => SanitizePolicy::disabled(),
+        SanitizePathsConfig::Custom(map) => SanitizePolicy::from_replacements(map.clone()),
     }
 }
 
@@ -428,24 +426,28 @@ pub(super) fn parse_relative_path_components(
 /// strict validation to resolved hierarchy path components.
 ///
 /// Every component is parsed through [`PathComponent::parse`] under the
-/// [`SanitizePolicy`] selected by `entry_sanitize_names` resolved against
-/// `global_sanitize_names`.
+/// [`SanitizePolicy`] selected by that component's owned sanitization setting
+/// resolved against the global path-sanitization policy.
 ///
 /// # Errors
 ///
 /// Propagates the first component failure, naming the offending component.
 pub(super) fn sanitize_and_validate_components(
-    components: &[String],
-    entry_sanitize_names: &SanitizeNamesConfig,
-    global_sanitize_names: &SanitizeNamesConfig,
+    components: &[FlattenedPathComponent],
+    global_sanitize: &SanitizePathsConfig,
     builtin_replacements: &BTreeMap<char, char>,
 ) -> Result<Vec<PathComponent>, MediaPmError> {
-    let policy = sanitize_policy_for_entry(
-        entry_sanitize_names,
-        global_sanitize_names,
-        builtin_replacements,
-    );
-    components.iter().map(|component| PathComponent::parse(component, &policy)).collect()
+    components
+        .iter()
+        .map(|component| {
+            let policy = sanitize_policy_for_component(
+                &component.sanitize_names,
+                global_sanitize,
+                builtin_replacements,
+            );
+            PathComponent::parse(&component.text, &policy)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -559,11 +561,11 @@ mod tests {
 
     #[test]
     fn sanitize_and_validate_components_disabled() {
-        let components = vec!["a<b".to_string()];
+        let components =
+            vec![FlattenedPathComponent::new("a<b".to_string(), SanitizeNamesConfig::Disabled)];
         let err = sanitize_and_validate_components(
             &components,
-            &SanitizeNamesConfig::Disabled,
-            &SanitizeNamesConfig::Default,
+            &SanitizePathsConfig::Default,
             &BTreeMap::new(),
         )
         .unwrap_err();
@@ -572,12 +574,12 @@ mod tests {
 
     #[test]
     fn sanitize_and_validate_components_enabled() {
-        let components = vec!["a<b".to_string()];
+        let components =
+            vec![FlattenedPathComponent::new("a<b".to_string(), SanitizeNamesConfig::Default)];
         let replacements = BTreeMap::from([('<', '_')]);
         let result = sanitize_and_validate_components(
             &components,
-            &SanitizeNamesConfig::Default,
-            &SanitizeNamesConfig::Default,
+            &SanitizePathsConfig::Default,
             &replacements,
         )
         .unwrap();
@@ -586,19 +588,68 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_and_validate_components_custom_layers_over_defaults() {
-        let components = vec!["a<b:c".to_string()];
+    fn sanitize_and_validate_components_custom_replaces_map_without_layering() {
+        let components = vec![FlattenedPathComponent::new(
+            "a<b:c".to_string(),
+            SanitizeNamesConfig::Custom(BTreeMap::from([(':', '%')])),
+        )];
         let defaults = BTreeMap::from([('<', '_'), (':', '#')]);
-        let custom = BTreeMap::from([(':', '%')]);
+        let err =
+            sanitize_and_validate_components(&components, &SanitizePathsConfig::Default, &defaults)
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("forbidden characters"),
+            "custom map must not inherit builtin '<' replacement: {err}"
+        );
+    }
+
+    #[test]
+    fn sanitize_and_validate_components_applies_policy_per_component() {
+        let components = vec![
+            FlattenedPathComponent::new("folder:name".to_string(), SanitizeNamesConfig::Disabled),
+            FlattenedPathComponent::new("leaf:name".to_string(), SanitizeNamesConfig::Default),
+        ];
+        let defaults = BTreeMap::from([(':', '_')]);
+        let err =
+            sanitize_and_validate_components(&components, &SanitizePathsConfig::Default, &defaults)
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("folder:name"),
+            "disabled folder component must keep its own policy: {err}"
+        );
+
+        let ok_components = vec![
+            FlattenedPathComponent::new("folder".to_string(), SanitizeNamesConfig::Disabled),
+            FlattenedPathComponent::new("leaf:name".to_string(), SanitizeNamesConfig::Default),
+        ];
         let result = sanitize_and_validate_components(
-            &components,
-            &SanitizeNamesConfig::Custom(custom),
-            &SanitizeNamesConfig::Default,
+            &ok_components,
+            &SanitizePathsConfig::Default,
             &defaults,
         )
         .unwrap();
         let rendered: Vec<String> = result.iter().map(PathComponent::to_string).collect();
-        assert_eq!(rendered, vec!["a_b%c".to_string()]);
+        assert_eq!(rendered, vec!["folder".to_string(), "leaf_name".to_string()]);
+    }
+
+    #[test]
+    fn sanitize_and_validate_components_inherit_uses_global_policy() {
+        let components =
+            vec![FlattenedPathComponent::new("a<b".to_string(), SanitizeNamesConfig::Inherit)];
+        let defaults = BTreeMap::from([('<', '_')]);
+        let result =
+            sanitize_and_validate_components(&components, &SanitizePathsConfig::Default, &defaults)
+                .unwrap();
+        let rendered: Vec<String> = result.iter().map(PathComponent::to_string).collect();
+        assert_eq!(rendered, vec!["a_b".to_string()]);
+
+        let err = sanitize_and_validate_components(
+            &components,
+            &SanitizePathsConfig::Disabled,
+            &defaults,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("forbidden characters"));
     }
 
     #[test]

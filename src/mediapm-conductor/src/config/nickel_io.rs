@@ -206,7 +206,7 @@ where
 
     let wrapper_source = format!(
         r#"
-let migration = import "mod.ncl" in
+let migration = import "config/mod.ncl" in
 let version = import "{version_file_name}" in
 let document = import "document_input.ncl" in
 version.{validator_name} (migration.migrate_to {requested_version} document)

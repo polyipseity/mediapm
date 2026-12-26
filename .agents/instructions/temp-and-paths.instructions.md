@@ -30,15 +30,15 @@ A `mediapm-output-*` root holding a CAS store may be removed once the last `File
 
 Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env (`paths: src/mediapm/src/paths.rs`). They sweep depth-1 `mediapm-*` only, never `<os-cache>/mediapm/cache/`.
 
-- `--dry-run` prints `would remove:` lines + count, exit 0. A real run probes first: a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exit 1, no `removed:` lines. Otherwise it clears readonly (retrying 30 times at 100 ms in `.ps1`, per `remove_dir_all_with_retry`; `.sh` has no retry), prints `removed:` lines + count, and a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
+- `--dry-run` prints `would remove:` lines + count, exit 0. A real run probes first: a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exit 1, no `removed:` lines. Otherwise it clears readonly (30 tries, 100 ms in `.ps1`, per `remove_dir_all_with_retry`; `.sh` no retry), prints `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
 - No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it; POSIX spelling `C:/...`.
-- Self-match: tests seed dirs in a nested `scope` under a `mediapm-` sandbox and pass it via `--root` (or child `TMPDIR`). Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
+- Self-match: tests seed dirs in a nested `scope` under a `mediapm-` sandbox and pass via `--root` (or child `TMPDIR`). Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
 
 ## Gates and authoring
 
-Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner/src/gates/tempdir.rs`), then janitor dry-run (`scripts/test-runner/src/gates/janitor.rs`); non-zero nextest returns first.
+Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir, janitor. `docs_budget.rs` counts `.agents/instructions/**/*.md`, root `AGENTS.md`, `src/**/AGENTS.md`; >95k info, >99k warn/exit 0, >100k err/exit 1. Non-zero nextest skips post-suite gates.
 
-- Readonly trees need `mediapm_utils::temp::remove_dir_all_with_retry` (plain `remove_dir_all` fails; also `ManagedTempDir` drop).
+- Readonly trees need `remove_dir_all_with_retry` (plain `remove_dir_all` fails on readonly; also `ManagedTempDir` drop).
 
 ## Env overrides and isolation
 
@@ -50,12 +50,12 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 
 ## Paths layout
 
-`MediaPmPaths` (`src/mediapm/src/paths.rs`) has exactly 15 fields: `root_dir` (workspace root); `runtime_root` `{root_dir}/.mediapm/`; documents `mediapm_ncl` `{root_dir}/mediapm.ncl`, `conductor_user_ncl` `{root_dir}/mediapm.conductor.ncl`, `conductor_generated_ncl` `{root_dir}/mediapm.conductor.generated.ncl`, `mediapm_state_json` `{runtime_root}/state.json`, `conductor_state_config` `{runtime_root}/state.conductor.json`, `env_file` `{runtime_root}/.env`, `env_generated_file` `{runtime_root}/.env.generated`, `auth_file` `{runtime_root}/auth.json`; directories `conductor_tmp_dir` `$TMPDIR/mediapm-runtime-{16hex}/`, `conductor_schema_dir` `{runtime_root}/config/conductor/`, `schema_export_dir` `Some({runtime_root}/config/mediapm/)`, `tools_dir` `{runtime_root}/tools/`; and `hierarchy_root_dir` `{root_dir}`.
+`MediaPmPaths` (`src/mediapm/src/paths.rs`) has exactly 15 fields: `root_dir`; `runtime_root` `{root_dir}/.mediapm/`; docs `mediapm_ncl`, `conductor_user_ncl`, `conductor_generated_ncl` (`{root_dir}/...`), `mediapm_state_json`, `conductor_state_config`, `env_file`, `env_generated_file`, `auth_file` (`{runtime_root}/...`, auth file is `auth.json`); dirs `conductor_tmp_dir` `$TMPDIR/mediapm-runtime-{16hex}/`, `conductor_schema_dir` `{runtime_root}/config/conductor/`, `schema_export_dir` `Some({runtime_root}/config/mediapm/)`, `tools_dir` `{runtime_root}/tools/`; `hierarchy_root_dir` `{root_dir}`.
 
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived from `runtime_root` with no overrides. Step outputs are conductor-owned under `paths.step_outputs`, one folder per run announced as `→ step outputs: <dir>` before it starts: `runtime.step_outputs` (`save`, `retention_seconds`; null = never expire) decides writing and pruning.
+Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived from `runtime_root` with no overrides. Step outputs are conductor-owned under `paths.step_outputs`; each run announces `→ step outputs: <dir>` before start. `runtime.step_outputs` (`save`, `retention_seconds`; null = never expire) controls writing/pruning.
 
-Every explicit relative path resolves against the outermost Nickel config file's directory; omitted defaults are computed from the resolved layout. `MediaPmPathOverrides::mediapm_schema_dir` (`Option<Option<PathBuf>>`) picks the schema export dir: unset exports to `{runtime_root}/config/mediapm/`, `Some(None)` disables, `Some(Some(path))` overrides; `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`) against that parent, repo-root using `<repo>/.mediapm/auth.json`.
+Every explicit relative path resolves against the outermost Nickel config file's directory; omitted defaults are computed from the resolved layout. `MediaPmPathOverrides::mediapm_schema_dir` (`Option<Option<PathBuf>>`): unset exports to `{runtime_root}/config/mediapm/`, `Some(None)` disables, `Some(Some(path))` overrides. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`) against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 
 - `conductor_tmp_dir` is under OS temp, not `runtime_root`; per-step sandboxes `{conductor_tmp_dir}/sandbox/` are removed after each `run_workflow`. `tools_dir` is always under `runtime_root`.
-- Export dirs hold Nickel sources evaluated byte for byte, not JSON schema; `schema_export_dir: None` skips only the mediapm half.
+- Export dirs hold Nickel sources (byte for byte) and JSON schemas (`vN.schema.json`, flat hyphenated type dirs, all readable versions; historical on-disk formats schema-only, no reader/renumber); `schema_export_dir: None` skips mediapm.
 - `.env.example` is machine-managed beside `env_file`, regenerated on construction/refresh; not a `MediaPmPaths` field.

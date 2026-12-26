@@ -3,6 +3,8 @@
 //!
 //! The test pipeline itself is not tested from here. It is the
 //! `test-runner` crate, and it carries its own gate tests in Rust.
+//! Instruction wording guards live here; the docs-budget gate lives in the
+//! `test-runner` crate.
 //!
 //! Platform-smart via runtime probes: each interpreter (`bash`, `sh`,
 //! `pwsh`) is probed by spawning a harmless command, and when the binary is
@@ -1256,8 +1258,8 @@ fn rust_toolchain_targets_are_sorted_and_complete() {
     }
 }
 
-mod docs_budget;
 mod gitignore;
+mod instruction_wording;
 mod output_vocabulary;
 
 /// Coverage-matrix reference gate.

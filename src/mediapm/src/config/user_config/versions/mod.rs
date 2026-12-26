@@ -49,8 +49,19 @@ pub(super) fn json_schema_value() -> serde_json::Value {
                     .to_owned(),
             ),
         );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":1,"format":"uint32","minimum":0,"description":"Integer schema version; always 1 for this record."}),
+            );
+        }
     }
     value
+}
+
+/// Returns JSON Schemas for every readable user-config version.
+pub(super) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, json_schema_value())]
 }
 
 /// Encodes the current user-config JSON Schema as pretty JSON with a trailing newline.

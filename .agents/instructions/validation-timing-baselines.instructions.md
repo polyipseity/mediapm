@@ -27,11 +27,7 @@ Every field: `unknown`/`not captured` if missing, never guess; an absent field w
 | Anomalies | Attempt 1 on the same SHA failed: windows Build & Test (`cache::tests::index_rewrite_never_hides_a_live_reference_from_the_prune_scan`, `conductor_bridge::sync::tests_generated_document::user_runtime_override_reaches_executable_spec`; both pass on macOS) and Platform bundle (runner acquisition). Attempt 2 was green unchanged; no fix made. Separate commit-lint run 49824368459 green. |
 | Evidence | <https://github.com/polyipseity/mediapm/actions/runs/49824368429>; artifact `mediapm-platforms` from Platform bundle |
 
-`7ed27d55` red CI (matrix, Windows rename): `.agents/coverage-matrix.md`.
-
-Newest local baseline `local-isolated-full-r4-9a25da7a` (2026-11-20, commit `9a25da7adae00827000fa2ab740b62ee96f1ad31`, macOS arm64, `RUSTC_WRAPPER=`, fixed TMPDIR): every gate green except `test-all` exit 1 from a janitor/tempdir leftover (nextest 3051 passed).
-
-Hermetic tool-sync (`local-tool-sync-hermetic-t4d-5a41c2`): `RUSTC_WRAPPER= cargo test -q -p mediapm --test mod int::all_platform::every_managed_tool_provisions_a_payload_for_every_os_slot -- --exact` (macOS arm64, seeded cache + stub HTTP): 1.38s warm (1.41s, 1.33s, 1.38s); 1 passed. Session load moves it; compare approximately.
+`7ed27d55` red CI (matrix, Windows rename): `.agents/coverage-matrix.md`. Older local baselines live in git history.
 
 ## Demo online run
 

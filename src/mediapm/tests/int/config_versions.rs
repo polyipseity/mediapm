@@ -195,7 +195,7 @@ fn document_values_survive_an_empty_override() {
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm::config::SanitizeNamesConfig::Disabled,
+            sanitize_paths: mediapm::config::SanitizePathsConfig::Disabled,
             ..Default::default()
         },
         ..MediaRuntimeStorage::default()
@@ -209,7 +209,7 @@ fn document_values_survive_an_empty_override() {
     );
     assert_eq!(
         merged.materialization.sanitize_paths,
-        mediapm::config::SanitizeNamesConfig::Disabled,
+        mediapm::config::SanitizePathsConfig::Disabled,
         "an unset override must not drop the document's sanitization policy"
     );
 
@@ -219,7 +219,7 @@ fn document_values_survive_an_empty_override() {
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm::config::SanitizeNamesConfig::Custom(
+            sanitize_paths: mediapm::config::SanitizePathsConfig::Custom(
                 std::collections::BTreeMap::from([('/', '_')]),
             ),
             ..Default::default()
@@ -234,7 +234,7 @@ fn document_values_survive_an_empty_override() {
     );
     assert_eq!(
         merged.materialization.sanitize_paths,
-        mediapm::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([(
+        mediapm::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
             '/', '_',
         )])),
         "a stated sanitization override still wins"

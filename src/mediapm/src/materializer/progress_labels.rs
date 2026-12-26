@@ -51,6 +51,8 @@ const MEDIA_ID_MAX_WIDTH: usize = 24;
 /// The cap bounds the text only: the square brackets are decoration drawn
 /// outside it, so a whole variant segment can reach two columns more than the
 /// cap while a shortened one renders bare. Twelve holds `thumbnails` whole.
+/// Variant identity preserves its prefix, so truncation keeps the leading
+/// characters rather than the tail.
 const VARIANT_MAX_WIDTH: usize = 12;
 
 /// Character that marks where an `entry_name` was cut.
@@ -96,7 +98,8 @@ pub struct MaterializationBarLabel {
     /// row passes the hierarchy id here (empty omits the segment).
     pub media_id: String,
     /// Variant this row writes, rendered bracketed, e.g. `[remaster]`.
-    /// Elastic like [`Self::media_id`]. A child row always names one; only
+    /// Elastic, shortened from the end so it keeps its leading identity (for
+    /// example `video_` in `video_untagged`). A child row always names one; only
     /// the overall bar is empty.
     pub variant: String,
     /// Basename of the hierarchy entry, e.g. `"song.mkv"`. On a child row
@@ -145,8 +148,8 @@ impl MaterializationBarLabel {
             );
         }
         if !self.variant.is_empty() {
-            let (variant, _) = cap_tail(&self.variant, VARIANT_MAX_WIDTH);
-            segs.push(Segment::elastic(variant).brackets(Brackets::Square));
+            let (variant, _) = cap_head(&self.variant, VARIANT_MAX_WIDTH);
+            segs.push(Segment::elastic_head(variant).brackets(Brackets::Square));
         }
         segs
     }
@@ -197,6 +200,10 @@ impl MaterializationBarLabel {
 /// Shorten `text` to at most `max_width` columns, keeping its tail, and say
 /// whether anything was cut.
 ///
+/// Media ids and entry names preserve their suffix, so a value that must
+/// shrink keeps its trailing characters. Variant identity keeps its prefix
+/// instead ([`cap_head`]).
+///
 /// The caller decides what a cut costs: a decorated field drops its brackets, a
 /// bare one is just shorter.
 fn cap_tail(text: &str, max_width: usize) -> (String, bool) {
@@ -205,6 +212,21 @@ fn cap_tail(text: &str, max_width: usize) -> (String, bool) {
         return (text.to_string(), false);
     }
     (text.chars().skip(len - max_width).collect(), true)
+}
+
+/// Shorten `text` to at most `max_width` columns, keeping its head, and say
+/// whether anything was cut.
+///
+/// Variant identity preserves its prefix (for example `video_` in
+/// `video_untagged`), so a variant that must shrink keeps its leading
+/// characters. Media ids and entry names keep their tail instead
+/// ([`cap_tail`]).
+fn cap_head(text: &str, max_width: usize) -> (String, bool) {
+    let len = text.chars().count();
+    if len <= max_width {
+        return (text.to_string(), false);
+    }
+    (text.chars().take(max_width).collect(), true)
 }
 
 /// Shorten `text` to at most `max_width` columns, keeping its tail and marking
@@ -402,19 +424,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(label.truncate_prefix(18), "media-001 [1080p]");
-        // media id shrinks first, variant stays bracketed
+        // media id shrinks first (keeps its tail), variant stays bracketed
         assert_eq!(label.truncate_prefix(12), "-001 [1080p]");
         // media id gone, variant still bracketed
         assert_eq!(label.truncate_prefix(7), "[1080p]");
-        // variant shrinks inside brackets (never half/empty [])
-        assert_eq!(label.truncate_prefix(5), "[80p]");
-        assert_eq!(label.truncate_prefix(3), "[p]");
+        // variant shrinks from the end inside brackets, keeping its prefix (never half/empty [])
+        assert_eq!(label.truncate_prefix(5), "[108]");
+        assert_eq!(label.truncate_prefix(3), "[1]");
         assert_eq!(label.truncate_prefix(2), "");
     }
 
     /// The identity fields are capped before the row sees them: the media id
     /// keeps its tail at [`MEDIA_ID_MAX_WIDTH`], and a variant past
-    /// [`VARIANT_MAX_WIDTH`] keeps its tail inside matched brackets.
+    /// [`VARIANT_MAX_WIDTH`] keeps its prefix inside matched brackets.
     ///
     /// Without the caps a live id and variant alone take the prefix past what
     /// the widest label can have, and the fill pays for it.
@@ -425,7 +447,30 @@ mod tests {
             variant: "a-very-long-variant".into(),
             ..Default::default()
         };
-        assert_eq!(label.truncate_prefix(80), "89abcdefghijklmnopqrstuv [long-variant]");
+        assert_eq!(label.truncate_prefix(80), "89abcdefghijklmnopqrstuv [a-very-long-]");
+    }
+
+    /// A variant longer than [`VARIANT_MAX_WIDTH`] keeps its prefix so the
+    /// leading identity (for example `video_`) survives the cap. When width
+    /// pressure shrinks it further it keeps that same prefix.
+    #[test]
+    fn variant_cap_keeps_its_prefix() {
+        let label =
+            MaterializationBarLabel { variant: "video_untagged".into(), ..Default::default() };
+        // Capped at VARIANT_MAX_WIDTH (12): keeps the prefix.
+        assert_eq!(label.truncate_prefix(80), "[video_untagg]");
+
+        // Exact-width (12 chars) is unchanged.
+        let exact =
+            MaterializationBarLabel { variant: "video_untagg".into(), ..Default::default() };
+        assert_eq!(exact.truncate_prefix(80), "[video_untagg]");
+
+        // Shorter than the cap is unchanged.
+        let short = MaterializationBarLabel { variant: "video".into(), ..Default::default() };
+        assert_eq!(short.truncate_prefix(80), "[video]");
+
+        // Under width pressure the variant keeps its prefix.
+        assert_eq!(label.truncate_prefix(7), "[video]");
     }
 
     /// The entry-name cap is tail-keeping and marked, and the marker counts

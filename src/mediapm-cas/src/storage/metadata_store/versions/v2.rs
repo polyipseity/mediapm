@@ -19,6 +19,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::CasError;
 use crate::hash::Hash;
 
+/// Returns the JSON Schema for the CAS metadata v2 snapshot wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(SnapshotFile))
+        .expect("cas metadata v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm CAS metadata v2".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "CAS metadata store snapshot (version 2, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
+}
+
 /// A snapshot decoded from the V2 format, before migration into the current
 /// model.
 ///
@@ -33,15 +53,19 @@ pub(crate) struct SnapshotV2 {
 }
 
 /// On-disk representation of a constraint entry.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 struct ConstraintEntry {
     /// Hex-encoded base hashes.
     bases: Vec<String>,
 }
 
 /// On-disk representation of a V2 persistence file.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm CAS metadata v2",
+    description = "CAS metadata store snapshot (version 2, historical). Generated schema; this file is machine-managed."
+)]
 struct SnapshotFile {
     /// Map from hex-encoded target hash to constraint entry.
     constraints: BTreeMap<String, ConstraintEntry>,

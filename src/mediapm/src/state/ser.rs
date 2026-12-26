@@ -48,6 +48,12 @@ pub fn json_schema_value() -> serde_json::Value {
     versions::json_schema_value()
 }
 
+/// Returns JSON Schemas for every readable mediapm state version.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    versions::json_schema_values()
+}
+
 /// Encodes one [`MediaPmState`] into a [`Value`] in the current wire format,
 /// emitting a `$schema` reference when provided.
 ///

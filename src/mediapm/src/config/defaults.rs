@@ -5,10 +5,10 @@
 //! directly when constructing config objects outside deserialization.
 
 use super::MaterializationMethod;
-use super::hierarchy_types::SanitizeNamesConfig;
+use super::hierarchy_types::{SanitizeNamesConfig, SanitizePathsConfig};
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 16;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 17;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -142,16 +142,16 @@ pub fn default_mediapm_state_version() -> u32 {
     MEDIAPM_STATE_VERSION
 }
 
-/// Default global path sanitization setting (`true` = default reserved-char map).
+/// Default global path sanitization setting (`"default"` = built-in reserved-char map).
 #[must_use]
-pub fn default_sanitize_paths() -> SanitizeNamesConfig {
-    SanitizeNamesConfig::Default
+pub fn default_sanitize_paths() -> SanitizePathsConfig {
+    SanitizePathsConfig::Default
 }
 
-/// Default per-entry sanitize-names setting (`true` = inherit global).
+/// Default per-node sanitize-names setting (`"inherit"` = follow the active path policy).
 #[must_use]
 pub fn default_sanitize_names() -> SanitizeNamesConfig {
-    SanitizeNamesConfig::Default
+    SanitizeNamesConfig::Inherit
 }
 
 /// Serde default function returning the materialization strategy order.

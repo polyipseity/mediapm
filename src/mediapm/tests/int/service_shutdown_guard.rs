@@ -108,10 +108,10 @@ async fn service_shutdown_is_explicit_on_early_error() {
     .expect("read the online demo source");
     let body = online_demo_body(&source);
 
-    assert!(
-        body.contains("let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {"),
-        "the demo must collect every branch into one result"
-    );
+    let collects_result = body
+        .contains("let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {")
+        || body.contains("let result: ExampleResult<(DemoRunPaths, PathBuf)> = Box::pin(async {");
+    assert!(collects_result, "the demo must collect every branch into one result");
     assert_eq!(
         count(body, ".shutdown().await"),
         1,

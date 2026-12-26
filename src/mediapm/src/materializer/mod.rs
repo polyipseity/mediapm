@@ -693,7 +693,7 @@ fn phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 /// produce a safe path has no correct partial materialization.
 fn sanitize_and_validate_hierarchy_paths(
     flattened: Vec<FlattenedHierarchyEntry>,
-    global_sanitize: &crate::config::SanitizeNamesConfig,
+    global_sanitize: &crate::config::SanitizePathsConfig,
 ) -> Result<Vec<ValidatedHierarchyEntry>, MediaPmError> {
     let default_replacements = commit::default_sanitize_replacements();
     flattened
@@ -701,7 +701,6 @@ fn sanitize_and_validate_hierarchy_paths(
         .map(|flattened_entry| {
             let path = commit::sanitize_and_validate_components(
                 &flattened_entry.path_components,
-                &flattened_entry.entry.sanitize_names,
                 global_sanitize,
                 &default_replacements,
             )?;

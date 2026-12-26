@@ -30,13 +30,14 @@ pub struct Cli {
 /// The three things the runner can do.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the test suite, then the Picard gate, then the tempdir and janitor
-    /// gates.
+    /// Run the docs-budget gate, then the test suite, then the Picard,
+    /// tempdir, and janitor gates.
     ///
-    /// Picard runs first because it guards the vendor parity contract before
-    /// any host-tree checks. The tempdir gate follows as a pure in-process
-    /// scan, so a naming violation is reported without spending a subprocess
-    /// on a tree that is already wrong.
+    /// The docs-budget gate runs first so an over-budget total fails before
+    /// nextest. Picard follows a green suite because it guards the vendor
+    /// parity contract before any host-tree checks. The tempdir gate is a pure
+    /// in-process scan, so a naming violation is reported without spending a
+    /// subprocess on a tree that is already wrong.
     Test(Selection),
     /// Run doctests, then the rustdoc link gate.
     Doc(Selection),
@@ -302,5 +303,14 @@ mod tests {
             .expect_err("--help is a clap display error");
         let help = error.to_string();
         assert!(help.contains("Picard"), "help should name the gate: {help}");
+    }
+
+    /// Keeps the `test` help text truthful about the docs-budget gate it runs.
+    #[test]
+    fn test_help_names_the_docs_budget_gate() {
+        let error = Cli::try_parse_from(["test-runner", "test", "--help"])
+            .expect_err("--help is a clap display error");
+        let help = error.to_string();
+        assert!(help.contains("docs-budget"), "help should name the gate: {help}");
     }
 }

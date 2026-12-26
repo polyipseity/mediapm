@@ -1322,25 +1322,30 @@ pub(crate) async fn resolve_tool_fetch(
                         .to_string(),
                 ));
             }
-            let (autobuild_tag, autobuild_cached) =
-                ffmpeg::resolve_autobuild_tag(tracker_ref, github_token).await?;
+            // The autobuild tag and the jellyfin fallback are independent at the
+            // start: the tag feeds assets and the final sources, the fallback
+            // feeds the macOS leg and the final sources. Join them so neither
+            // waits on the other. The tag error is returned only after the
+            // joined work settles, so no task is detached on failure.
+            let (tag_result, (jellyfin, jellyfin_cached)) = tokio::join!(
+                ffmpeg::resolve_autobuild_tag(tracker_ref, github_token),
+                ffmpeg::resolve_jellyfin_macos_fallback(tracker_ref),
+            );
+            let (autobuild_tag, autobuild_cached) = tag_result?;
+
             // The tag's own assets are the source that serves; the
             // `latest/download` aliases trail them as the fallback, so a
-            // release document that cannot be read shortens the chain.
-            let (autobuild_assets, assets_cached) =
-                ffmpeg::resolve_autobuild_assets(&autobuild_tag, tracker_ref, github_token).await;
-            // The jellyfin fallback is resolved before the leg because the
-            // leg records the version the fallback would serve when the
-            // permalink probe cannot identify a build. The leg is advisory
-            // either way: `canonical_version_after_fetch` rewrites the
-            // composite from the URL that actually served the fetch.
-            let (jellyfin, jellyfin_cached) =
-                ffmpeg::resolve_jellyfin_macos_fallback(tracker_ref).await;
-            let (macos_leg, leg_cached) = ffmpeg::resolve_macos_leg(
-                tracker_ref,
-                jellyfin.as_ref().map(|fallback| fallback.version.as_str()),
-            )
-            .await;
+            // release document that cannot be read shortens the chain. The
+            // macOS leg probe depends on the jellyfin fallback version (already
+            // joined above) but not on the tag or assets, so it overlaps with
+            // the asset lookup.
+            let ((autobuild_assets, assets_cached), (macos_leg, leg_cached)) = tokio::join!(
+                ffmpeg::resolve_autobuild_assets(&autobuild_tag, tracker_ref, github_token),
+                ffmpeg::resolve_macos_leg(
+                    tracker_ref,
+                    jellyfin.as_ref().map(|fallback| fallback.version.as_str()),
+                ),
+            );
             let canonical_version = format!("{autobuild_tag}+{macos_leg}");
             let fetch = ffmpeg::sources(
                 version_target,
@@ -1977,6 +1982,236 @@ mod tests {
             );
         }
         cache.shutdown().await;
+    }
+
+    async fn read_http_request_path(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 8192];
+        let mut read = 0usize;
+        loop {
+            let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            read += n;
+            if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+            if read == buf.len() {
+                buf.resize(buf.len() * 2, 0);
+            }
+        }
+        let request = String::from_utf8_lossy(&buf[..read]);
+        request.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_owned()
+    }
+
+    async fn spawn_ffmpeg_overlap_github_server(
+        tag_jellyfin_gate: std::sync::Arc<tokio::sync::Barrier>,
+        assets_leg_gate: std::sync::Arc<tokio::sync::Barrier>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let tag_gate = std::sync::Arc::clone(&tag_jellyfin_gate);
+                let assets_gate = std::sync::Arc::clone(&assets_leg_gate);
+                tokio::spawn(async move {
+                    let path = read_http_request_path(&mut socket).await;
+                    let (status, body) = if path
+                        .starts_with("/repos/FFmpeg-Builds/FFmpeg-Builds/releases?")
+                    {
+                        tag_gate.wait().await;
+                        ("200 OK", r#"[{"tag_name":"autobuild-2025-07-15-12-00"}]"#.to_string())
+                    } else if path.starts_with("/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/")
+                    {
+                        assets_gate.wait().await;
+                        (
+                            "200 OK",
+                            r#"{"tag_name":"autobuild-2025-07-15-12-00","assets":[{"name":"ffmpeg-master-latest-win64-gpl.zip"},{"name":"ffmpeg-master-latest-linux64-gpl.tar.xz"}]}"#.to_string(),
+                        )
+                    } else {
+                        ("404 Not Found", String::new())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, server)
+    }
+
+    async fn spawn_ffmpeg_overlap_jellyfin_server(
+        index_gate: std::sync::Arc<tokio::sync::Barrier>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let index_gate = std::sync::Arc::clone(&index_gate);
+                tokio::spawn(async move {
+                    let path = read_http_request_path(&mut socket).await;
+                    let (status, body) = if path == "/files/ffmpeg/macos/" {
+                        index_gate.wait().await;
+                        ("200 OK", "<a href=\"latest-8.x/\">latest-8.x/</a>".to_string())
+                    } else if path.ends_with("macarm64-gpl.txt") {
+                        (
+                            "200 OK",
+                            "jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz\n".to_string(),
+                        )
+                    } else if path.ends_with("mac64-gpl.txt") {
+                        (
+                            "200 OK",
+                            "jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz\n".to_string(),
+                        )
+                    } else {
+                        ("404 Not Found", String::new())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, server)
+    }
+
+    async fn spawn_ffmpeg_overlap_martin_server(
+        leg_gate: std::sync::Arc<tokio::sync::Barrier>,
+        build_id: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let martin_base = format!("http://{addr}");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let leg_gate = std::sync::Arc::clone(&leg_gate);
+                let martin_base = martin_base.clone();
+                tokio::spawn(async move {
+                    let path = read_http_request_path(&mut socket).await;
+                    let response = if path == "/redirect/latest/macos/arm64/snapshot/ffmpeg.zip" {
+                        leg_gate.wait().await;
+                        let location =
+                            format!("{martin_base}/download/macos/arm64/{build_id}/ffmpeg.zip");
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    } else if path == format!("/download/macos/arm64/{build_id}/ffmpeg.zip") {
+                        let body = "ffmpeg";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, server)
+    }
+
+    /// The ffmpeg resolve overlaps independent work in two phases:
+    /// autobuild tag lookup runs with the jellyfin fallback resolve, then the
+    /// autobuild asset lookup runs with the macOS leg probe. Each pair gates on
+    /// a shared barrier so a serial implementation would block the first request
+    /// while never issuing the second, tripping the bounded timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_tool_fetch_ffmpeg_overlaps_independent_lookups() {
+        let tag_jellyfin_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let assets_leg_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let (github_addr, github_server) = spawn_ffmpeg_overlap_github_server(
+            std::sync::Arc::clone(&tag_jellyfin_gate),
+            std::sync::Arc::clone(&assets_leg_gate),
+        )
+        .await;
+
+        // Jellyfin: index gates with tag lookup; pointers answer normally.
+        let (jellyfin_addr, jellyfin_server) =
+            spawn_ffmpeg_overlap_jellyfin_server(std::sync::Arc::clone(&tag_jellyfin_gate)).await;
+
+        // martin-riedl: the leg probe gates with assets, then redirects to a
+        // versioned download URL whose path carries the build id.
+        let build_id = "1759500000_N-127260-g7bc3576910";
+        let (martin_addr, martin_server) =
+            spawn_ffmpeg_overlap_martin_server(std::sync::Arc::clone(&assets_leg_gate), build_id)
+                .await;
+
+        let _env = lock_process_env();
+        // SAFETY: the env lock the guard holds scopes these process-global
+        // seams to this test, per the documented MEDIAPM_* mutation-scope rule.
+        unsafe {
+            std::env::set_var(GITHUB_API_BASE_ENV, format!("http://{github_addr}"));
+            std::env::set_var("MEDIAPM_JELLYFIN_BASE", format!("http://{jellyfin_addr}"));
+            std::env::set_var("MEDIAPM_MARTIN_RIEDL_BASE", format!("http://{martin_addr}"));
+        }
+
+        let resolved = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, None, None),
+        )
+        .await
+        .expect("independent ffmpeg lookups must overlap; a serial resolve deadlocks on the gates")
+        .expect("ffmpeg resolve should succeed");
+
+        let (fetch, metadata) = resolved;
+        assert_eq!(metadata.resolved_tag.as_deref(), Some("autobuild-2025-07-15-12-00"));
+        assert_eq!(metadata.resolved_version, None);
+        assert_eq!(metadata.resolved_vcs_hash, None);
+        assert!(
+            !metadata.metadata_cached,
+            "no metadata cache was provided, so lookups were not cache hits"
+        );
+        assert_eq!(
+            metadata.metadata_fetch_count, 0,
+            "no metadata tracker was provided, so no lookup count was recorded"
+        );
+        assert!(
+            metadata.canonical_version.ends_with(&format!("+{build_id}")),
+            "the leg probe result must flow into the canonical version: {}",
+            metadata.canonical_version
+        );
+        let macos: Vec<&mediapm_conductor::tools::provider::ResolvedSource> =
+            fetch.sources.iter().filter(|s| s.os == "macos").collect();
+        assert_eq!(macos.len(), 2, "both macOS arches remain present");
+        assert_eq!(macos[0].arch, "aarch64");
+        assert_eq!(macos[1].arch, "x86_64");
+        for source in &macos {
+            assert_eq!(source.identity.as_deref(), Some(build_id));
+        }
+        let win = fetch.sources.iter().find(|s| s.os == "windows").expect("windows source");
+        assert_eq!(win.identity.as_deref(), Some("autobuild-2025-07-15-12-00"));
+
+        // SAFETY: same env-lock scope as the set above.
+        unsafe {
+            std::env::remove_var(GITHUB_API_BASE_ENV);
+            std::env::remove_var("MEDIAPM_JELLYFIN_BASE");
+            std::env::remove_var("MEDIAPM_MARTIN_RIEDL_BASE");
+        }
+        github_server.abort();
+        jellyfin_server.abort();
+        martin_server.abort();
     }
 
     #[tokio::test]

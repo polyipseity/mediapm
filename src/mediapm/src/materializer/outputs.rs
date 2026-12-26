@@ -138,6 +138,37 @@ pub(super) struct CacheFile {
     pub(super) outputs: BTreeMap<String, OutputRecord>,
 }
 
+/// Historical v1 output record: no `zip_member_source`.
+///
+/// Schema-only. The v1 reader is intentionally absent; version-1 files are
+/// warned-and-ignored on read (see `CACHE_VERSION` and `read_file`).
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+struct OutputRecordV1Schema {
+    /// Hash the output's bytes were verified against.
+    hash: String,
+    /// Length the output had when it was verified.
+    len: u64,
+    /// Modification time in nanoseconds since the unix epoch.
+    mtime_nanos: u64,
+}
+
+/// Historical v1 materialization cache envelope.
+///
+/// Schema-only. Version-1 files were warned-and-ignored on read; no reader
+/// exists.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm materialization cache v1",
+    description = "Mediapm materialization output cache (version 1, historical). Generated schema; this cache is machine-managed."
+)]
+struct CacheFileV1Schema {
+    /// Format version the file was written with (1).
+    version: u32,
+    /// Records by hierarchy-relative path.
+    #[serde(default)]
+    outputs: BTreeMap<String, OutputRecordV1Schema>,
+}
+
 /// Name of the file this build reads and writes.
 const CACHE_FILE_NAME: &str = "materialization.json";
 
@@ -146,8 +177,40 @@ pub(super) fn cache_file_path(paths: &MediaPmPaths) -> PathBuf {
     paths.workspace_mediapm_cache_dir().join(CACHE_FILE_NAME)
 }
 
-/// Returns the JSON Schema for the materialization cache v2 wire record.
-pub(crate) fn json_schema_value() -> serde_json::Value {
+fn cache_v1_json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheFileV1Schema))
+        .expect("materialization cache v1 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm materialization cache v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm materialization output cache (version 1, historical). Generated schema; this cache is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        // Pin the version property to the historical constant so the schema
+        // describes the v1 envelope, not "any u32".
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Format version the file was written with (1)."
+                }),
+            );
+        }
+    }
+    value
+}
+
+fn cache_v2_json_schema_value() -> serde_json::Value {
     let mut value = serde_json::to_value(schemars::schema_for!(CacheFile))
         .expect("materialization cache schema serializes");
     if let Some(object) = value.as_object_mut() {
@@ -162,8 +225,28 @@ pub(crate) fn json_schema_value() -> serde_json::Value {
                     .to_owned(),
             ),
         );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 2,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Format version the file was written with."
+                }),
+            );
+        }
     }
     value
+}
+
+/// Returns JSON Schemas for every readable materialization cache version.
+///
+/// Version 1 is historical (warn-and-ignored on read; no reader). Version 2 is
+/// the current format.
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, cache_v1_json_schema_value()), (2, cache_v2_json_schema_value())]
 }
 
 /// The file's modification time as whole nanoseconds since the unix epoch.
@@ -215,10 +298,7 @@ impl OutputCache {
     pub(super) fn open(paths: &MediaPmPaths) -> Self {
         let file = cache_file_path(paths);
         let schema_ref = paths.schema_export_dir.as_ref().map(|dir| {
-            relative_json_ref(
-                &file,
-                &dir.join("cache").join("materialization").join("v2.schema.json"),
-            )
+            relative_json_ref(&file, &dir.join("cache-materialization").join("v2.schema.json"))
         });
         let remembered = Self::read_file(&file);
         Self { file, schema_ref, remembered, confirmed: Mutex::new(BTreeMap::new()) }
@@ -635,7 +715,7 @@ mod tests {
         );
         assert_eq!(
             parsed["$schema"],
-            serde_json::json!("../../config/mediapm/cache/materialization/v2.schema.json"),
+            serde_json::json!("../../config/mediapm/cache-materialization/v2.schema.json"),
             "the cache emits a relative schema ref: {text}"
         );
         assert_eq!(
@@ -676,6 +756,77 @@ mod tests {
         assert!(
             text.contains("music/a.mp4"),
             "a run that confirmed nothing must leave the previous run's records in place: {text}"
+        );
+    }
+
+    /// Every readable cache version exports a schema with the right shape.
+    /// v1 is historical (version 1 envelope, no `zip_member_source`) and is
+    /// warn-and-ignored on read; v2 is the current format.
+    #[test]
+    fn json_schema_values_cover_v1_historical_and_v2_current() {
+        fn record_properties(
+            root: &serde_json::Value,
+        ) -> &serde_json::Map<String, serde_json::Value> {
+            let additional_properties = root
+                .pointer("/properties/outputs/additionalProperties")
+                .expect("outputs.additionalProperties");
+            let schema = if let Some(reference) =
+                additional_properties.get("$ref").and_then(|s| s.as_str())
+            {
+                let name = reference.rsplit('/').next().expect("$ref name");
+                root.pointer(&format!("/$defs/{name}"))
+                    .unwrap_or_else(|| panic!("missing $defs/{name}"))
+            } else {
+                additional_properties
+            };
+            schema.get("properties").and_then(|v| v.as_object()).expect("output record properties")
+        }
+
+        let values = json_schema_values();
+        let versions: Vec<u32> = values.iter().map(|(v, _)| *v).collect();
+        assert_eq!(versions, vec![1, 2]);
+
+        let v1 = &values[0].1;
+        let v2 = &values[1].1;
+        for (label, schema, version) in [("v1", v1, 1u32), ("v2", v2, 2u32)] {
+            assert_eq!(
+                schema.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "{label} meta-schema"
+            );
+            let title = schema.get("title").and_then(|v| v.as_str()).unwrap_or_default();
+            assert!(title.contains(&format!("v{version}")), "{label} title: {title}");
+            let description =
+                schema.get("description").and_then(|v| v.as_str()).unwrap_or_default();
+            assert!(
+                description.contains(&format!("version {version}")),
+                "{label} description: {description}"
+            );
+        }
+
+        let v1_props = v1.get("properties").and_then(|v| v.as_object()).expect("v1 properties");
+        assert_eq!(
+            v1_props.get("version").and_then(|v| v.get("const")),
+            Some(&serde_json::json!(1))
+        );
+        let v1_output_props = record_properties(v1);
+        assert!(v1_output_props.contains_key("hash"));
+        assert!(v1_output_props.contains_key("len"));
+        assert!(v1_output_props.contains_key("mtime_nanos"));
+        assert!(
+            !v1_output_props.contains_key("zip_member_source"),
+            "v1 historical record must not have zip_member_source"
+        );
+
+        let v2_props = v2.get("properties").and_then(|v| v.as_object()).expect("v2 properties");
+        assert_eq!(
+            v2_props.get("version").and_then(|v| v.get("const")),
+            Some(&serde_json::json!(2))
+        );
+        let v2_output_props = record_properties(v2);
+        assert!(
+            v2_output_props.contains_key("zip_member_source"),
+            "v2 record must include zip_member_source"
         );
     }
 }

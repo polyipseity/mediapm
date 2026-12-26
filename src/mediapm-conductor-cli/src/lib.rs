@@ -280,6 +280,18 @@ mod tests {
             unsafe { std::env::set_var(name, value) };
             Self { name, previous }
         }
+
+        /// Removes `name` for the guard's lifetime.
+        ///
+        /// # Safety
+        ///
+        /// The caller must hold [`ENV_LOCK`] for the guard's whole lifetime.
+        unsafe fn remove(name: &'static str) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the caller holds ENV_LOCK across the mutation and the guard.
+            unsafe { std::env::remove_var(name) };
+            Self { name, previous }
+        }
     }
 
     impl Drop for EnvValueGuard {
@@ -357,6 +369,14 @@ mod tests {
     /// the invocation instead of letting one switch silently win.
     #[test]
     fn instance_key_secret_flags_follow_pair_convention() {
+        let _lock = ENV_LOCK.lock().expect("environment lock");
+        // SAFETY: this test holds ENV_LOCK for the whole mutation window.
+        let _use_secret_env =
+            unsafe { EnvValueGuard::remove("MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET") };
+        // SAFETY: this test holds ENV_LOCK for the whole mutation window.
+        let _no_use_secret_env =
+            unsafe { EnvValueGuard::remove("MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET") };
+
         let positive = Cli::try_parse_from(["conductor", "--use-instance-key-secret", "gc"])
             .expect("positive flag parses");
         let negative = Cli::try_parse_from(["conductor", "--no-use-instance-key-secret", "gc"])

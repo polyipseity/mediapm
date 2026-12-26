@@ -31,6 +31,20 @@ pub fn json_schema_value() -> serde_json::Value {
     v7::json_schema_value()
 }
 
+/// Returns JSON Schemas for every readable conductor state version.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![
+        (1, v1::json_schema_value()),
+        (2, v2::json_schema_value()),
+        (3, v3::json_schema_value()),
+        (4, v4::json_schema_value()),
+        (5, v5::json_schema_value()),
+        (6, v6::json_schema_value()),
+        (7, v7::json_schema_value()),
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Bridge: versioned wire types ↔ runtime types
 // ---------------------------------------------------------------------------

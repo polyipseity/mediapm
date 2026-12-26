@@ -25,8 +25,28 @@ use crate::api::ObjectEncoding;
 use crate::error::CasError;
 use crate::hash::Hash;
 
+/// Returns the JSON Schema for the CAS metadata v1 snapshot wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(SnapshotFile))
+        .expect("cas metadata v1 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm CAS metadata v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "CAS metadata store snapshot (version 1, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+    }
+    value
+}
+
 /// On-disk representation of a constraint entry.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ConstraintEntry {
     /// Hex-encoded base hashes.
@@ -34,11 +54,12 @@ struct ConstraintEntry {
 }
 
 /// On-disk representation of a metadata entry.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EntryData {
+    /// Payload length in bytes.
     len: u64,
-    /// `"full"` or `"delta:<hex_base_hash>"`
+    /// `"full"` or `"delta:<hex_base_hash>"`.
     encoding: String,
 }
 
@@ -46,8 +67,12 @@ struct EntryData {
 ///
 /// The format is identified by the filename (`metadata-v1.json`), not
 /// by an internal version field.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm CAS metadata v1",
+    description = "CAS metadata store snapshot (version 1, historical). Generated schema; this file is machine-managed."
+)]
 struct SnapshotFile {
     /// Map from hex-encoded target hash → constraint entry.
     constraints: BTreeMap<String, ConstraintEntry>,

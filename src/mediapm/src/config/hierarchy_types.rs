@@ -16,23 +16,119 @@ use crate::MediaPmDocument;
 use crate::error::MediaPmError;
 use crate::path_component::{PathComponent, is_rejected_char, render_relative_path};
 
-/// Filename sanitization policy for hierarchy entries and global materialization.
+/// Global path-sanitization policy for hierarchy path components.
 ///
-/// The wire shape is a boolean or a map (`bool | object`):
-/// - `true` (`Default`): global = use the built-in reserved-char map; per-entry = inherit global.
-/// - `false` (`Disabled`): no sanitization.
-/// - object (`Custom`): replacement map (global replaces the built-in map; per-entry overrides).
+/// The wire shape is `"default"`, `false`, or a char-to-char replacement object:
+/// - `"default"`: use the built-in reserved-character replacement map.
+/// - `false`: disable sanitization.
+/// - object: replace the built-in map directly (no layering/merging).
 ///
-/// Legacy `"inherit"` / `null` wire values are rejected on v16+ documents; v15
-/// documents are migrated to v16 before deserialization.
+/// Legacy `true` / `null` / `"inherit"` wire values are rejected on v17+
+/// documents; older documents are migrated before deserialization.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum SanitizeNamesConfig {
-    /// `true`: global default map, or per-entry inherit-global.
+pub enum SanitizePathsConfig {
+    /// `"default"`: built-in reserved-character replacement map.
     #[default]
     Default,
     /// `false`: no sanitization.
     Disabled,
-    /// Custom replacement mapping.
+    /// Exact replacement mapping (replaces the built-in map).
+    Custom(BTreeMap<char, char>),
+}
+
+impl Serialize for SanitizePathsConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Default => serializer.serialize_str("default"),
+            Self::Disabled => serializer.serialize_bool(false),
+            Self::Custom(replacements) => replacements.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SanitizePathsConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct SanitizePathsVisitor;
+
+        impl<'de> Visitor<'de> for SanitizePathsVisitor {
+            type Value = SanitizePathsConfig;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    r#"the string "default", false, or a map of characters to their replacements"#,
+                )
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value {
+                    Err(de::Error::custom(
+                        "sanitize_paths does not accept true; use \"default\" for the built-in map or false to disable",
+                    ))
+                } else {
+                    Ok(SanitizePathsConfig::Disabled)
+                }
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                match value {
+                    "default" => Ok(SanitizePathsConfig::Default),
+                    "inherit" => Err(de::Error::custom(
+                        "sanitize_paths does not accept \"inherit\"; use \"default\", false, or a replacement map",
+                    )),
+                    other => Err(de::Error::custom(format!(
+                        "sanitize_paths does not accept {other:?}; expected \"default\", false, or a replacement map"
+                    ))),
+                }
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                BTreeMap::<char, char>::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(SanitizePathsConfig::Custom)
+            }
+        }
+
+        deserializer.deserialize_any(SanitizePathsVisitor)
+    }
+}
+
+/// Per-node filename sanitization policy for hierarchy path components.
+///
+/// The wire shape is `"inherit"`, `"default"`, `false`, or a char-to-char
+/// replacement object:
+/// - `"inherit"` (default): follow the active `sanitize_paths` policy by
+///   construction (topmost nodes inherit the global policy).
+/// - `"default"`: use the built-in reserved-character replacement map,
+///   independent of the global `sanitize_paths` object.
+/// - `false`: disable sanitization.
+/// - object: replace the active map directly (no layering/merging).
+///
+/// Legacy `true` / `null` wire values are rejected on v17+ documents; older
+/// documents are migrated before deserialization.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SanitizeNamesConfig {
+    /// `"inherit"`: follow the parent/global active path policy.
+    #[default]
+    Inherit,
+    /// `"default"`: built-in reserved-character replacement map.
+    Default,
+    /// `false`: no sanitization.
+    Disabled,
+    /// Exact replacement mapping (replaces the active map).
     Custom(BTreeMap<char, char>),
 }
 
@@ -42,7 +138,8 @@ impl Serialize for SanitizeNamesConfig {
         S: Serializer,
     {
         match self {
-            Self::Default => serializer.serialize_bool(true),
+            Self::Inherit => serializer.serialize_str("inherit"),
+            Self::Default => serializer.serialize_str("default"),
             Self::Disabled => serializer.serialize_bool(false),
             Self::Custom(replacements) => replacements.serialize(serializer),
         }
@@ -60,14 +157,35 @@ impl<'de> Deserialize<'de> for SanitizeNamesConfig {
             type Value = SanitizeNamesConfig;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a boolean, or a map of characters to their replacements")
+                formatter.write_str(
+                    r#"the string "inherit", the string "default", false, or a map of characters to their replacements"#,
+                )
             }
 
             fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
-                Ok(if value { SanitizeNamesConfig::Default } else { SanitizeNamesConfig::Disabled })
+                if value {
+                    Err(de::Error::custom(
+                        "sanitize_names does not accept true; use \"inherit\", \"default\", false, or a replacement map",
+                    ))
+                } else {
+                    Ok(SanitizeNamesConfig::Disabled)
+                }
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                match value {
+                    "inherit" => Ok(SanitizeNamesConfig::Inherit),
+                    "default" => Ok(SanitizeNamesConfig::Default),
+                    other => Err(de::Error::custom(format!(
+                        "sanitize_names does not accept {other:?}; expected \"inherit\", \"default\", false, or a replacement map"
+                    ))),
+                }
             }
 
             fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
@@ -193,9 +311,10 @@ pub struct HierarchyNode {
     /// Playlist item references.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<PlaylistItemRef>,
-    /// Sanitization policy for this node.
+    /// Sanitization policy for path components declared by this node.
     ///
-    /// `true` (default) inherits the global policy; `false` disables; object overrides.
+    /// `"inherit"` (default) follows the active path policy, `"default"` uses the
+    /// built-in map, `false` disables, and an object replaces the map directly.
     #[serde(default = "crate::config::defaults::default_sanitize_names")]
     pub sanitize_names: SanitizeNamesConfig,
     /// Recursive children.
@@ -229,23 +348,44 @@ pub struct HierarchyEntry {
     pub format: PlaylistFormat,
     /// Playlist item references.
     pub ids: Vec<PlaylistItemRef>,
-    /// Sanitization policy.
-    pub sanitize_names: SanitizeNamesConfig,
+}
+
+/// One flattened path component with its owned sanitization policy.
+///
+/// The policy is resolved per node during flattening: a node's own setting
+/// applies to the components that node declares, and `Inherit` means "follow the
+/// parent node's effective setting" (or the global path policy at the top).
+/// Metadata interpolation may rewrite `text` but preserves `sanitize_names`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlattenedPathComponent {
+    /// Declared or interpolated component text (not yet parsed).
+    pub(crate) text: String,
+    /// Effective sanitization policy for this component.
+    pub(crate) sanitize_names: SanitizeNamesConfig,
+}
+
+impl FlattenedPathComponent {
+    /// Creates one component carrying its owned sanitization policy.
+    #[must_use]
+    pub(crate) fn new(text: String, sanitize_names: SanitizeNamesConfig) -> Self {
+        Self { text, sanitize_names }
+    }
 }
 
 /// One flattened hierarchy entry and its path components.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlattenedHierarchyEntry {
-    /// Path components from root to this entry, as text.
+    /// Path components from root to this entry, as text plus per-component
+    /// sanitization policy.
     ///
     /// These are the components the user declared, `${...}` placeholders and
     /// all, or the same components after metadata interpolation pulled tag
     /// values and ffprobe output into them. Nothing here has met
     /// [`crate::path_component::PathComponent::parse`], and the field type
-    /// says so: it is `Vec<String>`, and no crate-local conversion turns a
-    /// `String` here into a `PathComponent`. A read site that needs a safe path
+    /// says so: it carries `String` text, and no crate-local conversion turns
+    /// that text into a `PathComponent`. A read site that needs a safe path
     /// holds a `ValidatedHierarchyEntry` instead.
-    pub(crate) path_components: Vec<String>,
+    pub(crate) path_components: Vec<FlattenedPathComponent>,
     /// Optional stable hierarchy id.
     pub hierarchy_id: Option<String>,
     /// Runtime entry payload.
@@ -262,7 +402,11 @@ impl FlattenedHierarchyEntry {
     /// private to this module rather than `pub(crate)`: a `String` handed out
     /// could be joined onto a path, whereas an error cannot be.
     fn path_str(&self) -> String {
-        self.path_components.join("/")
+        self.path_components
+            .iter()
+            .map(|component| component.text.as_str())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 }
 
@@ -667,8 +811,10 @@ pub fn nest_hierarchy_value(hierarchy: &[HierarchyNode]) -> Result<Value, MediaP
 
 /// Flattens hierarchy nodes into runtime entries with resolved paths.
 ///
-/// Each node's `sanitize_names` is carried through as declared; the
-/// materializer resolves `Default` against the global policy at commit time.
+/// Each declared path component carries its node's effective sanitization
+/// policy. `Inherit` means "follow the parent node's effective setting", and a
+/// top-level inherited node keeps `Inherit` so commit resolves it against the
+/// global `sanitize_paths` policy.
 ///
 /// # Errors
 ///
@@ -679,7 +825,7 @@ pub fn flatten_hierarchy_nodes_for_runtime(
     hierarchy: &[HierarchyNode],
 ) -> Result<Vec<FlattenedHierarchyEntry>, MediaPmError> {
     let mut flattened = Vec::new();
-    flatten_hierarchy_nodes_inner(hierarchy, &[], &mut flattened)?;
+    flatten_hierarchy_nodes_inner(hierarchy, &[], &SanitizeNamesConfig::Inherit, &mut flattened)?;
 
     let mut seen_paths = BTreeMap::<(String, String), Vec<usize>>::new();
     let mut seen_hierarchy_ids = BTreeMap::<String, String>::new();
@@ -880,25 +1026,38 @@ fn selector_expansion_error(
 /// Recursive helper for hierarchy flattening.
 fn flatten_hierarchy_nodes_inner(
     nodes: &[HierarchyNode],
-    parent_path: &[String],
+    parent_path: &[FlattenedPathComponent],
+    parent_effective: &SanitizeNamesConfig,
     output: &mut Vec<FlattenedHierarchyEntry>,
 ) -> Result<(), MediaPmError> {
     for node in nodes {
-        let effective_sanitize = node.sanitize_names.clone();
+        let effective_sanitize = if node.sanitize_names == SanitizeNamesConfig::Inherit {
+            parent_effective.clone()
+        } else {
+            node.sanitize_names.clone()
+        };
 
         let resolved_components = {
             let mut components = parent_path.to_vec();
             for component in node.path.components() {
                 // Validate each path component.
                 validate_hierarchy_path_component(component)?;
-                components.push(component.clone());
+                components.push(FlattenedPathComponent::new(
+                    component.clone(),
+                    effective_sanitize.clone(),
+                ));
             }
             components
         };
 
         match node.kind {
             HierarchyNodeKind::Folder => {
-                flatten_hierarchy_nodes_inner(&node.children, &resolved_components, output)?;
+                flatten_hierarchy_nodes_inner(
+                    &node.children,
+                    &resolved_components,
+                    &effective_sanitize,
+                    output,
+                )?;
             }
             HierarchyNodeKind::Media => {
                 let media_id = node.media_id.clone().ok_or_else(|| {
@@ -919,7 +1078,6 @@ fn flatten_hierarchy_nodes_inner(
                         rename_files: Vec::new(),
                         format: PlaylistFormat::M3u8,
                         ids: Vec::new(),
-                        sanitize_names: effective_sanitize.clone(),
                     },
                 });
             }
@@ -939,7 +1097,6 @@ fn flatten_hierarchy_nodes_inner(
                         rename_files: node.rename_files.clone(),
                         format: PlaylistFormat::M3u8,
                         ids: Vec::new(),
-                        sanitize_names: effective_sanitize.clone(),
                     },
                 });
             }
@@ -954,7 +1111,6 @@ fn flatten_hierarchy_nodes_inner(
                         rename_files: Vec::new(),
                         format: node.format,
                         ids: node.ids.clone(),
-                        sanitize_names: effective_sanitize.clone(),
                     },
                 });
             }
@@ -962,7 +1118,12 @@ fn flatten_hierarchy_nodes_inner(
 
         // Recurse into children for non-folder kinds too (playlists may have children).
         if !matches!(node.kind, HierarchyNodeKind::Folder) && !node.children.is_empty() {
-            flatten_hierarchy_nodes_inner(&node.children, &resolved_components, output)?;
+            flatten_hierarchy_nodes_inner(
+                &node.children,
+                &resolved_components,
+                &effective_sanitize,
+                output,
+            )?;
         }
     }
 
@@ -1349,6 +1510,11 @@ mod tests {
         path.split('/').map(String::from).collect()
     }
 
+    /// Extracts the text fields from flattened path components for assertions.
+    fn texts(components: &[FlattenedPathComponent]) -> Vec<String> {
+        components.iter().map(|component| component.text.clone()).collect()
+    }
+
     /// Parses a `/`-separated path into the components a validated entry
     /// carries. The reject-everything policy keeps the comparison about the
     /// path's own spelling, with no rewriting in the way.
@@ -1372,7 +1538,7 @@ mod tests {
             rename_files: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
+            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
             children: Vec::new(),
         }
     }
@@ -1519,7 +1685,7 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path_components, template_components("video"));
+        assert_eq!(texts(&result[0].path_components), template_components("video"));
         assert_eq!(result[0].entry.media_id, "vid1");
         assert_eq!(result[0].entry.variants, vec!["1080p".to_string()]);
         assert_eq!(result[0].entry.kind, HierarchyEntryKind::Media);
@@ -1536,7 +1702,7 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path_components, template_components("folder"));
+        assert_eq!(texts(&result[0].path_components), template_components("folder"));
         assert_eq!(result[0].entry.media_id, "mf1");
         assert_eq!(result[0].entry.variants, vec!["v1".to_string(), "v2".to_string()]);
         assert_eq!(result[0].entry.kind, HierarchyEntryKind::MediaFolder);
@@ -1566,8 +1732,8 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 2);
-        assert_eq!(result[0].path_components, template_components("series/ep1"));
-        assert_eq!(result[1].path_components, template_components("series/ep2"));
+        assert_eq!(texts(&result[0].path_components), template_components("series/ep1"));
+        assert_eq!(texts(&result[1].path_components), template_components("series/ep2"));
     }
 
     #[test]
@@ -1593,7 +1759,7 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path_components, template_components("a/b/c"));
+        assert_eq!(texts(&result[0].path_components), template_components("a/b/c"));
     }
 
     #[test]
@@ -1657,7 +1823,7 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path_components, template_components("Cafe\u{301}"));
+        assert_eq!(texts(&result[0].path_components), template_components("Cafe\u{301}"));
     }
 
     #[test]
@@ -2025,7 +2191,7 @@ mod tests {
         }];
         let result = flatten_default(&nodes).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path_components, template_components("a/b/c"));
+        assert_eq!(texts(&result[0].path_components), template_components("a/b/c"));
     }
 
     #[test]
@@ -2115,7 +2281,6 @@ mod tests {
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
             },
         }
     }
@@ -2131,7 +2296,6 @@ mod tests {
                 rename_files: Vec::new(),
                 format: PlaylistFormat::M3u8,
                 ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
             },
         }
     }
@@ -2188,16 +2352,18 @@ mod tests {
             r#"{"path": ["x"], "kind": "media", "media_id": "m1", "variant": "v1"}"#,
         )
         .unwrap();
-        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Default);
+        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Inherit);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], &mut out).unwrap();
-        assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Default);
+        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Inherit, &mut out)
+            .unwrap();
+        assert_eq!(out[0].path_components[0].text, "x");
+        assert_eq!(out[0].path_components[0].sanitize_names, SanitizeNamesConfig::Inherit);
     }
 
     #[test]
     fn hierarchy_node_sanitize_names_explicit_overrides() {
-        // Explicit non-Inherit value must survive flattening unchanged.
+        // Explicit non-inherit value applies to components declared by this node.
         let node = HierarchyNode {
             path: HierarchyPath::simple("x"),
             kind: HierarchyNodeKind::Media,
@@ -2214,19 +2380,48 @@ mod tests {
         assert_eq!(node.sanitize_names, SanitizeNamesConfig::Disabled);
 
         let mut out = Vec::new();
-        flatten_hierarchy_nodes_inner(&[node], &[], &mut out).unwrap();
-        assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
+        flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Inherit, &mut out)
+            .unwrap();
+        assert_eq!(out[0].path_components[0].sanitize_names, SanitizeNamesConfig::Disabled);
     }
 
-    /// Every variant writes one of the forms the v16 Nickel contract admits:
-    /// a boolean or a character map. (Legacy `inherit`/null were v15-only and
-    /// are migrated at the document layer.)
+    #[test]
+    fn hierarchy_flatten_applies_folder_policy_only_to_folder_component() {
+        let hierarchy = vec![HierarchyNode {
+            path: HierarchyPath::simple("folder"),
+            kind: HierarchyNodeKind::Folder,
+            sanitize_names: SanitizeNamesConfig::Disabled,
+            children: vec![HierarchyNode {
+                path: HierarchyPath::simple("leaf"),
+                kind: HierarchyNodeKind::Media,
+                id: None,
+                media_id: Some("m1".into()),
+                variant: Some("v1".into()),
+                variants: Vec::new(),
+                rename_files: Vec::new(),
+                format: PlaylistFormat::M3u8,
+                ids: Vec::new(),
+                sanitize_names: SanitizeNamesConfig::Default,
+                children: Vec::new(),
+            }],
+            ..base_node()
+        }];
+
+        let out = flatten_hierarchy_nodes_for_runtime(&hierarchy).unwrap();
+        assert_eq!(out[0].path_components[0].text, "folder");
+        assert_eq!(out[0].path_components[0].sanitize_names, SanitizeNamesConfig::Disabled);
+        assert_eq!(out[0].path_components[1].text, "leaf");
+        assert_eq!(out[0].path_components[1].sanitize_names, SanitizeNamesConfig::Default);
+    }
+
+    /// Every variant writes one of the forms the v17 Nickel contract admits.
     #[test]
     fn sanitize_names_config_wire_shape_matches_the_contract() {
         let custom = BTreeMap::from([('<', '_'), (':', '-')]);
 
         for (policy, expected) in [
-            (SanitizeNamesConfig::Default, serde_json::json!(true)),
+            (SanitizeNamesConfig::Inherit, serde_json::json!("inherit")),
+            (SanitizeNamesConfig::Default, serde_json::json!("default")),
             (SanitizeNamesConfig::Disabled, serde_json::json!(false)),
             (
                 SanitizeNamesConfig::Custom(custom.clone()),
@@ -2242,14 +2437,16 @@ mod tests {
         }
     }
 
-    /// The deserializer accepts exactly the v16 contract forms and nothing else.
+    /// The deserializer accepts exactly the v17 contract forms and nothing else.
     #[test]
     fn sanitize_names_config_rejects_values_the_contract_rejects() {
         for rejected in [
             serde_json::json!(null),
-            serde_json::json!("inherit"),
+            serde_json::json!(true),
             serde_json::json!("enabled"),
             serde_json::json!("disabled"),
+            serde_json::json!("Default"),
+            serde_json::json!("Inherit"),
             serde_json::json!([]),
             serde_json::json!(["<", "_"]),
             serde_json::json!({ "<": 1 }),
@@ -2258,7 +2455,50 @@ mod tests {
             let result = serde_json::from_value::<SanitizeNamesConfig>(rejected.clone());
             assert!(
                 result.is_err(),
-                "{rejected} must be rejected: the contract admits only a boolean or a character map"
+                "{rejected} must be rejected: the contract admits only inherit/default/false or a character map"
+            );
+        }
+    }
+
+    /// Every variant writes one of the forms the v17 global path contract admits.
+    #[test]
+    fn sanitize_paths_config_wire_shape_matches_the_contract() {
+        let custom = BTreeMap::from([('<', '_'), (':', '-')]);
+
+        for (policy, expected) in [
+            (SanitizePathsConfig::Default, serde_json::json!("default")),
+            (SanitizePathsConfig::Disabled, serde_json::json!(false)),
+            (
+                SanitizePathsConfig::Custom(custom.clone()),
+                serde_json::json!({ "<": "_", ":": "-" }),
+            ),
+        ] {
+            let encoded = serde_json::to_value(&policy).expect("the policy serializes");
+            assert_eq!(encoded, expected, "unexpected wire shape for {policy:?}");
+
+            let decoded: SanitizePathsConfig =
+                serde_json::from_value(encoded).expect("the written form deserializes");
+            assert_eq!(decoded, policy, "the wire form must round-trip");
+        }
+    }
+
+    /// The deserializer accepts exactly the v17 global path contract forms and nothing else.
+    #[test]
+    fn sanitize_paths_config_rejects_values_the_contract_rejects() {
+        for rejected in [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!("inherit"),
+            serde_json::json!("enabled"),
+            serde_json::json!("disabled"),
+            serde_json::json!([]),
+            serde_json::json!(["<", "_"]),
+            serde_json::json!({ "<": 1 }),
+        ] {
+            let result = serde_json::from_value::<SanitizePathsConfig>(rejected.clone());
+            assert!(
+                result.is_err(),
+                "{rejected} must be rejected: the contract admits only \"default\"/false or a character map"
             );
         }
     }
@@ -2305,7 +2545,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
+            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
             children: Vec::new(),
         };
         let error = validate_hierarchy_templates(&[node])
@@ -2332,7 +2572,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
+            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
             children: Vec::new(),
         };
         validate_hierarchy_templates(&[replacement_node])
@@ -2348,7 +2588,7 @@ mod tests {
             variants: Vec::new(),
             format: PlaylistFormat::M3u8,
             ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
+            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
             children: Vec::new(),
         };
         let error = validate_hierarchy_templates(&[path_node])

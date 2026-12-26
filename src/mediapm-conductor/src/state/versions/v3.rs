@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_cas::Hash;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::v2;
@@ -55,7 +56,7 @@ pub(crate) const fn is_conductor_state_version_v3(marker: u32) -> bool {
 ///
 /// Mirrors the runtime `SaveMode` spelling (`"false"`, `"true"`, `"full"`) so a
 /// spec written by one representation decodes into the other unchanged.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SaveModeV3 {
     /// Do not persist this output.
@@ -84,7 +85,7 @@ const fn is_save_mode_true_v3(mode: &SaveModeV3) -> bool {
 /// The shape is the runtime `OutputCaptureSpec` as persisted with the entry
 /// that recorded it. `save` is omitted when it is the default, matching the
 /// config document's own serialization so a spec has one spelling everywhere.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutputCaptureSpecV3 {
     /// Logical output name.
@@ -114,14 +115,14 @@ const fn default_include_topmost_folder_v3() -> bool {
 }
 
 /// V3 impure timestamp (nanoseconds since Unix epoch).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct ImpureTimestampV3(
     /// Nanoseconds since Unix epoch.
     pub u64,
 );
 
 /// V3 content-addressed value record for argv, env and materialized inputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HashedValueRecordV3 {
     /// CAS content hash of the recorded value.
@@ -135,7 +136,7 @@ pub(crate) struct HashedValueRecordV3 {
 /// `capture: None` is the migration's "spec unknown" sentinel: an entry
 /// carried over from V2 recorded no spec, and no declared spec equals `None`,
 /// so such an entry never satisfies a capture request that names a spec.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapturedOutputV3 {
     /// CAS content hash of the captured bytes.
@@ -146,7 +147,7 @@ pub(crate) struct CapturedOutputV3 {
 }
 
 /// V3 tool-call instance.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolCallInstanceV3 {
     /// Content-addressed instance key.
@@ -181,7 +182,7 @@ pub(crate) struct ToolCallInstanceV3 {
 }
 
 /// V3 per-instance auxiliary metadata: the GC reference clock only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstanceAuxV3 {
     /// Conductor GC last-reference clock.
@@ -195,7 +196,7 @@ impl Default for InstanceAuxV3 {
 }
 
 /// V3 auxiliary metadata: the GC clock and the instance-key counter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AuxDataV3 {
     /// Monotonic counter the instance keys are derived against; carried over
@@ -218,8 +219,12 @@ impl Default for AuxDataV3 {
 }
 
 /// V3 inline orchestration state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor state v3",
+    description = "Conductor persisted orchestration state (version 3, historical). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct ConductorStateV3 {
     /// Schema version marker; always [`CONDUCTOR_STATE_VERSION_V3`] when this
     /// build writes, and the dispatch key a reader selects on.
@@ -228,6 +233,32 @@ pub(crate) struct ConductorStateV3 {
     pub tool_call_instances: BTreeMap<Hash, ToolCallInstanceV3>,
     /// Auxiliary metadata: the GC clock and the per-instance reference clock.
     pub aux: AuxDataV3,
+}
+
+/// Returns the JSON Schema for the conductor state v3 wire record.
+pub(crate) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(ConductorStateV3))
+        .expect("conductor state v3 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor state v3".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor persisted orchestration state (version 3, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":3,"format":"uint32","minimum":0,"description":"Schema version marker."}),
+            );
+        }
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------

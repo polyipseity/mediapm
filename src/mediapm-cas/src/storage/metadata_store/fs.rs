@@ -527,7 +527,7 @@ mod tests {
     async fn snapshot_carries_configured_schema_ref() {
         let (blob, _dir) = test_blob_store().await;
         let root = blob.root().to_path_buf();
-        let schema_ref = "../../config/conductor/cas/metadata/v3.schema.json".to_owned();
+        let schema_ref = "../../config/conductor/cas-metadata/v3.schema.json".to_owned();
         let index = FileSystemMetadataStore::new(blob)
             .expect("the metadata store")
             .with_schema_ref(Some(schema_ref.clone()));

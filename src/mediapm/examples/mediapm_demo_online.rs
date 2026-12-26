@@ -4434,7 +4434,7 @@ async fn run_online_demo(
     let mut fallback_output: Option<mediapm_utils::temp::ManagedTempDir> = None;
     let early_reset = reset_output_root(roots, user_supplied_workspace);
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
-    let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
+    let result: ExampleResult<(DemoRunPaths, PathBuf)> = Box::pin(async {
         // A reset failure exits through the shared `Err` arm below, which
         // prints the closing block once; printing here too would frame the
         // same exit twice.
@@ -4617,7 +4617,7 @@ async fn run_online_demo(
         let probe_cache_file =
             sync_service.paths().workspace_mediapm_cache_dir().join("metadata.json");
         Ok((paths, probe_cache_file))
-    }
+    })
     .await;
 
     let shutdown = match service.as_ref() {
@@ -4942,7 +4942,7 @@ async fn main() -> ExampleResult<()> {
     // (offline) route.
     let tokens: Vec<std::ffi::OsString> =
         if cfg!(test) { Vec::new() } else { std::env::args_os().skip(1).collect() };
-    run_demo(tokens).await
+    Box::pin(run_demo(tokens)).await
 }
 
 /// Runs the demo with an explicit argv, so tests can select a route without
@@ -5023,7 +5023,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     let run_started = std::time::Instant::now();
     let outcome = match route {
         ToolRoute::RealUpstream => {
-            run_online_demo(
+            Box::pin(run_online_demo(
                 route,
                 None,
                 &roots,
@@ -5033,7 +5033,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
                 args.skip_auth_preflight,
                 args.example.auth_file.as_deref(),
                 user_supplied_workspace,
-            )
+            ))
             .await
         }
         ToolRoute::StubChain => {
@@ -5045,7 +5045,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
             let env_lock = example_isolation::lock_process_env();
             match OfflineRun::mount(&env_lock).await {
                 Ok(offline) => {
-                    run_online_demo(
+                    Box::pin(run_online_demo(
                         route,
                         Some(&offline),
                         &roots,
@@ -5055,7 +5055,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
                         args.skip_auth_preflight,
                         args.example.auth_file.as_deref(),
                         user_supplied_workspace,
-                    )
+                    ))
                     .await
                 }
                 Err(error) => {
