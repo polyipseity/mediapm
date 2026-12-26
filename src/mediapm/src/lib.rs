@@ -1029,6 +1029,7 @@ mod tests {
 
         write_contract_schema_tree(dir.path(), sources).expect("first export");
 
+        #[cfg(unix)]
         let expected_files = [
             "mod.ncl".to_string(),
             "versions/v1.ncl".to_string(),
