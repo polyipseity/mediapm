@@ -347,10 +347,15 @@ async fn fetch_text(
 
 /// Resolves the newest jellyfin-ffmpeg macOS release from the repository.
 ///
-/// Two reads, both through the metadata cache (1-day, creation-time — never
+/// Reads, all through the metadata cache (1-day, creation-time — never
 /// `touch`ed, which would extend the freshness window): the macOS directory
-/// index, which names the highest `latest-{N}.x` line, and that line's
-/// per-architecture `*-gpl.txt` pointer file, which names the archive exactly.
+/// index, which names the highest `latest-{N}.x` line, then that line's
+/// per-architecture `*-gpl.txt` pointer files, which name the archives exactly.
+///
+/// The index read completes before the pointer reads because the line name
+/// comes from the index. The two pointer reads then issue concurrently; their
+/// results are evaluated in [`JELLYFIN_MACOS_ARCH_LABELS`] order so the
+/// degradation warning, version selection, and URL map stay deterministic.
 ///
 /// Returns the fallback plus whether every read was served from the metadata
 /// cache, or `None` when the repository is unreadable or a pointer file does
@@ -376,15 +381,22 @@ pub(crate) async fn resolve_jellyfin_macos_fallback(
         return (None, false);
     };
 
+    let [arm_labels, x86_labels] = JELLYFIN_MACOS_ARCH_LABELS;
+    let arm_pointer_url = jellyfin_macos_pointer_url(&arm_labels, &line);
+    let x86_pointer_url = jellyfin_macos_pointer_url(&x86_labels, &line);
+    let ((arm_body, arm_cached), (x86_body, x86_cached)) = tokio::join!(
+        fetch_text(metadata_cache, &arm_pointer_url),
+        fetch_text(metadata_cache, &x86_pointer_url),
+    );
+    let all_cached = index_cached && arm_cached && x86_cached;
+
     let mut version: Option<String> = None;
     let mut urls = BTreeMap::new();
-    let mut all_cached = index_cached;
-    for labels in JELLYFIN_MACOS_ARCH_LABELS {
-        let pointer_url = jellyfin_macos_pointer_url(&labels, &line);
-        let (body, cached) = fetch_text(metadata_cache, &pointer_url).await;
-        all_cached &= cached;
-        let Some(filename) =
-            body.as_deref().and_then(|body| jellyfin_pointer_filename(body, labels.file))
+    for (labels, pointer_url, body) in [
+        (&arm_labels, &arm_pointer_url, arm_body.as_deref()),
+        (&x86_labels, &x86_pointer_url, x86_body.as_deref()),
+    ] {
+        let Some(filename) = body.and_then(|body| jellyfin_pointer_filename(body, labels.file))
         else {
             tracing::warn!(
                 "the jellyfin pointer file {pointer_url} named no macOS archive; the macOS \
@@ -1591,6 +1603,132 @@ mod tests {
         unsafe {
             std::env::remove_var(JELLYFIN_BASE_ENV);
         }
+    }
+
+    /// The two per-architecture pointer reads run concurrently after the index
+    /// names the line. A serial loop would block the first pointer on the gate
+    /// while never issuing the second, so the bounded timeout would fire.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_jellyfin_macos_fallback_reads_pointer_files_concurrently() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let barrier = std::sync::Arc::clone(&barrier);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let mut read = 0usize;
+                    loop {
+                        let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        read += n;
+                        if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                        if read == buf.len() {
+                            buf.resize(buf.len() * 2, 0);
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&buf[..read]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("");
+                    let (status, body): (&str, String) = if path == "/files/ffmpeg/macos/" {
+                        ("200 OK", "<a href=\"latest-8.x/\">latest-8.x/</a>".to_string())
+                    } else if path.ends_with("macarm64-gpl.txt") {
+                        barrier.wait().await;
+                        (
+                            "200 OK",
+                            "jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz\n".to_string(),
+                        )
+                    } else if path.ends_with("mac64-gpl.txt") {
+                        barrier.wait().await;
+                        (
+                            "200 OK",
+                            "jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz\n".to_string(),
+                        )
+                    } else {
+                        ("404 Not Found", String::new())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = mediapm_conductor::cache::Cache::open(
+            dir.path(),
+            &[mediapm_conductor::cache::CacheDomainConfig {
+                domain: "tool_metadata".to_string(),
+                index_file_name: "tool_metadata.json".to_string(),
+                entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("cache open");
+        let tracker = MetadataCacheTracker::new(&cache, "tool_metadata");
+
+        let _env = crate::example_isolation::lock_process_env();
+        // SAFETY: the env lock the guard holds scopes this process-global seam
+        // to this test, per the documented MEDIAPM_* mutation-scope rule.
+        unsafe {
+            std::env::set_var(JELLYFIN_BASE_ENV, format!("http://{addr}"));
+        }
+
+        let resolved = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            resolve_jellyfin_macos_fallback(Some(&tracker)),
+        )
+        .await
+        .expect("pointer reads must overlap; a serial loop deadlocks on the barrier");
+        let (fallback, cached) = resolved;
+        let fallback = fallback.expect("both pointer files answered with a usable archive name");
+        assert_eq!(fallback.version, "8.1.3-1");
+        assert_eq!(
+            fallback.urls.get("aarch64").map(String::as_str),
+            Some(
+                format!(
+                    "http://{addr}/files/ffmpeg/macos/latest-8.x/arm64/\
+                     jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz"
+                )
+                .as_str()
+            ),
+        );
+        assert_eq!(
+            fallback.urls.get("x86_64").map(String::as_str),
+            Some(
+                format!(
+                    "http://{addr}/files/ffmpeg/macos/latest-8.x/x86_64/\
+                     jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz"
+                )
+                .as_str()
+            ),
+        );
+        assert!(!cached, "the uncached resolve reads the network");
+
+        // SAFETY: same env-lock scope as the set above.
+        unsafe {
+            std::env::remove_var(JELLYFIN_BASE_ENV);
+        }
+        server.abort();
+        cache.shutdown().await;
     }
 
     /// Both macOS base seams answer their overrides in a debug build,

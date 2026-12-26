@@ -14,7 +14,7 @@ use mediapm_cas::CasApi;
 use mediapm_conductor::TaskPool;
 use mediapm_conductor::cache_user_level::TOOL_CONTENT_DOMAIN;
 use mediapm_conductor::tools::provider::{
-    MAX_LOOKAHEAD, ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
+    ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
     process_tool_sources_with_recorded_version,
 };
 use mediapm_utils::progress::{
@@ -583,13 +583,26 @@ pub(super) async fn fetch_and_import_tool_payload(
 /// non-success status, an unparsable `Content-Range`, or a zero size all
 /// record nothing.
 ///
-/// Uses fully concurrent requests with a semaphore to limit concurrency.
+/// Returns the prefetch probe concurrency cap: configured source-fetch
+/// concurrency, default 4, never above the HTTP per-host gate default (4).
+fn prefetch_cap() -> usize {
+    mediapm_conductor::task_pool::source_fetch_io_cap().unwrap_or(4).min(4)
+}
+
+/// Probes run concurrently, bounded by the configured source-fetch concurrency
+/// and never above the HTTP per-host gate default (4).
 async fn prefetch_expected_sizes(sources: &mut [ResolvedSource]) {
+    prefetch_expected_sizes_with_cap(sources, prefetch_cap()).await;
+}
+
+/// Probes run concurrently with an explicit cap.
+async fn prefetch_expected_sizes_with_cap(sources: &mut [ResolvedSource], cap: usize) {
     let Ok(client) = mediapm_conductor::http::client::shared_http_client() else {
         return;
     };
     let probe_timeout = std::time::Duration::from_secs(10);
-    let semaphore = Arc::new(Semaphore::new(MAX_LOOKAHEAD));
+    let cap = cap.max(1);
+    let semaphore = Arc::new(Semaphore::new(cap));
 
     let tasks: Vec<_> = sources
         .iter()
@@ -2179,6 +2192,246 @@ mod tests {
             Some(999),
             "a failed probe must not clear a size recorded earlier"
         );
+    }
+
+    /// Concurrent probes overlap (barrier proves it), stay within the default
+    /// per-host cap (4), and results are attached back in original source order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn prefetch_probes_overlap_are_bounded_and_preserve_source_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let server = tokio::spawn({
+            let in_flight = Arc::clone(&in_flight);
+            let max_in_flight = Arc::clone(&max_in_flight);
+            let arrived = Arc::clone(&arrived);
+            let barrier = Arc::clone(&barrier);
+            async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let in_flight = Arc::clone(&in_flight);
+                    let max_in_flight = Arc::clone(&max_in_flight);
+                    let arrived = Arc::clone(&arrived);
+                    let barrier = Arc::clone(&barrier);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let mut read = 0usize;
+                        loop {
+                            let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            read += n;
+                            if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                            if read == buf.len() {
+                                buf.resize(buf.len() * 2, 0);
+                            }
+                        }
+                        let request = String::from_utf8_lossy(&buf[..read]);
+                        let path = request
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let size: u64 = path.trim_start_matches('/').parse().unwrap_or(1024);
+
+                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_in_flight.fetch_max(now, Ordering::SeqCst);
+                        let arrival = arrived.fetch_add(1, Ordering::SeqCst) + 1;
+                        if arrival <= 4 {
+                            // Proves overlap: a serial implementation never issues
+                            // four requests at once and would deadlock here.
+                            barrier.wait().await;
+                        }
+
+                        let body = vec![b'x'; size as usize];
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                        let _ = socket.shutdown().await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            }
+        });
+
+        let sizes = [100u64, 200, 300, 400, 500, 600];
+        let mut sources: Vec<_> =
+            sizes.iter().map(|size| source_with_url(&format!("http://{addr}/{size}"))).collect();
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            prefetch_expected_sizes(&mut sources),
+        )
+        .await
+        .expect("concurrent probes must not deadlock on the barrier");
+
+        let got: Vec<Option<u64>> = sources.iter().map(|s| s.expected_size).collect();
+        assert_eq!(
+            got,
+            sizes.iter().copied().map(Some).collect::<Vec<_>>(),
+            "results keep source order"
+        );
+        let observed_max = max_in_flight.load(Ordering::SeqCst);
+        assert!(observed_max >= 4, "four probes must overlap, observed max {observed_max}");
+        assert!(
+            observed_max <= 4,
+            "prefetch must not exceed the per-host cap (4), observed max {observed_max}"
+        );
+
+        server.abort();
+    }
+
+    /// A failed probe does not block peers and the original source order is
+    /// preserved (one failure mixed with successes).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prefetch_failure_does_not_block_peers_and_preserves_order() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ok-100"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 100]))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/fail"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/ok-300"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'c'; 300]))
+            .mount(&server)
+            .await;
+
+        let mut sources = vec![
+            source_with_url(&format!("{}/ok-100", server.uri())),
+            source_with_url(&format!("{}/fail", server.uri())),
+            source_with_url(&format!("{}/ok-300", server.uri())),
+        ];
+
+        prefetch_expected_sizes(&mut sources).await;
+
+        assert_eq!(sources[0].expected_size, Some(100));
+        assert_eq!(sources[1].expected_size, None, "failed probe leaves size unknown");
+        assert_eq!(sources[2].expected_size, Some(300), "peer success is preserved");
+    }
+
+    /// The configured source-fetch concurrency is respected (and still capped
+    /// below the host-gate limit when the configured value is lower).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prefetch_respects_configured_source_fetch_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let server = tokio::spawn({
+            let in_flight = Arc::clone(&in_flight);
+            let max_in_flight = Arc::clone(&max_in_flight);
+            let arrived = Arc::clone(&arrived);
+            let barrier = Arc::clone(&barrier);
+            async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let in_flight = Arc::clone(&in_flight);
+                    let max_in_flight = Arc::clone(&max_in_flight);
+                    let arrived = Arc::clone(&arrived);
+                    let barrier = Arc::clone(&barrier);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let mut read = 0usize;
+                        loop {
+                            let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            read += n;
+                            if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                            if read == buf.len() {
+                                buf.resize(buf.len() * 2, 0);
+                            }
+                        }
+                        let request = String::from_utf8_lossy(&buf[..read]);
+                        let path = request
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let size: u64 = path.trim_start_matches('/').parse().unwrap_or(1024);
+
+                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_in_flight.fetch_max(now, Ordering::SeqCst);
+                        let arrival = arrived.fetch_add(1, Ordering::SeqCst) + 1;
+                        if arrival <= 2 {
+                            barrier.wait().await;
+                        }
+
+                        let body = vec![b'x'; size as usize];
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                        let _ = socket.shutdown().await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            }
+        });
+
+        let sizes = [10u64, 20, 30, 40];
+        let mut sources: Vec<_> =
+            sizes.iter().map(|size| source_with_url(&format!("http://{addr}/{size}"))).collect();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            prefetch_expected_sizes_with_cap(&mut sources, 2),
+        )
+        .await
+        .expect("concurrent probes must not deadlock on the barrier");
+
+        let got: Vec<Option<u64>> = sources.iter().map(|s| s.expected_size).collect();
+        assert_eq!(
+            got,
+            sizes.iter().copied().map(Some).collect::<Vec<_>>(),
+            "results keep source order"
+        );
+        let observed_max = max_in_flight.load(Ordering::SeqCst);
+        assert!(observed_max >= 2, "two probes must overlap, observed max {observed_max}");
+        assert!(
+            observed_max <= 2,
+            "prefetch must respect configured source-fetch concurrency (2), observed max {observed_max}"
+        );
+
+        server.abort();
     }
 
     // -- Progress bar label format tests (shortened phases + version) --
