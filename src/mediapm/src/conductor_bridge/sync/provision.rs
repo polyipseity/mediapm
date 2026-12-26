@@ -379,12 +379,13 @@ pub(super) async fn fetch_and_import_tool_payload(
     let fetch_bar_cb = fetch_bar.clone();
     let fetch_tool_id = tool_id.to_string();
     let fetch_version_suffix = version_suffix.clone();
-    // Highest total and position drawn so far. A soft size bound can be
-    // revised down once the served size is known, and a later snapshot can be
-    // read while an earlier one is still being drawn, so the bar only moves
-    // forward: its total never shrinks and its fill never recedes. Seeded with
-    // the `AddBar` total so the first relay cannot undercut it.
-    let fetch_drawn = std::sync::Mutex::new((fetch_size_hint, 0u64));
+    // Highest position drawn so far. The provider's soft size hint is only an
+    // opening estimate seeded on `AddBar`; every callback replaces the total
+    // with the measured `snap.bytes.1` so a served size smaller than the hint
+    // is reported as measured/measured rather than measured/hint. The fill is
+    // kept monotonic within the current displayed total, then clamped to that
+    // total; clamping the total upward would mask a short final total.
+    let fetch_last_pos = std::sync::Mutex::new(0u64);
     let fetch_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
         // Finalizing is one-way on the bar: once the provider's measured work is
         // over, later relayed updates (final counts, cache-store tails) keep the
@@ -400,11 +401,12 @@ pub(super) async fn fetch_and_import_tool_payload(
             count: snap.items.0.to_string(),
             total: snap.items.1.to_string(),
         });
-        let (total, position) = {
-            let mut drawn = fetch_drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            drawn.0 = drawn.0.max(snap.bytes.1);
-            drawn.1 = drawn.1.max(snap.bytes.0).min(drawn.0);
-            *drawn
+        let total = snap.bytes.1;
+        let position = {
+            let mut last_pos =
+                fetch_last_pos.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *last_pos = (*last_pos).max(snap.bytes.0).min(total);
+            *last_pos
         };
         fetch_bar_cb.set_total(total);
         fetch_bar_cb.set_position(position);
@@ -914,74 +916,102 @@ mod tests {
         cache.shutdown().await;
     }
 
-    /// The `[fch]` row never moves backward: it opens with the providers' size
-    /// hint, and a served size smaller than that hint cannot reduce its total.
-    ///
-    /// The hint is a soft upper bound, so the first measured total can be
-    /// smaller; without the clamp the row would be added with one total and
-    /// immediately drawn with a reduced one.
+    /// The `[fch]` row reconciles its total to the measured byte count: the
+    /// providers' hint is only an opening estimate and the measured total
+    /// replaces it, even when the served size is smaller (or larger) than the
+    /// hint. The fill stays clamped within the displayed total so a stale
+    /// position never exceeds the current total.
     #[tokio::test]
-    async fn fetch_bar_total_never_moves_backward() {
-        let mock_server = MockServer::start().await;
-        let body = b"small served body".to_vec();
-        Mock::given(method("GET"))
-            .and(path("/tool.bin"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
-            .mount(&mock_server)
-            .await;
+    async fn fetch_bar_total_reconciles_to_measured_bytes() {
+        // (hint, served body length). `body_len` is the measured byte count the
+        // provider reports as both position and total in its final snapshot.
+        let cases: &[(u64, usize)] = &[
+            (15_000_000, 6_500_000), // regression: hint overestimates (rsgain-shaped)
+            (4_096, 17),             // small measured body below a soft hint
+            (100, 200),              // measured body larger than the hint
+        ];
+        for (hint, body_len) in cases {
+            let mock_server = MockServer::start().await;
+            let body = vec![b'x'; *body_len];
+            Mock::given(method("GET"))
+                .and(path("/tool.bin"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+                .mount(&mock_server)
+                .await;
 
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let hint = 4096u64;
-        let fetch = ResolvedToolFetch {
-            tool_id: "test-tool".to_string(),
-            sources: vec![ResolvedSource {
-                os: "linux".to_string(),
-                arch: host_arch_label(),
-                producer: SourceProducer::Fetch {
-                    urls: vec![format!("{}/tool.bin", mock_server.uri())],
-                },
-                expected_size: None,
-                size_hint_bytes: Some(hint),
-                identity: None,
-                layout: ArchiveLayout::none(),
-            }],
-        };
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("1.0.0", "abc", true, 1));
+            let cas = new_in_memory_cas();
+            let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+            let cache =
+                Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
+            let cache = UserLevelCache::from_cache(cache);
+            let tracker = RecordingProgressTracker::new();
+            let fetch = ResolvedToolFetch {
+                tool_id: "test-tool".to_string(),
+                sources: vec![ResolvedSource {
+                    os: "linux".to_string(),
+                    arch: host_arch_label(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec![format!("{}/tool.bin", mock_server.uri())],
+                    },
+                    expected_size: None,
+                    size_hint_bytes: Some(*hint),
+                    identity: None,
+                    layout: ArchiveLayout::none(),
+                }],
+            };
+            let outcome =
+                PreResolveOutcome::Resolved(fetch, test_metadata("1.0.0", "abc", true, 1));
 
-        fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome)
-            .await
-            .expect("the single served source provisions");
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome)
+                .await
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "the single served source provisions (hint={hint}, body_len={body_len}): {e:?}"
+                    )
+                });
 
-        let recorded = tracker.recorded();
-        let fetch_bar = recorded
-            .iter()
-            .find_map(|entry| match &entry.op {
-                ProgressOp::AddBar { label, .. } if label.contains("[fch]") => Some(entry.bar),
-                _ => None,
-            })
-            .expect("the fetch row was added");
-        let (mut total, mut position) = (0u64, 0u64);
-        for entry in recorded.iter().filter(|entry| entry.bar == fetch_bar) {
-            match &entry.op {
-                ProgressOp::AddBar { total: added, .. } => total = *added,
-                ProgressOp::SetTotal { total: next } => {
-                    assert!(*next >= total, "the fetch total moved backward: {next} < {total}");
-                    total = *next;
+            let recorded = tracker.recorded();
+            let fetch_bar = recorded
+                .iter()
+                .find_map(|entry| match &entry.op {
+                    ProgressOp::AddBar { label, .. } if label.contains("[fch]") => Some(entry.bar),
+                    _ => None,
+                })
+                .expect("the fetch row was added");
+            let (mut total, mut position, mut saw_finalizing) = (0u64, 0u64, false);
+            for entry in recorded.iter().filter(|entry| entry.bar == fetch_bar) {
+                match &entry.op {
+                    ProgressOp::AddBar { total: added, .. } => total = *added,
+                    ProgressOp::SetTotal { total: next } => {
+                        total = *next;
+                    }
+                    ProgressOp::SetPosition { pos } => {
+                        position = *pos;
+                        assert!(
+                            position <= total,
+                            "fetch position exceeded displayed total (hint={hint}, body_len={body_len}): {position} > {total}"
+                        );
+                    }
+                    ProgressOp::BeginFinalizing => saw_finalizing = true,
+                    _ => {}
                 }
-                ProgressOp::SetPosition { pos } => {
-                    assert!(*pos >= position, "the fetch fill receded: {pos} < {position}");
-                    position = *pos;
-                }
-                _ => {}
             }
+            let measured = *body_len as u64;
+            assert_eq!(
+                total, measured,
+                "fetch total must reconcile to measured bytes (hint={hint}, body_len={body_len})"
+            );
+            assert_eq!(
+                position, measured,
+                "fetch position must end at measured bytes (hint={hint}, body_len={body_len})"
+            );
+            assert!(saw_finalizing, "fetch bar must finalize (hint={hint}, body_len={body_len})");
+            assert!(
+                position >= total,
+                "fetch row must not finish short (hint={hint}, body_len={body_len}): position={position} total={total}"
+            );
+            cache.shutdown().await;
         }
-        assert_eq!(total, hint, "the hint total survives a smaller served size");
-        cache.shutdown().await;
     }
 
     /// Restores the process-wide `console` colour switch on drop.
