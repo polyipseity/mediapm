@@ -764,6 +764,24 @@ mod tests {
     /// warn-and-ignored on read; v2 is the current format.
     #[test]
     fn json_schema_values_cover_v1_historical_and_v2_current() {
+        fn record_properties(
+            root: &serde_json::Value,
+        ) -> &serde_json::Map<String, serde_json::Value> {
+            let additional_properties = root
+                .pointer("/properties/outputs/additionalProperties")
+                .expect("outputs.additionalProperties");
+            let schema = if let Some(reference) =
+                additional_properties.get("$ref").and_then(|s| s.as_str())
+            {
+                let name = reference.rsplit('/').next().expect("$ref name");
+                root.pointer(&format!("/$defs/{name}"))
+                    .unwrap_or_else(|| panic!("missing $defs/{name}"))
+            } else {
+                additional_properties
+            };
+            schema.get("properties").and_then(|v| v.as_object()).expect("output record properties")
+        }
+
         let values = json_schema_values();
         let versions: Vec<u32> = values.iter().map(|(v, _)| *v).collect();
         assert_eq!(versions, vec![1, 2]);
@@ -791,10 +809,7 @@ mod tests {
             v1_props.get("version").and_then(|v| v.get("const")),
             Some(&serde_json::json!(1))
         );
-        let v1_output_props = v1
-            .pointer("/properties/outputs/additionalProperties/properties")
-            .and_then(|v| v.as_object())
-            .expect("v1 output record properties");
+        let v1_output_props = record_properties(v1);
         assert!(v1_output_props.contains_key("hash"));
         assert!(v1_output_props.contains_key("len"));
         assert!(v1_output_props.contains_key("mtime_nanos"));
@@ -808,10 +823,7 @@ mod tests {
             v2_props.get("version").and_then(|v| v.get("const")),
             Some(&serde_json::json!(2))
         );
-        let v2_output_props = v2
-            .pointer("/properties/outputs/additionalProperties/properties")
-            .and_then(|v| v.as_object())
-            .expect("v2 output record properties");
+        let v2_output_props = record_properties(v2);
         assert!(
             v2_output_props.contains_key("zip_member_source"),
             "v2 record must include zip_member_source"

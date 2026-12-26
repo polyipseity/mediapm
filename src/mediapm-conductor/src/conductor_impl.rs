@@ -1200,150 +1200,9 @@ where
             source,
         })?;
 
-        // The registry imports its version files by name, so the export has to
-        // carry every one of them: a directory holding `mod.ncl` without a file
-        // it imports cannot be evaluated, which is the only reason to write it.
-        let mut written: std::collections::BTreeSet<std::path::PathBuf> =
-            std::collections::BTreeSet::new();
-        for (filename, source) in versions::contract_sources() {
-            let dest = output.join(filename);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
-                    operation: "creating schema export directory".to_string(),
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
-            }
-            let bytes = source.as_bytes();
-            if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
-                written.insert(dest);
-                continue;
-            }
-            mediapm_utils::fs::write_bytes_atomically(&dest, bytes).map_err(|source| {
-                ConductorError::Io {
-                    operation: "writing schema file".to_string(),
-                    path: dest.clone(),
-                    source,
-                }
-            })?;
-            written.insert(dest);
-        }
-
-        fn is_generated_ncl_name(name: &str) -> bool {
-            name == "mod.ncl"
-                || (name.starts_with('v')
-                    && name.ends_with(".ncl")
-                    && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
-                    && name.len() > "v.ncl".len())
-        }
-        fn remove_stale_file(path: &std::path::Path) -> Result<(), ConductorError> {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(ConductorError::Io {
-                        operation: "removing stale schema export file".to_string(),
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-            }
-            Ok(())
-        }
-        fn prune_empty_dir(path: &std::path::Path) -> Result<(), ConductorError> {
-            match std::fs::remove_dir(path) {
-                Ok(()) => {}
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-                Err(source) => {
-                    return Err(ConductorError::Io {
-                        operation: "removing stale schema export dir".to_string(),
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-            }
-            Ok(())
-        }
-
-        for entry in std::fs::read_dir(output).map_err(|source| ConductorError::Io {
-            operation: "reading schema export directory".to_string(),
-            path: output.to_path_buf(),
-            source,
-        })? {
-            let entry = entry.map_err(|source| ConductorError::Io {
-                operation: "reading schema export directory entry".to_string(),
-                path: output.to_path_buf(),
-                source,
-            })?;
-            let path = entry.path();
-            if written.contains(&path) {
-                continue;
-            }
-            let file_type = entry.file_type().map_err(|source| ConductorError::Io {
-                operation: "reading schema export directory entry type".to_string(),
-                path: path.clone(),
-                source,
-            })?;
-            if file_type.is_file() {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if is_generated_ncl_name(name) {
-                    remove_stale_file(&path)?;
-                }
-            }
-        }
-        for old_dir_name in [
-            "versions",
-            "shared",
-            "document",
-            "runtime",
-            "hierarchy",
-            "auth",
-            "media",
-            "tools",
-            "workflows",
-        ] {
-            let old_dir = output.join(old_dir_name);
-            match std::fs::read_dir(&old_dir) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry.map_err(|source| ConductorError::Io {
-                            operation: "reading stale schema export directory entry".to_string(),
-                            path: old_dir.clone(),
-                            source,
-                        })?;
-                        let path = entry.path();
-                        let file_type = entry.file_type().map_err(|source| ConductorError::Io {
-                            operation: "reading stale schema export directory entry type"
-                                .to_string(),
-                            path: path.clone(),
-                            source,
-                        })?;
-                        if !file_type.is_file() {
-                            continue;
-                        }
-                        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                            continue;
-                        };
-                        if is_generated_ncl_name(name) {
-                            remove_stale_file(&path)?;
-                        }
-                    }
-                    prune_empty_dir(&old_dir)?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(ConductorError::Io {
-                        operation: "reading stale schema export directory".to_string(),
-                        path: old_dir,
-                        source,
-                    });
-                }
-            }
-        }
+        let written = write_contract_schema_sources(output)?;
+        prune_stale_top_level_schema_files(output, &written)?;
+        prune_stale_generated_schema_dirs(output)?;
         Ok(())
     }
 
@@ -1766,6 +1625,184 @@ where
             Ok((MaintenancePassOutcome::Paused, maintenance_interval_seconds))
         }
     }
+}
+
+fn is_generated_ncl_schema_name(name: &str) -> bool {
+    let path = std::path::Path::new(name);
+    let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    if !extension.eq_ignore_ascii_case("ncl") {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    if stem.eq_ignore_ascii_case("mod") {
+        return true;
+    }
+    let Some(digits) = stem.strip_prefix('v').or_else(|| stem.strip_prefix('V')) else {
+        return false;
+    };
+    !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn remove_stale_schema_file(path: &std::path::Path) -> Result<(), ConductorError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(ConductorError::Io {
+                operation: "removing stale schema export file".to_string(),
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn prune_empty_schema_dir(path: &std::path::Path) -> Result<(), ConductorError> {
+    match std::fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(source) => {
+            return Err(ConductorError::Io {
+                operation: "removing stale schema export dir".to_string(),
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn write_contract_schema_sources(
+    output: &Path,
+) -> Result<std::collections::BTreeSet<std::path::PathBuf>, ConductorError> {
+    // The registry imports its version files by name, so the export has to
+    // carry every one of them: a directory holding `mod.ncl` without a file
+    // it imports cannot be evaluated, which is the only reason to write it.
+    let mut written: std::collections::BTreeSet<std::path::PathBuf> =
+        std::collections::BTreeSet::new();
+    for (filename, source) in versions::contract_sources() {
+        let dest = output.join(filename);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+                operation: "creating schema export directory".to_string(),
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let bytes = source.as_bytes();
+        if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
+            written.insert(dest);
+            continue;
+        }
+        mediapm_utils::fs::write_bytes_atomically(&dest, bytes).map_err(|source| {
+            ConductorError::Io {
+                operation: "writing schema file".to_string(),
+                path: dest.clone(),
+                source,
+            }
+        })?;
+        written.insert(dest);
+    }
+    Ok(written)
+}
+
+fn prune_stale_top_level_schema_files(
+    output: &Path,
+    written: &std::collections::BTreeSet<std::path::PathBuf>,
+) -> Result<(), ConductorError> {
+    for entry in std::fs::read_dir(output).map_err(|source| ConductorError::Io {
+        operation: "reading schema export directory".to_string(),
+        path: output.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| ConductorError::Io {
+            operation: "reading schema export directory entry".to_string(),
+            path: output.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if written.contains(&path) {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|source| ConductorError::Io {
+            operation: "reading schema export directory entry type".to_string(),
+            path: path.clone(),
+            source,
+        })?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_generated_ncl_schema_name(name) {
+            remove_stale_schema_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn prune_stale_generated_schema_dir(dir: &std::path::Path) -> Result<(), ConductorError> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|source| ConductorError::Io {
+                    operation: "reading stale schema export directory entry".to_string(),
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+                let path = entry.path();
+                let file_type = entry.file_type().map_err(|source| ConductorError::Io {
+                    operation: "reading stale schema export directory entry type".to_string(),
+                    path: path.clone(),
+                    source,
+                })?;
+                if !file_type.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if is_generated_ncl_schema_name(name) {
+                    remove_stale_schema_file(&path)?;
+                }
+            }
+            prune_empty_schema_dir(dir)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(ConductorError::Io {
+                operation: "reading stale schema export directory".to_string(),
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn prune_stale_generated_schema_dirs(output: &Path) -> Result<(), ConductorError> {
+    for old_dir_name in [
+        "versions",
+        "shared",
+        "document",
+        "runtime",
+        "hierarchy",
+        "auth",
+        "media",
+        "tools",
+        "workflows",
+    ] {
+        prune_stale_generated_schema_dir(&output.join(old_dir_name))?;
+    }
+    Ok(())
 }
 
 /// Loads the merged unified configuration (no state file read).
