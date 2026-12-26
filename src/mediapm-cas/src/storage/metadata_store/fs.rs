@@ -522,6 +522,44 @@ mod tests {
         (blob, dir)
     }
 
+    /// A snapshot written with a configured schema ref carries that `$schema`.
+    #[tokio::test]
+    async fn snapshot_carries_configured_schema_ref() {
+        let (blob, _dir) = test_blob_store().await;
+        let root = blob.root().to_path_buf();
+        let schema_ref = "../../config/conductor/cas/metadata/v3.schema.json".to_owned();
+        let index = FileSystemMetadataStore::new(blob)
+            .expect("the metadata store")
+            .with_schema_ref(Some(schema_ref.clone()));
+
+        let target = Hash::from_content(b"t");
+        let base = Hash::from_content(b"b");
+        index.set_constraint(target, BTreeSet::from([base])).await.unwrap();
+
+        let mut snapshot_path = None;
+        let mut stack = vec![root];
+        while let Some(path) = stack.pop() {
+            for entry in std::fs::read_dir(&path).expect("read dir") {
+                let entry = entry.expect("entry");
+                let child = entry.path();
+                if child.is_dir() {
+                    stack.push(child);
+                } else if child.file_name().and_then(|n| n.to_str()) == Some("metadata-v3.json") {
+                    snapshot_path = Some(child);
+                }
+            }
+        }
+        let snapshot_path = snapshot_path.expect("metadata-v3.json snapshot written");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&snapshot_path).expect("read snapshot"))
+                .expect("snapshot json");
+        assert_eq!(
+            value.get("$schema").and_then(|v| v.as_str()),
+            Some(schema_ref.as_str()),
+            "CAS metadata snapshot carries the configured relative $schema ref"
+        );
+    }
+
     #[tokio::test]
     async fn persists_and_restores_constraint() {
         let (blob, _dir) = test_blob_store().await;

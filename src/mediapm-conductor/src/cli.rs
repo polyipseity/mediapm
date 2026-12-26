@@ -283,7 +283,8 @@ pub async fn open_configured_cas(
     let config_paths = crate::conductor_impl::discover_config_paths(paths)?;
     let runtime = crate::conductor_impl::load_runtime_config_from_paths(&config_paths)?;
     let cas = ConfiguredCas::FileSystem(
-        FileSystemCas::open_with_options(&paths.cas_store_dir, &cas_open_options(&runtime)).await?,
+        FileSystemCas::open_with_options(&paths.cas_store_dir, &cas_open_options(&runtime, paths))
+            .await?,
     );
     Ok((cas, config_paths, runtime))
 }
@@ -294,7 +295,19 @@ pub async fn open_configured_cas(
 /// the merged documents: the verify strategies, the reconstructed-bytes cache
 /// TTL, and the maintenance interval. Leaving the interval at its default
 /// would silently keep the built-in schedule for every document.
-fn cas_open_options(runtime: &ConductorRuntimeConfig) -> mediapm_cas::CasOpenOptions {
+fn cas_open_options(
+    runtime: &ConductorRuntimeConfig,
+    paths: &RuntimeStoragePaths,
+) -> mediapm_cas::CasOpenOptions {
+    let sample = paths
+        .cas_store_dir
+        .join("v1")
+        .join("blake3")
+        .join("00")
+        .join("00")
+        .join("metadata-v3.json");
+    let schema_file =
+        paths.conductor_schema_dir.join("cas").join("metadata").join("v3.schema.json");
     mediapm_cas::CasOpenOptions {
         verify_strategies: runtime.to_verify_strategies(),
         cache_ttl: std::time::Duration::from_secs(
@@ -303,7 +316,7 @@ fn cas_open_options(runtime: &ConductorRuntimeConfig) -> mediapm_cas::CasOpenOpt
         maintenance_interval: std::time::Duration::from_secs(
             runtime.lifecycle.cas_maintenance_interval_seconds,
         ),
-        metadata_schema_ref: None,
+        metadata_schema_ref: Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file)),
     }
 }
 
@@ -993,10 +1006,23 @@ mod tests {
         let paths = RuntimeStoragePaths::new(&conductor_dir);
         let (cas, _config_paths, runtime) =
             open_configured_cas(&paths).await.expect("open configured cas");
+        let options = cas_open_options(&runtime, &paths);
         assert_eq!(
-            cas_open_options(&runtime).maintenance_interval,
+            options.maintenance_interval,
             std::time::Duration::from_secs(333),
             "the document's CAS maintenance interval reaches the open options",
+        );
+        let schema_ref = options
+            .metadata_schema_ref
+            .as_deref()
+            .expect("standalone CAS metadata schema ref is set");
+        assert!(
+            schema_ref.ends_with("cas/metadata/v3.schema.json"),
+            "standalone CAS metadata schema ref points at the exported schema: {schema_ref}"
+        );
+        assert!(
+            !std::path::Path::new(schema_ref).is_absolute(),
+            "standalone CAS metadata schema ref is relative: {schema_ref}"
         );
 
         // Lifecycle/provisioned-tool TTL/step-outputs are read from the merged

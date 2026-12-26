@@ -492,10 +492,16 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
 }
 
 fn export_conductor_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
-    let files: Vec<(PathBuf, serde_json::Value)> = vec![(
-        dir.join("state").join("v7.schema.json"),
-        mediapm_conductor::state::versions::json_schema_value(),
-    )];
+    let files: Vec<(PathBuf, serde_json::Value)> = vec![
+        (
+            dir.join("state").join("v7.schema.json"),
+            mediapm_conductor::state::versions::json_schema_value(),
+        ),
+        (
+            dir.join("cas").join("metadata").join("v3.schema.json"),
+            mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_value(),
+        ),
+    ];
     for (path, value) in files {
         write_json_schema_file(&path, &value)?;
     }
@@ -1193,6 +1199,7 @@ mod tests {
             mediapm_dir.join("cas/metadata/v3.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
+            conductor_dir.join("cas/metadata/v3.schema.json"),
         ];
         for path in &expected {
             let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -1244,6 +1251,7 @@ mod tests {
             mediapm_dir.join("cas/metadata/v3.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
+            conductor_dir.join("cas/metadata/v3.schema.json"),
         ];
         for path in &schema_cases {
             let schema: serde_json::Value =
@@ -1301,6 +1309,93 @@ mod tests {
         let decoded = mediapm_conductor::state::versions::decode_state_json(&bytes)
             .expect("decode conductor state");
         assert_eq!(decoded.version, cstate.version);
+    }
+
+    /// Every exported JSON schema carries the 2020-12 meta-schema pointer and
+    /// descriptive provenance metadata (`title`, `description`). The walk covers
+    /// both export roots so a new schema file cannot land without this check.
+    #[test]
+    fn every_exported_json_schema_carries_provenance() {
+        let dir = mediapm_utils::temp::output_dir().expect("schema dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        let mut schema_paths = Vec::new();
+        for root in [&mediapm_dir, &conductor_dir] {
+            let mut stack = vec![root.clone()];
+            while let Some(path) = stack.pop() {
+                let mut entries: Vec<_> = std::fs::read_dir(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                    .map(|entry| entry.expect("dir entry").path())
+                    .collect();
+                entries.sort();
+                for child in entries {
+                    if child.is_dir() {
+                        stack.push(child);
+                    } else if child
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".schema.json"))
+                    {
+                        schema_paths.push(child);
+                    }
+                }
+            }
+        }
+        schema_paths.sort();
+        schema_paths.dedup();
+        assert!(!schema_paths.is_empty(), "expected exported JSON schemas in both roots");
+
+        let expected = [
+            mediapm_dir.join("state/v5.schema.json"),
+            mediapm_dir.join("auth/v6.schema.json"),
+            mediapm_dir.join("cache/materialization/v2.schema.json"),
+            mediapm_dir.join("cas/metadata/v3.schema.json"),
+            mediapm_dir.join("user-config/v1.schema.json"),
+            conductor_dir.join("state/v7.schema.json"),
+            conductor_dir.join("cas/metadata/v3.schema.json"),
+        ];
+        for path in &expected {
+            assert!(
+                schema_paths.contains(path),
+                "expected exported schema missing from walk: {}",
+                path.display()
+            );
+        }
+
+        for path in &schema_paths {
+            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let schema: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                schema.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "provenance: 2020-12 $schema meta-schema: {}",
+                path.display()
+            );
+            assert!(
+                schema.get("title").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+                "provenance: non-empty title: {}",
+                path.display()
+            );
+            assert!(
+                schema.get("description").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+                "provenance: non-empty description: {}",
+                path.display()
+            );
+            assert_eq!(
+                schema.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "provenance: top-level object type: {}",
+                path.display()
+            );
+            assert!(
+                schema.get("properties").is_some(),
+                "provenance: properties present: {}",
+                path.display()
+            );
+        }
     }
 
     /// The sync report version moves only on purpose.
