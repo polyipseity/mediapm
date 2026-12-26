@@ -16,6 +16,14 @@ pub fn metadata_snapshot_json_schema_value() -> serde_json::Value {
     versions::json_schema_value()
 }
 
+/// Returns JSON Schemas for every readable CAS metadata snapshot version.
+///
+/// Each entry is `(version, schema)` for a version this build can read.
+#[must_use]
+pub fn metadata_snapshot_json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    versions::json_schema_values()
+}
+
 pub(crate) use fs::FileSystemMetadataStore;
 pub(crate) use mem::InMemoryMetadataStore;
 

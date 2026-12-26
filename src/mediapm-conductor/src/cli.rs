@@ -306,8 +306,7 @@ fn cas_open_options(
         .join("00")
         .join("00")
         .join("metadata-v3.json");
-    let schema_file =
-        paths.conductor_schema_dir.join("cas").join("metadata").join("v3.schema.json");
+    let schema_file = paths.conductor_schema_dir.join("cas-metadata").join("v3.schema.json");
     mediapm_cas::CasOpenOptions {
         verify_strategies: runtime.to_verify_strategies(),
         cache_ttl: std::time::Duration::from_secs(
@@ -1017,7 +1016,7 @@ mod tests {
             .as_deref()
             .expect("standalone CAS metadata schema ref is set");
         assert!(
-            schema_ref.ends_with("cas/metadata/v3.schema.json"),
+            schema_ref.ends_with("cas-metadata/v3.schema.json"),
             "standalone CAS metadata schema ref points at the exported schema: {schema_ref}"
         );
         assert!(

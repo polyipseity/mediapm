@@ -1231,7 +1231,7 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
 /// The export publishes Nickel contract sources and generated JSON schema
 /// companions; no other file kind survives beside them.
 #[test]
-fn regression_no_json_schema_is_exported() {
+fn regression_export_contains_only_contracts_and_json_schemas() {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read export dir") {
             let path = entry.expect("export dir entry").path();

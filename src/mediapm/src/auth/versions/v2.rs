@@ -23,8 +23,12 @@
 use serde::{Deserialize, Serialize};
 
 /// Root record of an `auth.json` file at schema version 2.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm auth v2",
+    description = "Mediapm auth store (version 2, historical). Generated schema; this file is machine-managed."
+)]
 pub(super) struct AuthFileV2 {
     /// Integer schema version.
     pub(super) version: u32,
@@ -33,7 +37,7 @@ pub(super) struct AuthFileV2 {
 }
 
 /// Closed set of services that version 2 can store.
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ServicesV2 {
     /// `MusicBrainz` client credentials and optional user token.
@@ -45,7 +49,7 @@ pub(super) struct ServicesV2 {
 }
 
 /// Stored `MusicBrainz` OAuth client credentials and user token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzV2 {
     /// OAuth client identifier.
@@ -58,7 +62,7 @@ pub(super) struct MusicBrainzV2 {
 }
 
 /// Stored `MusicBrainz` OAuth access token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzTokenV2 {
     /// Access token used for authenticated requests.
@@ -77,7 +81,7 @@ pub(super) struct MusicBrainzTokenV2 {
 }
 
 /// Stored `AcoustID` API credentials: the application key and the user key.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AcoustIdV2 {
     /// Application API key, sent as `client`.
@@ -91,6 +95,29 @@ pub(super) struct AcoustIdV2 {
 /// Default token type for records that omit `token_type`.
 pub(super) fn default_token_type() -> String {
     "Bearer".to_owned()
+}
+
+/// Returns the JSON Schema for the mediapm auth v2 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(AuthFileV2)).expect("auth v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v2".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm auth store (version 2, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":2,"format":"uint32","minimum":0,"description":"Integer schema version."}),
+            );
+        }
+    }
+    value
 }
 
 #[cfg(test)]

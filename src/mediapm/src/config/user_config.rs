@@ -279,6 +279,12 @@ pub fn json_schema_value() -> serde_json::Value {
     versions::json_schema_value()
 }
 
+/// Returns JSON Schemas for every readable user-config version.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    versions::json_schema_values()
+}
+
 /// Writes the user config at `path` atomically, creating its parent directory.
 ///
 /// Also writes the adjacent JSON Schema for the current version

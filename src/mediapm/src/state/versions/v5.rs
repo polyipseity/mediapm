@@ -173,6 +173,18 @@ pub(super) fn json_schema_value() -> serde_json::Value {
                     .to_owned(),
             ),
         );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 5,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Schema version marker (always 5)."
+                }),
+            );
+        }
     }
     value
 }

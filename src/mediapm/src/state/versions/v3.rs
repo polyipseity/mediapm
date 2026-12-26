@@ -40,7 +40,11 @@ use crate::error::MediaPmError;
 /// document written before the bump still loads. `pending_force_rerun` is part
 /// of it because V3 carried it; V4 removed the field, and the migration drops
 /// it rather than pretending the queue never existed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm state v3",
+    description = "Mediapm persisted runtime state (version 3, historical). Generated schema; edit mediapm config, not this file."
+)]
 pub(super) struct MediaPmStateV3 {
     /// Schema version marker (always 3).
     pub(super) version: u32,
@@ -66,6 +70,35 @@ pub(super) struct MediaPmStateV3 {
     /// than the operator's.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) pending_force_rerun: BTreeSet<String>,
+}
+
+/// Returns the JSON Schema for the mediapm state v3 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(MediaPmStateV3))
+        .expect("mediapm state v3 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm state v3".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm persisted runtime state (version 3, historical). Generated schema; edit mediapm config, not this file."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 3,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Schema version marker (always 3)."
+                }),
+            );
+        }
+    }
+    value
 }
 
 /// Decodes a V3 JSON [`Value`] into the canonical [`MediaPmStateV3`] wire type.

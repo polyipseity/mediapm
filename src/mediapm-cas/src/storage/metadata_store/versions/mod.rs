@@ -51,6 +51,14 @@ pub fn json_schema_value() -> serde_json::Value {
     v3::json_schema_value()
 }
 
+/// Returns JSON Schemas for every readable CAS metadata snapshot version.
+///
+/// Each entry is `(version, schema)` for a version this build can read.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, v1::json_schema_value()), (2, v2::json_schema_value()), (3, v3::json_schema_value())]
+}
+
 /// One fan-out directory's persisted facts.
 ///
 /// The three fields are the whole snapshot. `lengths` is a payload length per
@@ -765,6 +773,62 @@ mod tests {
                 loader(b"").expect("empty input must not error").is_none(),
                 "version {version} must treat empty input as an absent snapshot, not an empty one"
             );
+        }
+    }
+
+    /// Every readable version exports a JSON Schema with provenance and the
+    /// version-specific field shape.
+    #[test]
+    fn json_schema_values_cover_every_readable_version_with_provenance() {
+        let values = json_schema_values();
+        let versions: Vec<u32> = values.iter().map(|(v, _)| *v).collect();
+        assert_eq!(versions, SUPPORTED_SNAPSHOT_VERSIONS);
+
+        for (version, schema) in values {
+            assert_eq!(
+                schema.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "v{version} schema meta-schema"
+            );
+            let title = schema.get("title").and_then(|v| v.as_str()).unwrap_or_default();
+            let description =
+                schema.get("description").and_then(|v| v.as_str()).unwrap_or_default();
+            assert!(title.contains(&format!("v{version}")), "v{version} title: {title}");
+            assert!(
+                description.contains(&format!("version {version}")),
+                "v{version} description: {description}"
+            );
+            let props = schema.get("properties").and_then(|v| v.as_object()).expect("properties");
+            match version {
+                1 => {
+                    assert!(props.contains_key("constraints"), "v1 constraints");
+                    assert!(props.contains_key("entries"), "v1 entries");
+                    assert!(!props.contains_key("delta_bases"), "v1 must not have v3 delta_bases");
+                    assert!(!props.contains_key("lengths"), "v1 must not have v3 lengths");
+                    assert!(!props.contains_key("corrupted"), "v1 must not have v3 corrupted");
+                    assert!(!props.contains_key("$schema"), "v1 has no $schema data field");
+                }
+                2 => {
+                    assert!(props.contains_key("constraints"), "v2 constraints");
+                    assert!(props.contains_key("entries"), "v2 entries");
+                    assert!(!props.contains_key("delta_bases"), "v2 must not have v3 delta_bases");
+                    assert!(!props.contains_key("lengths"), "v2 must not have v3 lengths");
+                    assert!(!props.contains_key("corrupted"), "v2 must not have v3 corrupted");
+                    assert!(!props.contains_key("$schema"), "v2 has no $schema data field");
+                }
+                3 => {
+                    assert!(props.contains_key("delta_bases"), "v3 delta_bases");
+                    assert!(props.contains_key("lengths"), "v3 lengths");
+                    assert!(props.contains_key("corrupted"), "v3 corrupted");
+                    assert!(
+                        !props.contains_key("constraints"),
+                        "v3 must not have v1/v2 constraints"
+                    );
+                    assert!(!props.contains_key("entries"), "v3 must not have v1/v2 entries");
+                    assert!(props.contains_key("$schema"), "v3 has $schema data field");
+                }
+                _ => panic!("unexpected version {version}"),
+            }
         }
     }
 }

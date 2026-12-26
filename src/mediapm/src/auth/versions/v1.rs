@@ -21,8 +21,12 @@
 use serde::{Deserialize, Serialize};
 
 /// Root record of an `auth.json` file at schema version 1.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm auth v1",
+    description = "Mediapm auth store (version 1, historical). Generated schema; this file is machine-managed."
+)]
 pub(super) struct AuthFileV1 {
     /// Integer schema version.
     pub(super) version: u32,
@@ -31,7 +35,7 @@ pub(super) struct AuthFileV1 {
 }
 
 /// Closed set of services that version 1 can store.
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ServicesV1 {
     /// `MusicBrainz` client credentials and optional user token.
@@ -43,7 +47,7 @@ pub(super) struct ServicesV1 {
 }
 
 /// Stored `MusicBrainz` OAuth client credentials and user token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzV1 {
     /// OAuth client identifier.
@@ -56,7 +60,7 @@ pub(super) struct MusicBrainzV1 {
 }
 
 /// Stored `MusicBrainz` OAuth access token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzTokenV1 {
     /// Access token used for authenticated requests.
@@ -75,7 +79,7 @@ pub(super) struct MusicBrainzTokenV1 {
 }
 
 /// Stored `AcoustID` API credential.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AcoustIdV1 {
     /// `AcoustID` API key.
@@ -85,6 +89,29 @@ pub(super) struct AcoustIdV1 {
 /// Default token type for records that omit `token_type`.
 fn default_token_type() -> String {
     "Bearer".to_owned()
+}
+
+/// Returns the JSON Schema for the mediapm auth v1 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(AuthFileV1)).expect("auth v1 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v1".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm auth store (version 1, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":1,"format":"uint32","minimum":0,"description":"Integer schema version."}),
+            );
+        }
+    }
+    value
 }
 
 #[cfg(test)]

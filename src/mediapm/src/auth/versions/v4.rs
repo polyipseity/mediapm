@@ -25,8 +25,12 @@ use serde::{Deserialize, Serialize};
 use super::v3;
 
 /// Root record of an `auth.json` file at schema version 4.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm auth v4",
+    description = "Mediapm auth store (version 4, historical). Generated schema; this file is machine-managed."
+)]
 pub(super) struct AuthFileV4 {
     /// Integer schema version.
     pub(super) version: u32,
@@ -35,7 +39,7 @@ pub(super) struct AuthFileV4 {
 }
 
 /// Closed set of services that version 4 can store.
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ServicesV4 {
     /// `MusicBrainz` client credentials and optional user session.
@@ -47,7 +51,7 @@ pub(super) struct ServicesV4 {
 }
 
 /// Stored `MusicBrainz` OAuth client credentials and user session.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzV4 {
     /// OAuth client identifier.
@@ -63,7 +67,7 @@ pub(super) struct MusicBrainzV4 {
 ///
 /// The token is mandatory: a session record without a token is malformed, so
 /// the field has no default.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzSessionV4 {
     /// Access token and metadata for the authenticated user.
@@ -71,7 +75,7 @@ pub(super) struct MusicBrainzSessionV4 {
 }
 
 /// Stored `MusicBrainz` OAuth access token.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MusicBrainzTokenV4 {
     /// Access token used for authenticated requests.
@@ -93,7 +97,7 @@ pub(super) struct MusicBrainzTokenV4 {
 }
 
 /// Stored `AcoustID` API credentials: the application key and the user key.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AcoustIdV4 {
     /// Application API key, sent as `client`.
@@ -107,6 +111,29 @@ pub(super) struct AcoustIdV4 {
 /// Default token type for records that omit `token_type`.
 fn default_token_type() -> String {
     "Bearer".to_owned()
+}
+
+/// Returns the JSON Schema for the mediapm auth v4 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(AuthFileV4)).expect("auth v4 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm auth v4".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm auth store (version 4, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({"type":"integer","const":4,"format":"uint32","minimum":0,"description":"Integer schema version."}),
+            );
+        }
+    }
+    value
 }
 
 impl From<v3::AuthFileV3> for AuthFileV4 {

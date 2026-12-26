@@ -27,6 +27,6 @@ pub use service::AuthEndpoints;
 
 /// Returns the JSON Schema for the current auth wire record.
 #[must_use]
-pub(crate) fn json_schema_value() -> serde_json::Value {
-    versions::json_schema_value()
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    versions::json_schema_values()
 }

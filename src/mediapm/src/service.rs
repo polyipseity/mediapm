@@ -1951,7 +1951,7 @@ impl MediaPmService<FileSystemCas> {
                 .join("00")
                 .join("00")
                 .join("metadata-v3.json");
-            let schema_file = schema_dir.join("cas").join("metadata").join("v3.schema.json");
+            let schema_file = schema_dir.join("cas-metadata").join("v3.schema.json");
             cas_options.metadata_schema_ref =
                 Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file));
         }

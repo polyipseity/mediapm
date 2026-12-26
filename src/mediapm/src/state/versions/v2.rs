@@ -38,7 +38,7 @@ use crate::error::MediaPmError;
 ///
 /// The tool id is absent by design: in V2 it is the `managed_tools` map key.
 /// `content_map_hash` is nullable because V2 predates the non-optional field.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub(super) struct ToolRegistryEntryV2 {
     /// Human-readable version string as recorded by the provider.
     pub version: String,
@@ -77,7 +77,7 @@ pub(super) struct ToolRegistryEntryV2 {
 /// Declared here because V2 is the first version that keyed these by media id
 /// (V1 held a history vector per media). Later versions accept the field
 /// unchanged and V5 drops it, so this is the one declaration of that shape.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkflowStepStateV2 {
     /// Pre-seeded CAS hash pointers keyed by variant name.
@@ -88,11 +88,16 @@ pub(super) struct WorkflowStepStateV2 {
     pub(super) steps_completed: u32,
     /// Last impure sync timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<u64>")]
     pub(super) last_impure_sync_at: Option<mediapm_utils::Timestamp>,
 }
 
 /// V2 wire representation of the persisted state document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm state v2",
+    description = "Mediapm persisted runtime state (version 2, historical). Generated schema; edit mediapm config, not this file."
+)]
 pub(super) struct MediaPmStateV2 {
     /// Schema version marker (always 2 on the wire).
     pub version: u32,
@@ -105,6 +110,35 @@ pub(super) struct MediaPmStateV2 {
     /// Workflow step states keyed by media id.
     #[serde(default)]
     pub workflow_states: BTreeMap<String, WorkflowStepStateV2>,
+}
+
+/// Returns the JSON Schema for the mediapm state v2 wire record.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(MediaPmStateV2))
+        .expect("mediapm state v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), serde_json::Value::String("mediapm state v2".to_owned()));
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm persisted runtime state (version 2, historical). Generated schema; edit mediapm config, not this file."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 2,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Schema version marker (always 2 on the wire)."
+                }),
+            );
+        }
+    }
+    value
 }
 
 /// Decodes one V2 JSON [`Value`] into the canonical [`MediaPmStateV2`] wire type.

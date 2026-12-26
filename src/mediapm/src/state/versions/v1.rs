@@ -223,3 +223,101 @@ fn migrate_flat_v1_fields(value: &Value) -> Result<MediaPmState, MediaPmError> {
         managed_tools: Vec::new(),
     })
 }
+
+/// Returns the JSON Schema for the mediapm state v1 wire record.
+///
+/// V1 was accepted in three shapes: a wrapper (`version` + `state` payload), a
+/// flat map payload, and a flat set payload. Schema-only; no reader is added.
+pub(super) fn json_schema_value() -> serde_json::Value {
+    let managed_file_record = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "media_id": {"type": "string"},
+            "variant": {"type": "string"},
+            "hash": {"type": "string"}
+        },
+        "required": ["media_id", "variant", "hash"],
+        "additionalProperties": true
+    });
+    let tool_registry_record = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "version": {"type": "string"},
+            "source": {"type": "string"},
+            "registry_multihash": {"type": "string"},
+            "last_transition_unix_seconds": {"type": "integer", "minimum": 0}
+        },
+        "required": ["name", "version", "source", "registry_multihash", "last_transition_unix_seconds"],
+        "additionalProperties": true
+    });
+    let workflow_step_state = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "variant_hashes": {"type": "object", "additionalProperties": {"type": "string"}, "default": {}},
+            "steps_completed": {"type": "integer", "minimum": 0, "default": 0},
+            "last_impure_sync_at": {
+                "anyOf": [
+                    {"type": "null"},
+                    {
+                        "type": "object",
+                        "properties": {"utc_epoch_seconds": {"type": "integer", "minimum": 0}},
+                        "required": ["utc_epoch_seconds"],
+                        "additionalProperties": true
+                    }
+                ]
+            }
+        },
+        "additionalProperties": true
+    });
+    let payload_map = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "managed_files": {"type": "object", "additionalProperties": managed_file_record.clone(), "default": {}},
+            "tool_registry": {"type": "object", "additionalProperties": tool_registry_record, "default": {}},
+            "active_tools": {"type": "object", "additionalProperties": {"type": "string"}, "default": {}},
+            "workflow_states": {"type": "object", "additionalProperties": {"type": "array", "items": workflow_step_state}, "default": {}},
+            "last_materialized_state_hash": {"type": ["string", "null"]}
+        },
+        "additionalProperties": true
+    });
+    let wrapper = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "version": {"type": "integer", "const": 1, "format": "uint32", "minimum": 0},
+            "state": payload_map
+        },
+        "required": ["version", "state"],
+        "additionalProperties": true
+    });
+    let flat_map = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "version": {"type": "integer", "const": 1, "format": "uint32", "minimum": 0},
+            "managed_files": {"type": "object", "additionalProperties": managed_file_record, "default": {}},
+            "tool_registry": {"type": "object", "additionalProperties": {"type": "object"}, "default": {}},
+            "active_tools": {"type": "object", "additionalProperties": {"type": "string"}, "default": {}},
+            "workflow_states": {"type": "object", "additionalProperties": {"type": "array"}, "default": {}},
+            "last_materialized_state_hash": {"type": ["string", "null"]}
+        },
+        "required": ["version"],
+        "additionalProperties": true
+    });
+    let flat_set = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "version": {"type": "integer", "const": 1, "format": "uint32", "minimum": 0},
+            "managed_files": {"type": "array", "items": {"type": "string"}, "default": []},
+            "workflow_states": {"type": "object", "additionalProperties": {"type": "array"}, "default": {}}
+        },
+        "required": ["version"],
+        "additionalProperties": true
+    });
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "mediapm state v1",
+        "description": "Mediapm persisted runtime state (version 1, historical). Generated schema; edit mediapm config, not this file.",
+        "type": "object",
+        "anyOf": [wrapper, flat_map, flat_set]
+    })
+}
