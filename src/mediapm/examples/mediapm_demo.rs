@@ -889,10 +889,6 @@ fn clear_machine_workflows(machine_path: &Path) -> ExampleResult<()> {
 /// Shuts the conductor the service owns down before returning:
 /// `Conductor::shutdown` awaits the background pass that would otherwise write
 /// into the caller's removed directory.
-#[expect(
-    clippy::too_many_lines,
-    reason = "this demo keeps end-to-end orchestration and manifest wiring in one place for maintainability"
-)]
 async fn generate_demo_outputs(
     run_sync: bool,
     roots: &ExampleRoots,
@@ -903,37 +899,65 @@ async fn generate_demo_outputs(
     let source_path = workspace_root.join("input").join("sample-av.mp4");
     let source_bytes = write_local_av_fixture(&source_path)?;
 
-    let mut ingest_service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+    let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         &workspace_root,
         example_runtime_storage(roots),
     )
     .await?;
-    let paths = ingest_service.paths().clone();
+    let run_result = generate_demo_outputs_body(
+        &mut service,
+        run_sync,
+        roots,
+        &root,
+        &workspace_root,
+        &source_bytes,
+    )
+    .await;
+    let shutdown_result = service.shutdown().await;
+    drop(service);
+    let demo_run_paths = run_result?;
+    shutdown_result?;
+    Ok(demo_run_paths)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "this demo keeps end-to-end orchestration and manifest wiring in one place for maintainability"
+)]
+async fn generate_demo_outputs_body(
+    service: &mut MediaPmService<mediapm_cas::FileSystemCas>,
+    run_sync: bool,
+    roots: &ExampleRoots,
+    root: &Path,
+    workspace_root: &Path,
+    source_bytes: &[u8],
+) -> ExampleResult<DemoRunPaths> {
+    let paths = service.paths().clone();
 
     if run_sync {
         print_lines(&[format_rule("first sync")]);
     }
 
     let (_precheck_updated_tools, _precheck_added_tools) = if run_sync {
-        run_tools_update_precheck(&mut ingest_service, &workspace_root, roots).await?
+        run_tools_update_precheck(service, workspace_root, roots).await?
     } else {
         (0, 0)
     };
 
+    let source_path = workspace_root.join("input").join("sample-av.mp4");
     let (source_hash_text, scratch_hash_text) = {
         // Clone the service's CAS handle instead of reopening the same root:
         // `FileSystemCas::open` would re-acquire the directory lock and hit
         // `LockContention` because the service already holds it. Cloning the
         // `Arc<FileSystemCas>` shares the same `DirectoryLockGuard`.
-        let cas = ingest_service.conductor().cas().clone();
+        let cas = service.conductor().cas().clone();
         let source_hash = seed_object_into_cas(&cas, &source_bytes).await?;
         let scratch_hash = seed_object_into_cas(&cas, OFFLINE_DEMO_SCRATCH_PAYLOAD).await?;
         (source_hash.to_string(), scratch_hash.to_string())
     };
 
-    let auto_added_media_id = ingest_service
-        .add_local_source(&source_path, "ffprobe", None, AddInsertPosition::End)
-        .await?;
+    let auto_added_media_id =
+        service.add_local_source(&source_path, "ffprobe", None, AddInsertPosition::End).await?;
     let auto_added_document = load_mediapm_document(&paths.mediapm_ncl)?;
     let auto_added_source = auto_added_document.media.get(&auto_added_media_id).ok_or_else(|| {
         std::io::Error::other(format!(
@@ -964,10 +988,10 @@ async fn generate_demo_outputs(
     // the dotenv load, runtime env-file creation, and schema export itself as
     // its first step, and in config-only mode nothing downstream reads them.
     if run_sync {
-        clear_machine_workflows(&ingest_service.paths().conductor_generated_ncl)?;
+        clear_machine_workflows(&service.paths().conductor_generated_ncl)?;
     }
 
-    let effective_paths = ingest_service
+    let effective_paths = service
         .resolve_effective_paths()
         .map_err(|e| std::io::Error::other(format!("resolve effective paths: {e}")))?;
     if run_sync {
@@ -984,7 +1008,7 @@ async fn generate_demo_outputs(
         };
         Some({
             let started = std::time::Instant::now();
-            let summary = ingest_service.sync_library_with_options(options).await?;
+            let summary = service.sync_library_with_options(options).await?;
             if cfg!(test) {
                 eprintln!(
                     "{}",
@@ -1016,7 +1040,7 @@ async fn generate_demo_outputs(
             ..Default::default()
         };
         let started = std::time::Instant::now();
-        let second = ingest_service.sync_library_with_options(second_options).await?;
+        let second = service.sync_library_with_options(second_options).await?;
         if cfg!(test) {
             eprintln!(
                 "{}",
@@ -1035,7 +1059,6 @@ async fn generate_demo_outputs(
             .into());
         }
     }
-    let service = ingest_service;
     let cas_root = effective_paths.runtime_root.join("store");
     let store_size_stats = summarize_store_sizes(service.conductor().cas(), &cas_root).await?;
 
@@ -1091,10 +1114,7 @@ async fn generate_demo_outputs(
     }
     write_json_file(&root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
 
-    service.shutdown().await?;
-    drop(service);
-
-    Ok(DemoRunPaths { output_root: root })
+    Ok(DemoRunPaths { output_root: root.to_path_buf() })
 }
 
 /// The opening block: identity and where this run puts its artifacts.
@@ -1397,6 +1417,25 @@ mod tests {
         }
     }
 
+    /// Re-running demo on an already-synced workspace must not panic on service drop.
+    #[tokio::test]
+    async fn generate_demo_outputs_rerun_after_sync_returns_clean_error() {
+        let _isolated = IsolatedExampleRoots::with_cache();
+        let _tracing = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_test_writer()
+            .try_init();
+        let roots = test_roots();
+        Box::pin(super::generate_demo_outputs(true, &roots))
+            .await
+            .expect("initial demo output generation");
+        let rerun = Box::pin(super::generate_demo_outputs(true, &roots)).await;
+        assert!(
+            rerun.is_err(),
+            "rerun on an already-synced workspace should fail cleanly (precheck), not panic: {rerun:?}"
+        );
+    }
+
     /// Verifies demo output generation writes one complete import workflow manifest in full-sync mode.
     #[tokio::test]
     async fn generate_demo_outputs_writes_manifest_and_import_metadata() {
@@ -1472,7 +1511,7 @@ mod tests {
             "demo should not route local sample ingest through yt-dlp"
         );
         assert!(
-            demo_config.contains("materialization_preference_order")
+            demo_config.contains("strategy_order")
                 && demo_config.contains("\"hardlink\"")
                 && demo_config.contains("\"symlink\"")
                 && demo_config.contains("\"reflink\"")
