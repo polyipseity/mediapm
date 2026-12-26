@@ -11,9 +11,9 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain `#[test]`.
 
 - Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, no env route in `main`.
-- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses the offline stub before tool resolve, naming `--release` (release still runs `--online`); dev optimizes hash crates, so CAS import is fast. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); an expired phase fails with `MediaPmError::PhaseTimeout`.
-- Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`, so gates need no credentials. `--online` keeps defaults; user data needs the logins below and stays owner/manual.
-- Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads the materialized file via `mediapm_test_support::read_matroska_facts`.
+- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before tool resolve, naming `--release` (release still runs `--online`); dev optimizes hash crates. One sync call carries all phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); expired phase fails with `MediaPmError::PhaseTimeout`.
+- Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`; gates need no credentials. `--online` keeps defaults; user data needs logins below and stays owner/manual.
+- Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads materialized file via `mediapm_test_support::read_matroska_facts`.
 
 ## Example invocation
 
