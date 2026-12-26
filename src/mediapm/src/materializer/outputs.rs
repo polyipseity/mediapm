@@ -760,7 +760,7 @@ mod tests {
     }
 
     /// Every readable cache version exports a schema with the right shape.
-    /// v1 is historical (version 1 envelope, no zip_member_source) and is
+    /// v1 is historical (version 1 envelope, no `zip_member_source`) and is
     /// warn-and-ignored on read; v2 is the current format.
     #[test]
     fn json_schema_values_cover_v1_historical_and_v2_current() {

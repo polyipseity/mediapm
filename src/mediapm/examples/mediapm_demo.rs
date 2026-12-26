@@ -904,14 +904,14 @@ async fn generate_demo_outputs(
         example_runtime_storage(roots),
     )
     .await?;
-    let run_result = generate_demo_outputs_body(
+    let run_result = Box::pin(generate_demo_outputs_body(
         &mut service,
         run_sync,
         roots,
         &root,
         &workspace_root,
         &source_bytes,
-    )
+    ))
     .await;
     let shutdown_result = service.shutdown().await;
     drop(service);

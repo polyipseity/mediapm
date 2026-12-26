@@ -662,47 +662,58 @@ fn write_contract_schema_tree(
         written.insert(path);
     }
 
-    fn is_generated_ncl_name(name: &str) -> bool {
-        name == "mod.ncl"
-            || (name.starts_with('v')
-                && name.ends_with(".ncl")
-                && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
-                && name.len() > "v.ncl".len())
-    }
+    remove_stale_root_contract_files(dir, &written)?;
+    remove_stale_contract_subdirs(dir)
+}
 
-    fn remove_stale_file(path: &Path) -> Result<(), MediaPmError> {
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source_err) => {
-                return Err(MediaPmError::Io {
-                    operation: "remove stale contract export".to_string(),
-                    path: path.to_path_buf(),
-                    source: source_err,
-                });
-            }
+fn is_generated_contract_ncl_name(name: &str) -> bool {
+    if name == "mod.ncl" {
+        return true;
+    }
+    let has_ncl_ext =
+        std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"));
+    name.starts_with('v')
+        && has_ncl_ext
+        && name.len() > "v.ncl".len()
+        && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn remove_stale_contract_file(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source_err) => {
+            return Err(MediaPmError::Io {
+                operation: "remove stale contract export".to_string(),
+                path: path.to_path_buf(),
+                source: source_err,
+            });
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    fn prune_empty_dir(path: &Path) -> Result<(), MediaPmError> {
-        match std::fs::remove_dir(path) {
-            Ok(()) => {}
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-            Err(source_err) => {
-                return Err(MediaPmError::Io {
-                    operation: "remove stale contract export dir".to_string(),
-                    path: path.to_path_buf(),
-                    source: source_err,
-                });
-            }
+fn prune_empty_contract_dir(path: &Path) -> Result<(), MediaPmError> {
+    match std::fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(source_err) => {
+            return Err(MediaPmError::Io {
+                operation: "remove stale contract export dir".to_string(),
+                path: path.to_path_buf(),
+                source: source_err,
+            });
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    // Old layout: root mod.ncl and root vN.ncl.
+fn remove_stale_root_contract_files(
+    dir: &Path,
+    written: &std::collections::BTreeSet<std::path::PathBuf>,
+) -> Result<(), MediaPmError> {
     for entry in std::fs::read_dir(dir).map_err(|error| MediaPmError::Io {
         operation: "read contract export dir".to_string(),
         path: dir.to_path_buf(),
@@ -722,17 +733,20 @@ fn write_contract_schema_tree(
             path: path.clone(),
             source: error,
         })?;
-        if file_type.is_file() {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if is_generated_ncl_name(name) {
-                remove_stale_file(&path)?;
-            }
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_generated_contract_ncl_name(name) {
+            remove_stale_contract_file(&path)?;
         }
     }
+    Ok(())
+}
 
-    // Old layout: versions/ and per-type fragment dirs.
+fn remove_stale_contract_subdirs(dir: &Path) -> Result<(), MediaPmError> {
     for old_dir_name in [
         "versions",
         "shared",
@@ -765,11 +779,11 @@ fn write_contract_schema_tree(
                     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    if is_generated_ncl_name(name) {
-                        remove_stale_file(&path)?;
+                    if is_generated_contract_ncl_name(name) {
+                        remove_stale_contract_file(&path)?;
                     }
                 }
-                prune_empty_dir(&old_dir)?;
+                prune_empty_contract_dir(&old_dir)?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(source_err) => {
@@ -781,7 +795,6 @@ fn write_contract_schema_tree(
             }
         }
     }
-
     Ok(())
 }
 
@@ -1429,150 +1442,105 @@ mod tests {
         }
     }
 
-    #[test]
-    fn export_json_schemas_writes_expected_files_idempotently() {
-        let dir = mediapm_utils::temp::output_dir().expect("schema dir");
-        let mediapm_dir = dir.path().join("mediapm");
-        let conductor_dir = dir.path().join("conductor");
-        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
-
-        let mut expected_mediapm: Vec<std::path::PathBuf> = Vec::new();
-        for (name, versions) in [
-            ("state", 5u32),
-            ("auth", 6u32),
-            ("cache-materialization", 2u32),
-            ("cas-metadata", 3u32),
-            ("user-config", 1u32),
-        ] {
-            for v in 1..=versions {
-                expected_mediapm.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
-            }
-        }
-        expected_mediapm.sort();
-        let mut expected_conductor: Vec<std::path::PathBuf> = Vec::new();
-        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
-            for v in 1..=versions {
-                expected_conductor.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
-            }
-        }
-        expected_conductor.sort();
-
-        let mut actual_mediapm: Vec<std::path::PathBuf> = Vec::new();
-        let mut actual_conductor: Vec<std::path::PathBuf> = Vec::new();
-        for (root, out) in
-            [(&mediapm_dir, &mut actual_mediapm), (&conductor_dir, &mut actual_conductor)]
-        {
-            let mut stack = vec![root.clone()];
-            while let Some(path) = stack.pop() {
-                let mut entries: Vec<_> = std::fs::read_dir(&path)
-                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-                    .map(|entry| entry.expect("dir entry").path())
-                    .collect();
-                entries.sort();
-                for child in entries {
-                    if child.is_dir() {
-                        stack.push(child);
-                    } else if child
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".schema.json"))
-                    {
-                        out.push(child);
-                    }
+    fn collect_schema_json_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                .map(|entry| entry.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for child in entries {
+                if child.is_dir() {
+                    stack.push(child);
+                } else if child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".schema.json"))
+                {
+                    out.push(child);
                 }
             }
-            out.sort();
         }
-        assert_eq!(actual_mediapm, expected_mediapm, "mediapm JSON schema tree");
-        assert_eq!(actual_conductor, expected_conductor, "conductor JSON schema tree");
+        out.sort();
+        out
+    }
 
-        // Flatness invariant: exactly <type>/vN.schema.json, allowed type names only.
-        let allowed_mediapm = std::collections::BTreeSet::from([
-            "state",
-            "auth",
-            "cache-materialization",
-            "cas-metadata",
-            "user-config",
-        ]);
-        let allowed_conductor = std::collections::BTreeSet::from(["state", "cas-metadata"]);
-        for (root, allowed) in
-            [(&mediapm_dir, &allowed_mediapm), (&conductor_dir, &allowed_conductor)]
-        {
-            let prefix = root.as_path();
-            for path in actual_mediapm.iter().chain(actual_conductor.iter()) {
-                let Ok(rel) = path.strip_prefix(prefix) else { continue };
-                let parts: Vec<String> =
-                    rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
-                assert_eq!(
-                    parts.len(),
-                    2,
-                    "flat schema path expected <type>/vN.schema.json: {}",
-                    rel.display()
-                );
-                assert!(
-                    allowed.contains(parts[0].as_str()),
-                    "unexpected type dir {} in {}",
-                    parts[0],
-                    rel.display()
-                );
-                let name = &parts[1];
-                assert!(
-                    name.starts_with('v') && name.ends_with(".schema.json"),
-                    "unexpected schema name: {}",
-                    rel.display()
-                );
-                let n = &name[1..name.len() - ".schema.json".len()];
-                assert!(
-                    !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()),
-                    "non-numeric version in {}",
-                    rel.display()
-                );
-            }
+    fn assert_flat_schema_layout(
+        root: &std::path::Path,
+        files: &[std::path::PathBuf],
+        allowed: &[&str],
+    ) {
+        for path in files {
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let parts: Vec<String> =
+                rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+            assert_eq!(
+                parts.len(),
+                2,
+                "flat schema path expected <type>/vN.schema.json: {}",
+                rel.display()
+            );
+            assert!(
+                allowed.contains(&parts[0].as_str()),
+                "unexpected type dir {} in {}",
+                parts[0],
+                rel.display()
+            );
+            let name = &parts[1];
+            assert!(
+                name.starts_with('v') && name.ends_with(".schema.json"),
+                "unexpected schema name: {}",
+                rel.display()
+            );
+            let n = &name[1..name.len() - ".schema.json".len()];
+            assert!(
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()),
+                "non-numeric version in {}",
+                rel.display()
+            );
         }
+    }
 
-        // Provenance and shape checks for every exported schema.
-        for (root, root_name) in [(&mediapm_dir, "mediapm"), (&conductor_dir, "conductor")] {
-            let mut titles = std::collections::BTreeSet::new();
-            for path in actual_mediapm.iter().chain(actual_conductor.iter()) {
-                let Ok(_) = path.strip_prefix(root) else { continue };
-                let bytes =
-                    std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                let value: serde_json::Value =
-                    serde_json::from_slice(&bytes).expect("json schema parses");
-                assert_eq!(
-                    value.get("$schema").and_then(|v| v.as_str()),
-                    Some("https://json-schema.org/draft/2020-12/schema"),
-                    "meta-schema: {}",
-                    path.display()
-                );
-                let title =
-                    value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let description = value
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                assert!(!title.is_empty(), "missing title {}", path.display());
-                assert!(!description.is_empty(), "missing description {}", path.display());
-                assert!(
-                    titles.insert(title.clone()),
-                    "duplicate schema title in {root_name} root: {title}"
-                );
-                assert_eq!(
-                    value.get("type").and_then(|v| v.as_str()),
-                    Some("object"),
-                    "{}",
-                    path.display()
-                );
-                assert!(
-                    value.get("properties").is_some() || value.get("anyOf").is_some(),
-                    "schema shape missing: {}",
-                    path.display()
-                );
-            }
+    fn assert_schema_provenance_and_shape(files: &[std::path::PathBuf], root_name: &str) {
+        let mut titles = std::collections::BTreeSet::new();
+        for path in files {
+            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("json schema parses");
+            assert_eq!(
+                value.get("$schema").and_then(|v| v.as_str()),
+                Some("https://json-schema.org/draft/2020-12/schema"),
+                "meta-schema: {}",
+                path.display()
+            );
+            let title = value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let description =
+                value.get("description").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            assert!(!title.is_empty(), "missing title {}", path.display());
+            assert!(!description.is_empty(), "missing description {}", path.display());
+            assert!(
+                titles.insert(title.clone()),
+                "duplicate schema title in {root_name} root: {title}"
+            );
+            assert_eq!(
+                value.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "{}",
+                path.display()
+            );
+            assert!(
+                value.get("properties").is_some() || value.get("anyOf").is_some(),
+                "schema shape missing: {}",
+                path.display()
+            );
         }
+    }
 
-        // Version-specific historical/current property checks.
+    fn assert_schema_version_specific_properties(mediapm_dir: &std::path::Path) {
         let read = |p: &std::path::Path| -> serde_json::Value {
             serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
         };
@@ -1626,8 +1594,12 @@ mod tests {
                     == Some("array")),
             "state v1 flat-set form described"
         );
+    }
 
-        // Stale nested schema cleanup preserves unknown files and removes old nested generated paths.
+    fn assert_stale_nested_schema_cleanup(
+        mediapm_dir: &std::path::Path,
+        conductor_dir: &std::path::Path,
+    ) {
         let stale_nested = mediapm_dir.join("cache/materialization/v2.schema.json");
         let stale_nested_dir = mediapm_dir.join("cache/materialization");
         std::fs::create_dir_all(&stale_nested_dir).unwrap();
@@ -1636,7 +1608,7 @@ mod tests {
         let stale_cas = mediapm_dir.join("cas/metadata/v3.schema.json");
         std::fs::create_dir_all(stale_cas.parent().unwrap()).unwrap();
         std::fs::write(&stale_cas, "{}\n").unwrap();
-        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir))
+        export_config_contracts(Some(mediapm_dir), Some(conductor_dir))
             .expect("re-export with stale nested");
         assert!(!stale_nested.exists(), "stale nested cache schema removed");
         assert!(!stale_cas.exists(), "stale nested cas schema removed");
@@ -1648,6 +1620,51 @@ mod tests {
         assert!(mediapm_dir.join("cache").exists(), "non-empty nested cache parent preserved");
         assert!(!mediapm_dir.join("cas/metadata").exists(), "emptied nested cas/metadata pruned");
         assert!(!mediapm_dir.join("cas").exists(), "emptied nested cas pruned");
+    }
+
+    #[test]
+    fn export_json_schemas_writes_expected_files_idempotently() {
+        let dir = mediapm_utils::temp::output_dir().expect("schema dir");
+        let mediapm_dir = dir.path().join("mediapm");
+        let conductor_dir = dir.path().join("conductor");
+        export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
+
+        let mut expected_mediapm: Vec<std::path::PathBuf> = Vec::new();
+        for (name, versions) in [
+            ("state", 5u32),
+            ("auth", 6u32),
+            ("cache-materialization", 2u32),
+            ("cas-metadata", 3u32),
+            ("user-config", 1u32),
+        ] {
+            for v in 1..=versions {
+                expected_mediapm.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
+            }
+        }
+        expected_mediapm.sort();
+        let mut expected_conductor: Vec<std::path::PathBuf> = Vec::new();
+        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
+            for v in 1..=versions {
+                expected_conductor.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
+            }
+        }
+        expected_conductor.sort();
+
+        let actual_mediapm = collect_schema_json_files(&mediapm_dir);
+        let actual_conductor = collect_schema_json_files(&conductor_dir);
+        assert_eq!(actual_mediapm, expected_mediapm, "mediapm JSON schema tree");
+        assert_eq!(actual_conductor, expected_conductor, "conductor JSON schema tree");
+        assert_flat_schema_layout(
+            &mediapm_dir,
+            &actual_mediapm,
+            &["state", "auth", "cache-materialization", "cas-metadata", "user-config"],
+        );
+        assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
+
+        assert_schema_provenance_and_shape(&actual_mediapm, "mediapm");
+        assert_schema_provenance_and_shape(&actual_conductor, "conductor");
+        assert_schema_version_specific_properties(&mediapm_dir);
+        assert_stale_nested_schema_cleanup(&mediapm_dir, &conductor_dir);
 
         #[cfg(unix)]
         let inode = {

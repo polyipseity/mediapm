@@ -409,7 +409,7 @@ pub(crate) async fn resolve_jellyfin_macos_fallback(
         }
         urls.insert(
             labels.canonical.to_string(),
-            jellyfin_macos_archive_url(&labels, &line, &filename),
+            jellyfin_macos_archive_url(labels, &line, &filename),
         );
     }
 
@@ -1605,13 +1605,9 @@ mod tests {
         }
     }
 
-    /// The two per-architecture pointer reads run concurrently after the index
-    /// names the line. A serial loop would block the first pointer on the gate
-    /// while never issuing the second, so the bounded timeout would fire.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn resolve_jellyfin_macos_fallback_reads_pointer_files_concurrently() {
+    async fn spawn_jellyfin_pointer_barrier_server()
+    -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
@@ -1671,7 +1667,15 @@ mod tests {
                 });
             }
         });
+        (addr, server)
+    }
 
+    /// The two per-architecture pointer reads run concurrently after the index
+    /// names the line. A serial loop would block the first pointer on the gate
+    /// while never issuing the second, so the bounded timeout would fire.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_jellyfin_macos_fallback_reads_pointer_files_concurrently() {
+        let (addr, server) = spawn_jellyfin_pointer_barrier_server().await;
         let dir = mediapm_utils::temp::cache_dir().expect("cache dir");
         let cache = mediapm_conductor::cache::Cache::open(
             dir.path(),
@@ -1692,13 +1696,12 @@ mod tests {
             std::env::set_var(JELLYFIN_BASE_ENV, format!("http://{addr}"));
         }
 
-        let resolved = tokio::time::timeout(
+        let (fallback, cached) = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             resolve_jellyfin_macos_fallback(Some(&tracker)),
         )
         .await
         .expect("pointer reads must overlap; a serial loop deadlocks on the barrier");
-        let (fallback, cached) = resolved;
         let fallback = fallback.expect("both pointer files answered with a usable archive name");
         assert_eq!(fallback.version, "8.1.3-1");
         assert_eq!(

@@ -2256,7 +2256,8 @@ mod tests {
                             barrier.wait().await;
                         }
 
-                        let body = vec![b'x'; size as usize];
+                        let body_len = usize::try_from(size).expect("test body size fits usize");
+                        let body = vec![b'x'; body_len];
                         let response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
@@ -2394,7 +2395,8 @@ mod tests {
                             barrier.wait().await;
                         }
 
-                        let body = vec![b'x'; size as usize];
+                        let body_len = usize::try_from(size).expect("test body size fits usize");
+                        let body = vec![b'x'; body_len];
                         let response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()

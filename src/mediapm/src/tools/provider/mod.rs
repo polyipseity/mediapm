@@ -1984,54 +1984,43 @@ mod tests {
         cache.shutdown().await;
     }
 
-    /// The ffmpeg resolve overlaps independent work in two phases:
-    /// autobuild tag lookup runs with the jellyfin fallback resolve, then the
-    /// autobuild asset lookup runs with the macOS leg probe. Each pair gates on
-    /// a shared barrier so a serial implementation would block the first request
-    /// while never issuing the second, tripping the bounded timeout.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn resolve_tool_fetch_ffmpeg_overlaps_independent_lookups() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn read_http_request_path(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 8192];
+        let mut read = 0usize;
+        loop {
+            let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            read += n;
+            if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+            if read == buf.len() {
+                buf.resize(buf.len() * 2, 0);
+            }
+        }
+        let request = String::from_utf8_lossy(&buf[..read]);
+        request.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_owned()
+    }
 
-        let tag_jellyfin_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-        let assets_leg_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-
-        // GitHub API: tag list gates with jellyfin index; assets gate with leg probe.
-        let github_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let github_addr = github_listener.local_addr().expect("local addr");
-        let github_tag_gate = std::sync::Arc::clone(&tag_jellyfin_gate);
-        let github_assets_gate = std::sync::Arc::clone(&assets_leg_gate);
-        let github_server = tokio::spawn(async move {
+    async fn spawn_ffmpeg_overlap_github_server(
+        tag_jellyfin_gate: std::sync::Arc<tokio::sync::Barrier>,
+        assets_leg_gate: std::sync::Arc<tokio::sync::Barrier>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = github_listener.accept().await else {
+                let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                let tag_gate = std::sync::Arc::clone(&github_tag_gate);
-                let assets_gate = std::sync::Arc::clone(&github_assets_gate);
+                let tag_gate = std::sync::Arc::clone(&tag_jellyfin_gate);
+                let assets_gate = std::sync::Arc::clone(&assets_leg_gate);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let mut read = 0usize;
-                    loop {
-                        let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        read += n;
-                        if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
-                            break;
-                        }
-                        if read == buf.len() {
-                            buf.resize(buf.len() * 2, 0);
-                        }
-                    }
-                    let request = String::from_utf8_lossy(&buf[..read]);
-                    let path = request
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("");
+                    let path = read_http_request_path(&mut socket).await;
                     let (status, body) = if path
                         .starts_with("/repos/FFmpeg-Builds/FFmpeg-Builds/releases?")
                     {
@@ -2041,10 +2030,9 @@ mod tests {
                     {
                         assets_gate.wait().await;
                         (
-                                "200 OK",
-                                r#"{"tag_name":"autobuild-2025-07-15-12-00","assets":[{"name":"ffmpeg-master-latest-win64-gpl.zip"},{"name":"ffmpeg-master-latest-linux64-gpl.tar.xz"}]}"#
-                                    .to_string(),
-                            )
+                            "200 OK",
+                            r#"{"tag_name":"autobuild-2025-07-15-12-00","assets":[{"name":"ffmpeg-master-latest-win64-gpl.zip"},{"name":"ffmpeg-master-latest-linux64-gpl.tar.xz"}]}"#.to_string(),
+                        )
                     } else {
                         ("404 Not Found", String::new())
                     };
@@ -2057,41 +2045,23 @@ mod tests {
                 });
             }
         });
+        (addr, server)
+    }
 
-        // Jellyfin: index gates with tag lookup; pointers answer normally.
-        let jellyfin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let jellyfin_addr = jellyfin_listener.local_addr().expect("local addr");
-        let jellyfin_index_gate = std::sync::Arc::clone(&tag_jellyfin_gate);
-        let jellyfin_server = tokio::spawn(async move {
+    async fn spawn_ffmpeg_overlap_jellyfin_server(
+        index_gate: std::sync::Arc<tokio::sync::Barrier>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = jellyfin_listener.accept().await else {
+                let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                let index_gate = std::sync::Arc::clone(&jellyfin_index_gate);
+                let index_gate = std::sync::Arc::clone(&index_gate);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let mut read = 0usize;
-                    loop {
-                        let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        read += n;
-                        if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
-                            break;
-                        }
-                        if read == buf.len() {
-                            buf.resize(buf.len() * 2, 0);
-                        }
-                    }
-                    let request = String::from_utf8_lossy(&buf[..read]);
-                    let path = request
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("");
+                    let path = read_http_request_path(&mut socket).await;
                     let (status, body) = if path == "/files/ffmpeg/macos/" {
                         index_gate.wait().await;
                         ("200 OK", "<a href=\"latest-8.x/\">latest-8.x/</a>".to_string())
@@ -2117,46 +2087,26 @@ mod tests {
                 });
             }
         });
+        (addr, server)
+    }
 
-        // martin-riedl: the leg probe gates with assets, then redirects to a
-        // versioned download URL whose path carries the build id.
-        let build_id = "1759500000_N-127260-g7bc3576910";
-        let martin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let martin_addr = martin_listener.local_addr().expect("local addr");
-        let martin_base = format!("http://{martin_addr}");
-        let martin_leg_gate = std::sync::Arc::clone(&assets_leg_gate);
-        let martin_server = tokio::spawn(async move {
+    async fn spawn_ffmpeg_overlap_martin_server(
+        leg_gate: std::sync::Arc<tokio::sync::Barrier>,
+        build_id: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let martin_base = format!("http://{addr}");
+        let server = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = martin_listener.accept().await else {
+                let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                let leg_gate = std::sync::Arc::clone(&martin_leg_gate);
+                let leg_gate = std::sync::Arc::clone(&leg_gate);
                 let martin_base = martin_base.clone();
-                let build_id = build_id.to_string();
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let mut read = 0usize;
-                    loop {
-                        let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        read += n;
-                        if buf[..read].windows(4).any(|window| window == b"\r\n\r\n") {
-                            break;
-                        }
-                        if read == buf.len() {
-                            buf.resize(buf.len() * 2, 0);
-                        }
-                    }
-                    let request = String::from_utf8_lossy(&buf[..read]);
-                    let path = request
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("");
+                    let path = read_http_request_path(&mut socket).await;
                     let response = if path == "/redirect/latest/macos/arm64/snapshot/ffmpeg.zip" {
                         leg_gate.wait().await;
                         let location =
@@ -2179,6 +2129,34 @@ mod tests {
                 });
             }
         });
+        (addr, server)
+    }
+
+    /// The ffmpeg resolve overlaps independent work in two phases:
+    /// autobuild tag lookup runs with the jellyfin fallback resolve, then the
+    /// autobuild asset lookup runs with the macOS leg probe. Each pair gates on
+    /// a shared barrier so a serial implementation would block the first request
+    /// while never issuing the second, tripping the bounded timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_tool_fetch_ffmpeg_overlaps_independent_lookups() {
+        let tag_jellyfin_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let assets_leg_gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let (github_addr, github_server) = spawn_ffmpeg_overlap_github_server(
+            std::sync::Arc::clone(&tag_jellyfin_gate),
+            std::sync::Arc::clone(&assets_leg_gate),
+        )
+        .await;
+
+        // Jellyfin: index gates with tag lookup; pointers answer normally.
+        let (jellyfin_addr, jellyfin_server) =
+            spawn_ffmpeg_overlap_jellyfin_server(std::sync::Arc::clone(&tag_jellyfin_gate)).await;
+
+        // martin-riedl: the leg probe gates with assets, then redirects to a
+        // versioned download URL whose path carries the build id.
+        let build_id = "1759500000_N-127260-g7bc3576910";
+        let (martin_addr, martin_server) =
+            spawn_ffmpeg_overlap_martin_server(std::sync::Arc::clone(&assets_leg_gate), build_id)
+                .await;
 
         let _env = lock_process_env();
         // SAFETY: the env lock the guard holds scopes these process-global
