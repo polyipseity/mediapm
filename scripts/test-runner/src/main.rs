@@ -1,9 +1,9 @@
 //! Central runner for this workspace's tests.
 //!
 //! One binary owns every step the repository used to spell out four times:
-//! the nextest run, the doctest run, the rustdoc link gate, the
-//! temp-directory janitor gate, the unprefixed-tempdir invariant gate, and
-//! the per-feature build matrix.
+//! the docs-budget gate, the nextest run, the doctest run, the rustdoc link
+//! gate, the temp-directory janitor gate, the unprefixed-tempdir invariant
+//! gate, and the per-feature build matrix.
 //! `.cargo/config.toml`, `prek.toml` and `.github/workflows/ci.yml` call
 //! this binary instead of repeating the steps.
 //!

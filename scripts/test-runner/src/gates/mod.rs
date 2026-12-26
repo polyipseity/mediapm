@@ -1,13 +1,16 @@
-//! Repository hygiene gates that run after the test suite.
+//! Repository hygiene gates that run around the test suite.
 //!
-//! The janitor and tempdir gates answer one question: did the suite leave the
-//! tree in a state the next person can work with. They used to exist twice,
-//! once in `run-all-tests.sh` and once in `run-all-tests.ps1`; keeping them here
-//! removes the parity requirement instead of maintaining it.
+//! The docs-budget gate answers a cheap context-cost question before tests
+//! run. The janitor and tempdir gates answer one question after a green suite:
+//! did the suite leave the tree in a state the next person can work with. They
+//! used to exist twice, once in `run-all-tests.sh` and once in
+//! `run-all-tests.ps1`; keeping them here removes the parity requirement
+//! instead of maintaining it.
 //!
 //! The Picard gate answers a different question: did the media tagger's
 //! touched behavior stay identical to the vendor Picard 3.0.4 source.
 
+pub mod docs_budget;
 pub mod janitor;
 pub mod picard;
 pub mod tempdir;
