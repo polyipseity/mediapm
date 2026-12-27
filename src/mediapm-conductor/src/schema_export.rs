@@ -232,6 +232,10 @@ fn export_json_schemas(output: &Path) -> Result<(), ConductorError> {
             schema,
         ));
     }
+    files.push((
+        output.join("step-outputs").join("v1.schema.json"),
+        crate::outputs::step_output_manifest_json_schema_value(),
+    ));
     for (path, value) in &files {
         write_json_schema_file(path, value)?;
     }

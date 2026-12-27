@@ -81,14 +81,17 @@ pub fn step_outputs_warning(message: impl std::fmt::Display) -> String {
 ///
 /// The conductor owns both the millisecond name and the directory creation, so
 /// two runs, even in one millisecond, never share a folder and a caller never
-/// invents a path. [`Self::dir`] is the empty directory the export later fills;
-/// it exists for every run, an all-cached one included.
+/// invents a path. [`Self::dir`] is the directory the export fills; allocation
+/// already placed a valid `manifest.json` there, so the directory is never
+/// empty even when the run materializes nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedStepOutputsRun {
     /// The created `<outputs root>/<unix_ms>` directory.
     dir: PathBuf,
     /// Allocation clock in Unix milliseconds, used for retention.
     now_ms: u64,
+    /// Relative `$schema` ref written into the run manifest.
+    manifest_schema_ref: Option<String>,
 }
 
 impl PreparedStepOutputsRun {
@@ -97,20 +100,50 @@ impl PreparedStepOutputsRun {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// Relative `$schema` ref used by this run's manifest.
+    #[must_use]
+    pub(crate) fn manifest_schema_ref(&self) -> Option<&str> {
+        self.manifest_schema_ref.as_deref()
+    }
 }
 
-/// Allocates this run's output directory under `outputs_root`.
+/// Allocates this run's output directory under `outputs_root` and writes its
+/// initial manifest.
 ///
 /// Creates `<outputs_root>/<unix_ms>`, stepping the millisecond forward while
 /// a candidate is taken, so two allocations in one millisecond cannot
-/// collide. Called before the workflow, so a caller can announce the exact
-/// folder.
+/// collide. The initial `manifest.json` is written before the workflow starts,
+/// so every allocated run directory is never empty and "nothing materialized"
+/// is distinguishable from a missing manifest.
 pub(crate) fn prepare_step_outputs_run(
     outputs_root: &Path,
+    manifest_schema_ref: Option<String>,
 ) -> Result<PreparedStepOutputsRun, ConductorError> {
     let now_ms = unix_now_ms();
     let dir = create_unique_run_dir(outputs_root, now_ms)?;
-    Ok(PreparedStepOutputsRun { dir, now_ms })
+    let manifest = StepOutputManifest {
+        schema: manifest_schema_ref.clone(),
+        version: STEP_OUTPUT_MANIFEST_VERSION,
+        outputs: Vec::new(),
+    };
+    if let Err(error) = write_manifest_file(&dir, &manifest) {
+        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(
+                "step outputs: removing incomplete '{}' after manifest write failure failed: {cleanup}",
+                dir.display()
+            );
+        }
+        return Err(match error {
+            StepOutputError::Io { operation, path, source } => {
+                ConductorError::io(operation, path, source)
+            }
+            StepOutputError::Cas { hash, source } => ConductorError::Internal(format!(
+                "unexpected CAS error writing manifest {hash}: {source}"
+            )),
+        });
+    }
+    Ok(PreparedStepOutputsRun { dir, now_ms, manifest_schema_ref })
 }
 
 /// How many millisecond names a colliding run directory may try before giving up.
@@ -125,6 +158,20 @@ const STEP_OUTPUT_TEXT_LIMIT_BYTES: u64 = 1024 * 1024;
 
 /// File name of the manifest that indexes one run directory.
 const STEP_OUTPUT_MANIFEST_FILE: &str = "manifest.json";
+
+/// JSON Schema for the step-output run manifest (v1).
+#[must_use]
+pub(crate) fn step_output_manifest_json_schema_value() -> serde_json::Value {
+    let mut schema = serde_json::to_value(schemars::schema_for!(StepOutputManifest))
+        .expect("step output manifest schema serializes");
+    if let Some(obj) = schema.as_object_mut() {
+        obj.insert(
+            "$schema".to_owned(),
+            serde_json::Value::String("https://json-schema.org/draft/2020-12/schema".to_owned()),
+        );
+    }
+    schema
+}
 
 /// Shape version of the step-output manifest.
 const STEP_OUTPUT_MANIFEST_VERSION: u32 = 1;
@@ -182,7 +229,7 @@ impl CapturedStepOutput {
 }
 
 /// One manifest row: what was captured, where it came from, and where it landed.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 struct StepOutputManifestEntry {
     /// Managed workflow the step belongs to.
     workflow: String,
@@ -209,8 +256,17 @@ impl StepOutputManifestEntry {
 }
 
 /// The manifest written into every run directory.
-#[derive(Debug, Deserialize, Serialize)]
-struct StepOutputManifest {
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor step output manifest v1",
+    description = "Conductor step-output run manifest (version 1). Generated schema; this file is machine-managed."
+)]
+pub(crate) struct StepOutputManifest {
+    /// JSON Schema reference (relative path). Accepted and emitted by conductor.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    schema: Option<String>,
     /// Shape version of this manifest.
     version: u32,
     /// Every captured output the run exported, sorted by workflow, step, name.
@@ -312,12 +368,13 @@ fn resolve_export_work(
     policy: StepOutputPolicy,
     outputs_root: &Path,
     captured: &[CapturedStepOutput],
+    exclude_dir: Option<&Path>,
     warnings: &mut Vec<String>,
 ) -> ExportWork {
     if work != ExportWork::AllCached || !policy.save || captured.is_empty() {
         return work;
     }
-    match newest_recorded_outputs(outputs_root, warnings) {
+    match newest_recorded_outputs(outputs_root, exclude_dir, warnings) {
         Some(recorded) if captured.iter().all(|output| recorded.contains(&output.identity())) => {
             ExportWork::AllCached
         }
@@ -329,11 +386,14 @@ fn resolve_export_work(
 ///
 /// Empty run directories are ordinary: the conductor prepares one before every
 /// run, and an all-cached or failed run leaves it empty, so a directory without
-/// a manifest is skipped rather than read as "nothing recorded yet". Returns
-/// `None` when no readable manifest exists, which the caller treats as "nothing
-/// recorded". Any other read or parse failure is a warning.
+/// a manifest is skipped rather than read as "nothing recorded yet". The
+/// current run directory is excluded so a pre-written empty manifest cannot
+/// make the run treat itself as already recorded. Returns `None` when no
+/// readable manifest exists, which the caller treats as "nothing recorded". Any
+/// other read or parse failure is a warning.
 fn newest_recorded_outputs(
     outputs_root: &Path,
+    exclude_dir: Option<&Path>,
     warnings: &mut Vec<String>,
 ) -> Option<BTreeSet<RecordedOutput>> {
     let entries = match std::fs::read_dir(outputs_root) {
@@ -359,6 +419,10 @@ fn newest_recorded_outputs(
                 continue;
             }
         };
+        let path = entry.path();
+        if exclude_dir == Some(path.as_path()) {
+            continue;
+        }
         if !matches!(entry.file_type(), Ok(kind) if kind.is_dir()) {
             continue;
         }
@@ -366,7 +430,7 @@ fn newest_recorded_outputs(
         else {
             continue;
         };
-        directories.push((stamp, entry.path()));
+        directories.push((stamp, path));
     }
     // Newest first: the first directory carrying a manifest is the newest run
     // record, and the empty prepared directories above it say nothing.
@@ -429,13 +493,27 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     let mut outcome =
         StepOutputOutcome { dir: run.map(|run| run.dir.clone()), warnings: Vec::new() };
     let captured = collect_captured_outputs(state, workflow_names);
-    let work = resolve_export_work(work, policy, outputs_root, &captured, &mut outcome.warnings);
+    let work = resolve_export_work(
+        work,
+        policy,
+        outputs_root,
+        &captured,
+        run.map(|run| run.dir.as_path()),
+        &mut outcome.warnings,
+    );
 
     if work == ExportWork::Executed
         && policy.save
         && !captured.is_empty()
         && let Some(run) = run
-        && let Err(error) = write_run_outputs(cas, &run.dir, &captured, &mut outcome.warnings).await
+        && let Err(error) = write_run_outputs(
+            cas,
+            &run.dir,
+            &captured,
+            run.manifest_schema_ref(),
+            &mut outcome.warnings,
+        )
+        .await
     {
         // A directory is only useful with its manifest, so a failed manifest
         // write removes it and the summary reports no run dir.
@@ -541,6 +619,7 @@ async fn write_run_outputs<Cas: CasApi + ?Sized>(
     cas: &Cas,
     directory: &Path,
     outputs: &[CapturedStepOutput],
+    schema_ref: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Result<(), StepOutputError> {
     let mut entries = Vec::with_capacity(outputs.len());
@@ -567,16 +646,12 @@ async fn write_run_outputs<Cas: CasApi + ?Sized>(
         });
     }
 
-    let manifest = StepOutputManifest { version: STEP_OUTPUT_MANIFEST_VERSION, outputs: entries };
-    let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
-    let mut encoded =
-        serde_json::to_vec_pretty(&manifest).map_err(|source| StepOutputError::Io {
-            operation: "encode the step-output manifest",
-            path: manifest_path.clone(),
-            source: std::io::Error::other(source),
-        })?;
-    encoded.push(b'\n');
-    if let Err(source) = mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded) {
+    let manifest = StepOutputManifest {
+        schema: schema_ref.map(str::to_owned),
+        version: STEP_OUTPUT_MANIFEST_VERSION,
+        outputs: entries,
+    };
+    if let Err(error) = write_manifest_file(directory, &manifest) {
         // The directory is only useful with its manifest: remove what this run
         // wrote rather than leave an unindexed folder for retention to age out.
         if let Err(cleanup) = std::fs::remove_dir_all(directory) {
@@ -585,13 +660,30 @@ async fn write_run_outputs<Cas: CasApi + ?Sized>(
                 directory.display()
             ));
         }
-        return Err(StepOutputError::Io {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_manifest_file(
+    directory: &Path,
+    manifest: &StepOutputManifest,
+) -> Result<(), StepOutputError> {
+    let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
+    let mut encoded =
+        serde_json::to_vec_pretty(manifest).map_err(|source| StepOutputError::Io {
+            operation: "encode the step-output manifest",
+            path: manifest_path.clone(),
+            source: std::io::Error::other(source),
+        })?;
+    encoded.push(b'\n');
+    mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded).map_err(|source| {
+        StepOutputError::Io {
             operation: "write the step-output manifest",
             path: manifest_path,
             source,
-        });
-    }
-    Ok(())
+        }
+    })
 }
 
 /// Writes one captured output when it is small UTF-8 text.
@@ -872,7 +964,7 @@ mod tests {
     /// folder names without driving the wall clock.
     fn prepared(outputs_root: &Path, now_ms: u64) -> PreparedStepOutputsRun {
         let dir = create_unique_run_dir(outputs_root, now_ms).expect("create prepared run dir");
-        PreparedStepOutputsRun { dir, now_ms }
+        PreparedStepOutputsRun { dir, now_ms, manifest_schema_ref: None }
     }
 
     /// The runtime's `paths.step_outputs` selects the root: an omitted value
@@ -1253,7 +1345,7 @@ mod tests {
         let cas = InMemoryCas::new();
         let mut warnings = Vec::new();
 
-        let result = write_run_outputs(&cas, &directory, &[], &mut warnings).await;
+        let result = write_run_outputs(&cas, &directory, &[], None, &mut warnings).await;
 
         assert!(result.is_err(), "a blocked manifest path must fail the write");
         assert!(!directory.exists(), "the incomplete run directory must be removed");

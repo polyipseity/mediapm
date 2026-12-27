@@ -490,7 +490,7 @@ where
     /// Returns [`ConductorError`] when the conductor config cannot be read or the
     /// directory cannot be created.
     pub fn prepare_step_outputs_run(&self) -> Result<PreparedStepOutputsRun, ConductorError> {
-        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root()?)
+        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root()?, None)
     }
 
     /// Takes the caller's step-outputs request, allocating only when absent.
@@ -2566,8 +2566,8 @@ mod tests {
     }
 
     /// The run reads `runtime.step_outputs` from the unified config: a
-    /// `save = false` policy still allocates and reports the run folder but
-    /// writes nothing into it.
+    /// `save = false` policy still allocates and reports the run folder and
+    /// always writes a manifest, but exports no captured payload files.
     #[tokio::test]
     async fn save_false_in_the_runtime_config_writes_no_step_outputs() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -2588,11 +2588,19 @@ mod tests {
             .expect("workflow run");
 
         let outputs = summary.step_outputs_dir.expect("the run still reports its folder");
-        assert_eq!(
-            std::fs::read_dir(&outputs).expect("run dir").count(),
-            0,
-            "save = false must write no manifest or captured file"
-        );
+        let manifest_path = outputs.join("manifest.json");
+        assert!(manifest_path.is_file(), "save = false must still write a manifest");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+                .expect("manifest json");
+        assert_eq!(manifest["version"], 1);
+        assert_eq!(manifest["outputs"], serde_json::json!([]));
+        let file_count = std::fs::read_dir(&outputs)
+            .expect("run dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name() != "manifest.json")
+            .count();
+        assert_eq!(file_count, 0, "save = false must write no captured file");
         conductor.shutdown().await.expect("conductor shutdown");
     }
 

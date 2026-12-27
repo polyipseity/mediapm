@@ -548,7 +548,8 @@ mod tests {
         );
         assert_eq!(StepOutputsRequest::NotRequested.failure_warning(), None);
         let root = mediapm_utils::temp::output_dir().expect("temp root");
-        let prepared = crate::outputs::prepare_step_outputs_run(root.path()).expect("run dir");
+        let prepared =
+            crate::outputs::prepare_step_outputs_run(root.path(), None).expect("run dir");
         assert_eq!(StepOutputsRequest::Prepared(Box::new(prepared)).failure_warning(), None);
     }
 
