@@ -147,10 +147,14 @@ mod tests {
             PathBuf::from(rerun_starts[0].strip_prefix("run:").expect("the run prefix"));
         assert_ne!(rerun_dir, run_dir, "each run gets its own folder");
         assert!(rerun_dir.is_dir(), "the prepared folder exists: {}", rerun_dir.display());
+        let entries: Vec<String> = std::fs::read_dir(&rerun_dir)
+            .expect("read the prepared folder")
+            .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
-            std::fs::read_dir(&rerun_dir).expect("read the prepared folder").count(),
-            0,
-            "an all-cached re-run writes no file into its prepared folder"
+            entries,
+            vec!["manifest.json".to_owned()],
+            "an all-cached re-run writes only the manifest, no captured payload file"
         );
         assert!(
             !mediapm::output::render_sync_report(&second).contains("step outputs:"),

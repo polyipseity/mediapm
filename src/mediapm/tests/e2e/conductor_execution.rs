@@ -643,7 +643,8 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
         "the first written generated document must carry the resolved policy"
     );
     // The run folder is allocated before the run, so it exists even when the
-    // policy saves nothing into it; only its contents are suppressed.
+    // policy saves nothing into it; the manifest is always written, but no
+    // captured payload file is exported.
     assert_eq!(
         summary.step_outputs_dirs.len(),
         1,
@@ -658,12 +659,14 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
         summary.step_outputs_dirs,
         "the prepared run directory is the only one left under the outputs root"
     );
+    let entries: Vec<String> = std::fs::read_dir(&summary.step_outputs_dirs[0])
+        .expect("read the prepared run directory")
+        .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(
-        std::fs::read_dir(&summary.step_outputs_dirs[0])
-            .expect("read the prepared run directory")
-            .count(),
-        0,
-        "a disabled policy writes no file into the prepared directory"
+        entries,
+        vec!["manifest.json".to_owned()],
+        "a disabled policy writes only the manifest, no captured payload file"
     );
 
     service.shutdown().await.expect("service shutdown");

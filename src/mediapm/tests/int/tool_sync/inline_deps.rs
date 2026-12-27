@@ -617,10 +617,25 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
     assert_eq!(summary1.removed_tools, summary2.removed_tools, "removed_tools differ");
     assert_eq!(summary1.warnings, summary2.warnings, "warnings differ");
 
-    // Generated doc bytes must be identical: the document records no host
-    // path, so two workspaces produce the same bytes with nothing normalized.
-    let doc1 = String::from_utf8(doc1_bytes).expect("the generated document is UTF-8");
-    let doc2 = String::from_utf8(doc2_bytes).expect("the generated document is UTF-8");
+    // Generated doc bytes must be identical except for the resolved absolute
+    // conductor directory, which is workspace-specific by design.
+    let normalize = |doc: String| -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for line in doc.lines() {
+            if line.trim_start().starts_with("conductor_dir = \"") {
+                lines.push("      conductor_dir = \"<conductor_dir>\",".to_string());
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        let mut out = lines.join("\n");
+        if doc.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    };
+    let doc1 = normalize(String::from_utf8(doc1_bytes).expect("the generated document is UTF-8"));
+    let doc2 = normalize(String::from_utf8(doc2_bytes).expect("the generated document is UTF-8"));
     assert_eq!(doc1, doc2, "generated doc bytes differ between runs");
 
     let shutdown1 = svc1.shutdown().await;

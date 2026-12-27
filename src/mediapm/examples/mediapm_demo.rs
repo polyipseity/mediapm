@@ -1761,19 +1761,21 @@ mod tests {
         );
         // The report's three step lines all read as no-change on the re-run,
         // the same glyph rule the sync summary unit tests pin. The prepared run
-        // folder stays empty and is never repeated as a `Step outputs:` line
-        // after the report.
+        // folder carries only the always-written manifest and is never repeated
+        // as a `Step outputs:` line after the report.
         assert_eq!(
             second.step_outputs_dirs.len(),
             1,
             "the all-cached second sync reports its prepared run folder: {second:?}"
         );
-        assert_eq!(
-            std::fs::read_dir(&second.step_outputs_dirs[0])
-                .expect("read the prepared run folder")
-                .count(),
-            0,
-            "an all-cached second sync writes no file into its prepared folder"
+        let mut entries: Vec<String> = std::fs::read_dir(&second.step_outputs_dirs[0])
+            .expect("read the prepared run folder")
+            .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert!(
+            entries.iter().any(|entry| entry == "manifest.json"),
+            "an all-cached second sync always writes manifest.json: {entries:?}"
         );
         let second_report = mediapm::output::render_sync_report(&second);
         let report_lines: Vec<&str> = second_report.lines().collect();

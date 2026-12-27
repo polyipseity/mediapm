@@ -533,6 +533,9 @@ impl OutputCache {
             MediaPmError::Workflow(format!("encoding the materialization cache failed: {error}"))
         })?;
 
+        if std::fs::read(file).ok().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
         mediapm_utils::fs::write_bytes_atomically(file, &bytes).map_err(|source| MediaPmError::Io {
             operation: "publishing the materialization cache".to_string(),
             path: file.to_path_buf(),

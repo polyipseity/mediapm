@@ -341,10 +341,11 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         StatusIcon::NoChange,
         "the re-run wrote nothing: {second:?}"
     );
-    // An all-cached re-run writes no files: every cached step's captured
-    // outputs are already recorded in the previous run's folder, so the new
-    // run folder the conductor prepared stays empty. The summary still names
-    // it, and the report prints no `step outputs:` line at the end.
+    // An all-cached re-run exports no captured payload files: every cached
+    // step's outputs are already recorded in the previous run's folder, so the
+    // new run folder the conductor prepared carries only the always-written
+    // manifest. The summary still names it, and the report prints no
+    // `step outputs:` line at the end.
     assert_eq!(
         second.step_outputs_dirs.len(),
         1,
@@ -352,10 +353,14 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
     );
     let prepared = &second.step_outputs_dirs[0];
     assert!(prepared.is_dir(), "the prepared folder exists: {}", prepared.display());
+    let entries: Vec<String> = std::fs::read_dir(prepared)
+        .expect("read the prepared run folder")
+        .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(
-        std::fs::read_dir(prepared).expect("read the prepared run folder").count(),
-        0,
-        "an all-cached re-run writes no file into its prepared folder"
+        entries,
+        vec!["manifest.json".to_owned()],
+        "an all-cached re-run writes only the manifest, no captured payload file"
     );
     let tools_dur = mediapm_utils::report::format_phase_duration(second.tools.elapsed);
     let workflow_dur = mediapm_utils::report::format_phase_duration(second.workflow.elapsed);

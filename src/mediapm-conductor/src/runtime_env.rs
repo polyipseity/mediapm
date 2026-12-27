@@ -551,6 +551,9 @@ pub fn write_generated_dotenv(
         }
     }
 
+    if std::fs::read(&generated_path).ok().as_deref() == Some(content.as_bytes()) {
+        return Ok(());
+    }
     mediapm_utils::fs::write_bytes_atomically(&generated_path, content.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "writing generated runtime dotenv values".to_string(),

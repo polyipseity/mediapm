@@ -147,12 +147,16 @@ mod tests {
 
         let value = evaluate_nickel_source_to_json(&path).expect("the document evaluates");
         let runtime = value["runtime"].as_object().expect("runtime is an object");
-        for group in
-            ["paths", "lifecycle", "cas", "environment", "conductor", "instance_key_secret"]
-        {
+        for group in ["cas", "conductor", "paths"] {
             assert!(runtime.contains_key(group), "runtime.{group} must be stated: {runtime:?}");
         }
-        assert!(runtime.contains_key("step_outputs"), "the step-output policy must be stated");
+        let conductor = runtime["conductor"].as_object().expect("runtime.conductor is an object");
+        for group in ["environment", "instance_key_secret", "provisioned_tools", "step_outputs"] {
+            assert!(
+                conductor.contains_key(group),
+                "runtime.conductor.{group} must be stated: {conductor:?}"
+            );
+        }
     }
 
     /// Ensures the documented example entry point runs end to end via `main()`.

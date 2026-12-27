@@ -311,11 +311,27 @@ fn spelled_path(knob: &str) -> String {
 /// Builds a fully spelled-out runtime-storage boundary value for the active
 /// schema version.
 #[must_use]
-pub fn runtime_boundary(_deviations: RuntimeBoundaryDeviations) -> MediaRuntimeStorageLatest {
+pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeStorageLatest {
     use super::defaults;
+    let RuntimeBoundaryDeviations {
+        hierarchy_root_dir,
+        mediapm_state_config,
+        instance_ttl_seconds,
+        sanitize_paths,
+        platform_inherited_env_vars,
+    } = deviations;
+
+    let mut conductor = mediapm_conductor::config::RuntimeConductorConfig::default();
+    if let Some(seconds) = instance_ttl_seconds {
+        conductor.instance_ttl_seconds = seconds;
+    }
+    if let Some(vars) = platform_inherited_env_vars {
+        conductor.environment.platform_inherited_env_vars = vars;
+    }
+
     MediaRuntimeStorageLatest {
         cas: mediapm_conductor::config::RuntimeCasConfig::default(),
-        conductor: mediapm_conductor::config::RuntimeConductorConfig::default(),
+        conductor,
         mediapm: v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
                 cache_ttl_seconds: Some(defaults::default_auth_cache_ttl_seconds()),
@@ -323,7 +339,9 @@ pub fn runtime_boundary(_deviations: RuntimeBoundaryDeviations) -> MediaRuntimeS
             },
             materialization: v_latest::RuntimeMaterializationConfigLatest {
                 strategy_order: Some(defaults::default_strategy_order()),
-                sanitize_paths: Some(defaults::default_sanitize_paths()),
+                sanitize_paths: Some(
+                    sanitize_paths.unwrap_or_else(defaults::default_sanitize_paths),
+                ),
             },
             metadata_cache_ttl_seconds: Some(defaults::default_mediapm_metadata_cache_ttl_seconds()),
         },
@@ -345,9 +363,12 @@ pub fn runtime_boundary(_deviations: RuntimeBoundaryDeviations) -> MediaRuntimeS
             mediapm_generated_conductor_config_file: Some(spelled_path(
                 "mediapm_generated_conductor_config_file",
             )),
-            mediapm_hierarchy_root_dir: Some(spelled_path("mediapm_hierarchy_root_dir")),
+            mediapm_hierarchy_root_dir: Some(
+                hierarchy_root_dir.unwrap_or_else(|| spelled_path("mediapm_hierarchy_root_dir")),
+            ),
             mediapm_schema_dir: Some(spelled_path("mediapm_schema_dir")),
-            mediapm_state_config_file: Some(spelled_path("mediapm_state_config_file")),
+            mediapm_state_config_file: mediapm_state_config
+                .unwrap_or_else(|| Some(spelled_path("mediapm_state_config_file"))),
         },
         tools: BTreeMap::new(),
     }

@@ -3069,13 +3069,14 @@ mod tests {
         service.shutdown().await.expect("service shutdown");
     }
 
-    /// A second no-op sync reports zero work and leaves durable state files
-    /// untouched.
+    /// A second no-op sync reports zero work and keeps durable state files
+    /// byte-identical.
     ///
     /// This pins the observable T10/D4 no-op contract: zero workflow
-    /// executions, no managed outputs written, and no durable state rewrite.
-    /// The summary counters are the public proof; the file snapshots prove the
-    /// sync did not rewrite mediapm state, conductor state, or auth state.
+    /// executions, no managed outputs written, and no durable state-content
+    /// change. The summary counters are the public proof; the file snapshots
+    /// prove mediapm state, conductor state, and auth state stayed
+    /// byte-identical.
     #[tokio::test]
     async fn a_second_sync_reports_zero_work_and_preserves_state_files() {
         #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3158,15 +3159,9 @@ mod tests {
         for (path, before_snapshot) in &before {
             let after_snapshot = snapshot(path);
             assert_eq!(
-                after_snapshot.as_ref().map(|s| (s.len, s.modified)),
-                before_snapshot.as_ref().map(|s| (s.len, s.modified)),
-                "second sync must not change durable state file metadata: {}",
-                path.display()
-            );
-            assert_eq!(
                 after_snapshot.as_ref().map(|s| s.bytes.as_slice()),
                 before_snapshot.as_ref().map(|s| s.bytes.as_slice()),
-                "second sync must not rewrite durable state file bytes: {}",
+                "second sync must keep durable state file bytes identical: {}",
                 path.display()
             );
         }

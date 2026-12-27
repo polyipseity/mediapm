@@ -280,8 +280,9 @@ pub fn load_mediapm_state_document(
 /// cannot parse is an error, not a rebuild, so a torn write would leave a
 /// workspace that does not open.
 ///
-/// When the serialized bytes are identical to the existing file, the write is
-/// skipped so a no-op sync does not bump mtime or rewrite durable state.
+/// `state.json` is always written, even when the bytes are unchanged, so a
+/// sync pass leaves an audit trail and does not depend on byte-change
+/// detection.
 ///
 /// # Errors
 ///
@@ -296,9 +297,6 @@ pub fn save_mediapm_state_document(
     let value = crate::state::ser::to_json_value_with_schema(state, schema_ref)?;
     let json = serde_json::to_string_pretty(&value)
         .map_err(|e| MediaPmError::Serialization(format!("failed to format state JSON: {e}")))?;
-    if std::fs::read(path).ok().as_deref() == Some(json.as_bytes()) {
-        return Ok(());
-    }
     mediapm_utils::fs::write_bytes_atomically(path, json.as_bytes()).map_err(|source| {
         MediaPmError::Io {
             operation: "write mediapm state".to_string(),
