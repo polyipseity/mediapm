@@ -102,7 +102,8 @@ pub use config::{
 pub use error::MediaPmError;
 pub use global::{
     CacheTtls, CacheTtlsFromUserTimings, GlobalToolCachePruneSummary, GlobalToolCacheStatus,
-    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout, global_tool_cache_clear,
+    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout,
+    ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status,
 };
 pub use materializer::MaterializeReport;
@@ -440,7 +441,10 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// export that target without creating or mutating the other directory.
 ///
 /// Also exports JSON Schemas (2020-12, via schemars) for non-Nickel JSON data
-/// files into the same roots.
+/// files into the same roots. Mediapm exports only mediapm-owned schemas;
+/// conductor-owned and CAS-owned schemas are exported by the conductor exporter
+/// (the closest config-bearing layer; CAS remains the semantic owner of its
+/// metadata format).
 ///
 /// # Errors
 ///
@@ -454,11 +458,8 @@ pub fn export_config_contracts(
         export_mediapm_json_schemas(export_dir)?;
     }
     if let Some(export_dir) = conductor_schema_dir {
-        write_contract_schema_tree(
-            export_dir,
-            mediapm_conductor::config::versions::contract_sources(),
-        )?;
-        export_conductor_json_schemas(export_dir)?;
+        mediapm_conductor::schema_export::export_config_contracts(export_dir)
+            .map_err(MediaPmError::Conductor)?;
     }
     Ok(())
 }
@@ -477,10 +478,8 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
             schema,
         ));
     }
-    for (version, schema) in
-        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
-    {
-        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
+    for (version, schema) in crate::metadata_cache::json_schema_values() {
+        files.push((dir.join("cache-metadata").join(format!("v{version}.schema.json")), schema));
     }
     for (version, schema) in crate::config::user_config::json_schema_values() {
         files.push((dir.join("user-config").join(format!("v{version}.schema.json")), schema));
@@ -489,23 +488,6 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
         write_json_schema_file(path, value)?;
     }
     remove_stale_mediapm_json_schema_paths(dir, &files)?;
-    Ok(())
-}
-
-fn export_conductor_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
-    let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
-    for (version, schema) in mediapm_conductor::state::versions::json_schema_values() {
-        files.push((dir.join("state").join(format!("v{version}.schema.json")), schema));
-    }
-    for (version, schema) in
-        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
-    {
-        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
-    }
-    for (path, value) in &files {
-        write_json_schema_file(path, value)?;
-    }
-    remove_stale_conductor_json_schema_paths(dir, &files)?;
     Ok(())
 }
 
@@ -593,23 +575,13 @@ fn remove_stale_mediapm_json_schema_paths(
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     remove_empty_dir_if_present(&dir.join("cas"))?;
     // Remove stale generated version files in current flat type dirs (keep unknown files).
-    for type_dir in ["state", "auth", "cache-materialization", "cas-metadata", "user-config"] {
+    for type_dir in ["state", "auth", "cache-materialization", "cache-metadata", "user-config"] {
         remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
-    Ok(())
-}
-
-fn remove_stale_conductor_json_schema_paths(
-    dir: &Path,
-    written_files: &[(PathBuf, serde_json::Value)],
-) -> Result<(), MediaPmError> {
-    let written: std::collections::BTreeSet<PathBuf> =
-        written_files.iter().map(|(p, _)| p.clone()).collect();
-    cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
-    remove_empty_dir_if_present(&dir.join("cas"))?;
-    for type_dir in ["state", "cas-metadata"] {
-        remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
-    }
+    // CAS metadata schemas are exported by conductor (closest config-bearing
+    // layer); remove stale generated files left by older mediapm exports.
+    remove_stale_generated_schema_files_in_dir(&dir.join("cas-metadata"), &written)?;
+    remove_empty_dir_if_present(&dir.join("cas-metadata"))?;
     Ok(())
 }
 
@@ -918,57 +890,79 @@ pub fn merge_runtime_storage(
     override_value: &MediaRuntimeStorage,
 ) -> MediaRuntimeStorage {
     let merged_platform_inherited_env_vars = merge_platform_inherited_env_vars(
-        &config_value.environment.conductor.platform_inherited_env_vars,
-        &override_value.environment.conductor.platform_inherited_env_vars,
+        &config_value.conductor.environment.platform_inherited_env_vars,
+        &override_value.conductor.environment.platform_inherited_env_vars,
     );
 
     MediaRuntimeStorage {
         paths: config::RuntimePathsConfig {
-            conductor: mediapm_conductor::config::RuntimePathsConfig {
-                step_outputs: pick_path(
-                    &override_value.paths.conductor.step_outputs,
-                    &config_value.paths.conductor.step_outputs,
-                ),
-                conductor_config: pick_path(
-                    &override_value.paths.conductor.conductor_config,
-                    &config_value.paths.conductor.conductor_config,
-                ),
-                conductor_generated_config: pick_path(
-                    &override_value.paths.conductor.conductor_generated_config,
-                    &config_value.paths.conductor.conductor_generated_config,
-                ),
-                conductor_state_config: pick_path(
-                    &override_value.paths.conductor.conductor_state_config,
-                    &config_value.paths.conductor.conductor_state_config,
-                ),
-                conductor_schema_dir: pick_path(
-                    &override_value.paths.conductor.conductor_schema_dir,
-                    &config_value.paths.conductor.conductor_schema_dir,
-                ),
-                env_file: pick_path(
-                    &override_value.paths.conductor.env_file,
-                    &config_value.paths.conductor.env_file,
-                ),
-                env_generated_file: pick_path(
-                    &override_value.paths.conductor.env_generated_file,
-                    &config_value.paths.conductor.env_generated_file,
-                ),
-            },
+            cas_store_dir: pick_path(
+                &override_value.paths.cas_store_dir,
+                &config_value.paths.cas_store_dir,
+            ),
+            conductor_cache_dir: pick_path(
+                &override_value.paths.conductor_cache_dir,
+                &config_value.paths.conductor_cache_dir,
+            ),
+            conductor_config_file: pick_path(
+                &override_value.paths.conductor_config_file,
+                &config_value.paths.conductor_config_file,
+            ),
+            conductor_env_example_file: pick_path(
+                &override_value.paths.conductor_env_example_file,
+                &config_value.paths.conductor_env_example_file,
+            ),
+            conductor_env_file: pick_path(
+                &override_value.paths.conductor_env_file,
+                &config_value.paths.conductor_env_file,
+            ),
+            conductor_gitignore_file: pick_path(
+                &override_value.paths.conductor_gitignore_file,
+                &config_value.paths.conductor_gitignore_file,
+            ),
+            conductor_provisioned_tools_dir: pick_path(
+                &override_value.paths.conductor_provisioned_tools_dir,
+                &config_value.paths.conductor_provisioned_tools_dir,
+            ),
+            conductor_schema_dir: pick_path(
+                &override_value.paths.conductor_schema_dir,
+                &config_value.paths.conductor_schema_dir,
+            ),
+            conductor_state_config_file: pick_path(
+                &override_value.paths.conductor_state_config_file,
+                &config_value.paths.conductor_state_config_file,
+            ),
+            conductor_step_outputs_dir: pick_path(
+                &override_value.paths.conductor_step_outputs_dir,
+                &config_value.paths.conductor_step_outputs_dir,
+            ),
+            mediapm_cache_dir: pick_path(
+                &override_value.paths.mediapm_cache_dir,
+                &config_value.paths.mediapm_cache_dir,
+            ),
             mediapm_dir: pick_path(
                 &override_value.paths.mediapm_dir,
                 &config_value.paths.mediapm_dir,
             ),
-            hierarchy_root_dir: pick_path(
-                &override_value.paths.hierarchy_root_dir,
-                &config_value.paths.hierarchy_root_dir,
+            mediapm_env_generated_file: pick_path(
+                &override_value.paths.mediapm_env_generated_file,
+                &config_value.paths.mediapm_env_generated_file,
             ),
-            mediapm_state_config: pick_path(
-                &override_value.paths.mediapm_state_config,
-                &config_value.paths.mediapm_state_config,
+            mediapm_generated_conductor_config_file: pick_path(
+                &override_value.paths.mediapm_generated_conductor_config_file,
+                &config_value.paths.mediapm_generated_conductor_config_file,
+            ),
+            mediapm_hierarchy_root_dir: pick_path(
+                &override_value.paths.mediapm_hierarchy_root_dir,
+                &config_value.paths.mediapm_hierarchy_root_dir,
             ),
             mediapm_schema_dir: pick_path(
                 &override_value.paths.mediapm_schema_dir,
                 &config_value.paths.mediapm_schema_dir,
+            ),
+            mediapm_state_config_file: pick_path(
+                &override_value.paths.mediapm_state_config_file,
+                &config_value.paths.mediapm_state_config_file,
             ),
         },
         materialization: config::RuntimeMaterializationConfig {
@@ -985,90 +979,93 @@ pub fn merge_runtime_storage(
                 override_value.materialization.sanitize_paths.clone()
             },
         },
-        lifecycle: config::RuntimeLifecycleConfig {
-            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                instance_ttl_seconds: pick_lifecycle(
-                    override_value.lifecycle.conductor.instance_ttl_seconds,
-                    config_value.lifecycle.conductor.instance_ttl_seconds,
-                    mediapm_conductor::defaults::default_instance_ttl_seconds(),
-                ),
-                conductor_maintenance_interval_seconds: pick_lifecycle(
-                    override_value.lifecycle.conductor.conductor_maintenance_interval_seconds,
-                    config_value.lifecycle.conductor.conductor_maintenance_interval_seconds,
-                    mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
-                ),
-                cas_maintenance_interval_seconds: pick_lifecycle(
-                    override_value.lifecycle.conductor.cas_maintenance_interval_seconds,
-                    config_value.lifecycle.conductor.cas_maintenance_interval_seconds,
-                    mediapm_conductor::defaults::default_cas_maintenance_interval_seconds(),
-                ),
-                cas_reconstructed_cache_ttl_seconds: pick_lifecycle(
-                    override_value.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
-                    config_value.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
-                    mediapm_conductor::defaults::default_cas_reconstructed_cache_ttl_seconds(),
-                ),
-                provisioned_tool_ttl_seconds: override_value
-                    .provisioned_tool_ttl_override
-                    .unwrap_or(config_value.lifecycle.conductor.provisioned_tool_ttl_seconds),
-            },
-            mediapm_metadata_cache_ttl_seconds: pick_lifecycle(
-                override_value.lifecycle.mediapm_metadata_cache_ttl_seconds,
-                config_value.lifecycle.mediapm_metadata_cache_ttl_seconds,
+        mediapm: config::RuntimeMediapmConfig {
+            metadata_cache_ttl_seconds: pick_lifecycle(
+                override_value.mediapm.metadata_cache_ttl_seconds,
+                config_value.mediapm.metadata_cache_ttl_seconds,
                 config::defaults::default_mediapm_metadata_cache_ttl_seconds(),
             ),
         },
-        environment: config::RuntimeEnvironmentConfig {
-            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars: merged_platform_inherited_env_vars,
-            },
+        auth: config::AuthConfig {
+            file: pick_path(&override_value.auth.file, &config_value.auth.file),
+            refresh_expired_login: pick_unless_default(
+                override_value.auth.refresh_expired_login,
+                config_value.auth.refresh_expired_login,
+                &config::defaults::default_auth_refresh_expired_login(),
+            ),
+            cache_ttl_seconds: pick_lifecycle(
+                override_value.auth.cache_ttl_seconds,
+                config_value.auth.cache_ttl_seconds,
+                config::defaults::default_auth_cache_ttl_seconds(),
+            ),
         },
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
-            provisioned_tool_payload_staging: pick_unless_default(
-                override_value.conductor.provisioned_tool_payload_staging,
-                config_value.conductor.provisioned_tool_payload_staging,
-                &mediapm_conductor::PayloadStaging::InPlace,
+            environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars: merged_platform_inherited_env_vars,
+            },
+            instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+                use_secret: config_value.conductor.instance_key_secret.use_secret
+                    && override_value.conductor.instance_key_secret.use_secret,
+                require_generated_format: config_value
+                    .conductor
+                    .instance_key_secret
+                    .require_generated_format
+                    && override_value.conductor.instance_key_secret.require_generated_format,
+            },
+            instance_ttl_seconds: pick_lifecycle(
+                override_value.conductor.instance_ttl_seconds,
+                config_value.conductor.instance_ttl_seconds,
+                mediapm_conductor::defaults::default_instance_ttl_seconds(),
             ),
+            maintenance_interval_seconds: pick_lifecycle(
+                override_value.conductor.maintenance_interval_seconds,
+                config_value.conductor.maintenance_interval_seconds,
+                mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
+            ),
+            provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
+                payload_staging_strategy: pick_unless_default(
+                    override_value.conductor.provisioned_tools.payload_staging_strategy,
+                    config_value.conductor.provisioned_tools.payload_staging_strategy,
+                    &mediapm_conductor::PayloadStaging::InPlace,
+                ),
+                ttl_seconds: override_value
+                    .provisioned_tool_ttl_override
+                    .or(config_value.provisioned_tool_ttl_override)
+                    .unwrap_or_else(|| {
+                        pick_lifecycle(
+                            override_value.conductor.provisioned_tools.ttl_seconds,
+                            config_value.conductor.provisioned_tools.ttl_seconds,
+                            mediapm_conductor::defaults::default_provisioned_tool_ttl_seconds(),
+                        )
+                    }),
+            },
+            step_outputs: mediapm_conductor::config::StepOutputPolicy {
+                save: pick_unless_default(
+                    override_value.conductor.step_outputs.save,
+                    config_value.conductor.step_outputs.save,
+                    &mediapm_conductor::defaults::default_step_output_save(),
+                ),
+                retention_seconds: pick_unless_default(
+                    override_value.conductor.step_outputs.retention_seconds,
+                    config_value.conductor.step_outputs.retention_seconds,
+                    &mediapm_conductor::defaults::default_step_output_retention_seconds(),
+                ),
+            },
         },
         cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
             config_value.cas
         } else {
             override_value.cas
         },
-        step_outputs: mediapm_conductor::config::StepOutputPolicy {
-            save: pick_unless_default(
-                override_value.step_outputs.save,
-                config_value.step_outputs.save,
-                &mediapm_conductor::defaults::default_step_output_save(),
-            ),
-            retention_seconds: pick_unless_default(
-                override_value.step_outputs.retention_seconds,
-                config_value.step_outputs.retention_seconds,
-                &mediapm_conductor::defaults::default_step_output_retention_seconds(),
-            ),
-        },
-        auth: config::AuthConfig {
-            file: pick_path(&override_value.auth.file, &config_value.auth.file),
-            auto_refresh: pick_unless_default(
-                override_value.auth.auto_refresh,
-                config_value.auth.auto_refresh,
-                &config::defaults::default_auth_auto_refresh(),
-            ),
-            identity_cache_ttl_seconds: pick_lifecycle(
-                override_value.auth.identity_cache_ttl_seconds,
-                config_value.auth.identity_cache_ttl_seconds,
-                config::defaults::default_auth_identity_cache_ttl_seconds(),
-            ),
-        },
-        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: config_value.instance_key_secret.use_secret
-                && override_value.instance_key_secret.use_secret,
-            require_generated_format: config_value.instance_key_secret.require_generated_format
-                && override_value.instance_key_secret.require_generated_format,
-        },
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),
-        provisioned_tool_ttl_override: None,
-        self_binary_dir_override: override_value.self_binary_dir_override.clone(),
+        provisioned_tool_ttl_override: override_value
+            .provisioned_tool_ttl_override
+            .or(config_value.provisioned_tool_ttl_override),
+        self_binary_dir_override: override_value
+            .self_binary_dir_override
+            .clone()
+            .or_else(|| config_value.self_binary_dir_override.clone()),
     }
 }
 
@@ -1147,22 +1144,24 @@ pub fn merge_platform_inherited_env_vars(
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
 /// The options carry the progress wiring the run reports through, the phase
-/// deadline when the caller set one, and the step-outputs request for the run
-/// folder a caller allocated ahead of it: the conductor enforces the deadline,
-/// so a run that outlives its budget drains and answers instead of executing
-/// on, and it fills a prepared folder instead of allocating a second one while
-/// never retrying a caller's failed allocation.
+/// deadline when the caller set one, the step-outputs request for the run
+/// folder a caller allocated ahead of it, and the pre-resolved config when the
+/// caller already merged the generated document: the conductor enforces the
+/// deadline, fills a prepared folder instead of allocating a second one, and
+/// reuses the resolved config instead of re-reading it.
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
     deadline: Option<std::time::Instant>,
     step_outputs_request: mediapm_conductor::StepOutputsRequest,
     decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
+    resolved_config: Option<Box<mediapm_conductor::api::ResolvedWorkflowConfig>>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
         step_outputs_request,
         decoded_config_document,
+        resolved_config,
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),
@@ -1634,7 +1633,7 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
-            ("cas-metadata", 3u32),
+            ("cache-metadata", 2u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {
@@ -1657,9 +1656,13 @@ mod tests {
         assert_flat_schema_layout(
             &mediapm_dir,
             &actual_mediapm,
-            &["state", "auth", "cache-materialization", "cas-metadata", "user-config"],
+            &["state", "auth", "cache-materialization", "cache-metadata", "user-config"],
         );
         assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
+        assert!(
+            !mediapm_dir.join("cas-metadata").exists(),
+            "mediapm export must not own CAS metadata schemas (conductor owns them)"
+        );
 
         assert_schema_provenance_and_shape(&actual_mediapm, "mediapm");
         assert_schema_provenance_and_shape(&actual_conductor, "conductor");
@@ -1692,7 +1695,7 @@ mod tests {
             mediapm_dir.join("state/v5.schema.json"),
             mediapm_dir.join("auth/v6.schema.json"),
             mediapm_dir.join("cache-materialization/v2.schema.json"),
-            mediapm_dir.join("cas-metadata/v3.schema.json"),
+            mediapm_dir.join("cache-metadata/v2.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
             conductor_dir.join("cas-metadata/v3.schema.json"),
@@ -1800,7 +1803,7 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
-            ("cas-metadata", 3u32),
+            ("cache-metadata", 2u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {

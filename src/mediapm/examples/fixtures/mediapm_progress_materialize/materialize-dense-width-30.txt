@@ -4,12 +4,12 @@
 ⠸         █ 19s e Thin Ice.m4a
 ⠸         █ 17s 02 - Xtal.m4a
 ⠸         █ 16s e.dQw4w9WgXcQ]
-·     [s] █ 0s cover.jpg
-·     [s] █ 0s cover.webp
-·     [s] █ 0s video.url
-⠸     [s] █ 10s video.webloc
+·     [t] █ 0s cover.jpg
+·     [t] █ 0s cover.webp
+·     [l] █ 0s video.url
+⠸     [l] █ 10s video.webloc
 ·         █ 2s rickroll.m3u8
 ⠸         █ 3s nna Give You Up
-·     [s] █ 0s cover.jpg
-⠸     [s] █ 3s cover.webp
+·     [t] █ 0s cover.jpg
+⠸     [t] █ 3s cover.webp
 ⠸     ing █ 4/14 37s 4/m 2m26s

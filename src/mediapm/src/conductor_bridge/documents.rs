@@ -471,7 +471,8 @@ mod tests {
     #[test]
     fn minimal_user_document_does_not_beat_a_generated_platform_list() {
         use mediapm_conductor::config::{
-            ConductorRuntimeConfig, PlatformInheritedEnvVars, RuntimePlatformEnvConfig,
+            ConductorRuntimeConfig, PlatformInheritedEnvVars, RuntimeConductorConfig,
+            RuntimePlatformEnvConfig,
         };
 
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -485,8 +486,11 @@ mod tests {
         };
         let generated = NickelDocument {
             runtime: ConductorRuntimeConfig {
-                environment: RuntimePlatformEnvConfig {
-                    platform_inherited_env_vars: generated_platforms.clone(),
+                conductor: RuntimeConductorConfig {
+                    environment: RuntimePlatformEnvConfig {
+                        platform_inherited_env_vars: generated_platforms.clone(),
+                    },
+                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -497,7 +501,7 @@ mod tests {
         let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
             .expect("the user and generated documents merge");
         assert_eq!(
-            merged.runtime.environment.platform_inherited_env_vars, generated_platforms,
+            merged.runtime.conductor.environment.platform_inherited_env_vars, generated_platforms,
             "the minimal user document must not shadow the generated platform list"
         );
     }

@@ -35,6 +35,8 @@ Do not run these as routine per-edit commands. Use them for pre-push/CI parity o
 
 `prek.toml` runs the full workspace pre-push gate (`cargo-check`, `clippy`, `test-runner test`, `test-runner doc`); CI mirrors and extends it.
 
+Docs budget is a `test-runner` gate, not a `tests/scripts/` test: `cargo test -p test-runner docs_budget` covers the gate unit tests. The old `tests/scripts/docs_budget.rs` script test is gone; do not recreate it. Final closeout still runs the full gates above (`fmt-check`, rumdl, clippy-all, test-all, test-doc-all, build-all/feature-matrix as required, `prek run -a`).
+
 ## Demo runs (end-to-end checkpoint)
 
 Run both **sequentially** (not parallel) as an end-to-end checkpoint, not during dev iteration:

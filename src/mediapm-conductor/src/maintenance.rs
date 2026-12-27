@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MAINTENANCE_CURSOR_VERSION: u64 = 1;
 
 /// Which part of the state cycle a paused pass was in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MaintenancePhase {
     /// Instance pruning: the walk over recorded tool-call instances.
@@ -59,9 +59,17 @@ pub(crate) enum MaintenancePhase {
 /// instance key for [`MaintenancePhase::Instances`], the orphan hash for
 /// [`MaintenancePhase::Orphans`]. A phase with no `after` starts at its first
 /// unit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(
+    title = "mediapm conductor maintenance cursor v1",
+    description = "Conductor maintenance cursor (version 1). Generated schema; this file is machine-managed."
+)]
 pub(crate) struct MaintenanceCursor {
+    /// JSON Schema reference (relative path). Accepted and emitted by conductor.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(crate) schema: Option<String>,
     /// On-disk schema version, [`MAINTENANCE_CURSOR_VERSION`].
     pub(crate) version: u64,
     /// Phase the pass was executing.
@@ -74,7 +82,7 @@ pub(crate) struct MaintenanceCursor {
 impl MaintenanceCursor {
     /// A cursor resuming after one completed unit.
     pub(crate) fn new(phase: MaintenancePhase, after: String) -> Self {
-        Self { version: MAINTENANCE_CURSOR_VERSION, phase, after: Some(after) }
+        Self { schema: None, version: MAINTENANCE_CURSOR_VERSION, phase, after: Some(after) }
     }
 }
 
@@ -129,8 +137,11 @@ pub(crate) async fn save_cursor(
     path: &Path,
     gate: &Arc<DirGate>,
     cursor: &MaintenanceCursor,
+    schema_ref: Option<String>,
 ) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(cursor).map_err(io::Error::other)?;
+    let mut cursor = cursor.clone();
+    cursor.schema = schema_ref;
+    let bytes = serde_json::to_vec_pretty(&cursor).map_err(io::Error::other)?;
     let target = path.to_path_buf();
     gate.run(move || {
         if let Some(parent) = target.parent() {
@@ -153,6 +164,42 @@ pub(crate) async fn clear_cursor(path: &Path, gate: &Arc<DirGate>) -> io::Result
         Err(error) => Err(error),
     })
     .await
+}
+
+/// Returns JSON Schemas for every readable maintenance cursor version.
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, json_schema_value())]
+}
+
+fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(MaintenanceCursor))
+        .expect("maintenance cursor schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor maintenance cursor v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor maintenance cursor (version 1). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint64",
+                    "minimum": 0,
+                    "description": "On-disk schema version; always 1 for this record."
+                }),
+            );
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -214,9 +261,14 @@ mod tests {
         let path = cursor_path(dir.path());
         let gate = Arc::new(DirGate::new());
 
-        save_cursor(&path, &gate, &MaintenanceCursor::new(MaintenancePhase::Orphans, "ab".into()))
-            .await
-            .expect("save cursor");
+        save_cursor(
+            &path,
+            &gate,
+            &MaintenanceCursor::new(MaintenancePhase::Orphans, "ab".into()),
+            None,
+        )
+        .await
+        .expect("save cursor");
         assert_eq!(
             load_cursor(&path),
             Some(MaintenanceCursor::new(MaintenancePhase::Orphans, "ab".into()))
@@ -225,5 +277,33 @@ mod tests {
         clear_cursor(&path, &gate).await.expect("clear cursor");
         assert_eq!(load_cursor(&path), None, "a completed pass leaves no cursor");
         clear_cursor(&path, &gate).await.expect("clearing an absent cursor is success");
+    }
+
+    #[tokio::test]
+    async fn a_saved_cursor_emits_and_accepts_schema_ref() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = cursor_path(dir.path());
+        let gate = Arc::new(DirGate::new());
+        let schema_ref =
+            Some("../../config/conductor/maintenance-cursor/v1.schema.json".to_owned());
+
+        save_cursor(
+            &path,
+            &gate,
+            &MaintenanceCursor::new(MaintenancePhase::Instances, "k".into()),
+            schema_ref.clone(),
+        )
+        .await
+        .expect("save cursor");
+
+        let bytes = std::fs::read(&path).expect("read cursor");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(value["$schema"], "../../config/conductor/maintenance-cursor/v1.schema.json");
+        assert_eq!(value["version"], 1);
+
+        let loaded = load_cursor(&path).expect("load cursor");
+        assert_eq!(loaded.schema, schema_ref);
+        assert_eq!(loaded.phase, MaintenancePhase::Instances);
+        assert_eq!(loaded.after.as_deref(), Some("k"));
     }
 }

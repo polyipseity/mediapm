@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use mediapm_conductor::PayloadStaging;
 
-use super::v_latest::{AuthConfigLatest, MediaRuntimeStorageLatest};
+use super::v_latest::MediaRuntimeStorageLatest;
 use crate::config::{MediaPmState, ToolRequirement, defaults, hierarchy_types, source_types};
 
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
@@ -55,14 +55,7 @@ pub struct MediaPmDocument {
     /// Runtime configuration overrides.
     #[serde(default)]
     pub runtime: MediaRuntimeStorageLatest,
-    /// Auth configuration (credential store path, refresh policy, identity cache).
-    #[serde(default, skip_serializing_if = "AuthConfigLatest::is_empty")]
-    pub auth: AuthConfigLatest,
     /// Legacy `state` payload accepted for V1 documents.
-    ///
-    /// State is managed separately via `state.json`; the V2 schema drops this
-    /// field, so it is accepted on read for legacy documents and never
-    /// emitted on V2 writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<MediaPmState>,
 }
@@ -75,7 +68,6 @@ impl Default for MediaPmDocument {
             hierarchy: Vec::new(),
             tools: BTreeMap::new(),
             runtime: MediaRuntimeStorageLatest::default(),
-            auth: AuthConfigLatest::default(),
             state: None,
         }
     }
@@ -105,10 +97,11 @@ impl MediaPmDocument {
     /// Resolves the staging strategy one tool requirement runs with.
     ///
     /// A tool that names a strategy keeps it; one that says `inherit` takes the
-    /// library-wide default from `runtime.conductor`.
+    /// library-wide default from `runtime.conductor.provisioned_tools`.
     #[must_use]
     pub fn effective_payload_staging(&self, tool: &ToolRequirement) -> PayloadStaging {
-        tool.payload_staging.resolve(self.runtime.conductor.provisioned_tool_payload_staging)
+        tool.payload_staging
+            .resolve(self.runtime.conductor.provisioned_tools.payload_staging_strategy)
     }
 }
 #[cfg(test)]

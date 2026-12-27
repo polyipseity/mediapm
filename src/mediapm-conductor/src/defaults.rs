@@ -43,20 +43,20 @@ pub const DEFAULT_SCHEDULER_TRACE_CAPACITY: usize = 1024;
 /// Default conductor maintenance interval in seconds (24h).
 pub const DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
 
-/// Default conductor GC TTL (grace period) in seconds (3 days).
+/// Default instance TTL in seconds (1 day).
+///
+/// This is the `runtime.conductor.instance_ttl_seconds` default: instances
+/// unreferenced for this long are evicted.
+pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 = 86_400;
+
+/// Default conductor GC TTL (grace period) in seconds (1 day).
 ///
 /// Instances unreferenced after this window are evicted. This is the same
 /// grace period as [`DEFAULT_INSTANCE_TTL_SECONDS`], the
-/// `runtime.lifecycle.instance_ttl_seconds` default: the facade's sweep and the
+/// `runtime.conductor.instance_ttl_seconds` default: the facade's sweep and the
 /// document policy must not disagree about how long an unreferenced instance
 /// lives, so one constant carries both names.
 pub const DEFAULT_CONDUCTOR_GC_TTL_SECONDS: u64 = DEFAULT_INSTANCE_TTL_SECONDS;
-
-/// Default instance TTL in seconds (3 days).
-///
-/// This is the `runtime.lifecycle.instance_ttl_seconds` default: instances
-/// unreferenced for this long are evicted.
-pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 = 259_200;
 
 /// Default interval between CAS maintenance passes in seconds (24h).
 pub const DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
@@ -64,31 +64,31 @@ pub const DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
 /// Default TTL for unused provisioned tool entries in seconds (24h).
 pub const DEFAULT_PROVISIONED_TOOL_TTL_SECONDS: u64 = 86_400;
 
-/// Serde default for `runtime.lifecycle.instance_ttl_seconds`.
+/// Serde default for `runtime.conductor.instance_ttl_seconds`.
 #[must_use]
 pub const fn default_instance_ttl_seconds() -> u64 {
     DEFAULT_INSTANCE_TTL_SECONDS
 }
 
-/// Serde default for `runtime.lifecycle.conductor_maintenance_interval_seconds`.
+/// Serde default for `runtime.conductor.maintenance_interval_seconds`.
 #[must_use]
 pub const fn default_conductor_maintenance_interval_seconds() -> u64 {
     DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
 }
 
-/// Serde default for `runtime.lifecycle.cas_maintenance_interval_seconds`.
+/// Serde default for `runtime.cas.maintenance_interval_seconds`.
 #[must_use]
 pub const fn default_cas_maintenance_interval_seconds() -> u64 {
     DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS
 }
 
-/// Serde default for `runtime.lifecycle.provisioned_tool_ttl_seconds`.
+/// Serde default for `runtime.conductor.provisioned_tools.ttl_seconds`.
 #[must_use]
 pub const fn default_provisioned_tool_ttl_seconds() -> u64 {
     DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
 }
 
-/// Serde default for `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds`.
+/// Serde default for `runtime.cas.reconstructed_cache_ttl_seconds`.
 #[must_use]
 pub const fn default_cas_reconstructed_cache_ttl_seconds() -> u64 {
     DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS

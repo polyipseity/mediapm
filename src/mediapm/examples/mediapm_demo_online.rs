@@ -4847,7 +4847,7 @@ async fn run_auth_command(
         auth_file,
         prompt,
         true,
-        mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+        mediapm::config::defaults::default_auth_cache_ttl_seconds(),
     )
     .await?;
     println!("{}", outcome.render_styled());
@@ -6332,12 +6332,7 @@ mod tests {
         super::configure_document_for_online_demo(workspace_root, None)?;
 
         let document = super::load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-        let envs = document
-            .runtime
-            .environment
-            .platform_inherited_env_vars
-            .as_ref()
-            .expect("platform inherited env vars");
+        let envs = &document.runtime.conductor.environment.platform_inherited_env_vars;
         let stub_env_names =
             mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {

@@ -219,19 +219,20 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
             let config_dir =
                 crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir);
             let effective_env = crate::outputs::resolve_step_outputs_root(
-                &runtime.paths.env_file,
+                &runtime.paths.conductor_env_file,
                 &config_dir,
                 crate::runtime_env::runtime_dotenv_path(&paths.conductor_dir),
             );
-            let effective_env_generated = crate::outputs::resolve_step_outputs_root(
-                &runtime.paths.env_generated_file,
+            // Generated env file is derived from env file by convention: `<env_file>.generated`.
+            let effective_env_generated = effective_env.with_file_name(format!(
+                "{}.generated",
+                effective_env.file_name().and_then(|n| n.to_str()).unwrap_or(".env")
+            ));
+            let env_example = crate::outputs::resolve_step_outputs_root(
+                &runtime.paths.conductor_env_example_file,
                 &config_dir,
-                crate::runtime_env::runtime_generated_dotenv_path(&paths.conductor_dir),
+                crate::runtime_env::runtime_dotenv_example_path(&paths.conductor_dir),
             );
-            let env_example = effective_env
-                .parent()
-                .unwrap_or(paths.conductor_dir.as_path())
-                .join(crate::runtime_env::RUNTIME_DOTENV_EXAMPLE_FILE_NAME);
             let env_registry = crate::env_registry::compose_env_registry(&[
                 crate::env_registry::env_registry(),
                 mediapm_conductor_cli::env_registry::env_registry(),
@@ -297,25 +298,16 @@ pub async fn open_configured_cas(
 /// would silently keep the built-in schedule for every document.
 fn cas_open_options(
     runtime: &ConductorRuntimeConfig,
-    paths: &RuntimeStoragePaths,
+    _paths: &RuntimeStoragePaths,
 ) -> mediapm_cas::CasOpenOptions {
-    let sample = paths
-        .cas_store_dir
-        .join("v1")
-        .join("blake3")
-        .join("00")
-        .join("00")
-        .join("metadata-v3.json");
-    let schema_file = paths.conductor_schema_dir.join("cas-metadata").join("v3.schema.json");
+    // CAS metadata snapshots omit `$schema` (conductor exports the CAS-owned
+    // schema; CAS remains the semantic owner of the format).
     mediapm_cas::CasOpenOptions {
         verify_strategies: runtime.to_verify_strategies(),
-        cache_ttl: std::time::Duration::from_secs(
-            runtime.lifecycle.cas_reconstructed_cache_ttl_seconds,
-        ),
+        cache_ttl: std::time::Duration::from_secs(runtime.cas.reconstructed_cache_ttl_seconds),
         maintenance_interval: std::time::Duration::from_secs(
-            runtime.lifecycle.cas_maintenance_interval_seconds,
+            runtime.cas.maintenance_interval_seconds,
         ),
-        metadata_schema_ref: Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file)),
     }
 }
 
@@ -366,6 +358,7 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         deadline: None,
         step_outputs_request,
         decoded_config_document: None,
+        resolved_config: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };
@@ -986,15 +979,15 @@ mod tests {
             dir.path().join("conductor.ncl"),
             concat!(
                 "{\n",
-                "  version = 12,\n",
+                "  version = 14,\n",
                 "  tools = {},\n",
                 "  workflows = [],\n",
                 "  runtime = {\n",
-                "    lifecycle = {\n",
+                "    cas = { maintenance_interval_seconds = 333 },\n",
+                "    conductor = {\n",
                 "      instance_ttl_seconds = 111,\n",
-                "      conductor_maintenance_interval_seconds = 222,\n",
-                "      cas_maintenance_interval_seconds = 333,\n",
-                "      provisioned_tool_ttl_seconds = 444,\n",
+                "      maintenance_interval_seconds = 222,\n",
+                "      provisioned_tools = { ttl_seconds = 444 },\n",
                 "    },\n",
                 "  },\n",
                 "}\n",
@@ -1011,26 +1004,14 @@ mod tests {
             std::time::Duration::from_secs(333),
             "the document's CAS maintenance interval reaches the open options",
         );
-        let schema_ref = options
-            .metadata_schema_ref
-            .as_deref()
-            .expect("standalone CAS metadata schema ref is set");
-        assert!(
-            schema_ref.ends_with("cas-metadata/v3.schema.json"),
-            "standalone CAS metadata schema ref points at the exported schema: {schema_ref}"
-        );
-        assert!(
-            !std::path::Path::new(schema_ref).is_absolute(),
-            "standalone CAS metadata schema ref is relative: {schema_ref}"
-        );
 
         // Lifecycle/provisioned-tool TTL/step-outputs are read from the merged
         // runtime config by the conductor itself (no programmatic transport).
         let _conductor =
             Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
-        assert_eq!(runtime.lifecycle.instance_ttl_seconds, 111);
-        assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 222);
-        assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 444);
+        assert_eq!(runtime.conductor.instance_ttl_seconds, 111);
+        assert_eq!(runtime.conductor.maintenance_interval_seconds, 222);
+        assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 444);
 
         let ConfiguredCas::FileSystem(store) = cas else {
             panic!("a filesystem store path opens a filesystem store");
@@ -1046,16 +1027,10 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let conductor_dir = dir.path().join(".conductor");
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
-        let document = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                instance_key_secret: InstanceKeySecretConfig {
-                    use_secret: false,
-                    require_generated_format: true,
-                },
-                ..Default::default()
-            },
-            ..NickelDocument::default()
-        };
+        let mut runtime = crate::config::ConductorRuntimeConfig::default();
+        runtime.conductor.instance_key_secret =
+            InstanceKeySecretConfig { use_secret: false, require_generated_format: true };
+        let document = NickelDocument { runtime, ..NickelDocument::default() };
         std::fs::write(
             dir.path().join("conductor.ncl"),
             crate::config::versions::encode_document(document).expect("encode config"),

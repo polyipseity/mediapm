@@ -10,7 +10,8 @@ use mediapm_conductor::instance_key_secret::{
 use mediapm_conductor::keyed_hash::KeyedHash;
 use mediapm_conductor::{
     ConductorState, ConfigSource, NickelDocument, config::ConductorRuntimeConfig,
-    config::InstanceKeySecretConfig, config::versions::encode_document, encode_state_json,
+    config::InstanceKeySecretConfig, config::RuntimeConductorConfig,
+    config::versions::encode_document, encode_state_json,
 };
 
 /// Default boot policy: secrets and the generated-format check are on, and
@@ -28,7 +29,13 @@ fn default_policy() -> InstanceKeySecretPolicy {
 fn write_config(path: &PathBuf, use_secret: bool, require_generated_format: bool) {
     let document = NickelDocument {
         runtime: ConductorRuntimeConfig {
-            instance_key_secret: InstanceKeySecretConfig { use_secret, require_generated_format },
+            conductor: RuntimeConductorConfig {
+                instance_key_secret: InstanceKeySecretConfig {
+                    use_secret,
+                    require_generated_format,
+                },
+                ..RuntimeConductorConfig::default()
+            },
             ..ConductorRuntimeConfig::default()
         },
         ..NickelDocument::default()

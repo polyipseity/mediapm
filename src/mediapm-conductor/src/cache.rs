@@ -1111,8 +1111,16 @@ fn normalize_index_file_name(value: &str) -> String {
 }
 
 /// Persisted cache index file envelope (`*.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm conductor cache index v2",
+    description = "Conductor cache index (version 2). Generated schema; this file is machine-managed."
+)]
 struct CacheIndex {
+    /// JSON Schema reference (relative path). Accepted and emitted by conductor.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    schema: Option<String>,
     /// Envelope version marker ([`INDEX_VERSION`] when written).
     version: u32,
     /// Cache metadata rows keyed by logical identity key.
@@ -1122,7 +1130,7 @@ struct CacheIndex {
 
 impl Default for CacheIndex {
     fn default() -> Self {
-        Self { version: INDEX_VERSION, entries: BTreeMap::new() }
+        Self { schema: None, version: INDEX_VERSION, entries: BTreeMap::new() }
     }
 }
 
@@ -1148,12 +1156,96 @@ impl CacheIndex {
 }
 
 /// One logical cache metadata row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 struct CacheIndexEntry {
     /// CAS multihash text pointing at payload bytes in `store/`.
     hash: String,
     /// Last successful read/write access timestamp (Unix seconds).
     last_access_unix_seconds: u64,
+}
+
+/// Historical v1 cache index envelope (schema-only).
+///
+/// Version 1 persisted a prune timestamp; the live reader ignores that unknown
+/// field and migrates rows to v2.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm conductor cache index v1",
+    description = "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
+)]
+struct CacheIndexV1Schema {
+    /// Envelope version marker (1).
+    version: u32,
+    /// Cache metadata rows keyed by logical identity key.
+    #[serde(default)]
+    entries: BTreeMap<String, CacheIndexEntry>,
+}
+
+fn cache_index_v1_json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheIndexV1Schema))
+        .expect("cache index v1 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor cache index v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Envelope version marker (1)."
+                }),
+            );
+        }
+    }
+    value
+}
+
+fn cache_index_v2_json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheIndex))
+        .expect("cache index v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm conductor cache index v2".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Conductor cache index (version 2). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 2,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Envelope version marker."
+                }),
+            );
+        }
+    }
+    value
+}
+
+/// Returns JSON Schemas for every readable cache index version.
+pub(crate) fn cache_index_json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, cache_index_v1_json_schema_value()), (2, cache_index_v2_json_schema_value())]
 }
 
 /// Loads one index file from disk asynchronously, falling back to an empty
@@ -1210,6 +1302,71 @@ fn collect_referenced_hashes_from_indexes(cache_root: &Path) -> BTreeSet<String>
     referenced
 }
 
+fn adjacent_index_schema_file_name(index_path: &Path) -> String {
+    let stem = index_path.file_stem().and_then(|s| s.to_str()).unwrap_or("index");
+    format!("{stem}.v{INDEX_VERSION}.schema.json")
+}
+
+fn encode_cache_index_schema_json() -> Result<Vec<u8>, ConductorError> {
+    let mut bytes =
+        serde_json::to_vec_pretty(&cache_index_v2_json_schema_value()).map_err(|error| {
+            ConductorError::Serialization(format!("encoding cache index schema: {error}"))
+        })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn remove_stale_adjacent_index_schemas(
+    index_path: &Path,
+    current_schema_name: &str,
+) -> Result<(), ConductorError> {
+    let Some(parent) = index_path.parent() else {
+        return Ok(());
+    };
+    let Some(stem) = index_path.file_stem().and_then(|s| s.to_str()) else {
+        return Ok(());
+    };
+    let prefix = format!("{stem}.v");
+    let suffix = ".schema.json";
+    let entries = fs::read_dir(parent).map_err(|source| ConductorError::Io {
+        operation: "reading cache index directory for schema cleanup".to_string(),
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| ConductorError::Io {
+            operation: "reading cache index directory entry for schema cleanup".to_string(),
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == current_schema_name {
+            continue;
+        }
+        if name.starts_with(&prefix)
+            && name.ends_with(suffix)
+            && name[prefix.len()..name.len() - suffix.len()].chars().all(|ch| ch.is_ascii_digit())
+        {
+            let stale = entry.path();
+            match fs::remove_file(&stale) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(ConductorError::Io {
+                        operation: "removing stale cache index schema".to_string(),
+                        path: stale,
+                        source,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes one index envelope through the shared atomic publish.
 ///
 /// The replacement is a single rename, so a reader observes either the previous
@@ -1240,14 +1397,30 @@ fn write_index_file(index_path: &Path, index: &CacheIndex) -> Result<(), Conduct
         path: parent.to_path_buf(),
         source,
     })?;
-    let rendered = serde_json::to_string_pretty(index)
+    let schema_name = adjacent_index_schema_file_name(index_path);
+    let schema_path = index_path.with_file_name(&schema_name);
+    let schema_bytes = encode_cache_index_schema_json()?;
+    mediapm_utils::fs::write_bytes_atomically(&schema_path, &schema_bytes).map_err(|source| {
+        ConductorError::Io {
+            operation: "writing cache index schema".to_string(),
+            path: schema_path,
+            source,
+        }
+    })?;
+
+    let mut index_to_write = index.clone();
+    index_to_write.schema = Some(schema_name.clone());
+    let rendered = serde_json::to_string_pretty(&index_to_write)
         .map_err(|error| ConductorError::Serialization(format!("encoding cache index: {error}")))?;
     mediapm_utils::fs::write_bytes_atomically(index_path, format!("{rendered}\n").as_bytes())
         .map_err(|source| ConductorError::Io {
             operation: "replacing cache index".to_string(),
             path: index_path.to_path_buf(),
             source,
-        })
+        })?;
+
+    remove_stale_adjacent_index_schemas(index_path, &schema_name)?;
+    Ok(())
 }
 
 /// Returns current Unix timestamp in seconds.
@@ -2328,6 +2501,7 @@ mod tests {
         // is the metadata row, exactly the production shape.
         let live_hash = Hash::from_bytes([42u8; 32]).to_string();
         let content_index = super::CacheIndex {
+            schema: None,
             version: super::INDEX_VERSION,
             entries: std::collections::BTreeMap::from([(
                 "unrelated-key".to_string(),
@@ -2338,6 +2512,7 @@ mod tests {
             )]),
         };
         let metadata_index = super::CacheIndex {
+            schema: None,
             version: super::INDEX_VERSION,
             entries: std::collections::BTreeMap::from([(
                 "live-key".to_string(),
@@ -2967,9 +3142,10 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            BTreeSet::from(["entries", "version"]),
-            "the index must hold only rows and its format version, no prune checkpoint"
+            BTreeSet::from(["$schema", "entries", "version"]),
+            "the index must hold rows, version, and the relative schema ref, no prune checkpoint"
         );
+        assert_eq!(persisted["$schema"], "tools.v2.schema.json");
         assert_eq!(persisted["version"], super::INDEX_VERSION);
     }
 
@@ -3066,9 +3242,10 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            BTreeSet::from(["entries", "version"]),
-            "a migrated index must be rewritten without the v1 prune checkpoint field"
+            BTreeSet::from(["$schema", "entries", "version"]),
+            "a migrated index must be rewritten without the v1 prune checkpoint field, but with the current schema ref"
         );
+        assert_eq!(persisted["$schema"], "tools.v2.schema.json");
         assert_eq!(persisted["version"], super::INDEX_VERSION);
         assert_eq!(
             persisted["entries"]["key"]["hash"].as_str(),
@@ -3297,8 +3474,12 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            BTreeSet::from(["store".to_string(), "tools.json".to_string()]),
-            "the cancelled loop must leave no checkpoint or pause artifact"
+            BTreeSet::from([
+                "store".to_string(),
+                "tools.json".to_string(),
+                "tools.v2.schema.json".to_string(),
+            ]),
+            "the cancelled loop must leave no checkpoint or pause artifact (the adjacent schema is not a checkpoint)"
         );
         cache.shutdown().await;
     }

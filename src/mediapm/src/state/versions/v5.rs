@@ -94,6 +94,7 @@ pub(super) fn decode_v5(value: Value) -> Result<MediaPmStateV5, MediaPmError> {
 /// once [`resolve_v5`] runs.
 pub(super) fn from_v4_into_v5(v4: MediaPmStateV4) -> MediaPmStateV5 {
     let MediaPmStateV4 {
+        schema: _,
         version: _,
         managed_files,
         managed_tools,

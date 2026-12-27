@@ -74,8 +74,8 @@ pub async fn run(
     invocation: AuthInvocation,
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
-    auto_refresh: bool,
-    identity_cache_ttl_seconds: u64,
+    refresh_expired_login: bool,
+    cache_ttl_seconds: u64,
 ) -> Result<AuthOutcome, AuthError> {
     let callback_port = match &invocation.command {
         AuthCommand::Login { callback_port, .. } => *callback_port,
@@ -83,8 +83,8 @@ pub async fn run(
     };
     let options = AuthOptions {
         offline: invocation.offline,
-        auto_refresh,
-        identity_cache_ttl_seconds,
+        refresh_expired_login,
+        cache_ttl_seconds,
         callback_port,
     };
     let runtime = AuthRuntime { auth_file, prompt };
@@ -207,7 +207,7 @@ mod tests {
                 &auth_file,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             )
             .await
             .expect("status");
@@ -231,7 +231,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect("status");
@@ -260,7 +260,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect("status");
@@ -331,7 +331,7 @@ mod tests {
             &auth_file,
             &FixedPrompt::new(Vec::new()),
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect("status");
@@ -384,7 +384,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect("offline login");
@@ -415,7 +415,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect("status");
@@ -438,7 +438,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect_err("callback port must be rejected for GitHub");
@@ -463,7 +463,7 @@ mod tests {
             &auth_file,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         )
         .await
         .expect_err("callback port must be rejected for AcoustID");

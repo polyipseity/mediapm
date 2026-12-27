@@ -2437,20 +2437,22 @@ pub(crate) fn runtime_with(
     step_outputs: crate::config::RuntimeStepOutputConfig,
 ) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        environment: crate::config::RuntimeEnvironmentConfig {
-            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars,
-            },
-        },
         materialization: crate::config::RuntimeMaterializationConfig::default(),
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
-            provisioned_tool_payload_staging: payload_staging,
+            environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars,
+            },
+            provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
+                payload_staging_strategy: payload_staging,
+                ..Default::default()
+            },
+            instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+                use_secret: secret_policy.use_secret,
+                require_generated_format: secret_policy.require_generated_format,
+            },
+            step_outputs,
+            ..Default::default()
         },
-        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: secret_policy.use_secret,
-            require_generated_format: secret_policy.require_generated_format,
-        },
-        step_outputs,
         ..Default::default()
     }
 }
@@ -2480,57 +2482,74 @@ pub(crate) fn stamp_conductor_runtime(
 ) -> Result<(), MediaPmError> {
     let config_dir = conductor_config_base_dir(paths);
     let step_outputs = effective_step_outputs_path(
-        &runtime.paths.conductor.step_outputs,
+        &runtime.paths.conductor_step_outputs_dir,
         &config_dir,
         &paths.runtime_root,
     );
-    let step_outputs = step_outputs.to_str().ok_or_else(|| {
+    let _step_outputs = step_outputs.to_str().ok_or_else(|| {
         MediaPmError::Workflow(format!(
             "step outputs path {} is not valid UTF-8 and cannot be written to the conductor \
              document",
             step_outputs.display()
         ))
     })?;
+    let p = &runtime.paths;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
-        environment: runtime.environment.conductor.clone(),
-        conductor: runtime.conductor,
+        cas: runtime.cas,
+        conductor: runtime.conductor.clone(),
         paths: mediapm_conductor::config::RuntimePathsConfig {
-            step_outputs: step_outputs.into(),
-            conductor_config: effective_config_path(
-                &runtime.paths.conductor.conductor_config,
+            cas_store_dir: effective_config_path(
+                &p.cas_store_dir,
+                &config_dir,
+                &paths.cas_store_dir,
+            ),
+            conductor_cache_dir: effective_config_path(
+                &p.conductor_cache_dir,
+                &config_dir,
+                &paths.conductor_cache_dir,
+            ),
+            conductor_config_file: effective_config_path(
+                &p.conductor_config_file,
                 &config_dir,
                 &paths.conductor_user_ncl,
             ),
-            conductor_generated_config: effective_config_path(
-                &runtime.paths.conductor.conductor_generated_config,
+            conductor_dir: paths.runtime_root.to_string_lossy().into_owned().into(),
+            conductor_env_example_file: effective_config_path(
+                &p.conductor_env_example_file,
                 &config_dir,
-                &paths.conductor_generated_ncl,
+                &paths.env_example_file,
             ),
-            conductor_state_config: effective_config_path(
-                &runtime.paths.conductor.conductor_state_config,
-                &config_dir,
-                &paths.conductor_state_config,
-            ),
-            conductor_schema_dir: effective_config_path(
-                &runtime.paths.conductor.conductor_schema_dir,
-                &config_dir,
-                &paths.conductor_schema_dir,
-            ),
-            env_file: effective_config_path(
-                &runtime.paths.conductor.env_file,
+            conductor_env_file: effective_config_path(
+                &p.conductor_env_file,
                 &config_dir,
                 &paths.env_file,
             ),
-            env_generated_file: effective_config_path(
-                &runtime.paths.conductor.env_generated_file,
+            conductor_gitignore_file: effective_config_path(
+                &p.conductor_gitignore_file,
                 &config_dir,
-                &paths.env_generated_file,
+                &paths.gitignore_file,
+            ),
+            conductor_provisioned_tools_dir: effective_config_path(
+                &p.conductor_provisioned_tools_dir,
+                &config_dir,
+                &paths.tools_dir,
+            ),
+            conductor_schema_dir: effective_config_path(
+                &p.conductor_schema_dir,
+                &config_dir,
+                &paths.conductor_schema_dir,
+            ),
+            conductor_state_config_file: effective_config_path(
+                &p.conductor_state_config_file,
+                &config_dir,
+                &paths.conductor_state_config,
+            ),
+            conductor_step_outputs_dir: effective_config_path(
+                &p.conductor_step_outputs_dir,
+                &config_dir,
+                &paths.step_outputs_dir,
             ),
         },
-        lifecycle: runtime.lifecycle.conductor,
-        cas: runtime.cas,
-        step_outputs: runtime.step_outputs,
-        instance_key_secret: runtime.instance_key_secret,
     };
     Ok(())
 }
@@ -2634,7 +2653,7 @@ pub(crate) fn stamp_step_output_policy(
     document: &mut NickelDocument,
     policy: crate::config::RuntimeStepOutputConfig,
 ) {
-    document.runtime.step_outputs = mediapm_conductor::config::StepOutputPolicy {
+    document.runtime.conductor.step_outputs = mediapm_conductor::config::StepOutputPolicy {
         save: policy.save,
         retention_seconds: policy.retention_seconds,
     };
@@ -3312,7 +3331,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             &deployments,
             &live_keys,
             &tool_staging_choices,
-            runtime.conductor.provisioned_tool_payload_staging,
+            runtime.conductor.provisioned_tools.payload_staging_strategy,
         );
 
         // 5. Write generated runtime env file from tool runtimes (keyed by
@@ -3447,7 +3466,8 @@ fn stamp_payload_staging(
     tool_staging_choices: &BTreeMap<String, ConfigPayloadStaging>,
     library_payload_staging: PayloadStaging,
 ) {
-    generated_doc.runtime.conductor.provisioned_tool_payload_staging = library_payload_staging;
+    generated_doc.runtime.conductor.provisioned_tools.payload_staging_strategy =
+        library_payload_staging;
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;

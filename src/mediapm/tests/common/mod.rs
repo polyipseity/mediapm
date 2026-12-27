@@ -60,15 +60,14 @@ pub(crate) fn test_sync_progress_overrides() -> mediapm::SyncProgressOverrides {
 pub(crate) async fn sync_library_with_test_terminal(
     service: &mut MediaPmService<mediapm_cas::FileSystemCas>,
 ) -> Result<mediapm::SyncSummary, mediapm::MediaPmError> {
-    service
-        .sync_library_with_progress_overrides(
-            mediapm::SyncLibraryOptions::default(),
-            mediapm::SyncProgressOverrides {
-                terminal: Some(test_progress_terminal()),
-                no_progress: false,
-            },
-        )
-        .await
+    Box::pin(service.sync_library_with_progress_overrides(
+        mediapm::SyncLibraryOptions::default(),
+        mediapm::SyncProgressOverrides {
+            terminal: Some(test_progress_terminal()),
+            no_progress: false,
+        },
+    ))
+    .await
 }
 
 /// Loads a `MediaPmDocument` from a persisted `mediapm.ncl` file.

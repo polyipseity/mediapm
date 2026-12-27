@@ -18,4 +18,7 @@ Report to stdout, diagnostics to stderr. Machine output is raw: CAS `put`/`get`,
 
 Counters: one shape, no derived or always-zero counter, past-tense outcomes. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints a `→ step outputs: <dir>` note before each run; an export failure is a `Δ` warning.
 
+- Fetch progress: provider-reported measured total is authoritative; opening hint is a seed. Final row reconciles `actual/actual` (e.g. `6.5M/6.5M`), never a max-clamped hint denominator; clamp only fill within current total.
+- Truncation keeps variant prefix (`video_untagg`) and media id/name tail; bracketed labels stay balanced. Test rendered bracketed final form.
+
 `tests/scripts/output_vocabulary.rs` enforces it.

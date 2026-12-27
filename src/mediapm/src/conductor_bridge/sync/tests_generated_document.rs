@@ -338,7 +338,7 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
-        document.runtime.instance_key_secret,
+        document.runtime.conductor.instance_key_secret,
         mediapm_conductor::config::InstanceKeySecretConfig {
             use_secret: false,
             require_generated_format: false,
@@ -393,7 +393,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
-        document.runtime.step_outputs,
+        document.runtime.conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
         "the first written generated document must carry the caller's policy"
     );
@@ -461,28 +461,9 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     let paths = MediaPmPaths::from_root(tmp.path());
 
     let runtime = MediaRuntimeStorage {
-        environment: crate::config::RuntimeEnvironmentConfig {
-            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars: mediapm_conductor::config::PlatformInheritedEnvVars {
-                    windows: vec!["WINDOWS_VAR".to_string()],
-                    linux: vec!["LINUX_VAR".to_string()],
-                    macos: vec!["MACOS_VAR".to_string()],
-                },
-            },
-        },
         materialization: crate::config::RuntimeMaterializationConfig {
             strategy_order: vec![crate::config::MaterializationMethod::Copy],
             sanitize_paths: crate::config::SanitizePathsConfig::Default,
-        },
-        conductor: mediapm_conductor::config::RuntimeConductorConfig {
-            provisioned_tool_payload_staging: PayloadStaging::HardLink,
-        },
-        lifecycle: crate::config::RuntimeLifecycleConfig {
-            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                instance_ttl_seconds: 111,
-                ..Default::default()
-            },
-            mediapm_metadata_cache_ttl_seconds: 42,
         },
         cas: mediapm_conductor::config::RuntimeCasConfig {
             verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
@@ -491,19 +472,36 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
                 sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
                 stale: None,
             },
+            ..mediapm_conductor::config::RuntimeCasConfig::default()
         },
-        step_outputs: crate::config::RuntimeStepOutputConfig {
-            save: false,
-            retention_seconds: None,
-        },
-        paths: crate::config::RuntimePathsConfig {
-            mediapm_dir: std::path::PathBuf::from("/custom/mediapm"),
-            hierarchy_root_dir: std::path::PathBuf::from("/custom/library"),
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars: mediapm_conductor::config::PlatformInheritedEnvVars {
+                    windows: vec!["WINDOWS_VAR".to_string()],
+                    linux: vec!["LINUX_VAR".to_string()],
+                    macos: vec!["MACOS_VAR".to_string()],
+                },
+            },
+            instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+                use_secret: false,
+                require_generated_format: false,
+            },
+            instance_ttl_seconds: 111,
+            provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
+                payload_staging_strategy: PayloadStaging::HardLink,
+                ..Default::default()
+            },
+            step_outputs: crate::config::RuntimeStepOutputConfig {
+                save: false,
+                retention_seconds: None,
+            },
             ..Default::default()
         },
-        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: false,
-            require_generated_format: false,
+        mediapm: crate::config::RuntimeMediapmConfig { metadata_cache_ttl_seconds: 42 },
+        paths: crate::config::RuntimePathsConfig {
+            mediapm_dir: std::path::PathBuf::from("/custom/mediapm"),
+            mediapm_hierarchy_root_dir: std::path::PathBuf::from("/custom/library"),
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -592,34 +590,31 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     }
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
-    assert_eq!(decoded.runtime.environment, runtime.environment.conductor);
+    assert_eq!(decoded.runtime.conductor.environment, runtime.conductor.environment);
     assert_eq!(decoded.runtime.conductor, runtime.conductor);
-    assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from(".mediapm/outputs"));
     assert_eq!(
-        decoded.runtime.paths.conductor_config,
+        decoded.runtime.paths.conductor_step_outputs_dir,
+        std::path::PathBuf::from(".mediapm/outputs")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_config_file,
         std::path::PathBuf::from("mediapm.conductor.ncl")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_generated_config,
-        std::path::PathBuf::from("mediapm.conductor.generated.ncl")
-    );
-    assert_eq!(
-        decoded.runtime.paths.conductor_state_config,
+        decoded.runtime.paths.conductor_state_config_file,
         std::path::PathBuf::from(".mediapm/state.conductor.json")
     );
     assert_eq!(
         decoded.runtime.paths.conductor_schema_dir,
         std::path::PathBuf::from(".mediapm/config/conductor")
     );
-    assert_eq!(decoded.runtime.paths.env_file, std::path::PathBuf::from(".mediapm/.env"));
-    assert_eq!(
-        decoded.runtime.paths.env_generated_file,
-        std::path::PathBuf::from(".mediapm/.env.generated")
-    );
-    assert_eq!(decoded.runtime.lifecycle, runtime.lifecycle.conductor);
+    assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from(".mediapm/.env"));
     assert_eq!(decoded.runtime.cas, runtime.cas);
-    assert_eq!(decoded.runtime.step_outputs, runtime.step_outputs);
-    assert_eq!(decoded.runtime.instance_key_secret, runtime.instance_key_secret);
+    assert_eq!(decoded.runtime.conductor.step_outputs, runtime.conductor.step_outputs);
+    assert_eq!(
+        decoded.runtime.conductor.instance_key_secret,
+        runtime.conductor.instance_key_secret
+    );
 }
 
 /// A fully-default runtime is still written out field by field.
@@ -662,8 +657,8 @@ fn generated_runtime_states_defaults_explicitly() {
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
     assert_eq!(
-        decoded.runtime.lifecycle,
-        mediapm_conductor::config::RuntimeLifecycleConfig::default(),
+        decoded.runtime.conductor,
+        mediapm_conductor::config::RuntimeConductorConfig::default(),
         "a default lifecycle decodes back to itself"
     );
     assert_eq!(
@@ -671,7 +666,7 @@ fn generated_runtime_states_defaults_explicitly() {
         mediapm_conductor::config::VerifyOnReadConfig::default()
     );
     assert_eq!(
-        decoded.runtime.step_outputs,
+        decoded.runtime.conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy::default()
     );
 }
@@ -693,7 +688,7 @@ fn explicit_generated_runtime_merges_with_user_document_by_rank() {
 
     let user = NickelDocument {
         runtime: mediapm_conductor::config::ConductorRuntimeConfig {
-            lifecycle: mediapm_conductor::config::RuntimeLifecycleConfig {
+            conductor: mediapm_conductor::config::RuntimeConductorConfig {
                 instance_ttl_seconds: 111,
                 ..Default::default()
             },
@@ -710,13 +705,12 @@ fn explicit_generated_runtime_merges_with_user_document_by_rank() {
     let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
         .expect("the generated and user documents merge cleanly");
     assert_eq!(
-        merged.runtime.lifecycle.instance_ttl_seconds, 111,
+        merged.runtime.conductor.instance_ttl_seconds, 111,
         "the user footing outranks the generated one"
     );
     assert_eq!(
-        merged.runtime.lifecycle.cas_maintenance_interval_seconds,
-        mediapm_conductor::config::RuntimeLifecycleConfig::default()
-            .cas_maintenance_interval_seconds,
+        merged.runtime.conductor.maintenance_interval_seconds,
+        mediapm_conductor::config::RuntimeConductorConfig::default().maintenance_interval_seconds,
         "a setting the user document does not state keeps the generated value"
     );
     assert_eq!(
@@ -755,49 +749,42 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
             .expect("the generated document evaluates");
     let runtime = value["runtime"].as_object().expect("runtime is an object");
 
-    for group in [
-        "environment",
-        "conductor",
-        "paths",
-        "lifecycle",
-        "cas",
-        "step_outputs",
-        "instance_key_secret",
-    ] {
+    for group in ["cas", "conductor", "paths"] {
         assert!(runtime.contains_key(group), "generated runtime omits {group}: {runtime:?}");
     }
 
-    let lifecycle = runtime["lifecycle"].as_object().expect("lifecycle is an object");
+    let conductor = runtime["conductor"].as_object().expect("conductor is an object");
     for field in [
+        "environment",
+        "instance_key_secret",
         "instance_ttl_seconds",
-        "conductor_maintenance_interval_seconds",
-        "cas_maintenance_interval_seconds",
-        "provisioned_tool_ttl_seconds",
-        "cas_reconstructed_cache_ttl_seconds",
+        "maintenance_interval_seconds",
+        "provisioned_tools",
+        "step_outputs",
     ] {
-        assert!(lifecycle.contains_key(field), "generated lifecycle omits {field}: {lifecycle:?}");
+        assert!(conductor.contains_key(field), "generated conductor omits {field}: {conductor:?}");
     }
     assert!(runtime["cas"].get("verify_on_read").is_some(), "verify-on-read is stated");
     let paths = runtime["paths"].as_object().expect("paths is an object");
     for field in [
-        "step_outputs",
-        "conductor_config",
-        "conductor_generated_config",
-        "conductor_state_config",
+        "cas_store_dir",
+        "conductor_cache_dir",
+        "conductor_config_file",
+        "conductor_dir",
+        "conductor_env_example_file",
+        "conductor_env_file",
+        "conductor_gitignore_file",
+        "conductor_provisioned_tools_dir",
         "conductor_schema_dir",
-        "env_file",
-        "env_generated_file",
+        "conductor_state_config_file",
+        "conductor_step_outputs_dir",
     ] {
         assert!(paths.contains_key(field), "generated paths omits {field}: {paths:?}");
         let value = paths[field].as_str().expect("path is a string");
         assert!(!value.is_empty(), "generated path {field} must not be empty");
     }
     assert!(
-        runtime["environment"].get("platform_inherited_env_vars").is_some(),
-        "the platform environment group is stated"
-    );
-    assert!(
-        runtime["conductor"].get("provisioned_tool_payload_staging").is_some(),
+        conductor["provisioned_tools"].get("payload_staging_strategy").is_some(),
         "provisioned tool payload staging is stated"
     );
 }
@@ -815,15 +802,11 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
 
     let runtime = MediaRuntimeStorage {
         paths: crate::config::RuntimePathsConfig {
-            conductor: mediapm_conductor::config::RuntimePathsConfig {
-                step_outputs: std::path::PathBuf::from("custom-outputs"),
-                conductor_config: std::path::PathBuf::from("cfg/conductor.ncl"),
-                conductor_generated_config: std::path::PathBuf::from("cfg/conductor.generated.ncl"),
-                conductor_state_config: std::path::PathBuf::from("state/conductor.json"),
-                conductor_schema_dir: std::path::PathBuf::from("cfg/schemas"),
-                env_file: std::path::PathBuf::from("cfg/.env"),
-                env_generated_file: std::path::PathBuf::from("cfg/.env.generated"),
-            },
+            conductor_step_outputs_dir: std::path::PathBuf::from("custom-outputs"),
+            conductor_config_file: std::path::PathBuf::from("cfg/conductor.ncl"),
+            conductor_state_config_file: std::path::PathBuf::from("state/conductor.json"),
+            conductor_schema_dir: std::path::PathBuf::from("cfg/schemas"),
+            conductor_env_file: std::path::PathBuf::from("cfg/.env"),
             ..Default::default()
         },
         ..Default::default()
@@ -834,25 +817,20 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
     let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
     let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
 
-    assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from("custom-outputs"));
     assert_eq!(
-        decoded.runtime.paths.conductor_config,
+        decoded.runtime.paths.conductor_step_outputs_dir,
+        std::path::PathBuf::from("custom-outputs")
+    );
+    assert_eq!(
+        decoded.runtime.paths.conductor_config_file,
         std::path::PathBuf::from("cfg/conductor.ncl")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_generated_config,
-        std::path::PathBuf::from("cfg/conductor.generated.ncl")
-    );
-    assert_eq!(
-        decoded.runtime.paths.conductor_state_config,
+        decoded.runtime.paths.conductor_state_config_file,
         std::path::PathBuf::from("state/conductor.json")
     );
     assert_eq!(decoded.runtime.paths.conductor_schema_dir, std::path::PathBuf::from("cfg/schemas"));
-    assert_eq!(decoded.runtime.paths.env_file, std::path::PathBuf::from("cfg/.env"));
-    assert_eq!(
-        decoded.runtime.paths.env_generated_file,
-        std::path::PathBuf::from("cfg/.env.generated")
-    );
+    assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from("cfg/.env"));
 }
 
 /// Resolves `.` and `..` lexically, without touching the filesystem.
@@ -898,7 +876,7 @@ fn stamped_step_outputs_resolve_against_the_outermost_conductor_document() {
         .conductor_user_ncl
         .parent()
         .expect("user document has a parent")
-        .join(&decoded.runtime.paths.step_outputs);
+        .join(&decoded.runtime.paths.conductor_step_outputs_dir);
     assert_eq!(
         normalize_path(&resolved),
         paths.runtime_root.join("outputs"),
@@ -934,7 +912,7 @@ fn stamped_step_outputs_resolve_against_the_outermost_config_dir_when_user_docum
     let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
     let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
 
-    let resolved = user_dir.join(&decoded.runtime.paths.step_outputs);
+    let resolved = user_dir.join(&decoded.runtime.paths.conductor_step_outputs_dir);
     assert_eq!(
         normalize_path(&resolved),
         paths.runtime_root.join("outputs"),
@@ -1029,9 +1007,12 @@ fn mirror_runtime_states_the_full_runtime() {
         .expect("save generated document");
 
     let runtime = MediaRuntimeStorage {
-        step_outputs: crate::config::RuntimeStepOutputConfig {
-            save: false,
-            retention_seconds: None,
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            step_outputs: mediapm_conductor::config::StepOutputPolicy {
+                save: false,
+                retention_seconds: None,
+            },
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1039,17 +1020,16 @@ fn mirror_runtime_states_the_full_runtime() {
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
-        document.runtime.step_outputs,
+        document.runtime.conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
         "the generated document must carry the effective policy, including never-expire"
     );
     assert_eq!(
-        document.runtime.lifecycle,
-        mediapm_conductor::config::RuntimeLifecycleConfig::default(),
+        document.runtime.conductor, runtime.conductor,
         "every conductor-owned setting is mirrored, not only the stated ones"
     );
     assert_eq!(
-        document.runtime.paths.step_outputs,
+        document.runtime.paths.conductor_step_outputs_dir,
         std::path::PathBuf::from(".mediapm/outputs"),
         "an omitted step-outputs path is mirrored as the explicit path it stands for"
     );

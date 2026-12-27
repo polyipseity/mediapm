@@ -338,7 +338,7 @@ async fn a_declared_inherited_name_reaches_the_child_with_the_host_value() {
         runtime: ToolRuntime::default(),
     };
     let mut doc = doc_with_workflows(BTreeMap::from([("env-probe".to_string(), tool)]), Vec::new());
-    doc.runtime.environment.platform_inherited_env_vars = platform_vars;
+    doc.runtime.conductor.environment.platform_inherited_env_vars = platform_vars;
     tc.write_config(doc);
 
     let exit_code = tc

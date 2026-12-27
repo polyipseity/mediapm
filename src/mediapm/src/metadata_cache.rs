@@ -33,9 +33,24 @@ const CACHE_VERSION: u32 = 2;
 const CACHE_FILE_NAME: &str = "metadata.json";
 
 /// One entry in the metadata cache.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 struct MetadataCacheEntry {
     /// The cached metadata JSON value.
+    #[schemars(with = "serde_json::Value")]
+    value: Value,
+    /// Unix epoch seconds of the last access time.
+    last_access_unix_seconds: u64,
+}
+
+/// Historical v1 cache entry with the camelCase access field.
+///
+/// Schema-only. Version-1 files are discarded on read (a cache miss costs one
+/// probe); no reader exists for this shape.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct MetadataCacheEntryV1Schema {
+    /// The cached metadata JSON value.
+    #[schemars(with = "serde_json::Value")]
     value: Value,
     /// Unix epoch seconds of the last access time.
     last_access_unix_seconds: u64,
@@ -46,8 +61,16 @@ struct MetadataCacheEntry {
 /// Unknown fields are ignored rather than rejected: this is a cache, not a
 /// boundary type, and a field a later version adds must not turn a whole file
 /// into a parse error.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm metadata cache v2",
+    description = "Mediapm metadata probe cache (version 2). Generated schema; this cache is machine-managed."
+)]
 struct CacheFile {
+    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    schema: Option<String>,
     /// Format version the file was written with.
     ///
     /// Required rather than defaulted: a file that names no version carries
@@ -57,6 +80,22 @@ struct CacheFile {
     /// as carrying none.
     #[serde(default)]
     entries: BTreeMap<String, MetadataCacheEntry>,
+}
+
+/// Historical v1 metadata cache envelope.
+///
+/// Schema-only. Version-1 files are discarded on read; no reader exists.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm metadata cache v1",
+    description = "Mediapm metadata probe cache (version 1, historical). Generated schema; this cache is machine-managed."
+)]
+struct CacheFileV1Schema {
+    /// Format version the file was written with (1).
+    version: u32,
+    /// Entries by cache key.
+    #[serde(default)]
+    entries: BTreeMap<String, MetadataCacheEntryV1Schema>,
 }
 
 /// A persistent metadata cache backed by a JSON file on disk.
@@ -72,6 +111,8 @@ pub(crate) struct MetadataCache {
     cache_path: PathBuf,
     /// Seconds an entry survives after its last access.
     ttl_seconds: u64,
+    /// Relative `$schema` reference written into the cache file when configured.
+    schema_ref: Option<String>,
     /// Whether the cache has unpersisted modifications.
     dirty: Arc<Mutex<bool>>,
 }
@@ -88,6 +129,7 @@ impl MetadataCache {
     /// skips persistence just as it does for any other write failure).
     ///
     /// Opening has no side effect on the disk: it reads, or it does not.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn open(cache_dir: &Path) -> Self {
         Self::open_with_ttl(cache_dir, METADATA_CACHE_ENTRY_TTL_SECONDS)
@@ -100,14 +142,27 @@ impl MetadataCache {
     /// It is read at open and governs every later [`Self::get`] and
     /// [`Self::prune_expired`] on this handle, so a shorter TTL expires
     /// entries a longer one would keep.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn open_with_ttl(cache_dir: &Path, ttl_seconds: u64) -> Self {
+        Self::open_with_ttl_and_schema(cache_dir, ttl_seconds, None)
+    }
+
+    /// Opens or creates a metadata cache with an explicit TTL and optional
+    /// relative `$schema` reference written into the cache file.
+    #[must_use]
+    pub(crate) fn open_with_ttl_and_schema(
+        cache_dir: &Path,
+        ttl_seconds: u64,
+        schema_ref: Option<String>,
+    ) -> Self {
         let _ = fs::create_dir_all(cache_dir);
         let cache_path = cache_dir.join(CACHE_FILE_NAME);
         let cache = MetadataCache {
             entries: Arc::new(Mutex::new(load_cache_file(&cache_path))),
             cache_path,
             ttl_seconds,
+            schema_ref,
             dirty: Arc::new(Mutex::new(false)),
         };
         cache.prune_expired();
@@ -182,7 +237,11 @@ impl MetadataCache {
         }
 
         let entries = self.entries.lock().unwrap();
-        let file = CacheFile { version: CACHE_VERSION, entries: entries.clone() };
+        let file = CacheFile {
+            schema: self.schema_ref.clone(),
+            version: CACHE_VERSION,
+            entries: entries.clone(),
+        };
         let json_bytes = serde_json::to_vec_pretty(&file)?;
         mediapm_utils::fs::write_bytes_atomically(&self.cache_path, &json_bytes)?;
 
@@ -237,6 +296,76 @@ impl Drop for MetadataCache {
 /// Returns the current Unix epoch seconds.
 fn unix_seconds_now() -> u64 {
     mediapm_utils::Timestamp::now().as_unix_secs()
+}
+
+fn cache_v1_json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheFileV1Schema))
+        .expect("metadata cache v1 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm metadata cache v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm metadata probe cache (version 1, historical). Generated schema; this cache is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Format version the file was written with (1)."
+                }),
+            );
+        }
+    }
+    value
+}
+
+fn cache_v2_json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(CacheFile))
+        .expect("metadata cache v2 schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm metadata cache v2".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Mediapm metadata probe cache (version 2). Generated schema; this cache is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 2,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Format version the file was written with."
+                }),
+            );
+        }
+    }
+    value
+}
+
+/// Returns JSON Schemas for every readable metadata cache version.
+///
+/// Version 1 is historical (warn-and-ignored on read; no reader). Version 2 is
+/// the current format.
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, cache_v1_json_schema_value()), (2, cache_v2_json_schema_value())]
 }
 
 /// Loads the cache file, answering an empty map for anything this build cannot
@@ -316,8 +445,12 @@ mod tests {
         )]);
         fs::write(
             dir.path().join(CACHE_FILE_NAME),
-            serde_json::to_string_pretty(&CacheFile { version: CACHE_VERSION, entries: seeded })
-                .expect("encode seeded cache"),
+            serde_json::to_string_pretty(&CacheFile {
+                schema: None,
+                version: CACHE_VERSION,
+                entries: seeded,
+            })
+            .expect("encode seeded cache"),
         )
         .expect("write seeded cache");
 
@@ -371,7 +504,7 @@ mod tests {
                 },
             ),
         ]);
-        let seeded_file = CacheFile { version: CACHE_VERSION, entries: seeded };
+        let seeded_file = CacheFile { schema: None, version: CACHE_VERSION, entries: seeded };
         fs::write(
             &cache_path,
             serde_json::to_string_pretty(&seeded_file).expect("encode seeded cache"),
@@ -687,7 +820,7 @@ mod tests {
                 last_access_unix_seconds: seeded_access,
             },
         )]);
-        let seeded_file = CacheFile { version: CACHE_VERSION, entries: seeded };
+        let seeded_file = CacheFile { schema: None, version: CACHE_VERSION, entries: seeded };
         fs::write(
             &cache_path,
             serde_json::to_string_pretty(&seeded_file).expect("encode seeded cache"),
@@ -731,5 +864,45 @@ mod tests {
         let cache = MetadataCache::open(dir.path());
         assert_eq!(cache.get("k1"), Some(serde_json::json!("flushed")));
         assert_eq!(cache.get("k2"), Some(serde_json::json!("unflushed")));
+    }
+
+    #[test]
+    fn metadata_cache_writes_relative_schema_ref_and_resolves_exported_schema() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_dir = dir.path().join("cache/mediapm");
+        let schema_root = dir.path().join("config/mediapm");
+        std::fs::create_dir_all(&schema_root).expect("create schema root");
+        crate::export_config_contracts(Some(&schema_root), None).expect("export schemas");
+
+        let cache_file = cache_dir.join(CACHE_FILE_NAME);
+        let schema_file = schema_root.join("cache-metadata/v2.schema.json");
+        let schema_ref = mediapm_utils::path::relative_json_ref(&cache_file, &schema_file);
+
+        let cache = MetadataCache::open_with_ttl_and_schema(
+            &cache_dir,
+            METADATA_CACHE_ENTRY_TTL_SECONDS,
+            Some(schema_ref.clone()),
+        );
+        cache.set("k".to_owned(), serde_json::json!({"v": 1}));
+        cache.flush().expect("flush");
+
+        let text = std::fs::read_to_string(&cache_file).expect("read cache");
+        let parsed: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(parsed["$schema"], schema_ref);
+        assert_eq!(parsed["version"], 2);
+
+        let resolved = cache_file
+            .parent()
+            .expect("cache parent")
+            .join(parsed["$schema"].as_str().expect("schema string"));
+        let schema: Value =
+            serde_json::from_str(&std::fs::read_to_string(&resolved).expect("read schema"))
+                .expect("schema json");
+        assert_eq!(schema["title"], "mediapm metadata cache v2");
+        assert_eq!(schema["properties"]["version"]["const"], 2, "exported schema pins version 2");
+
+        // The written document has the fields the schema describes.
+        let reloaded = MetadataCache::open_with_ttl_and_schema(&cache_dir, 86_400, None);
+        assert_eq!(reloaded.get("k"), Some(serde_json::json!({"v": 1})));
     }
 }

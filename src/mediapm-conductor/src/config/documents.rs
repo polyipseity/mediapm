@@ -155,8 +155,12 @@ impl NickelDocument {
         let mut env_vars = BTreeMap::new();
 
         // 1. Inherit env var names from the host, selected by current platform.
-        if let Some(platform_names) =
-            self.runtime.environment.platform_inherited_env_vars.env_names_for(current_platform)
+        if let Some(platform_names) = self
+            .runtime
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .env_names_for(current_platform)
         {
             for name in platform_names {
                 if let Ok(val) = std::env::var(name) {
@@ -497,17 +501,14 @@ impl NickelDocument {
 
     /// Resolves the strategy a tool's payload is staged by.
     ///
-    /// A tool that states a strategy gets it; a tool that inherits takes
-    /// [`ConductorRuntimeConfig::conductor`](super::ConductorRuntimeConfig::conductor)'s
-    /// `provisioned_tool_payload_staging`, which is `in_place` when the document states no
-    /// default. Every consumer of a tool's staging goes through this function,
-    /// so the document's default and a tool's own choice cannot disagree about
-    /// what a step does.
+    /// A tool that states a strategy gets it; a tool that inherits takes the
+    /// document's `provisioned_tools.payload_staging_strategy`, which is
+    /// `in_place` when the document states no default.
     #[must_use]
     pub(crate) fn effective_payload_staging(&self, spec: &ToolSpec) -> PayloadStaging {
         spec.runtime
             .payload_staging
-            .resolve(self.runtime.conductor.provisioned_tool_payload_staging)
+            .resolve(self.runtime.conductor.provisioned_tools.payload_staging_strategy)
     }
 
     /// Validates that every tool whose payload staging reads a payload
@@ -1872,7 +1873,11 @@ mod tests {
             ]),
             runtime: ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
-                    provisioned_tool_payload_staging: PayloadStaging::HardLink,
+                    provisioned_tools: crate::config::RuntimeConductorProvisionedToolsConfig {
+                        payload_staging_strategy: PayloadStaging::HardLink,
+                        ..crate::config::RuntimeConductorProvisionedToolsConfig::default()
+                    },
+                    ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..ConductorRuntimeConfig::default()
             },
@@ -1995,6 +2000,7 @@ mod tests {
         let mut doc = NickelDocument::default();
         let platform_vars = doc
             .runtime
+            .conductor
             .environment
             .platform_inherited_env_vars
             .env_names_for(platform)
@@ -2009,15 +2015,15 @@ mod tests {
             .clone();
         match platform {
             "windows" => {
-                doc.runtime.environment.platform_inherited_env_vars.windows =
+                doc.runtime.conductor.environment.platform_inherited_env_vars.windows =
                     vec!["PATH".to_string()];
             }
             "linux" => {
-                doc.runtime.environment.platform_inherited_env_vars.linux =
+                doc.runtime.conductor.environment.platform_inherited_env_vars.linux =
                     vec!["PATH".to_string()];
             }
             "macos" => {
-                doc.runtime.environment.platform_inherited_env_vars.macos =
+                doc.runtime.conductor.environment.platform_inherited_env_vars.macos =
                     vec!["PATH".to_string()];
             }
             _ => unreachable!("known platform"),
@@ -2032,9 +2038,11 @@ mod tests {
         // Explicitly empty array yields an empty environment for that platform.
         let mut doc = NickelDocument::default();
         match platform {
-            "windows" => doc.runtime.environment.platform_inherited_env_vars.windows.clear(),
-            "linux" => doc.runtime.environment.platform_inherited_env_vars.linux.clear(),
-            "macos" => doc.runtime.environment.platform_inherited_env_vars.macos.clear(),
+            "windows" => {
+                doc.runtime.conductor.environment.platform_inherited_env_vars.windows.clear();
+            }
+            "linux" => doc.runtime.conductor.environment.platform_inherited_env_vars.linux.clear(),
+            "macos" => doc.runtime.conductor.environment.platform_inherited_env_vars.macos.clear(),
             _ => unreachable!("known platform"),
         }
         let env = doc.execution_env_vars_for(&empty_executable_tool());

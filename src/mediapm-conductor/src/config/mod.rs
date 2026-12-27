@@ -852,7 +852,7 @@ where
 /// Groups the platform-keyed inherited env var names under a single
 /// sub-record so the top-level [`ConductorRuntimeConfig`] stays flat for
 /// scalar flags while platform-specific data is namespaced.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePlatformEnvConfig {
     /// Platform-keyed inherited env var names.
@@ -1175,147 +1175,143 @@ impl Default for StepOutputPolicy {
     }
 }
 
-/// Conductor-owned runtime settings shared by conductor consumers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Conductor-owned provisioned-tool settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RuntimeConductorConfig {
+pub struct RuntimeConductorProvisionedToolsConfig {
     /// How a step stages a tool's provisioned payload when the tool names no strategy of
     /// its own.
-    ///
-    /// This is the document-level default, not a per-tool decision: a tool's
-    /// own [`ToolRuntime::payload_staging`] wins where it states one.
     #[serde(default)]
-    pub provisioned_tool_payload_staging: PayloadStaging,
+    pub payload_staging_strategy: PayloadStaging,
+    /// How long an unused provisioned tool entry survives, in seconds.
+    #[serde(default = "crate::defaults::default_provisioned_tool_ttl_seconds")]
+    pub ttl_seconds: u64,
+}
+
+impl Default for RuntimeConductorProvisionedToolsConfig {
+    fn default() -> Self {
+        Self {
+            payload_staging_strategy: PayloadStaging::default(),
+            ttl_seconds: crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
+        }
+    }
+}
+
+/// Conductor-owned runtime settings shared by conductor consumers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConductorConfig {
+    /// Platform environment configuration (inherited env var names).
+    #[serde(default)]
+    pub environment: RuntimePlatformEnvConfig,
+    /// Policy for the conductor-owned instance-key secret.
+    #[serde(default)]
+    pub instance_key_secret: InstanceKeySecretConfig,
+    /// How long an unreferenced instance survives, in seconds.
+    #[serde(default = "crate::defaults::default_instance_ttl_seconds")]
+    pub instance_ttl_seconds: u64,
+    /// Interval between conductor maintenance passes, in seconds.
+    #[serde(default = "crate::defaults::default_conductor_maintenance_interval_seconds")]
+    pub maintenance_interval_seconds: u64,
+    /// Provisioned-tool settings.
+    #[serde(default)]
+    pub provisioned_tools: RuntimeConductorProvisionedToolsConfig,
+    /// Whether and how long captured step outputs are written.
+    #[serde(default)]
+    pub step_outputs: StepOutputPolicy,
+}
+
+impl Default for RuntimeConductorConfig {
+    fn default() -> Self {
+        Self {
+            environment: RuntimePlatformEnvConfig::default(),
+            instance_key_secret: InstanceKeySecretConfig::default(),
+            instance_ttl_seconds: crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
+            maintenance_interval_seconds:
+                crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
+            provisioned_tools: RuntimeConductorProvisionedToolsConfig::default(),
+            step_outputs: StepOutputPolicy::default(),
+        }
+    }
 }
 
 /// Path settings shared by conductor consumers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePathsConfig {
-    /// Directory step outputs are written under.
-    ///
-    /// An empty path means the document omitted the setting, and the runtime
-    /// resolves `<conductor dir>/outputs`. An explicit relative path resolves
-    /// against the directory holding the outermost config file.
+    /// CAS store directory.
     #[serde(default)]
-    pub step_outputs: std::path::PathBuf,
+    pub cas_store_dir: std::path::PathBuf,
+    /// Conductor-owned cache directory.
+    #[serde(default)]
+    pub conductor_cache_dir: std::path::PathBuf,
     /// User conductor config path.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
     #[serde(default)]
-    pub conductor_config: std::path::PathBuf,
-    /// Generated conductor config path.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
+    pub conductor_config_file: std::path::PathBuf,
+    /// Conductor base directory.
     #[serde(default)]
-    pub conductor_generated_config: std::path::PathBuf,
-    /// Conductor state config path.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
+    pub conductor_dir: std::path::PathBuf,
+    /// Generated env example file path.
     #[serde(default)]
-    pub conductor_state_config: std::path::PathBuf,
+    pub conductor_env_example_file: std::path::PathBuf,
+    /// User env file path.
+    #[serde(default)]
+    pub conductor_env_file: std::path::PathBuf,
+    /// Generated gitignore file path.
+    #[serde(default)]
+    pub conductor_gitignore_file: std::path::PathBuf,
+    /// Provisioned tools directory.
+    #[serde(default)]
+    pub conductor_provisioned_tools_dir: std::path::PathBuf,
     /// Conductor schema directory.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
     #[serde(default)]
     pub conductor_schema_dir: std::path::PathBuf,
-    /// User env file path.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
+    /// Conductor state config path.
     #[serde(default)]
-    pub env_file: std::path::PathBuf,
-    /// Generated env file path.
-    ///
-    /// An empty path means the document omitted the setting and the conductor
-    /// resolves its own default. An explicit relative path resolves against the
-    /// directory holding the outermost config file.
+    pub conductor_state_config_file: std::path::PathBuf,
+    /// Step-output directory.
     #[serde(default)]
-    pub env_generated_file: std::path::PathBuf,
+    pub conductor_step_outputs_dir: std::path::PathBuf,
 }
 
-/// Lifecycle timings shared by conductor consumers.
+/// CAS read-verification and maintenance settings shared by conductor consumers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeLifecycleConfig {
-    /// How long an unreferenced instance survives, in seconds.
-    #[serde(default = "crate::defaults::default_instance_ttl_seconds")]
-    pub instance_ttl_seconds: u64,
-    /// Interval between conductor maintenance passes, in seconds.
-    #[serde(default = "crate::defaults::default_conductor_maintenance_interval_seconds")]
-    pub conductor_maintenance_interval_seconds: u64,
-    /// Interval between CAS maintenance passes, in seconds.
-    #[serde(default = "crate::defaults::default_cas_maintenance_interval_seconds")]
-    pub cas_maintenance_interval_seconds: u64,
-    /// How long an unused provisioned tool entry survives, in seconds.
-    #[serde(default = "crate::defaults::default_provisioned_tool_ttl_seconds")]
-    pub provisioned_tool_ttl_seconds: u64,
-    /// TTL of the CAS reconstructed-bytes cache, in seconds.
-    #[serde(default = "crate::defaults::default_cas_reconstructed_cache_ttl_seconds")]
-    pub cas_reconstructed_cache_ttl_seconds: u64,
-}
-
-impl Default for RuntimeLifecycleConfig {
-    fn default() -> Self {
-        Self {
-            instance_ttl_seconds: crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
-            conductor_maintenance_interval_seconds:
-                crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
-            cas_maintenance_interval_seconds:
-                crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-            provisioned_tool_ttl_seconds: crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
-            cas_reconstructed_cache_ttl_seconds:
-                crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS,
-        }
-    }
-}
-
-/// CAS read-verification settings shared by conductor consumers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeCasConfig {
     /// How cache reads are verified.
     #[serde(default)]
     pub verify_on_read: VerifyOnReadConfig,
+    /// Interval between CAS maintenance passes, in seconds.
+    #[serde(default = "crate::defaults::default_cas_maintenance_interval_seconds")]
+    pub maintenance_interval_seconds: u64,
+    /// TTL of the CAS reconstructed-bytes cache, in seconds.
+    #[serde(default = "crate::defaults::default_cas_reconstructed_cache_ttl_seconds")]
+    pub reconstructed_cache_ttl_seconds: u64,
+}
+
+impl Default for RuntimeCasConfig {
+    fn default() -> Self {
+        Self {
+            verify_on_read: VerifyOnReadConfig::default(),
+            maintenance_interval_seconds: crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+            reconstructed_cache_ttl_seconds:
+                crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS,
+        }
+    }
 }
 
 /// Runtime configuration for the conductor itself (not per-tool).
-///
-/// This is a serde-deserialization boundary type. Fields with meaningful
-/// defaults are resolved to their resolved values at the boundary — no
-/// `Option<T>` wraps a value that has a sensible default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ConductorRuntimeConfig {
-    /// Platform environment configuration (inherited env var names).
+    /// CAS read-verification and maintenance settings.
     #[serde(default)]
-    pub environment: RuntimePlatformEnvConfig,
+    pub cas: RuntimeCasConfig,
     /// Conductor-owned runtime settings.
     #[serde(default)]
     pub conductor: RuntimeConductorConfig,
-    /// Path settings (step-output directory).
+    /// Path settings.
     #[serde(default)]
     pub paths: RuntimePathsConfig,
-    /// Lifecycle timings (instance, maintenance, tool, and cache TTLs).
-    #[serde(default)]
-    pub lifecycle: RuntimeLifecycleConfig,
-    /// CAS read-verification settings.
-    #[serde(default)]
-    pub cas: RuntimeCasConfig,
-    /// Whether and how long captured step outputs are written.
-    #[serde(default)]
-    pub step_outputs: StepOutputPolicy,
-    /// Policy for the conductor-owned instance-key secret.
-    #[serde(default)]
-    pub instance_key_secret: InstanceKeySecretConfig,
 }
 
 impl ConductorRuntimeConfig {
@@ -1351,8 +1347,8 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "environment" => {
-                            config.environment = map.next_value()?;
+                        "cas" => {
+                            config.cas = map.next_value()?;
                         }
                         "conductor" => {
                             config.conductor = map.next_value()?;
@@ -1360,30 +1356,10 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                         "paths" => {
                             config.paths = map.next_value()?;
                         }
-                        "lifecycle" => {
-                            config.lifecycle = map.next_value()?;
-                        }
-                        "cas" => {
-                            config.cas = map.next_value()?;
-                        }
-                        "step_outputs" => {
-                            config.step_outputs = map.next_value()?;
-                        }
-                        "instance_key_secret" => {
-                            config.instance_key_secret = map.next_value()?;
-                        }
                         other => {
                             return Err(serde::de::Error::unknown_field(
                                 other,
-                                &[
-                                    "environment",
-                                    "materialization",
-                                    "paths",
-                                    "lifecycle",
-                                    "cas",
-                                    "step_outputs",
-                                    "instance_key_secret",
-                                ],
+                                &["cas", "conductor", "paths"],
                             ));
                         }
                     }
@@ -2445,26 +2421,29 @@ mod tests {
     #[test]
     fn conductor_runtime_config_default_has_platform_default_inherited_env_vars() {
         let cfg = ConductorRuntimeConfig::default();
-        assert_eq!(cfg.conductor.provisioned_tool_payload_staging, PayloadStaging::InPlace);
-        assert_eq!(cfg.environment.platform_inherited_env_vars.windows.len(), 46);
-        assert_eq!(cfg.environment.platform_inherited_env_vars.linux.len(), 51);
-        assert_eq!(cfg.environment.platform_inherited_env_vars.macos.len(), 40);
+        assert_eq!(
+            cfg.conductor.provisioned_tools.payload_staging_strategy,
+            PayloadStaging::InPlace
+        );
+        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.windows.len(), 46);
+        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.linux.len(), 51);
+        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.macos.len(), 40);
         assert!(
-            !cfg.environment.platform_inherited_env_vars.is_empty(),
+            !cfg.conductor.environment.platform_inherited_env_vars.is_empty(),
             "default platform lists are stated, so the struct is not empty"
         );
     }
 
-    /// The lifecycle defaults are the documented values, stated once so a
-    /// silent change to any TTL fails a test.
+    /// The runtime TTL/interval defaults are the documented values, stated once so a
+    /// silent change to any default fails a test.
     #[test]
-    fn runtime_lifecycle_defaults_are_the_documented_values() {
-        let lifecycle = RuntimeLifecycleConfig::default();
-        assert_eq!(lifecycle.instance_ttl_seconds, 259_200);
-        assert_eq!(lifecycle.conductor_maintenance_interval_seconds, 86_400);
-        assert_eq!(lifecycle.cas_maintenance_interval_seconds, 86_400);
-        assert_eq!(lifecycle.provisioned_tool_ttl_seconds, 86_400);
-        assert_eq!(lifecycle.cas_reconstructed_cache_ttl_seconds, 3_600);
+    fn runtime_defaults_are_the_documented_values() {
+        let cfg = ConductorRuntimeConfig::default();
+        assert_eq!(cfg.conductor.instance_ttl_seconds, 86_400);
+        assert_eq!(cfg.conductor.maintenance_interval_seconds, 86_400);
+        assert_eq!(cfg.cas.maintenance_interval_seconds, 86_400);
+        assert_eq!(cfg.conductor.provisioned_tools.ttl_seconds, 86_400);
+        assert_eq!(cfg.cas.reconstructed_cache_ttl_seconds, 3_600);
     }
 
     /// The verify defaults: `modified` on, a one-in-1024 sample, a 30-day
@@ -2484,7 +2463,7 @@ mod tests {
     fn instance_key_secret_config_defaults_enable_secret_and_generated_format() {
         let cfg = ConductorRuntimeConfig::default();
         assert_eq!(
-            cfg.instance_key_secret,
+            cfg.conductor.instance_key_secret,
             InstanceKeySecretConfig { use_secret: true, require_generated_format: true }
         );
     }
@@ -2495,11 +2474,11 @@ mod tests {
     #[test]
     fn instance_key_secret_config_decodes_with_generated_format_default() {
         let cfg: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
-            "instance_key_secret": { "use_secret": false }
+            "conductor": { "instance_key_secret": { "use_secret": false } }
         }))
         .expect("partial instance_key_secret decodes");
-        assert!(!cfg.instance_key_secret.use_secret);
-        assert!(cfg.instance_key_secret.require_generated_format);
+        assert!(!cfg.conductor.instance_key_secret.use_secret);
+        assert!(cfg.conductor.instance_key_secret.require_generated_format);
     }
 
     /// The secret sub-record is closed, so a misspelled policy key fails at the
@@ -2507,7 +2486,7 @@ mod tests {
     #[test]
     fn instance_key_secret_config_rejects_unknown_field() {
         let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
-            "instance_key_secret": { "use_secret": false, "typo": true }
+            "conductor": { "instance_key_secret": { "use_secret": false, "typo": true } }
         }))
         .expect_err("unknown instance_key_secret field must be rejected");
         assert!(format!("{error}").contains("typo"), "unexpected error: {error}");

@@ -12,6 +12,8 @@ Durable timing/CI evidence; history predates `91776606`. Keep the template and n
 
 Every field: `unknown`/`not captured` if missing, never guess; an absent field was not captured. Record ID/date, commit (full SHA, ref), exact commands and scope, environment (local/CI, runner, OS, arch, sandbox), toolchains (`rustc`/`cargo`, `cc`/`cxx`/`ar`/`ld`, SDK, target), `RUSTC_WRAPPER` (set/unset and value), target/cache state, disk headroom, timing (real/user/sys), exit and pass/fail/skip/slow counts, anomalies, and evidence (log path, run ID/URL, artifact).
 
+For first-sync/no-op speed evidence, record baseline and post-change on same command/machine/profile; use 3-run median when stable and keep raw values. Break timing into phase totals plus untimed remainder. Prove concurrency with barriers/channels (no sleeps). Report measured delta and gate-bound cause even when bounded.
+
 ## Newest CI baseline
 
 | Field | Value |

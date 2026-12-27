@@ -37,9 +37,9 @@ use crate::conductor_bridge::sync::{
 use crate::config::ToolRecheck;
 use crate::config::versions;
 use crate::config::{
-    InstanceKeySecretConfig, MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec,
-    RuntimeBasePaths, ToolRequirement, load_mediapm_document, load_mediapm_state_document,
-    save_mediapm_document, save_mediapm_state_document,
+    MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec, RuntimeBasePaths,
+    ToolRequirement, load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
+    save_mediapm_state_document,
 };
 use crate::error::MediaPmError;
 use crate::global::CacheTtls;
@@ -49,7 +49,7 @@ use crate::hierarchy::{
 use crate::materializer;
 use crate::metadata_cache::MetadataCache;
 use crate::output::{ProgressBarApi, ProgressScreenApi, ProgressTerminal};
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
 pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
 use crate::sync_report::PhaseDeadline;
@@ -466,6 +466,15 @@ struct ToolsPhaseOutcome {
     generated_doc: NickelDocument,
 }
 
+fn metadata_cache_schema_ref(paths: &MediaPmPaths) -> Option<String> {
+    paths.schema_export_dir.as_ref().map(|d| {
+        mediapm_utils::path::relative_json_ref(
+            &paths.workspace_mediapm_cache_dir().join("metadata.json"),
+            &d.join("cache-metadata").join("v2.schema.json"),
+        )
+    })
+}
+
 #[expect(
     private_bounds,
     reason = "WorkspaceProvisioningCas is an internal workspace-provisioning seam and widening its visibility is outside this cleanup"
@@ -478,7 +487,11 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// Runtime storage overrides default to [`MediaRuntimeStorage::default()`].
     #[must_use]
     pub fn new(conductor: Conductor<Cas>, paths: MediaPmPaths) -> Self {
-        let metadata_cache = Arc::new(MetadataCache::open(&paths.workspace_mediapm_cache_dir()));
+        let metadata_cache = Arc::new(MetadataCache::open_with_ttl_and_schema(
+            &paths.workspace_mediapm_cache_dir(),
+            crate::metadata_cache::METADATA_CACHE_ENTRY_TTL_SECONDS,
+            metadata_cache_schema_ref(&paths),
+        ));
         Self {
             conductor,
             paths,
@@ -495,7 +508,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         paths: MediaPmPaths,
         runtime_storage_overrides: MediaRuntimeStorage,
     ) -> Self {
-        let metadata_ttl = runtime_storage_overrides.lifecycle.mediapm_metadata_cache_ttl_seconds;
+        let metadata_ttl = runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds;
         Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
             paths,
@@ -516,9 +529,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         runtime_storage_overrides: MediaRuntimeStorage,
         metadata_ttl_seconds: u64,
     ) -> Self {
-        let metadata_cache = Arc::new(MetadataCache::open_with_ttl(
+        let metadata_cache = Arc::new(MetadataCache::open_with_ttl_and_schema(
             &paths.workspace_mediapm_cache_dir(),
             metadata_ttl_seconds,
+            metadata_cache_schema_ref(&paths),
         ));
         Self {
             conductor,
@@ -584,24 +598,31 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// from it instead of re-evaluating `mediapm.ncl` per derivation.
     #[must_use]
     fn resolve_effective_paths_from(&self, merged: &MediaRuntimeStorage) -> MediaPmPaths {
+        let p = &merged.paths;
         let overrides = MediaPmPathOverrides {
-            mediapm_dir: pathbuf_to_opt(merged.paths.mediapm_dir.clone()),
-            hierarchy_root_dir: pathbuf_to_opt(merged.paths.hierarchy_root_dir.clone()),
-            conductor_config: pathbuf_to_opt(merged.paths.conductor.conductor_config.clone()),
-            conductor_generated_config: pathbuf_to_opt(
-                merged.paths.conductor.conductor_generated_config.clone(),
+            mediapm_dir: pathbuf_to_opt(p.mediapm_dir.clone()),
+            mediapm_hierarchy_root_dir: pathbuf_to_opt(p.mediapm_hierarchy_root_dir.clone()),
+            mediapm_state_config_file: pathbuf_to_opt(p.mediapm_state_config_file.clone()),
+            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone())
+                .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
+            mediapm_env_generated_file: pathbuf_to_opt(p.mediapm_env_generated_file.clone()),
+            mediapm_generated_conductor_config_file: pathbuf_to_opt(
+                p.mediapm_generated_conductor_config_file.clone(),
             ),
-            conductor_state_config: pathbuf_to_opt(
-                merged.paths.conductor.conductor_state_config.clone(),
+            mediapm_auth_file: pathbuf_to_opt(merged.auth.file.clone()),
+            mediapm_cache_dir: pathbuf_to_opt(p.mediapm_cache_dir.clone()),
+            conductor_config_file: pathbuf_to_opt(p.conductor_config_file.clone()),
+            conductor_schema_dir: pathbuf_to_opt(p.conductor_schema_dir.clone()),
+            conductor_state_config_file: pathbuf_to_opt(p.conductor_state_config_file.clone()),
+            conductor_env_file: pathbuf_to_opt(p.conductor_env_file.clone()),
+            conductor_env_example_file: pathbuf_to_opt(p.conductor_env_example_file.clone()),
+            conductor_gitignore_file: pathbuf_to_opt(p.conductor_gitignore_file.clone()),
+            conductor_step_outputs_dir: pathbuf_to_opt(p.conductor_step_outputs_dir.clone()),
+            conductor_provisioned_tools_dir: pathbuf_to_opt(
+                p.conductor_provisioned_tools_dir.clone(),
             ),
-            conductor_schema_dir: pathbuf_to_opt(
-                merged.paths.conductor.conductor_schema_dir.clone(),
-            ),
-            media_state_config: pathbuf_to_opt(merged.paths.mediapm_state_config.clone()),
-            env_file: pathbuf_to_opt(merged.paths.conductor.env_file.clone()),
-            env_generated_file: pathbuf_to_opt(merged.paths.conductor.env_generated_file.clone()),
-            auth_file: pathbuf_to_opt(merged.auth.file.clone()),
-            mediapm_schema_dir: pathbuf_to_opt(merged.paths.mediapm_schema_dir.clone()).map(Some),
+            conductor_cache_dir: pathbuf_to_opt(p.conductor_cache_dir.clone()),
+            cas_store_dir: pathbuf_to_opt(p.cas_store_dir.clone()),
         };
         self.paths.with_overrides(&overrides)
     }
@@ -646,8 +667,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             workspace_root: self.paths.root_dir.clone(),
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
-        let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&runtime, &doc.auth, &base_paths);
+        let resolved_doc_runtime = versions::resolve_runtime_storage(&runtime, &base_paths);
         merge_runtime_storage(&resolved_doc_runtime, &self.runtime_storage_overrides)
     }
 
@@ -1122,7 +1142,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Fetch metadata via ffprobe (cache hit skips the probe).
         let effective = self.resolve_effective_runtime_storage()?;
         let env_pairs = crate::child_env::host_inherited_env_pairs(
-            &effective.environment.conductor.platform_inherited_env_vars,
+            &effective.conductor.environment.platform_inherited_env_vars,
         );
         let metadata = fetch_local_source_metadata(
             path,
@@ -1768,7 +1788,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.step_outputs,
+            runtime_storage.conductor.step_outputs,
         )?;
 
         Ok(ToolsPhaseOutcome {
@@ -1913,7 +1933,7 @@ impl MediaPmService<FileSystemCas> {
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
         let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&document.runtime, &document.auth, &base_paths);
+            versions::resolve_runtime_storage(&document.runtime, &base_paths);
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
@@ -1928,8 +1948,11 @@ impl MediaPmService<FileSystemCas> {
         // those merged values too, which keeps provisioning and the running
         // conductor on one policy.
         let config_policy = MediapmSecretPolicy {
-            use_secret: merged_runtime.instance_key_secret.use_secret,
-            require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
+            use_secret: merged_runtime.conductor.instance_key_secret.use_secret,
+            require_generated_format: merged_runtime
+                .conductor
+                .instance_key_secret
+                .require_generated_format,
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_runtime_into_generated_document(&effective_paths, &merged_runtime)?;
@@ -1943,18 +1966,9 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let mut cas_options = merged_runtime.cas_open_options();
-        if let Some(schema_dir) = effective_paths.schema_export_dir.as_ref() {
-            let sample = conductor_cas_root
-                .join("v1")
-                .join("blake3")
-                .join("00")
-                .join("00")
-                .join("metadata-v3.json");
-            let schema_file = schema_dir.join("cas-metadata").join("v3.schema.json");
-            cas_options.metadata_schema_ref =
-                Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file));
-        }
+        let cas_options = merged_runtime.cas_open_options();
+        // CAS metadata snapshots omit `$schema` by design (conductor exports the
+        // CAS-owned schema; CAS remains the semantic owner of the format).
         let cas = FileSystemCas::open_with_options(&conductor_cas_root, &cas_options)
             .await
             .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
@@ -1994,7 +2008,7 @@ impl MediaPmService<FileSystemCas> {
             conductor,
             effective_paths,
             runtime_storage_overrides,
-            merged_runtime.lifecycle.mediapm_metadata_cache_ttl_seconds,
+            merged_runtime.mediapm.metadata_cache_ttl_seconds,
         ))
     }
 
@@ -2005,7 +2019,7 @@ impl MediaPmService<FileSystemCas> {
     /// Delegates to
     /// [`sync_library_with_tag_update_checks`](Self::sync_library_with_tag_update_checks).
     pub async fn sync_library(&mut self) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_tag_update_checks(None, false).await
+        Box::pin(self.sync_library_with_tag_update_checks(None, false)).await
     }
 
     /// Runs a full library sync with options and an optional phase observer.
@@ -2022,7 +2036,10 @@ impl MediaPmService<FileSystemCas> {
         &mut self,
         options: crate::SyncLibraryOptions,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(options, SyncProgressOverrides::default()).await
+        Box::pin(
+            self.sync_library_with_progress_overrides(options, SyncProgressOverrides::default()),
+        )
+        .await
     }
 
     /// Runs a full library sync with an optional CLI recheck override.
@@ -2036,7 +2053,7 @@ impl MediaPmService<FileSystemCas> {
         recheck_override: Option<ToolRecheck>,
         no_progress: bool,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(
+        Box::pin(self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
                 recheck_override,
                 no_progress,
@@ -2047,7 +2064,7 @@ impl MediaPmService<FileSystemCas> {
                 cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
-        )
+        ))
         .await
     }
 
@@ -2063,7 +2080,7 @@ impl MediaPmService<FileSystemCas> {
         no_progress: bool,
         observer: Option<std::sync::Arc<dyn crate::SyncPhaseObserver + Send + Sync>>,
     ) -> Result<SyncSummary, MediaPmError> {
-        self.sync_library_with_progress_overrides(
+        Box::pin(self.sync_library_with_progress_overrides(
             crate::SyncLibraryOptions {
                 recheck_override,
                 no_progress,
@@ -2074,7 +2091,7 @@ impl MediaPmService<FileSystemCas> {
                 cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
-        )
+        ))
         .await
     }
 
@@ -2306,6 +2323,27 @@ impl MediaPmService<FileSystemCas> {
                 .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
                 .map(|workflow| workflow.name.clone())
                 .collect();
+            // Resolve conductor config once for the whole workflow phase: the
+            // prelude, step-output allocation, and actor startup all reuse this
+            // merged config instead of reloading it per workflow.
+            let resolved_workflow_config = if workflow_names.is_empty() {
+                None
+            } else {
+                Some(
+                    self.conductor
+                        .resolve_workflow_config(Some(
+                            &mediapm_conductor::api::DecodedConfigDocument {
+                                path: effective_paths.conductor_generated_ncl.clone(),
+                                document: generated_doc.clone(),
+                            },
+                        ))
+                        .map_err(|e| {
+                            MediaPmError::Workflow(format!(
+                                "failed to resolve conductor config: {e}"
+                            ))
+                        })?,
+                )
+            };
 
             // The conductor allocates each run folder before its workflow
             // starts, so the exact directory is known up front and announced
@@ -2332,7 +2370,11 @@ impl MediaPmService<FileSystemCas> {
                 // not retry, so it never exports into an unannounced folder;
                 // the run summary carries the warning instead of the sync
                 // failing. The observer only hears about a folder that exists.
-                let step_outputs_request = match self.conductor.prepare_step_outputs_run() {
+                let step_outputs_request = match &resolved_workflow_config {
+                    Some(resolved) => self.conductor.prepare_step_outputs_run_for_config(resolved),
+                    None => self.conductor.prepare_step_outputs_run(),
+                };
+                let step_outputs_request = match step_outputs_request {
                     Ok(run) => {
                         if let Some(observer) = &observer {
                             observer.on_workflow_run_start(run.dir());
@@ -2355,6 +2397,7 @@ impl MediaPmService<FileSystemCas> {
                         path: effective_paths.conductor_generated_ncl.clone(),
                         document: generated_doc.clone(),
                     })),
+                    resolved_workflow_config.clone().map(Box::new),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;
@@ -2572,8 +2615,8 @@ impl MediaPmService<FileSystemCas> {
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
                 &self
                     .resolve_effective_runtime_storage_from(&document)
-                    .environment
                     .conductor
+                    .environment
                     .platform_inherited_env_vars,
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
@@ -2705,10 +2748,10 @@ impl MediaPmService<InMemoryCas> {
             path: paths.runtime_root.clone(),
             source,
         })?;
-        let default_instance_key_secret = InstanceKeySecretConfig::default();
+        let default_secret = mediapm_conductor::config::InstanceKeySecretConfig::default();
         let config_policy = MediapmSecretPolicy {
-            use_secret: default_instance_key_secret.use_secret,
-            require_generated_format: default_instance_key_secret.require_generated_format,
+            use_secret: default_secret.use_secret,
+            require_generated_format: default_secret.require_generated_format,
         };
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
@@ -2876,7 +2919,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let mut document = MediaPmDocument::default();
-        document.runtime.lifecycle.mediapm_metadata_cache_ttl_seconds = Some(7);
+        document.runtime.mediapm.metadata_cache_ttl_seconds = Some(7);
         save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
             .expect("write the mediapm document");
         // Only the cache root is an override; the TTL has to travel from the
@@ -2988,7 +3031,7 @@ mod tests {
                 .expect("service opens on a temp root");
         let options = || crate::SyncLibraryOptions { no_progress: true, ..Default::default() };
 
-        service.sync_library_with_options(options()).await.expect("first sync");
+        Box::pin(service.sync_library_with_options(options())).await.expect("first sync");
         let _ = crate::config::nickel_io::document_evaluations::take();
         let _ = materialize_document_reloads::take();
         let first_hint_resolutions = hint_resolutions::take();
@@ -2998,7 +3041,8 @@ mod tests {
              {first_hint_resolutions}"
         );
 
-        let second = service.sync_library_with_options(options()).await.expect("second sync");
+        let second =
+            Box::pin(service.sync_library_with_options(options())).await.expect("second sync");
         let evaluations = crate::config::nickel_io::document_evaluations::take();
         let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
         let second_hint_resolutions = hint_resolutions::take();
@@ -3022,6 +3066,106 @@ mod tests {
         );
         assert_eq!(second.workflow.executed, 0, "second sync must execute no step");
         assert_eq!(second.materialize.paths, 0, "second sync must write no library path");
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// A second no-op sync reports zero work and keeps durable state files
+    /// byte-identical.
+    ///
+    /// This pins the observable T10/D4 no-op contract: zero workflow
+    /// executions, no managed outputs written, and no durable state-content
+    /// change. The summary counters are the public proof; the file snapshots
+    /// prove mediapm state, conductor state, and auth state stayed
+    /// byte-identical.
+    #[tokio::test]
+    async fn a_second_sync_reports_zero_work_and_preserves_state_files() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct FileSnapshot {
+            bytes: Vec<u8>,
+            len: u64,
+            modified: Option<std::time::SystemTime>,
+        }
+
+        fn snapshot(path: &std::path::Path) -> Option<FileSnapshot> {
+            let bytes = std::fs::read(path).ok()?;
+            let metadata = std::fs::metadata(path).ok()?;
+            Some(FileSnapshot { len: metadata.len(), modified: metadata.modified().ok(), bytes })
+        }
+
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            tools: BTreeMap::from([(
+                "import".to_string(),
+                ToolRequirement {
+                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    ..ToolRequirement::default()
+                },
+            )]),
+            ..MediaRuntimeStorage::default()
+        };
+        let mut service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+        let options = || crate::SyncLibraryOptions { no_progress: true, ..Default::default() };
+
+        let first =
+            Box::pin(service.sync_library_with_options(options())).await.expect("first sync");
+        assert_eq!(first.workflow.failed, 0, "first sync must not fail workflow steps");
+        assert_eq!(first.workflow.blocked, 0, "first sync must not block workflow steps");
+
+        let observed_paths = [
+            service.paths().mediapm_state_json.clone(),
+            service.paths().conductor_state_config.clone(),
+            service.paths().auth_file.clone(),
+        ];
+        let before: Vec<(std::path::PathBuf, Option<FileSnapshot>)> =
+            observed_paths.iter().map(|path| (path.clone(), snapshot(path))).collect();
+
+        let _ = crate::config::nickel_io::document_evaluations::take();
+        let _ = materialize_document_reloads::take();
+        let _ = hint_resolutions::take();
+
+        let second =
+            Box::pin(service.sync_library_with_options(options())).await.expect("second sync");
+
+        let evaluations = crate::config::nickel_io::document_evaluations::take();
+        let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
+        let second_hint_resolutions = hint_resolutions::take();
+
+        assert_eq!(second.workflow.executed, 0, "second sync must execute no workflow step");
+        assert_eq!(second.workflow.cached, 0, "second sync has no managed workflow to cache");
+        assert_eq!(second.workflow.failed, 0, "second sync must not fail workflow steps");
+        assert_eq!(second.workflow.blocked, 0, "second sync must not block workflow steps");
+        assert_eq!(second.materialize.paths, 0, "second sync must write no managed output path");
+        assert_eq!(second.materialize.removed, 0, "second sync must remove no managed output path");
+        assert_eq!(second.materialize.missing, 0, "second sync must report no missing output");
+        assert_eq!(
+            second_hint_resolutions, 0,
+            "a no-op second sync must not resolve tool-sync hints"
+        );
+        assert_eq!(
+            evaluations, 1,
+            "a no-op second sync must evaluate mediapm.ncl once, got {evaluations}"
+        );
+        assert_eq!(
+            (mediapm_ncl_reloads, generated_reloads),
+            (0, 0),
+            "a no-op second sync must not reload materialization documents"
+        );
+
+        for (path, before_snapshot) in &before {
+            let after_snapshot = snapshot(path);
+            assert_eq!(
+                after_snapshot.as_ref().map(|s| s.bytes.as_slice()),
+                before_snapshot.as_ref().map(|s| s.bytes.as_slice()),
+                "second sync must keep durable state file bytes identical: {}",
+                path.display()
+            );
+        }
+
         service.shutdown().await.expect("service shutdown");
     }
 
@@ -3306,13 +3450,9 @@ mod tests {
                     always: true,
                     ..mediapm_conductor::config::VerifyOnReadConfig::default()
                 },
-            },
-            lifecycle: crate::config::RuntimeLifecycleConfig {
-                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                    cas_reconstructed_cache_ttl_seconds: 123,
-                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::RuntimeLifecycleConfig::default()
+                maintenance_interval_seconds:
+                    mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+                reconstructed_cache_ttl_seconds: 123,
             },
             ..MediaRuntimeStorage::default()
         };
@@ -3707,24 +3847,22 @@ mod tests {
             MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
                 .await
                 .expect("service opens on a temp root");
-        service
-            .sync_library_with_options(crate::SyncLibraryOptions {
-                no_progress: true,
-                ..Default::default()
-            })
-            .await
-            .expect("first sync");
+        Box::pin(service.sync_library_with_options(crate::SyncLibraryOptions {
+            no_progress: true,
+            ..Default::default()
+        }))
+        .await
+        .expect("first sync");
         let _ = materialize_document_reloads::take();
         let paths = service.paths().clone();
 
-        service
-            .sync_library_with_options(crate::SyncLibraryOptions {
-                no_progress: true,
-                observer: Some(Arc::new(RewritingObserver { paths })),
-                ..Default::default()
-            })
-            .await
-            .expect("second sync");
+        Box::pin(service.sync_library_with_options(crate::SyncLibraryOptions {
+            no_progress: true,
+            observer: Some(Arc::new(RewritingObserver { paths })),
+            ..Default::default()
+        }))
+        .await
+        .expect("second sync");
 
         let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
         assert_eq!(

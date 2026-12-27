@@ -8,7 +8,7 @@ use super::MaterializationMethod;
 use super::hierarchy_types::{SanitizeNamesConfig, SanitizePathsConfig};
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 17;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 18;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -196,26 +196,26 @@ pub fn default_tool_version_spec() -> mediapm_conductor::tools::provider::Config
     mediapm_conductor::tools::provider::ConfigVersionSpec::Latest
 }
 
-/// Default auto-refresh setting for auth credentials.
+/// Default refresh-expired-login setting for auth credentials.
 ///
-/// When `true`, an expired access token is refreshed before any action that
+/// When `true`, an expired login/credential is refreshed before any action that
 /// needs a credential.
-pub const DEFAULT_AUTH_AUTO_REFRESH: bool = true;
+pub const DEFAULT_AUTH_REFRESH_EXPIRED_LOGIN: bool = true;
 
-/// Serde default function for `auth.auto_refresh`.
+/// Serde default function for `runtime.mediapm.auth.refresh_expired_login`.
 #[must_use]
-pub fn default_auth_auto_refresh() -> bool {
-    DEFAULT_AUTH_AUTO_REFRESH
+pub fn default_auth_refresh_expired_login() -> bool {
+    DEFAULT_AUTH_REFRESH_EXPIRED_LOGIN
 }
 
-/// Default identity-cache TTL in seconds for any service that caches identity.
+/// Default auth identity/cache TTL in seconds for any service that caches identity.
 ///
 /// One day keeps a display name warm across routine runs without pinning a
 /// stale name forever. Services that do not cache identity ignore this value.
-pub const DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS: u64 = 86_400;
+pub const DEFAULT_AUTH_CACHE_TTL_SECONDS: u64 = 86_400;
 
-/// Serde default function for `auth.identity_cache_ttl_seconds`.
+/// Serde default function for `runtime.mediapm.auth.cache_ttl_seconds`.
 #[must_use]
-pub fn default_auth_identity_cache_ttl_seconds() -> u64 {
-    DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS
+pub fn default_auth_cache_ttl_seconds() -> u64 {
+    DEFAULT_AUTH_CACHE_TTL_SECONDS
 }

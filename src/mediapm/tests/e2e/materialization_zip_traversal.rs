@@ -104,7 +104,7 @@ async fn sync_with_zip_members(
 
     let document = document_with_zip_variant(&hash.to_string(), rename_files);
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service).await;
+    let outcome = Box::pin(sync_library_with_test_terminal(&mut service)).await;
     // Release the CAS `store/lock` before the caller inspects the tree.
     service.shutdown().await.expect("service shutdown");
     drop(service);

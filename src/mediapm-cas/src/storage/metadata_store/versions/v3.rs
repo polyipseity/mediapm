@@ -33,7 +33,7 @@ use super::Snapshot;
     description = "CAS metadata store snapshot (version 3). Generated schema; this file is machine-managed."
 )]
 struct SnapshotFile {
-    /// JSON Schema reference (relative path). Accepted and emitted by mediapm.
+    /// JSON Schema reference (relative path). Accepted for legacy compatibility; never emitted.
     #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
     #[schemars(rename = "$schema")]
     schema: Option<String>,
@@ -100,12 +100,12 @@ pub(crate) fn parse_v3_snapshot(data: &[u8]) -> Result<Option<Snapshot>, CasErro
 }
 
 /// Serialize V3 snapshot data to a `Vec<u8>`.
-pub(crate) fn serialize_v3_snapshot(
-    snapshot: &Snapshot,
-    schema_ref: Option<String>,
-) -> Result<Vec<u8>, CasError> {
+///
+/// CAS metadata files omit `$schema` (conductor exports the schema; CAS remains
+/// the semantic owner). Legacy files that still carry `$schema` remain readable.
+pub(crate) fn serialize_v3_snapshot(snapshot: &Snapshot) -> Result<Vec<u8>, CasError> {
     let mut file = SnapshotFile {
-        schema: schema_ref,
+        schema: None,
         delta_bases: BTreeMap::new(),
         lengths: BTreeMap::new(),
         corrupted: BTreeSet::new(),
@@ -176,8 +176,30 @@ mod tests {
             corrupted: BTreeSet::from([corrupt]),
         };
 
-        let bytes = serialize_v3_snapshot(&snapshot, None).expect("serialize");
+        let bytes = serialize_v3_snapshot(&snapshot).expect("serialize");
         let read = parse_v3_snapshot(&bytes).expect("parse").expect("a snapshot, not an absence");
+        assert_eq!(read, snapshot);
+    }
+
+    #[test]
+    fn v3_writer_omits_schema_ref_but_decode_accepts_legacy_schema() {
+        let snapshot = Snapshot {
+            delta_bases: BTreeMap::new(),
+            lengths: BTreeMap::from([(Hash::from_content(b"entry"), 1u64)]),
+            corrupted: BTreeSet::new(),
+        };
+        let bytes = serialize_v3_snapshot(&snapshot).expect("serialize");
+        let text = String::from_utf8(bytes.clone()).expect("utf-8");
+        assert!(!text.contains("\"$schema\""), "CAS metadata must not emit $schema: {text}");
+
+        let legacy = serde_json::json!({
+            "$schema": "../../config/conductor/cas-metadata/v3.schema.json",
+            "delta_bases": {},
+            "lengths": { Hash::from_content(b"entry").to_string(): 1 },
+            "corrupted": []
+        });
+        let legacy_bytes = serde_json::to_vec(&legacy).expect("serialize legacy");
+        let read = parse_v3_snapshot(&legacy_bytes).expect("parse legacy").expect("snapshot");
         assert_eq!(read, snapshot);
     }
 

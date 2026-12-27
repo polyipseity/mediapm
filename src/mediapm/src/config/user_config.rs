@@ -203,6 +203,12 @@ pub fn user_config_path() -> Result<PathBuf, UserConfigError> {
     user_config_path_with(None)
 }
 
+/// Returns the adjacent schema path for `config_file`.
+#[must_use]
+pub fn user_config_schema_path_for(config_file: &Path) -> PathBuf {
+    config_file.with_file_name(versions::adjacent_schema_file_name(config_file))
+}
+
 /// Returns the user-config document path, preferring an explicit override.
 ///
 /// Precedence for the path itself: `override_path` > `MEDIAPM_USER_CONFIG_FILE`

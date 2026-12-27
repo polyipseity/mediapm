@@ -82,7 +82,7 @@ where
     let _probe_drop = MaintenanceProbeDrop(Arc::clone(&ctx.probe));
     let mut interval = effective_maintenance_interval(
         ctx.interval_override,
-        configured_maintenance_interval_seconds(&ctx.paths),
+        configured_maintenance_interval_seconds(&ctx.paths, &ctx.last_run_config),
     );
     let mut first_pass = true;
     loop {
@@ -178,11 +178,16 @@ fn effective_maintenance_interval(override_seconds: u64, fallback_seconds: u64) 
     }
 }
 
-fn configured_maintenance_interval_seconds(paths: &RuntimeStoragePaths) -> u64 {
-    discover_config_paths(paths)
-        .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
-        .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |unified| {
-            unified.runtime.lifecycle.conductor_maintenance_interval_seconds
+fn configured_maintenance_interval_seconds(
+    paths: &RuntimeStoragePaths,
+    cached_config: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
+) -> u64 {
+    let Ok(config_paths) = discover_config_paths(paths) else {
+        return crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS;
+    };
+    unified_config_for_pass(&config_paths, cached_config)
+        .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |(unified, _)| {
+            unified.runtime.conductor.maintenance_interval_seconds
         })
 }
 
@@ -364,22 +369,35 @@ where
     ///
     /// Spawning the actor is also what starts background maintenance: a facade
     /// that never runs a workflow holds nothing worth collecting, and one that
-    /// does gets its collection for as long as it lives.
-    async fn ensure_actor_client(&self) -> Result<&ConductorActorClient, ConductorError> {
+    /// does gets its collection for as long as it lives. When `runtime` is
+    /// supplied the actor uses its tool-TTL without loading config again.
+    async fn ensure_actor_client(
+        &self,
+        runtime: Option<&UnifiedNickelDocument>,
+    ) -> Result<&ConductorActorClient, ConductorError> {
         ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
         let client = self
             .actor_client
             .get_or_try_init(|| async {
-                let runtime =
-                    load_unified_config_from_paths(&discover_config_paths(&self.storage_paths)?)?
-                        .runtime;
+                let ttl_seconds = match runtime {
+                    Some(unified) => unified.runtime.conductor.provisioned_tools.ttl_seconds,
+                    None => {
+                        load_unified_config_from_paths(&discover_config_paths(
+                            &self.storage_paths,
+                        )?)?
+                        .runtime
+                        .conductor
+                        .provisioned_tools
+                        .ttl_seconds
+                    }
+                };
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
                     self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
-                    runtime.lifecycle.provisioned_tool_ttl_seconds,
+                    ttl_seconds,
                 )
                 .await
             })
@@ -457,12 +475,47 @@ where
         &self.storage_paths
     }
 
+    fn resolve_step_outputs_root_from_runtime(
+        runtime: &crate::config::ConductorRuntimeConfig,
+        outermost_dir: &Path,
+        storage_paths: &RuntimeStoragePaths,
+    ) -> PathBuf {
+        crate::outputs::resolve_step_outputs_root(
+            &runtime.paths.conductor_step_outputs_dir,
+            outermost_dir,
+            crate::outputs::step_outputs_root(&storage_paths.conductor_dir),
+        )
+    }
+
+    /// Resolves conductor config once for one or more workflow runs.
+    ///
+    /// Uses `decoded_config_document` as the generated-document override when
+    /// present, so the generated file is not read or evaluated again. The
+    /// returned value can be passed to
+    /// [`Self::prepare_step_outputs_run_for_config`] and
+    /// [`RunWorkflowOptions::resolved_config`] so a multi-workflow sync
+    /// performs one config resolution total.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when config discovery, fingerprinting, or
+    /// merging fails.
+    pub fn resolve_workflow_config(
+        &self,
+        decoded_config_document: Option<&crate::api::DecodedConfigDocument>,
+    ) -> Result<crate::api::ResolvedWorkflowConfig, ConductorError> {
+        let config_paths = discover_config_paths(&self.storage_paths)?;
+        let config_fingerprints = config_source_fingerprints(&config_paths)?;
+        let unified = load_unified_config_with_override(&config_paths, decoded_config_document)?;
+        let outermost_dir = outermost_config_dir(&config_paths, &self.storage_paths.conductor_dir);
+        Ok(crate::api::ResolvedWorkflowConfig { unified, config_fingerprints, outermost_dir })
+    }
+
     /// Returns the root directory step outputs are written under.
     ///
-    /// This is `runtime.paths.step_outputs` resolved against the outermost
-    /// config document's directory, defaulting to `<conductor_dir>/outputs` when
-    /// the setting is omitted. It creates nothing; [`Self::prepare_step_outputs_run`]
-    /// allocates a run folder under it.
+    /// This is `runtime.paths.conductor_step_outputs_dir` resolved against the
+    /// outermost config document's directory, defaulting to
+    /// `<conductor_dir>/outputs` when the setting is omitted.
     ///
     /// # Errors
     ///
@@ -471,10 +524,10 @@ where
         let config_paths = discover_config_paths(&self.storage_paths)?;
         let runtime = load_unified_config_from_paths(&config_paths)?.runtime;
         let outermost_dir = outermost_config_dir(&config_paths, &self.storage_paths.conductor_dir);
-        Ok(crate::outputs::resolve_step_outputs_root(
-            &runtime.paths.step_outputs,
+        Ok(Self::resolve_step_outputs_root_from_runtime(
+            &runtime,
             &outermost_dir,
-            crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
+            &self.storage_paths,
         ))
     }
 
@@ -491,7 +544,37 @@ where
     /// Returns [`ConductorError`] when the conductor config cannot be read or the
     /// directory cannot be created.
     pub fn prepare_step_outputs_run(&self) -> Result<PreparedStepOutputsRun, ConductorError> {
-        crate::outputs::prepare_step_outputs_run(&self.step_outputs_root()?)
+        crate::outputs::prepare_step_outputs_run(
+            &self.step_outputs_root()?,
+            Some(&crate::outputs::step_output_manifest_schema_file(
+                &self.storage_paths.conductor_schema_dir,
+            )),
+        )
+    }
+
+    /// Allocates a step-output run directory using already-resolved config.
+    ///
+    /// Like [`Self::prepare_step_outputs_run`] but uses `resolved` instead of
+    /// loading config from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when the directory cannot be created.
+    pub fn prepare_step_outputs_run_for_config(
+        &self,
+        resolved: &crate::api::ResolvedWorkflowConfig,
+    ) -> Result<PreparedStepOutputsRun, ConductorError> {
+        let root = Self::resolve_step_outputs_root_from_runtime(
+            &resolved.unified.runtime,
+            &resolved.outermost_dir,
+            &self.storage_paths,
+        );
+        crate::outputs::prepare_step_outputs_run(
+            &root,
+            Some(&crate::outputs::step_output_manifest_schema_file(
+                &self.storage_paths.conductor_schema_dir,
+            )),
+        )
     }
 
     /// Takes the caller's step-outputs request, allocating only when absent.
@@ -503,15 +586,29 @@ where
     fn take_or_prepare_step_outputs_run(
         &self,
         options: &mut RunWorkflowOptions,
+        unified: &UnifiedNickelDocument,
+        outermost_dir: &Path,
     ) -> (Option<PreparedStepOutputsRun>, Option<String>) {
         let request = std::mem::take(&mut options.step_outputs_request);
         match request {
             StepOutputsRequest::Prepared(run) => (Some(*run), None),
             failed @ StepOutputsRequest::Failed(_) => (None, failed.failure_warning()),
-            StepOutputsRequest::NotRequested => match self.prepare_step_outputs_run() {
-                Ok(run) => (Some(run), None),
-                Err(error) => (None, Some(crate::outputs::step_outputs_warning(error))),
-            },
+            StepOutputsRequest::NotRequested => {
+                let root = Self::resolve_step_outputs_root_from_runtime(
+                    &unified.runtime,
+                    outermost_dir,
+                    &self.storage_paths,
+                );
+                match crate::outputs::prepare_step_outputs_run(
+                    &root,
+                    Some(&crate::outputs::step_output_manifest_schema_file(
+                        &self.storage_paths.conductor_schema_dir,
+                    )),
+                ) {
+                    Ok(run) => (Some(run), None),
+                    Err(error) => (None, Some(crate::outputs::step_outputs_warning(error))),
+                }
+            }
         }
     }
 
@@ -584,7 +681,52 @@ where
         };
         #[cfg(not(feature = "progress"))]
         let finish_overall = |_failed: bool| {};
-        let client = match self.ensure_actor_client().await {
+        let mut options = options;
+        let pre_resolved = options.resolved_config.take();
+
+        // Resolve config once. A pre-resolved config reuses the caller's merged
+        // document (no file read, no Nickel evaluation); otherwise this is the
+        // single load for the run.
+        let (unified, config_fingerprints, outermost_dir) = if let Some(resolved) = pre_resolved {
+            let resolved = *resolved;
+            (resolved.unified, resolved.config_fingerprints, resolved.outermost_dir)
+        } else {
+            // The run's documents are discovered once, and both the load and the
+            // run's outermost directory are derived from that one list, so the
+            // directory cannot disagree with what was loaded.
+            let config_paths = match discover_config_paths(self.storage_paths()) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    finish_overall(true);
+                    return Err(error);
+                }
+            };
+            // Fingerprinted before the merge reads them: a file that changes after
+            // this read leaves the cached value stale, and the maintenance pass's
+            // comparison then forces a reload instead of reusing it.
+            let config_fingerprints = match config_source_fingerprints(&config_paths) {
+                Ok(fingerprints) => fingerprints,
+                Err(error) => {
+                    finish_overall(true);
+                    return Err(error);
+                }
+            };
+            let unified = match load_unified_config_with_override(
+                &config_paths,
+                options.decoded_config_document.as_deref(),
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    finish_overall(true);
+                    return Err(error);
+                }
+            };
+            let outermost_dir =
+                outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
+            (unified, config_fingerprints, outermost_dir)
+        };
+
+        let client = match self.ensure_actor_client(Some(&unified)).await {
             Ok(client) => client,
             Err(error) => {
                 finish_overall(true);
@@ -598,41 +740,15 @@ where
         let gate = self.state_gate.lock().await;
         drop(waiting);
         let _gate = gate;
-        // The run's documents are discovered once, and both the load and the
-        // run's outermost directory are derived from that one list, so the
-        // directory cannot disagree with what was loaded.
-        let config_paths = match discover_config_paths(self.storage_paths()) {
-            Ok(paths) => paths,
-            Err(error) => {
-                finish_overall(true);
-                return Err(error);
-            }
-        };
-        // Fingerprinted before the merge reads them: a file that changes after
-        // this read leaves the cached value stale, and the maintenance pass's
-        // comparison then forces a reload instead of reusing it.
-        let config_fingerprints = match config_source_fingerprints(&config_paths) {
-            Ok(fingerprints) => fingerprints,
-            Err(error) => {
-                finish_overall(true);
-                return Err(error);
-            }
-        };
-        let (unified, fresh_state) = match load_unified_config_and_state_async(
-            &*self.cas,
-            self.storage_paths(),
-            &config_paths,
-            &self.runtime_gate,
-            options.decoded_config_document.as_deref(),
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(error) => {
-                finish_overall(true);
-                return Err(error);
-            }
-        };
+        let fresh_state =
+            match load_state_only_async(&*self.cas, self.storage_paths(), &self.runtime_gate).await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    finish_overall(true);
+                    return Err(error);
+                }
+            };
         // Hand the merged configuration to the background maintenance pass,
         // which needs the same document and would otherwise evaluate it again
         // from the files. The fingerprints make the handoff a content decision:
@@ -641,13 +757,12 @@ where
             unified: unified.clone(),
             fingerprints: config_fingerprints,
         });
-        let mut options = options;
         // The run directory is allocated before the workflow starts: a caller
         // can announce it, and one that supplies none gets it here so a
         // successful run always reports where its outputs live. An allocation
         // failure is a warning, never a failed run.
         let (prepared_run, allocation_warning) =
-            self.take_or_prepare_step_outputs_run(&mut options);
+            self.take_or_prepare_step_outputs_run(&mut options, &unified, &outermost_dir);
         // Seed the in-memory state from the freshly loaded file state when no
         // session state exists yet, so the actor receives the latest cached
         // instances from disk.
@@ -667,21 +782,13 @@ where
                 std::mem::take(&mut *guard)
             }
         };
-        // The directory holding the outermost document this run loads is
-        // derived from the same list the run loaded, not from a second
-        // discovery pass and not from the caller: a second pass could see a
-        // document appear or disappear between the two reads and move the
-        // root, and a caller-supplied directory could name a place the run
-        // never loaded from.
-        let outermost_dir =
-            outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
         // The resolved policy and export root are read before the config and
         // outermost dir are moved into the actor.
-        let step_output_policy = unified.runtime.step_outputs;
-        let step_outputs_root = crate::outputs::resolve_step_outputs_root(
-            &unified.runtime.paths.step_outputs,
+        let step_output_policy = unified.runtime.conductor.step_outputs;
+        let step_outputs_root = Self::resolve_step_outputs_root_from_runtime(
+            &unified.runtime,
             &outermost_dir,
-            crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
+            &self.storage_paths,
         );
         let (mut summary, mut updated_state) = match client
             .run_workflow(
@@ -689,7 +796,7 @@ where
                 options,
                 unified,
                 state,
-                outermost_dir,
+                outermost_dir.clone(),
                 self.instance_key_mode.clone(),
             )
             .await
@@ -743,7 +850,7 @@ where
     ///
     /// Returns an error when the actor is unreachable.
     pub async fn get_runtime_diagnostics(&self) -> Result<RuntimeDiagnostics, ConductorError> {
-        let client = self.ensure_actor_client().await?;
+        let client = self.ensure_actor_client(None).await?;
         client.runtime_diagnostics().await
     }
 
@@ -1154,6 +1261,7 @@ where
         let platform_key = crate::config::host_platform_inherited_env_var_key();
         let inherited_names = unified
             .runtime
+            .conductor
             .environment
             .platform_inherited_env_vars
             .env_names_for(platform_key)
@@ -1184,7 +1292,9 @@ where
     /// Exports configuration schemas to a directory.
     ///
     /// Writes the embedded Nickel contract sources — the registry `mod.ncl` and
-    /// every version file it imports — into `output`, creating it if necessary.
+    /// every version file it imports — and the conductor-owned JSON schemas
+    /// (including CAS-owned metadata schemas) into `output`, creating it if
+    /// necessary.
     ///
     /// A reader of the directory therefore sees exactly the sources this build
     /// evaluates a document against, and the directory evaluates on its own.
@@ -1194,16 +1304,7 @@ where
     /// Returns [`ConductorError::Io`] when the output directory cannot be
     /// created or schema files cannot be written.
     pub fn export_schemas(&self, output: &Path) -> Result<(), ConductorError> {
-        std::fs::create_dir_all(output).map_err(|source| ConductorError::Io {
-            operation: "creating schema export directory".to_string(),
-            path: output.to_path_buf(),
-            source,
-        })?;
-
-        let written = write_contract_schema_sources(output)?;
-        prune_stale_top_level_schema_files(output, &written)?;
-        prune_stale_generated_schema_dirs(output)?;
-        Ok(())
+        crate::schema_export::export_config_contracts(output)
     }
 
     /// Runs garbage collection on the orchestration state and CAS.
@@ -1247,15 +1348,15 @@ where
     /// Panics if the in-memory orchestration state mutex is poisoned.
     pub async fn run_gc(&self) -> Result<crate::gc::ConductorGcReport, ConductorError> {
         ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
-        let client = self.ensure_actor_client().await?;
         let unified = load_unified_config(self.storage_paths())?;
+        let client = self.ensure_actor_client(Some(&unified)).await?;
         let waiting = ForegroundWaiter::enter(&self.foreground_waiters);
         let gate = self.state_gate.lock().await;
         drop(waiting);
         let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
-        let ttl_seconds = unified.runtime.lifecycle.instance_ttl_seconds;
+        let ttl_seconds = unified.runtime.conductor.instance_ttl_seconds;
         let (mut new_state, report) = client.run_gc(state, unified, ttl_seconds).await?;
         // A state file written by an earlier boot can carry no verifier. The
         // boot that resolved this facade's key mode is the one whose verifier
@@ -1572,8 +1673,7 @@ where
     let _gate = gate.lock().await;
     let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
-    let maintenance_interval_seconds =
-        unified.runtime.lifecycle.conductor_maintenance_interval_seconds;
+    let maintenance_interval_seconds = unified.runtime.conductor.maintenance_interval_seconds;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
         && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
@@ -1600,7 +1700,7 @@ where
         cas,
         &mut snapshot,
         &unified,
-        unified.runtime.lifecycle.instance_ttl_seconds,
+        unified.runtime.conductor.instance_ttl_seconds,
         cursor.as_ref(),
         stop,
     )
@@ -1617,192 +1717,19 @@ where
             Ok((MaintenancePassOutcome::Completed { config_reused }, maintenance_interval_seconds))
         }
         crate::gc::StateGcOutcome::Paused { cursor } => {
+            let schema_ref = Some(mediapm_utils::path::relative_json_ref(
+                cursor_path,
+                &paths.conductor_schema_dir.join("maintenance-cursor").join("v1.schema.json"),
+            ));
             if let Err(error) =
-                crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor).await
+                crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)
+                    .await
             {
                 tracing::warn!("could not save conductor maintenance cursor: {error}");
             }
             Ok((MaintenancePassOutcome::Paused, maintenance_interval_seconds))
         }
     }
-}
-
-fn is_generated_ncl_schema_name(name: &str) -> bool {
-    let path = std::path::Path::new(name);
-    let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) else {
-        return false;
-    };
-    if !extension.eq_ignore_ascii_case("ncl") {
-        return false;
-    }
-    let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
-        return false;
-    };
-    if stem.eq_ignore_ascii_case("mod") {
-        return true;
-    }
-    let Some(digits) = stem.strip_prefix('v').or_else(|| stem.strip_prefix('V')) else {
-        return false;
-    };
-    !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
-}
-
-fn remove_stale_schema_file(path: &std::path::Path) -> Result<(), ConductorError> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(ConductorError::Io {
-                operation: "removing stale schema export file".to_string(),
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn prune_empty_schema_dir(path: &std::path::Path) -> Result<(), ConductorError> {
-    match std::fs::remove_dir(path) {
-        Ok(()) => {}
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-        Err(source) => {
-            return Err(ConductorError::Io {
-                operation: "removing stale schema export dir".to_string(),
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn write_contract_schema_sources(
-    output: &Path,
-) -> Result<std::collections::BTreeSet<std::path::PathBuf>, ConductorError> {
-    // The registry imports its version files by name, so the export has to
-    // carry every one of them: a directory holding `mod.ncl` without a file
-    // it imports cannot be evaluated, which is the only reason to write it.
-    let mut written: std::collections::BTreeSet<std::path::PathBuf> =
-        std::collections::BTreeSet::new();
-    for (filename, source) in versions::contract_sources() {
-        let dest = output.join(filename);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
-                operation: "creating schema export directory".to_string(),
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let bytes = source.as_bytes();
-        if std::fs::read(&dest).is_ok_and(|existing| existing == bytes) {
-            written.insert(dest);
-            continue;
-        }
-        mediapm_utils::fs::write_bytes_atomically(&dest, bytes).map_err(|source| {
-            ConductorError::Io {
-                operation: "writing schema file".to_string(),
-                path: dest.clone(),
-                source,
-            }
-        })?;
-        written.insert(dest);
-    }
-    Ok(written)
-}
-
-fn prune_stale_top_level_schema_files(
-    output: &Path,
-    written: &std::collections::BTreeSet<std::path::PathBuf>,
-) -> Result<(), ConductorError> {
-    for entry in std::fs::read_dir(output).map_err(|source| ConductorError::Io {
-        operation: "reading schema export directory".to_string(),
-        path: output.to_path_buf(),
-        source,
-    })? {
-        let entry = entry.map_err(|source| ConductorError::Io {
-            operation: "reading schema export directory entry".to_string(),
-            path: output.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path();
-        if written.contains(&path) {
-            continue;
-        }
-        let file_type = entry.file_type().map_err(|source| ConductorError::Io {
-            operation: "reading schema export directory entry type".to_string(),
-            path: path.clone(),
-            source,
-        })?;
-        if !file_type.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if is_generated_ncl_schema_name(name) {
-            remove_stale_schema_file(&path)?;
-        }
-    }
-    Ok(())
-}
-
-fn prune_stale_generated_schema_dir(dir: &std::path::Path) -> Result<(), ConductorError> {
-    match std::fs::read_dir(dir) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|source| ConductorError::Io {
-                    operation: "reading stale schema export directory entry".to_string(),
-                    path: dir.to_path_buf(),
-                    source,
-                })?;
-                let path = entry.path();
-                let file_type = entry.file_type().map_err(|source| ConductorError::Io {
-                    operation: "reading stale schema export directory entry type".to_string(),
-                    path: path.clone(),
-                    source,
-                })?;
-                if !file_type.is_file() {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if is_generated_ncl_schema_name(name) {
-                    remove_stale_schema_file(&path)?;
-                }
-            }
-            prune_empty_schema_dir(dir)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(ConductorError::Io {
-                operation: "reading stale schema export directory".to_string(),
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn prune_stale_generated_schema_dirs(output: &Path) -> Result<(), ConductorError> {
-    for old_dir_name in [
-        "versions",
-        "shared",
-        "document",
-        "runtime",
-        "hierarchy",
-        "auth",
-        "media",
-        "tools",
-        "workflows",
-    ] {
-        prune_stale_generated_schema_dir(&output.join(old_dir_name))?;
-    }
-    Ok(())
 }
 
 /// Loads the merged unified configuration (no state file read).
@@ -1892,6 +1819,56 @@ fn unified_config_for_pass(
     Ok((unified, false))
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNIFIED_CONFIG_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Takes and resets the per-thread count of unified config resolutions.
+///
+/// Test-only: proves a preloaded workflow path reused config instead of loading
+/// it again.
+#[cfg(test)]
+pub(crate) fn take_unified_config_resolutions() -> usize {
+    UNIFIED_CONFIG_RESOLUTIONS.with(|count| {
+        let value = count.get();
+        count.set(0);
+        value
+    })
+}
+
+fn record_unified_config_resolution() {
+    #[cfg(test)]
+    {
+        let n = UNIFIED_CONFIG_RESOLUTIONS.with(|count| {
+            let value = count.get();
+            count.set(value + 1);
+            value + 1
+        });
+        assert!(n != 2, "config resolution #{n}");
+    }
+}
+
+/// Merges config sources once, optionally overriding the generated document.
+///
+/// The load is counted so tests can prove pre-resolved workflow paths do not
+/// reload config.
+fn load_unified_config_with_override(
+    config_paths: &[ConfigSource],
+    decoded_config_document: Option<&crate::api::DecodedConfigDocument>,
+) -> Result<UnifiedNickelDocument, ConductorError> {
+    record_unified_config_resolution();
+    let merged = match decoded_config_document {
+        Some(decoded) => versions::merge_document_sources_with_override(
+            config_paths,
+            &decoded.path,
+            decoded.document.clone(),
+        )?,
+        None => versions::merge_document_sources(config_paths)?,
+    };
+    Ok(merged.to_unified())
+}
+
 /// Loads the merged unified configuration from an already-discovered document
 /// list.
 ///
@@ -1907,8 +1884,7 @@ fn unified_config_for_pass(
 fn load_unified_config_from_paths(
     config_paths: &[ConfigSource],
 ) -> Result<UnifiedNickelDocument, ConductorError> {
-    let merged = versions::merge_document_sources(config_paths)?;
-    Ok(merged.to_unified())
+    load_unified_config_with_override(config_paths, None)
 }
 
 /// Resolves the conductor runtime policy from config documents alone.
@@ -1924,32 +1900,12 @@ pub(crate) fn load_runtime_config_from_paths(
     Ok(load_unified_config_from_paths(config_paths)?.runtime)
 }
 
-/// Loads the unified configuration and persisted orchestration state.
-///
-/// `config_paths` is the list the caller discovered once and also derives the
-/// run's outermost directory from.
-async fn load_unified_config_and_state_async<C: CasApi>(
+async fn load_state_only_async<C: CasApi>(
     cas: &C,
     storage_paths: &RuntimeStoragePaths,
-    config_paths: &[ConfigSource],
     runtime_gate: &Arc<DirGate>,
-    decoded_config_document: Option<&crate::api::DecodedConfigDocument>,
-) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
-    // A caller that just wrote the generated document hands it over decoded;
-    // merging it in place of the file keeps the run on the same content
-    // without a second Nickel evaluation of it.
-    let merged = match decoded_config_document {
-        Some(decoded) => versions::merge_document_sources_with_override(
-            config_paths,
-            &decoded.path,
-            decoded.document.clone(),
-        )?,
-        None => versions::merge_document_sources(config_paths)?,
-    };
-    let unified = merged.to_unified();
-    let state =
-        load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default();
-    Ok((unified, state))
+) -> Result<ConductorState, ConductorError> {
+    Ok(load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default())
 }
 
 /// Loads the persisted conductor state from the state file, if present.
@@ -2370,16 +2326,19 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     let config_dir = outermost_config_dir(&user_sources, conductor_dir);
     let step_outputs_root = crate::outputs::step_outputs_root(conductor_dir);
     let step_outputs = path_relative_to(&step_outputs_root, &config_dir);
+    let default_conductor_dir = path_relative_to(conductor_dir, &config_dir);
+    let default_cache_dir = path_relative_to(&conductor_dir.join("cache"), &config_dir);
     let default_conductor_config =
         path_relative_to(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME), &config_dir);
-    let default_conductor_generated_config =
-        path_relative_to(&conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME), &config_dir);
     let default_conductor_state_config =
-        path_relative_to(&conductor_dir.join("conductor.state.json"), &config_dir);
-    let default_conductor_schema_dir = path_relative_to(&conductor_dir.join("config"), &config_dir);
+        path_relative_to(&conductor_dir.join("state.json"), &config_dir);
+    let default_conductor_schema_dir =
+        path_relative_to(&conductor_dir.join("config").join("conductor"), &config_dir);
     let default_env_file = path_relative_to(&conductor_dir.join(".env"), &config_dir);
-    let default_env_generated_file =
-        path_relative_to(&conductor_dir.join(".env.generated"), &config_dir);
+    let default_gitignore = path_relative_to(&conductor_dir.join(".gitignore"), &config_dir);
+    let default_env_example = path_relative_to(&conductor_dir.join(".env.example"), &config_dir);
+    let default_cas_store_dir = path_relative_to(&conductor_dir.join("store"), &config_dir);
+    let default_tools_dir = path_relative_to(&conductor_dir.join("tools"), &config_dir);
 
     if user_sources.is_empty() {
         write_user_document(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME))?;
@@ -2389,26 +2348,38 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     // discovered sources, and feeding it back in would resurrect a value the
     // owner just deleted.
     let mut policy = versions::merge_document_sources(&user_sources)?;
-    if policy.runtime.paths.step_outputs.as_os_str().is_empty() {
-        policy.runtime.paths.step_outputs = step_outputs;
+    if policy.runtime.paths.conductor_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_dir = default_conductor_dir;
     }
-    if policy.runtime.paths.conductor_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_config = default_conductor_config;
+    if policy.runtime.paths.conductor_cache_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_cache_dir = default_cache_dir;
     }
-    if policy.runtime.paths.conductor_generated_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_generated_config = default_conductor_generated_config;
-    }
-    if policy.runtime.paths.conductor_state_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_state_config = default_conductor_state_config;
+    if policy.runtime.paths.conductor_config_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_config_file = default_conductor_config;
     }
     if policy.runtime.paths.conductor_schema_dir.as_os_str().is_empty() {
         policy.runtime.paths.conductor_schema_dir = default_conductor_schema_dir;
     }
-    if policy.runtime.paths.env_file.as_os_str().is_empty() {
-        policy.runtime.paths.env_file = default_env_file;
+    if policy.runtime.paths.conductor_state_config_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_state_config_file = default_conductor_state_config;
     }
-    if policy.runtime.paths.env_generated_file.as_os_str().is_empty() {
-        policy.runtime.paths.env_generated_file = default_env_generated_file;
+    if policy.runtime.paths.conductor_env_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_file = default_env_file;
+    }
+    if policy.runtime.paths.conductor_step_outputs_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_step_outputs_dir = step_outputs;
+    }
+    if policy.runtime.paths.conductor_gitignore_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_gitignore_file = default_gitignore;
+    }
+    if policy.runtime.paths.conductor_env_example_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_example_file = default_env_example;
+    }
+    if policy.runtime.paths.cas_store_dir.as_os_str().is_empty() {
+        policy.runtime.paths.cas_store_dir = default_cas_store_dir;
+    }
+    if policy.runtime.paths.conductor_provisioned_tools_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_provisioned_tools_dir = default_tools_dir;
     }
     let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
     write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
@@ -2577,11 +2548,9 @@ mod tests {
             None,
         );
 
-        assert_eq!(conductor.step_outputs_root().expect("root"), runtime_root.join("outputs"));
-        assert!(
-            !conductor.step_outputs_root().expect("root").exists(),
-            "announcing the root must not create it"
-        );
+        let root = conductor.step_outputs_root().expect("root");
+        assert_eq!(root, runtime_root.join("outputs"));
+        assert!(!root.exists(), "announcing the root must not create it");
     }
 
     /// A configured step-outputs root is read from runtime config.
@@ -2590,7 +2559,7 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom_root = dir.path().join("custom-outputs");
         let content = format!(
-            "{{ version = 12, runtime = {{ paths = {{ step_outputs = \"{}\" }} }} }}\n",
+            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{}\" }} }} }}\n",
             custom_root.display()
         );
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
@@ -2603,6 +2572,7 @@ mod tests {
         );
 
         assert_eq!(conductor.step_outputs_root().expect("root"), custom_root);
+        let _ = take_unified_config_resolutions();
         let prepared = conductor.prepare_step_outputs_run().expect("run dir");
         assert!(
             prepared.dir().starts_with(&custom_root),
@@ -2624,13 +2594,99 @@ mod tests {
         );
 
         let first = conductor.prepare_step_outputs_run().expect("first run dir");
+        let _ = take_unified_config_resolutions();
         let second = conductor.prepare_step_outputs_run().expect("second run dir");
 
         assert!(first.dir().is_dir());
         assert!(second.dir().is_dir());
         assert_ne!(first.dir(), second.dir(), "two runs never share a directory");
-        assert!(first.dir().starts_with(conductor.step_outputs_root().expect("root")));
-        assert!(second.dir().starts_with(conductor.step_outputs_root().expect("root")));
+        let _ = take_unified_config_resolutions();
+        let root = conductor.step_outputs_root().expect("root");
+        assert!(first.dir().starts_with(&root));
+        assert!(second.dir().starts_with(&root));
+    }
+
+    /// A pre-resolved config is loaded once and reused by multiple workflow
+    /// runs and prepared step-output directories.
+    #[tokio::test]
+    async fn resolved_workflow_config_reuses_one_config_resolution_across_runs() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let _ = take_unified_config_resolutions();
+        let resolved = conductor.resolve_workflow_config(None).expect("resolve config once");
+        assert_eq!(take_unified_config_resolutions(), 1, "explicit resolution loads config once");
+
+        let prepared = conductor
+            .prepare_step_outputs_run_for_config(&resolved)
+            .expect("prepare from resolved config");
+        assert!(prepared.dir().is_dir());
+
+        let _ = take_unified_config_resolutions();
+        let first = conductor
+            .run_workflow(
+                "default",
+                RunWorkflowOptions {
+                    resolved_config: Some(Box::new(resolved.clone())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("first pre-resolved run");
+        let after_first = take_unified_config_resolutions();
+        let second = conductor
+            .run_workflow(
+                "default",
+                RunWorkflowOptions {
+                    resolved_config: Some(Box::new(resolved)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("second pre-resolved run");
+        let after_second = take_unified_config_resolutions();
+        assert_eq!(first.failed_steps, 0);
+        assert_eq!(second.failed_steps, 0);
+        assert_eq!((after_first, after_second), (0, 0), "pre-resolved runs must not reload config");
+    }
+
+    /// A pre-resolved run uses the resolved config even when the config file
+    /// is corrupted after resolution.
+    #[tokio::test]
+    async fn pre_resolved_run_survives_config_file_corruption() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let resolved = conductor.resolve_workflow_config(None).expect("resolve config");
+        std::fs::write(dir.path().join("conductor.ncl"), "not nickel = [").expect("corrupt config");
+
+        let prepared = conductor
+            .prepare_step_outputs_run_for_config(&resolved)
+            .expect("prepare must use resolved config");
+        assert!(prepared.dir().is_dir());
+
+        let summary = conductor
+            .run_workflow(
+                "default",
+                RunWorkflowOptions {
+                    resolved_config: Some(Box::new(resolved)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("pre-resolved run must not re-read config");
+        assert_eq!(summary.failed_steps, 0);
     }
 
     /// A keyed boot must record its verifier in the state file after a run.
@@ -2732,8 +2788,8 @@ mod tests {
     }
 
     /// The run reads `runtime.step_outputs` from the unified config: a
-    /// `save = false` policy still allocates and reports the run folder but
-    /// writes nothing into it.
+    /// `save = false` policy still allocates and reports the run folder and
+    /// always writes a manifest, but exports no captured payload files.
     #[tokio::test]
     async fn save_false_in_the_runtime_config_writes_no_step_outputs() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -2754,11 +2810,19 @@ mod tests {
             .expect("workflow run");
 
         let outputs = summary.step_outputs_dir.expect("the run still reports its folder");
-        assert_eq!(
-            std::fs::read_dir(&outputs).expect("run dir").count(),
-            0,
-            "save = false must write no manifest or captured file"
-        );
+        let manifest_path = outputs.join("manifest.json");
+        assert!(manifest_path.is_file(), "save = false must still write a manifest");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+                .expect("manifest json");
+        assert_eq!(manifest["version"], 1);
+        assert_eq!(manifest["outputs"], serde_json::json!([]));
+        let file_count = std::fs::read_dir(&outputs)
+            .expect("run dir")
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name() != "manifest.json")
+            .count();
+        assert_eq!(file_count, 0, "save = false must write no captured file");
         conductor.shutdown().await.expect("conductor shutdown");
     }
 
@@ -2790,6 +2854,7 @@ mod tests {
             .await
             .expect("housekeeping problems must not fail the run");
 
+        let _ = take_unified_config_resolutions();
         let allocation_error = conductor
             .prepare_step_outputs_run()
             .expect_err("the blocked root must fail allocation, or this test pins nothing");
@@ -2834,6 +2899,7 @@ mod tests {
         );
         let prepared = conductor.prepare_step_outputs_run().expect("prepared run dir");
         let expected = prepared.dir().to_path_buf();
+        let _ = take_unified_config_resolutions();
         let options = crate::RunWorkflowOptions {
             step_outputs_request: crate::StepOutputsRequest::Prepared(Box::new(prepared)),
             ..crate::RunWorkflowOptions::default()
@@ -2841,6 +2907,7 @@ mod tests {
 
         let summary = conductor.run_workflow("default", options).await.expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         assert_eq!(summary.step_outputs_dir.as_deref(), Some(expected.as_path()));
         assert_eq!(
             run_dir_count(&conductor.step_outputs_root().expect("root")),
@@ -2871,6 +2938,7 @@ mod tests {
 
         let summary = conductor.run_workflow("default", options).await.expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         assert!(summary.step_outputs_dir.is_none(), "no folder was allocated");
         assert_eq!(
             summary.warnings,
@@ -2902,6 +2970,7 @@ mod tests {
             .await
             .expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         let outputs = summary.step_outputs_dir.expect("the run allocated a folder");
         assert!(outputs.is_dir(), "the reported folder exists: {}", outputs.display());
         assert_eq!(run_dir_count(&conductor.step_outputs_root().expect("root")), 1);
@@ -3309,10 +3378,8 @@ mod tests {
             }],
             ..NickelDocument::default()
         };
-        let doc = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig { step_outputs, ..doc.runtime },
-            ..doc
-        };
+        let mut doc = doc;
+        doc.runtime.conductor.step_outputs = step_outputs;
         std::fs::write(
             dir.join("conductor.ncl"),
             versions::encode_document(doc).expect("encode config"),
@@ -3520,7 +3587,7 @@ mod tests {
     #[test]
     fn lifecycle_settings_read_from_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let content = "{ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 7, conductor_maintenance_interval_seconds = 9, provisioned_tool_ttl_seconds = 0 } } }\n";
+        let content = "{ version = 14, runtime = { cas = { maintenance_interval_seconds = 11, reconstructed_cache_ttl_seconds = 13 }, conductor = { instance_ttl_seconds = 7, maintenance_interval_seconds = 9, provisioned_tools = { ttl_seconds = 0 } } } }\n";
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
         std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
         let paths = RuntimeStoragePaths::new(dir.path());
@@ -3528,9 +3595,11 @@ mod tests {
             load_unified_config_from_paths(&discover_config_paths(&paths).expect("paths"))
                 .expect("config")
                 .runtime;
-        assert_eq!(runtime.lifecycle.instance_ttl_seconds, 7);
-        assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 9);
-        assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 0);
+        assert_eq!(runtime.conductor.instance_ttl_seconds, 7);
+        assert_eq!(runtime.conductor.maintenance_interval_seconds, 9);
+        assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 0);
+        assert_eq!(runtime.cas.maintenance_interval_seconds, 11);
+        assert_eq!(runtime.cas.reconstructed_cache_ttl_seconds, 13);
     }
 
     /// A save publishes the whole document and leaves no temporary file.
@@ -4004,6 +4073,9 @@ mod tests {
             "no pass may start before a run has finished",
         );
 
+        // The background task's startup config load shares this thread-local under
+        // #[tokio::test]'s current-thread runtime.
+        let _ = take_unified_config_resolutions();
         conductor
             .run_workflow("default", crate::RunWorkflowOptions::default())
             .await
@@ -4049,6 +4121,7 @@ mod tests {
         );
 
         write_single_workflow_config(dir.path(), "rewritten");
+        let _ = take_unified_config_resolutions();
         let (third, reused) = unified_config_for_pass(&config_paths, &cached).expect("third load");
         assert!(!reused, "a rewritten source forces a reload");
         assert!(third.workflows.contains_key("rewritten"), "the reload carries the new content");
@@ -4730,6 +4803,7 @@ mod tests {
             .await
             .expect("initial workflow run");
 
+        let _ = take_unified_config_resolutions();
         let mut state = conductor.get_state().expect("state");
         let v7_key = downgrade_step_a_instance_to_v7(&mut state);
         conductor.replace_resolved_state(state).expect("replace downgraded state");
@@ -4824,6 +4898,7 @@ mod tests {
         );
 
         // Exact catalog key resolves (then fails because builtins have no process).
+        let _ = take_unified_config_resolutions();
         let err = conductor
             .run_tool_passthrough("mediapm.tools.echo@somehash", &[])
             .await
@@ -4923,8 +4998,8 @@ mod tests {
             "environment",
             "conductor",
             "paths",
-            "lifecycle",
             "cas",
+            "provisioned_tools",
             "step_outputs",
             "instance_key_secret",
         ] {
@@ -5023,51 +5098,52 @@ mod tests {
         let generated_document = versions::decode_document(&generated_bytes)
             .unwrap_or_else(|error| panic!("generated document must decode: {error}"));
         assert_eq!(
-            generated_document.runtime.paths.step_outputs,
+            generated_document.runtime.paths.conductor_step_outputs_dir,
             PathBuf::from("outputs"),
             "the omitted step-output path is written resolved, relative to the config dir"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_config,
+            generated_document.runtime.paths.conductor_config_file,
             PathBuf::from("conductor.ncl"),
-            "omitted conductor_config is resolved to the standalone default"
+            "omitted conductor_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_generated_config,
-            PathBuf::from("conductor.generated.ncl"),
-            "omitted conductor_generated_config is resolved to the standalone default"
-        );
-        assert_eq!(
-            generated_document.runtime.paths.conductor_state_config,
-            PathBuf::from("conductor.state.json"),
-            "omitted conductor_state_config is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_state_config_file,
+            PathBuf::from("state.json"),
+            "omitted conductor_state_config_file is resolved to the standalone default"
         );
         assert_eq!(
             generated_document.runtime.paths.conductor_schema_dir,
-            PathBuf::from("config"),
+            PathBuf::from("config/conductor"),
             "omitted conductor_schema_dir is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.env_file,
+            generated_document.runtime.paths.conductor_env_file,
             PathBuf::from(".env"),
-            "omitted env_file is resolved to the standalone default"
+            "omitted conductor_env_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.env_generated_file,
-            PathBuf::from(".env.generated"),
-            "omitted env_generated_file is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_gitignore_file,
+            PathBuf::from(".gitignore"),
+            "omitted conductor_gitignore_file is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.cas_store_dir,
+            PathBuf::from("store"),
+            "omitted cas_store_dir is resolved to the standalone default"
         );
         let source = String::from_utf8(generated_bytes.clone()).expect("nickel source is utf-8");
-        for group in [
+        for group in ["cas", "conductor", "paths"] {
+            assert!(source.contains(&format!("{group} =")), "{group} must be stated: {source}");
+        }
+        for field in [
             "environment",
-            "conductor",
-            "paths",
-            "lifecycle",
-            "cas",
             "step_outputs",
             "instance_key_secret",
+            "conductor_step_outputs_dir",
+            "cas_store_dir",
         ] {
-            assert!(source.contains(&format!("{group} =")), "{group} must be stated: {source}");
+            assert!(source.contains(&format!("{field} =")), "{field} must be stated: {source}");
         }
 
         let generated_modified = std::fs::metadata(&generated)
@@ -5107,16 +5183,9 @@ mod tests {
         let conductor_dir = tmp.path().join(".conductor");
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
         let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
-        let user_document = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                lifecycle: crate::config::RuntimeLifecycleConfig {
-                    instance_ttl_seconds: 42,
-                    ..crate::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
-            ..NickelDocument::default()
-        };
+        let mut runtime = crate::config::ConductorRuntimeConfig::default();
+        runtime.conductor.instance_ttl_seconds = 42;
+        let user_document = NickelDocument { runtime, ..NickelDocument::default() };
         std::fs::write(
             &user,
             versions::encode_document(user_document).expect("encode the user document"),
@@ -5132,23 +5201,16 @@ mod tests {
                 .expect("generated document decodes")
         };
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             42,
             "the generated document reflects the user's non-default value"
         );
 
         // A hand edit to the generated file is replaced by the user policy,
         // not merged back into it.
-        let tampered = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                lifecycle: crate::config::RuntimeLifecycleConfig {
-                    instance_ttl_seconds: 7,
-                    ..crate::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
-            ..NickelDocument::default()
-        };
+        let mut tampered_runtime = crate::config::ConductorRuntimeConfig::default();
+        tampered_runtime.conductor.instance_ttl_seconds = 7;
+        let tampered = NickelDocument { runtime: tampered_runtime, ..NickelDocument::default() };
         std::fs::write(
             &generated_path,
             versions::encode_generated_document(tampered).expect("encode the tampered document"),
@@ -5157,7 +5219,7 @@ mod tests {
 
         ensure_config_documents(&paths).expect("rewrite the generated document");
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             42,
             "the generated file is not an input to its own rewrite"
         );
@@ -5174,7 +5236,7 @@ mod tests {
         .expect("remove the user override");
         ensure_config_documents(&paths).expect("refresh after the user deletion");
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "a value deleted from the user document must fall back to the default, not be resurrected from the generated file"
         );

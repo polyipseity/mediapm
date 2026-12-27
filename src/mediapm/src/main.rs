@@ -30,9 +30,9 @@ use mediapm::output::{
 use mediapm::{
     MediaMetadataValue, MediaPmGlobalPaths, MediaPmPaths, MediaRuntimeStorage, MediaSourceSpec,
     MediaStep, MediaStepTool, OutputVariantValue, TransformInputValue, YtDlpOutputKind,
-    YtDlpOutputVariantConfig, ensure_global_directory_layout, global_tool_cache_clear,
-    global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
-    media_id_from_uri, resolve_effective_paths_for_root,
+    YtDlpOutputVariantConfig, ensure_global_directory_layout_with_overrides,
+    global_tool_cache_clear, global_tool_cache_prune_expired, global_tool_cache_status,
+    load_runtime_dotenv, media_id_from_uri, resolve_effective_paths_for_root,
 };
 #[cfg(feature = "media-tag-edit")]
 use mediapm_cli::InternalMediaTagEditArgs;
@@ -416,22 +416,20 @@ async fn main_cli() -> anyhow::Result<()> {
     // block with only these fields set would have produced.
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
-            conductor: mediapm_conductor::config::RuntimePathsConfig {
-                step_outputs: std::path::PathBuf::new(),
-                conductor_config: cli.conductor_config.clone().unwrap_or_default(),
-                conductor_generated_config: cli
-                    .conductor_generated_config
-                    .clone()
-                    .unwrap_or_default(),
-                conductor_state_config: cli.conductor_state_config.clone().unwrap_or_default(),
-                conductor_schema_dir: PathBuf::new(),
-                env_file: cli.env_file.clone().unwrap_or_default(),
-                env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
-            },
             mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
-            hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
-            mediapm_state_config: cli.media_state_config.clone().unwrap_or_default(),
+            mediapm_hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
+            mediapm_state_config_file: cli.media_state_config.clone().unwrap_or_default(),
             mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
+            conductor_config_file: cli.conductor_config.clone().unwrap_or_default(),
+            mediapm_generated_conductor_config_file: cli
+                .conductor_generated_config
+                .clone()
+                .unwrap_or_default(),
+            conductor_state_config_file: cli.conductor_state_config.clone().unwrap_or_default(),
+            conductor_schema_dir: PathBuf::new(),
+            conductor_env_file: cli.env_file.clone().unwrap_or_default(),
+            mediapm_env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
+            ..RuntimePathsConfig::default()
         },
         auth: mediapm::config::AuthConfig {
             file: cli.auth_file.clone().unwrap_or_default(),
@@ -440,7 +438,6 @@ async fn main_cli() -> anyhow::Result<()> {
         materialization: RuntimeMaterializationConfig::default(),
         cache_root_override: cli_user_tool_cache_dir.clone(),
         provisioned_tool_ttl_override: cli.provisioned_tool_ttl_seconds,
-
         ..MediaRuntimeStorage::default()
     };
     let _passthrough_rt = rt.clone();
@@ -780,7 +777,10 @@ async fn main_cli() -> anyhow::Result<()> {
         }
         Command::Global { command } => match command {
             GlobalCommand::Path => {
-                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
+                let paths = resolve_global_paths(
+                    cli_user_tool_cache_dir.as_deref(),
+                    cli.user_config_file.as_deref(),
+                )?;
                 println!(
                     "{}",
                     format_report_block(
@@ -790,18 +790,27 @@ async fn main_cli() -> anyhow::Result<()> {
                             ("user_tool_cache_dir", &paths.user_tool_cache_dir.display()),
                             ("tool_cache_store", &paths.tool_cache_store_dir.display()),
                             ("tool_cache_index", &paths.tool_cache_index.display()),
+                            ("user_config_dir", &paths.user_config_dir.display()),
+                            ("user_config_file", &paths.user_config_file.display()),
+                            ("user_config_schema_file", &paths.user_config_schema_file.display()),
                         ],
                     )
                 );
                 Ok(())
             }
             GlobalCommand::Init => {
-                ensure_global_directory_layout(cli_user_tool_cache_dir.as_deref())?;
-                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
+                let paths = ensure_global_directory_layout_with_overrides(
+                    cli_user_tool_cache_dir.as_deref(),
+                    cli.user_config_file.as_deref(),
+                )?;
                 print_result(
                     StatusIcon::Success,
                     "global dir initialized",
-                    &[("path", &paths.root_dir.display() as &dyn std::fmt::Display)],
+                    &[
+                        ("path", &paths.root_dir.display() as &dyn std::fmt::Display),
+                        ("user_config_dir", &paths.user_config_dir.display()),
+                        ("user_config_file", &paths.user_config_file.display()),
+                    ],
                     None,
                 );
                 Ok(())
@@ -877,21 +886,21 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            let (auth_auto_refresh, auth_identity_cache_ttl_seconds) =
+            let (auth_refresh_expired_login, auth_cache_ttl_seconds) =
                 mediapm::config::load_mediapm_document(&paths.mediapm_ncl).ok().map_or_else(
                     || {
                         (
-                            mediapm::config::defaults::default_auth_auto_refresh(),
-                            mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+                            mediapm::config::defaults::default_auth_refresh_expired_login(),
+                            mediapm::config::defaults::default_auth_cache_ttl_seconds(),
                         )
                     },
                     |doc| {
                         (
-                            doc.auth.auto_refresh.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_auto_refresh,
+                            doc.runtime.mediapm.auth.refresh_expired_login.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_refresh_expired_login,
                             ),
-                            doc.auth.identity_cache_ttl_seconds.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_identity_cache_ttl_seconds,
+                            doc.runtime.mediapm.auth.cache_ttl_seconds.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_cache_ttl_seconds,
                             ),
                         )
                     },
@@ -902,8 +911,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 invocation,
                 &paths.auth_file,
                 &prompt,
-                auth_auto_refresh,
-                auth_identity_cache_ttl_seconds,
+                auth_refresh_expired_login,
+                auth_cache_ttl_seconds,
             )
             .await
             {
@@ -927,15 +936,19 @@ async fn main_cli() -> anyhow::Result<()> {
 
 /// Resolves the global directory paths a `global` command reports or creates.
 ///
-/// Wraps [`MediaPmGlobalPaths::resolve`] so the two arms that print their result
-/// word one failure message: whichever way the resolution failed, the operator
-/// needs the directory name and not the internal reason.
+/// Wraps [`MediaPmGlobalPaths::resolve_with_overrides`] so callers share one
+/// failure message. The reported user config dir is derived from the resolved
+/// config file path (override wins over the platform default).
 fn resolve_global_paths(
     cache_root_override: Option<&std::path::Path>,
+    user_config_file_override: Option<&std::path::Path>,
 ) -> anyhow::Result<MediaPmGlobalPaths> {
-    MediaPmGlobalPaths::resolve(cache_root_override).ok_or_else(|| {
-        anyhow::anyhow!("could not resolve global user directory for this environment")
-    })
+    MediaPmGlobalPaths::resolve_with_overrides(cache_root_override, user_config_file_override)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not resolve global user cache or config directory for this environment"
+            )
+        })
 }
 
 /// Resolves the CLI recheck override a `sync` invocation asked for.

@@ -112,7 +112,7 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_union_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         (first.workflow.executed, first.materialize.missing),
         (2, 0),
@@ -159,7 +159,7 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
         );
     }
 
-    let second = sync_library_with_test_terminal(&mut service).await?;
+    let second = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         (second.workflow.executed, second.materialize.paths, second.materialize.missing),
         (0, 0, 0),
@@ -190,7 +190,7 @@ async fn step_output_folders_are_reported_without_end_of_sync_lines() -> Result<
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_union_workspace(&mut service, &uri).await?;
 
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         !summary.step_outputs_dirs.is_empty(),
         "both steps captured stdout, so the conductor writes a run folder: {summary:?}"
@@ -244,7 +244,7 @@ async fn conductor_step_output_warning_reaches_the_sync_summary() -> Result<(), 
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_union_workspace(&mut service, &uri).await?;
 
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         summary
             .warnings

@@ -40,6 +40,9 @@ impl std::ops::Deref for ProvisionedTool {
 /// Per-entry cached metadata.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Metadata {
+    /// JSON Schema reference (relative path). Accepted when present.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub(crate) schema: Option<String>,
     pub(crate) version: u32,
     pub(crate) content_map: BTreeMap<String, Hash>,
     /// When the entry was last used (Unix seconds), serialized as

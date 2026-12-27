@@ -297,34 +297,35 @@ struct MergeState {
     runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
     /// Winning declaration of the provisioned-tool payload staging default.
     runtime_provisioned_tool_payload_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
-    /// Winning declaration of the step-output directory.
-    runtime_step_outputs_path: Option<Ranked<String>>,
-    /// Winning declaration of the user conductor config path.
-    runtime_conductor_config_path: Option<Ranked<String>>,
-    /// Winning declaration of the generated conductor config path.
-    runtime_conductor_generated_config_path: Option<Ranked<String>>,
-    /// Winning declaration of the conductor state config path.
-    runtime_conductor_state_config_path: Option<Ranked<String>>,
-    /// Winning declaration of the conductor schema directory path.
-    runtime_conductor_schema_dir_path: Option<Ranked<String>>,
-    /// Winning declaration of the env file path.
-    runtime_env_file_path: Option<Ranked<String>>,
-    /// Winning declaration of the generated env file path.
-    runtime_env_generated_file_path: Option<Ranked<String>>,
-    /// Winning declaration of the instance TTL.
-    runtime_instance_ttl: Option<Ranked<u64>>,
-    /// Winning declaration of the conductor maintenance interval.
-    runtime_conductor_maintenance_interval: Option<Ranked<u64>>,
-    /// Winning declaration of the CAS maintenance interval.
-    runtime_cas_maintenance_interval: Option<Ranked<u64>>,
-    /// Winning declaration of the provisioned-tool TTL.
+    /// Winning declaration of provisioned-tool TTL.
     runtime_provisioned_tool_ttl: Option<Ranked<u64>>,
-    /// Winning declaration of the reconstructed-cache TTL.
-    runtime_cas_reconstructed_cache_ttl: Option<Ranked<u64>>,
-    /// Winning declaration of the verify-on-read policy.
-    runtime_verify_on_read: Option<Ranked<crate::config::VerifyOnReadConfig>>,
     /// Winning declaration of the step-output policy, compared resolved.
     runtime_step_output: Option<Ranked<ResolvedStepOutput>>,
+    /// Winning declaration of instance-key secret policy.
+    runtime_instance_key_secret: Option<Ranked<InstanceKeySecretConfigLatest>>,
+    /// Winning declaration of instance TTL.
+    runtime_instance_ttl: Option<Ranked<u64>>,
+    /// Winning declaration of conductor maintenance interval.
+    runtime_conductor_maintenance_interval: Option<Ranked<u64>>,
+    /// Winning declaration of CAS maintenance interval.
+    runtime_cas_maintenance_interval: Option<Ranked<u64>>,
+    /// Winning declaration of reconstructed-cache TTL.
+    runtime_cas_reconstructed_cache_ttl: Option<Ranked<u64>>,
+    /// Winning declaration of verify-on-read policy.
+    runtime_verify_on_read: Option<Ranked<crate::config::VerifyOnReadConfig>>,
+
+    runtime_path_cas_store_dir: Option<Ranked<String>>,
+    runtime_path_conductor_cache_dir: Option<Ranked<String>>,
+    runtime_path_conductor_config_file: Option<Ranked<String>>,
+    runtime_path_conductor_dir: Option<Ranked<String>>,
+    runtime_path_conductor_env_example_file: Option<Ranked<String>>,
+    runtime_path_conductor_env_file: Option<Ranked<String>>,
+    runtime_path_conductor_gitignore_file: Option<Ranked<String>>,
+    runtime_path_conductor_provisioned_tools_dir: Option<Ranked<String>>,
+    runtime_path_conductor_schema_dir: Option<Ranked<String>>,
+    runtime_path_conductor_state_config_file: Option<Ranked<String>>,
+    runtime_path_conductor_step_outputs_dir: Option<Ranked<String>>,
+
     /// Conflicts accumulated while merging.
     conflicts: Vec<MergeConflict>,
 }
@@ -345,20 +346,27 @@ impl MergeState {
 
             runtime_platform: None,
             runtime_provisioned_tool_payload_staging: None,
-            runtime_step_outputs_path: None,
-            runtime_conductor_config_path: None,
-            runtime_conductor_generated_config_path: None,
-            runtime_conductor_state_config_path: None,
-            runtime_conductor_schema_dir_path: None,
-            runtime_env_file_path: None,
-            runtime_env_generated_file_path: None,
+            runtime_provisioned_tool_ttl: None,
+            runtime_step_output: None,
+            runtime_instance_key_secret: None,
             runtime_instance_ttl: None,
             runtime_conductor_maintenance_interval: None,
             runtime_cas_maintenance_interval: None,
-            runtime_provisioned_tool_ttl: None,
             runtime_cas_reconstructed_cache_ttl: None,
             runtime_verify_on_read: None,
-            runtime_step_output: None,
+
+            runtime_path_cas_store_dir: None,
+            runtime_path_conductor_cache_dir: None,
+            runtime_path_conductor_config_file: None,
+            runtime_path_conductor_dir: None,
+            runtime_path_conductor_env_example_file: None,
+            runtime_path_conductor_env_file: None,
+            runtime_path_conductor_gitignore_file: None,
+            runtime_path_conductor_provisioned_tools_dir: None,
+            runtime_path_conductor_schema_dir: None,
+            runtime_path_conductor_state_config_file: None,
+            runtime_path_conductor_step_outputs_dir: None,
+
             conflicts: Vec::new(),
         }
     }
@@ -492,32 +500,114 @@ impl MergeState {
     }
 
     fn merge_runtime(&mut self, source: &SourceDocument) {
+        self.merge_runtime_conductor(source);
+        self.merge_runtime_cas(source);
+        self.merge_runtime_path_fields(source);
+    }
+
+    fn merge_runtime_conductor(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-
-        if let Some(platform_env) = &rt.environment.platform_inherited_env_vars {
+        if let Some(platform_env) = &rt.conductor.environment.platform_inherited_env_vars {
             fold_runtime(
                 &mut self.runtime_platform,
-                "platform_inherited_env_vars",
+                "conductor.environment.platform_inherited_env_vars",
                 rank,
                 path,
                 platform_env.clone(),
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.provisioned_tool_payload_staging {
+        if let Some(value) = rt.conductor.provisioned_tools.payload_staging_strategy {
             fold_runtime(
                 &mut self.runtime_provisioned_tool_payload_staging,
-                "conductor.provisioned_tool_payload_staging",
+                "conductor.provisioned_tools.payload_staging_strategy",
                 rank,
                 path,
                 value,
                 &mut self.conflicts,
             );
         }
-        self.merge_runtime_path_fields(source);
-        self.merge_runtime_lifecycle_fields(source);
+        if let Some(value) = rt.conductor.provisioned_tools.ttl_seconds {
+            fold_runtime(
+                &mut self.runtime_provisioned_tool_ttl,
+                "conductor.provisioned_tools.ttl_seconds",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.conductor.instance_ttl_seconds {
+            fold_runtime(
+                &mut self.runtime_instance_ttl,
+                "conductor.instance_ttl_seconds",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.conductor.maintenance_interval_seconds {
+            fold_runtime(
+                &mut self.runtime_conductor_maintenance_interval,
+                "conductor.maintenance_interval_seconds",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.conductor.step_outputs {
+            fold_runtime(
+                &mut self.runtime_step_output,
+                "conductor.step_outputs",
+                rank,
+                path,
+                ResolvedStepOutput(value),
+                &mut self.conflicts,
+            );
+        }
+        if let Some(stated) = rt.conductor.instance_key_secret {
+            let current = self
+                .runtime_instance_key_secret
+                .as_ref()
+                .map_or_else(InstanceKeySecretConfigLatest::default, |r| r.value);
+            let merged_secret = InstanceKeySecretConfigLatest {
+                use_secret: current.use_secret && stated.use_secret,
+                require_generated_format: current.require_generated_format
+                    && stated.require_generated_format,
+            };
+            self.runtime_instance_key_secret =
+                Some(Ranked { rank, path: path.to_path_buf(), value: merged_secret });
+        }
+    }
+
+    fn merge_runtime_cas(&mut self, source: &SourceDocument) {
+        let rank = source.rank();
+        let path = source.path();
+        let rt = &source.envelope.runtime;
+        if let Some(value) = rt.cas.maintenance_interval_seconds {
+            fold_runtime(
+                &mut self.runtime_cas_maintenance_interval,
+                "cas.maintenance_interval_seconds",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.cas.reconstructed_cache_ttl_seconds {
+            fold_runtime(
+                &mut self.runtime_cas_reconstructed_cache_ttl,
+                "cas.reconstructed_cache_ttl_seconds",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
         if let Some(value) = rt.cas.verify_on_read {
             fold_runtime(
                 &mut self.runtime_verify_on_read,
@@ -528,32 +618,6 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.step_outputs {
-            // Compare resolved policies: `{ save }` and
-            // `{ save, retention_seconds = 604800 }` are the same effective
-            // policy, so the wire difference between an unstated retention and
-            // the default must not read as a conflict.
-            fold_runtime(
-                &mut self.runtime_step_output,
-                "step_outputs",
-                rank,
-                path,
-                ResolvedStepOutput(value),
-                &mut self.conflicts,
-            );
-        }
-
-        // The secret policy is restrictive, not ranked: every document's
-        // `false` sticks and `true` never conflicts with the default.
-        let current = self.merged.runtime.instance_key_secret.unwrap_or_default();
-        let stated = rt.instance_key_secret.unwrap_or_default();
-        let merged_secret = InstanceKeySecretConfigLatest {
-            use_secret: current.use_secret && stated.use_secret,
-            require_generated_format: current.require_generated_format
-                && stated.require_generated_format,
-        };
-        self.merged.runtime.instance_key_secret =
-            (merged_secret != InstanceKeySecretConfigLatest::default()).then_some(merged_secret);
     }
 
     fn merge_runtime_path_fields(&mut self, source: &SourceDocument) {
@@ -561,73 +625,56 @@ impl MergeState {
         let path = source.path();
         let rt = &source.envelope.runtime;
         for (field, slot, value) in [
-            ("paths.step_outputs", &mut self.runtime_step_outputs_path, &rt.paths.step_outputs),
+            ("paths.cas_store_dir", &mut self.runtime_path_cas_store_dir, &rt.paths.cas_store_dir),
             (
-                "paths.conductor_config",
-                &mut self.runtime_conductor_config_path,
-                &rt.paths.conductor_config,
+                "paths.conductor_cache_dir",
+                &mut self.runtime_path_conductor_cache_dir,
+                &rt.paths.conductor_cache_dir,
             ),
             (
-                "paths.conductor_generated_config",
-                &mut self.runtime_conductor_generated_config_path,
-                &rt.paths.conductor_generated_config,
+                "paths.conductor_config_file",
+                &mut self.runtime_path_conductor_config_file,
+                &rt.paths.conductor_config_file,
+            ),
+            ("paths.conductor_dir", &mut self.runtime_path_conductor_dir, &rt.paths.conductor_dir),
+            (
+                "paths.conductor_env_example_file",
+                &mut self.runtime_path_conductor_env_example_file,
+                &rt.paths.conductor_env_example_file,
             ),
             (
-                "paths.conductor_state_config",
-                &mut self.runtime_conductor_state_config_path,
-                &rt.paths.conductor_state_config,
+                "paths.conductor_env_file",
+                &mut self.runtime_path_conductor_env_file,
+                &rt.paths.conductor_env_file,
+            ),
+            (
+                "paths.conductor_gitignore_file",
+                &mut self.runtime_path_conductor_gitignore_file,
+                &rt.paths.conductor_gitignore_file,
+            ),
+            (
+                "paths.conductor_provisioned_tools_dir",
+                &mut self.runtime_path_conductor_provisioned_tools_dir,
+                &rt.paths.conductor_provisioned_tools_dir,
             ),
             (
                 "paths.conductor_schema_dir",
-                &mut self.runtime_conductor_schema_dir_path,
+                &mut self.runtime_path_conductor_schema_dir,
                 &rt.paths.conductor_schema_dir,
             ),
-            ("paths.env_file", &mut self.runtime_env_file_path, &rt.paths.env_file),
             (
-                "paths.env_generated_file",
-                &mut self.runtime_env_generated_file_path,
-                &rt.paths.env_generated_file,
+                "paths.conductor_state_config_file",
+                &mut self.runtime_path_conductor_state_config_file,
+                &rt.paths.conductor_state_config_file,
+            ),
+            (
+                "paths.conductor_step_outputs_dir",
+                &mut self.runtime_path_conductor_step_outputs_dir,
+                &rt.paths.conductor_step_outputs_dir,
             ),
         ] {
             if let Some(value) = value {
                 fold_runtime(slot, field, rank, path, value.clone(), &mut self.conflicts);
-            }
-        }
-    }
-
-    fn merge_runtime_lifecycle_fields(&mut self, source: &SourceDocument) {
-        let rank = source.rank();
-        let path = source.path();
-        let rt = &source.envelope.runtime;
-        for (field, slot, value) in [
-            (
-                "lifecycle.instance_ttl_seconds",
-                &mut self.runtime_instance_ttl,
-                rt.lifecycle.instance_ttl,
-            ),
-            (
-                "lifecycle.conductor_maintenance_interval_seconds",
-                &mut self.runtime_conductor_maintenance_interval,
-                rt.lifecycle.conductor_maintenance_interval,
-            ),
-            (
-                "lifecycle.cas_maintenance_interval_seconds",
-                &mut self.runtime_cas_maintenance_interval,
-                rt.lifecycle.cas_maintenance_interval,
-            ),
-            (
-                "lifecycle.provisioned_tool_ttl_seconds",
-                &mut self.runtime_provisioned_tool_ttl,
-                rt.lifecycle.provisioned_tool_ttl,
-            ),
-            (
-                "lifecycle.cas_reconstructed_cache_ttl_seconds",
-                &mut self.runtime_cas_reconstructed_cache_ttl,
-                rt.lifecycle.cas_reconstructed_cache_ttl,
-            ),
-        ] {
-            if let Some(value) = value {
-                fold_runtime(slot, field, rank, path, value, &mut self.conflicts);
             }
         }
     }
@@ -678,34 +725,50 @@ impl MergeState {
         }
         // Publish the winning runtime declarations into the merged envelope.
         if let Some(ranked) = self.runtime_platform {
-            self.merged.runtime.environment.platform_inherited_env_vars = Some(ranked.value);
+            self.merged.runtime.conductor.environment.platform_inherited_env_vars =
+                Some(ranked.value);
         }
-        self.merged.runtime.conductor.provisioned_tool_payload_staging =
+        self.merged.runtime.conductor.provisioned_tools.payload_staging_strategy =
             runtime_value(self.runtime_provisioned_tool_payload_staging);
-        self.merged.runtime.paths.step_outputs = runtime_value(self.runtime_step_outputs_path);
-        self.merged.runtime.paths.conductor_config =
-            runtime_value(self.runtime_conductor_config_path);
-        self.merged.runtime.paths.conductor_generated_config =
-            runtime_value(self.runtime_conductor_generated_config_path);
-        self.merged.runtime.paths.conductor_state_config =
-            runtime_value(self.runtime_conductor_state_config_path);
-        self.merged.runtime.paths.conductor_schema_dir =
-            runtime_value(self.runtime_conductor_schema_dir_path);
-        self.merged.runtime.paths.env_file = runtime_value(self.runtime_env_file_path);
-        self.merged.runtime.paths.env_generated_file =
-            runtime_value(self.runtime_env_generated_file_path);
-        self.merged.runtime.lifecycle = super::v_latest::RuntimeLifecycleConfigLatest {
-            instance_ttl: runtime_value(self.runtime_instance_ttl),
-            conductor_maintenance_interval: runtime_value(
-                self.runtime_conductor_maintenance_interval,
-            ),
-            cas_maintenance_interval: runtime_value(self.runtime_cas_maintenance_interval),
-            provisioned_tool_ttl: runtime_value(self.runtime_provisioned_tool_ttl),
-            cas_reconstructed_cache_ttl: runtime_value(self.runtime_cas_reconstructed_cache_ttl),
-        };
-        self.merged.runtime.cas.verify_on_read = runtime_value(self.runtime_verify_on_read);
-        self.merged.runtime.step_outputs =
+        self.merged.runtime.conductor.provisioned_tools.ttl_seconds =
+            runtime_value(self.runtime_provisioned_tool_ttl);
+        self.merged.runtime.conductor.instance_ttl_seconds =
+            runtime_value(self.runtime_instance_ttl);
+        self.merged.runtime.conductor.maintenance_interval_seconds =
+            runtime_value(self.runtime_conductor_maintenance_interval);
+        self.merged.runtime.conductor.step_outputs =
             runtime_value(self.runtime_step_output).map(|policy| policy.0);
+        if let Some(ranked) = self.runtime_instance_key_secret {
+            self.merged.runtime.conductor.instance_key_secret = Some(ranked.value);
+        }
+
+        self.merged.runtime.cas.verify_on_read = runtime_value(self.runtime_verify_on_read);
+        self.merged.runtime.cas.maintenance_interval_seconds =
+            runtime_value(self.runtime_cas_maintenance_interval);
+        self.merged.runtime.cas.reconstructed_cache_ttl_seconds =
+            runtime_value(self.runtime_cas_reconstructed_cache_ttl);
+
+        self.merged.runtime.paths.cas_store_dir = runtime_value(self.runtime_path_cas_store_dir);
+        self.merged.runtime.paths.conductor_cache_dir =
+            runtime_value(self.runtime_path_conductor_cache_dir);
+        self.merged.runtime.paths.conductor_config_file =
+            runtime_value(self.runtime_path_conductor_config_file);
+        self.merged.runtime.paths.conductor_dir = runtime_value(self.runtime_path_conductor_dir);
+        self.merged.runtime.paths.conductor_env_example_file =
+            runtime_value(self.runtime_path_conductor_env_example_file);
+        self.merged.runtime.paths.conductor_env_file =
+            runtime_value(self.runtime_path_conductor_env_file);
+        self.merged.runtime.paths.conductor_gitignore_file =
+            runtime_value(self.runtime_path_conductor_gitignore_file);
+        self.merged.runtime.paths.conductor_provisioned_tools_dir =
+            runtime_value(self.runtime_path_conductor_provisioned_tools_dir);
+        self.merged.runtime.paths.conductor_schema_dir =
+            runtime_value(self.runtime_path_conductor_schema_dir);
+        self.merged.runtime.paths.conductor_state_config_file =
+            runtime_value(self.runtime_path_conductor_state_config_file);
+        self.merged.runtime.paths.conductor_step_outputs_dir =
+            runtime_value(self.runtime_path_conductor_step_outputs_dir);
+
         // Defaults applied once at the end: the merged document is definite
         // for all merge-relevant fields (save_mode and the staging default).
         let doc = NickelDocument::try_from(self.merged)?;
@@ -765,24 +828,28 @@ mod tests {
             workflows: Vec::new(),
             external_data: BTreeMap::new(),
             runtime: ConductorRuntimeConfigLatest {
-                environment: RuntimePlatformEnvConfigLatest::default(),
                 conductor: RuntimeConductorConfigLatest {
-                    provisioned_tool_payload_staging: Some(PayloadStagingLatest::HardLink),
+                    provisioned_tools:
+                        crate::config::versions::v_latest::RuntimeConductorProvisionedToolsConfigLatest {
+                            payload_staging_strategy: Some(PayloadStagingLatest::HardLink),
+                            ..Default::default()
+                        },
+                    ..Default::default()
                 },
-                instance_key_secret: None,
                 ..Default::default()
             },
         };
         let mut env_platform = env_staging.clone();
         env_platform.runtime = ConductorRuntimeConfigLatest {
-            environment: RuntimePlatformEnvConfigLatest {
-                platform_inherited_env_vars: Some(PlatformInheritedEnvVars {
-                    macos: vec!["PATH".to_string()],
-                    ..Default::default()
-                }),
+            conductor: RuntimeConductorConfigLatest {
+                environment: RuntimePlatformEnvConfigLatest {
+                    platform_inherited_env_vars: Some(PlatformInheritedEnvVars {
+                        macos: vec!["PATH".to_string()],
+                        ..Default::default()
+                    }),
+                },
+                ..Default::default()
             },
-            conductor: RuntimeConductorConfigLatest::default(),
-            instance_key_secret: None,
             ..Default::default()
         };
 
@@ -790,11 +857,16 @@ mod tests {
             .expect("merge succeeds");
 
         assert_eq!(
-            doc.runtime.conductor.provisioned_tool_payload_staging,
+            doc.runtime.conductor.provisioned_tools.payload_staging_strategy,
             crate::config::PayloadStaging::HardLink
         );
         assert!(
-            doc.runtime.environment.platform_inherited_env_vars.macos.contains(&"PATH".to_string()),
+            doc.runtime
+                .conductor
+                .environment
+                .platform_inherited_env_vars
+                .macos
+                .contains(&"PATH".to_string()),
             "platform env vars must survive merge"
         );
     }
@@ -805,15 +877,16 @@ mod tests {
     #[test]
     fn merge_instance_key_secret_keeps_a_false_from_each_document() {
         let mut disables_use = envelope();
-        disables_use.runtime.instance_key_secret = Some(InstanceKeySecretConfigLatest {
+        disables_use.runtime.conductor.instance_key_secret = Some(InstanceKeySecretConfigLatest {
             use_secret: false,
             require_generated_format: true,
         });
         let mut disables_generated = envelope();
-        disables_generated.runtime.instance_key_secret = Some(InstanceKeySecretConfigLatest {
-            use_secret: true,
-            require_generated_format: false,
-        });
+        disables_generated.runtime.conductor.instance_key_secret =
+            Some(InstanceKeySecretConfigLatest {
+                use_secret: true,
+                require_generated_format: false,
+            });
 
         let expected =
             InstanceKeySecretConfig { use_secret: false, require_generated_format: false };
@@ -822,14 +895,14 @@ mod tests {
             source("generated.ncl", disables_generated.clone()),
         ])
         .expect("restrictive values merge");
-        assert_eq!(forward.runtime.instance_key_secret, expected);
+        assert_eq!(forward.runtime.conductor.instance_key_secret, expected);
 
         let reverse = merge_documents(&[
             source("generated.ncl", disables_generated),
             source("use.ncl", disables_use),
         ])
         .expect("merge is order-independent");
-        assert_eq!(reverse.runtime.instance_key_secret, expected);
+        assert_eq!(reverse.runtime.conductor.instance_key_secret, expected);
     }
 
     /// Documents that the document-level staging default merges field-wise: a
@@ -844,7 +917,7 @@ mod tests {
     fn merge_runtime_staging_default_is_explicit_over_implicit_and_conflicts_on_a_difference() {
         let staged = |staging: PayloadStagingLatest| {
             let mut document = envelope();
-            document.runtime.conductor.provisioned_tool_payload_staging = Some(staging);
+            document.runtime.conductor.provisioned_tools.payload_staging_strategy = Some(staging);
             document
         };
 
@@ -854,7 +927,7 @@ mod tests {
         ])
         .expect("an explicit default next to an absent one merges");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tool_payload_staging,
+            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
             PayloadStaging::HardLink,
             "the document that states a default must beat the one that states none",
         );
@@ -866,7 +939,7 @@ mod tests {
         .expect_err("two different defaults must conflict");
         let message = format!("{err}");
         assert!(
-            message.contains("provisioned_tool_payload_staging")
+            message.contains("payload_staging_strategy")
                 && message.contains("copy.ncl")
                 && message.contains("hard.ncl"),
             "the conflict must name the field and both documents: {message}",
@@ -882,10 +955,11 @@ mod tests {
     #[test]
     fn merge_runtime_step_output_compares_resolved_policies() {
         use crate::config::versions::v_latest::RetentionSecondsLatest;
+        use crate::config::versions::v_latest::StepOutputPolicyLatest;
 
         let stated = |policy: StepOutputPolicyLatest| {
             let mut document = envelope();
-            document.runtime.step_outputs = Some(policy);
+            document.runtime.conductor.step_outputs = Some(policy);
             document
         };
         let implicit_retention = StepOutputPolicyLatest {
@@ -905,7 +979,7 @@ mod tests {
         ])
         .expect("the same effective policy in two wire shapes must merge");
         assert_eq!(
-            merged.runtime.step_outputs,
+            merged.runtime.conductor.step_outputs,
             crate::config::StepOutputPolicy::default(),
             "the merged document resolves to the one policy both stated",
         );
@@ -970,19 +1044,19 @@ mod tests {
     fn merge_runtime_lifecycle_merges_each_field_and_conflicts_on_a_difference() {
         let instance_ttl = |value: u64| {
             let mut document = envelope();
-            document.runtime.lifecycle.instance_ttl = Some(value);
+            document.runtime.conductor.instance_ttl_seconds = Some(value);
             document
         };
         let mut cas_interval = envelope();
-        cas_interval.runtime.lifecycle.cas_maintenance_interval = Some(19);
+        cas_interval.runtime.cas.maintenance_interval_seconds = Some(19);
 
         let merged = merge_documents(&[
             source("ttl.ncl", instance_ttl(17)),
             source("interval.ncl", cas_interval),
         ])
         .expect("different fields from different documents merge");
-        assert_eq!(merged.runtime.lifecycle.instance_ttl_seconds, 17);
-        assert_eq!(merged.runtime.lifecycle.cas_maintenance_interval_seconds, 19);
+        assert_eq!(merged.runtime.conductor.instance_ttl_seconds, 17);
+        assert_eq!(merged.runtime.cas.maintenance_interval_seconds, 19);
 
         let err = merge_documents(&[
             source("short.ncl", instance_ttl(17)),
@@ -991,7 +1065,7 @@ mod tests {
         .expect_err("two different instance TTLs must conflict");
         let message = format!("{err}");
         assert!(
-            message.contains("lifecycle.instance_ttl_seconds")
+            message.contains("instance_ttl_seconds")
                 && message.contains("short.ncl")
                 && message.contains("long.ncl"),
             "the conflict must name the field and both documents: {message}",
@@ -1299,15 +1373,16 @@ mod tests {
     fn merge_documents_runtime_platform_explicit_beats_implicit() {
         let env1 = envelope();
         let mut env2 = envelope();
-        env2.runtime.environment.platform_inherited_env_vars = Some(PlatformInheritedEnvVars {
-            windows: Vec::new(),
-            linux: vec!["PATH".into()],
-            macos: Vec::new(),
-        });
+        env2.runtime.conductor.environment.platform_inherited_env_vars =
+            Some(PlatformInheritedEnvVars {
+                windows: Vec::new(),
+                linux: vec!["PATH".into()],
+                macos: Vec::new(),
+            });
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
         assert_eq!(
-            result.runtime.environment.platform_inherited_env_vars.env_names_for("linux"),
+            result.runtime.conductor.environment.platform_inherited_env_vars.env_names_for("linux"),
             Some(&vec!["PATH".to_string()])
         );
     }
@@ -1317,23 +1392,25 @@ mod tests {
     #[test]
     fn merge_documents_runtime_conflicting_platform_rejected() {
         let mut env1 = envelope();
-        env1.runtime.environment.platform_inherited_env_vars = Some(PlatformInheritedEnvVars {
-            windows: Vec::new(),
-            linux: vec!["PATH".into()],
-            macos: Vec::new(),
-        });
+        env1.runtime.conductor.environment.platform_inherited_env_vars =
+            Some(PlatformInheritedEnvVars {
+                windows: Vec::new(),
+                linux: vec!["PATH".into()],
+                macos: Vec::new(),
+            });
         let mut env2 = envelope();
-        env2.runtime.environment.platform_inherited_env_vars = Some(PlatformInheritedEnvVars {
-            windows: Vec::new(),
-            linux: Vec::new(),
-            macos: vec!["HOME".into()],
-        });
+        env2.runtime.conductor.environment.platform_inherited_env_vars =
+            Some(PlatformInheritedEnvVars {
+                windows: Vec::new(),
+                linux: Vec::new(),
+                macos: vec!["HOME".into()],
+            });
         let err = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("merge conflicts"), "error should mention merge conflicts: {msg}");
         assert!(
-            msg.contains("runtime field 'platform_inherited_env_vars'"),
+            msg.contains("runtime field 'conductor.environment.platform_inherited_env_vars'"),
             "error should name the field: {msg}"
         );
     }
@@ -1456,9 +1533,10 @@ mod tests {
     #[test]
     fn a_lower_rank_wins_a_runtime_conflict() {
         let mut user = envelope();
-        user.runtime.conductor.provisioned_tool_payload_staging = Some(PayloadStagingLatest::Copy);
+        user.runtime.conductor.provisioned_tools.payload_staging_strategy =
+            Some(PayloadStagingLatest::Copy);
         let mut generated = envelope();
-        generated.runtime.conductor.provisioned_tool_payload_staging =
+        generated.runtime.conductor.provisioned_tools.payload_staging_strategy =
             Some(PayloadStagingLatest::HardLink);
 
         let merged = merge_documents(&[
@@ -1467,7 +1545,7 @@ mod tests {
         ])
         .expect("the lower rank resolves the runtime field");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tool_payload_staging,
+            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
             crate::config::PayloadStaging::Copy
         );
     }

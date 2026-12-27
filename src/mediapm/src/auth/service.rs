@@ -67,10 +67,10 @@ pub enum AuthAction {
 pub struct AuthOptions {
     /// Skip remote validation or revocation for this action.
     pub offline: bool,
-    /// Refresh an expired access token before a credential-using action.
-    pub auto_refresh: bool,
-    /// Identity-cache TTL in seconds for services that cache identity.
-    pub identity_cache_ttl_seconds: u64,
+    /// Refresh an expired login/credential before a credential-using action.
+    pub refresh_expired_login: bool,
+    /// Cache TTL in seconds for services that cache auth/identity data.
+    pub cache_ttl_seconds: u64,
     /// Loopback OAuth callback port for the `MusicBrainz` browser flow.
     ///
     /// `None` means use the env/default resolution. Rejected for `AcoustID`
@@ -82,9 +82,8 @@ impl Default for AuthOptions {
     fn default() -> Self {
         Self {
             offline: false,
-            auto_refresh: true,
-            identity_cache_ttl_seconds:
-                crate::config::defaults::default_auth_identity_cache_ttl_seconds(),
+            refresh_expired_login: true,
+            cache_ttl_seconds: crate::config::defaults::default_auth_cache_ttl_seconds(),
             callback_port: None,
         }
     }
@@ -142,7 +141,7 @@ impl AuthEndpointOverrides {
         auth_file: &Path,
         prompt: &dyn SecretPrompt,
         offline: bool,
-        identity_cache_ttl_seconds: u64,
+        cache_ttl_seconds: u64,
         open_browser: F,
     ) -> Result<AuthOutcome, AuthError>
     where
@@ -152,7 +151,7 @@ impl AuthEndpointOverrides {
             auth_file,
             prompt,
             offline,
-            identity_cache_ttl_seconds,
+            cache_ttl_seconds,
             &self.endpoints,
             open_browser,
         )
@@ -199,7 +198,7 @@ impl AuthEndpointOverrides {
                     runtime.auth_file,
                     runtime.prompt,
                     options.offline,
-                    options.identity_cache_ttl_seconds,
+                    options.cache_ttl_seconds,
                     &endpoints,
                     open_browser,
                 )
@@ -209,8 +208,8 @@ impl AuthEndpointOverrides {
                 super::musicbrainz::status_with_endpoints(
                     runtime.auth_file,
                     options.offline,
-                    options.auto_refresh,
-                    options.identity_cache_ttl_seconds,
+                    options.refresh_expired_login,
+                    options.cache_ttl_seconds,
                     &self.endpoints,
                 )
                 .await?
@@ -483,7 +482,7 @@ pub async fn run_auth_action(
                 runtime.auth_file,
                 runtime.prompt,
                 options.offline,
-                options.identity_cache_ttl_seconds,
+                options.cache_ttl_seconds,
                 options.callback_port,
             )
             .await?
@@ -492,8 +491,8 @@ pub async fn run_auth_action(
             super::musicbrainz::status(
                 runtime.auth_file,
                 options.offline,
-                options.auto_refresh,
-                options.identity_cache_ttl_seconds,
+                options.refresh_expired_login,
+                options.cache_ttl_seconds,
             )
             .await?
         }
@@ -612,9 +611,9 @@ mod tests {
                         AuthAction::Status,
                         AuthOptions {
                             offline,
-                            auto_refresh: true,
-                            identity_cache_ttl_seconds:
-                                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                            refresh_expired_login: true,
+                            cache_ttl_seconds:
+                                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                             callback_port: None,
                         },
                         &runtime,
@@ -660,9 +659,8 @@ mod tests {
         let acoustid_runtime = AuthRuntime { auth_file: &acoustid_file, prompt: &prompt };
         let acoustid_opts = |offline| AuthOptions {
             offline,
-            auto_refresh: true,
-            identity_cache_ttl_seconds:
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            refresh_expired_login: true,
+            cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             callback_port: None,
         };
         let acoustid_online = run_auth_action(
@@ -744,9 +742,8 @@ mod tests {
                 AuthAction::Login,
                 AuthOptions {
                     offline: true,
-                    auto_refresh: true,
-                    identity_cache_ttl_seconds:
-                        crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                    refresh_expired_login: true,
+                    cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                     callback_port: Some(49312),
                 },
                 &runtime,
@@ -804,9 +801,8 @@ mod tests {
             AuthAction::Login,
             AuthOptions {
                 offline: true,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &login_runtime,
@@ -828,9 +824,8 @@ mod tests {
             AuthAction::Status,
             AuthOptions {
                 offline: false,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &status_runtime,
@@ -853,9 +848,8 @@ mod tests {
             AuthAction::Logout,
             AuthOptions {
                 offline: false,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &logout_runtime,

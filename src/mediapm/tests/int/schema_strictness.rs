@@ -376,14 +376,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (17 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 17"
+        mod_source.contains("current_version = (18 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 18"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]"
         ),
-        "mod.ncl must export supported_versions through 17"
+        "mod.ncl must export supported_versions through 18"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,15 +391,19 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v17_migration.validate_document_v17"),
+        mod_source.contains("validate_document = v18_migration.validate_document_v18"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v17_migration.envelope_contract_v17"),
+        mod_source.contains("envelope_contract = v18_migration.envelope_contract_v18"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
         mod_source.contains("import \"v17.ncl\""),
+        "mod.ncl must import the v17 version file by relative name"
+    );
+    assert!(
+        mod_source.contains("import \"v18.ncl\""),
         "mod.ncl must import the active version file by relative name"
     );
     assert!(
@@ -616,19 +620,19 @@ fn strict_v3_rejects_unknown_top_level_field() {
 /// The runtime boundary rejects a misspelt knob even when no contract runs.
 ///
 /// Production loads `mediapm.ncl` by evaluating it to JSON and deserializing the
-/// result, without applying `v3.ncl`; a tolerant boundary type would drop a
-/// misspelt `payload_staging` and leave the document staging the way it did
-/// before the user asked otherwise.
+/// result, without applying a version contract; a tolerant boundary type would
+/// drop a misspelt `payload_staging_strategy` and leave the document staging the
+/// way it did before the user asked otherwise.
 #[test]
 fn strict_runtime_boundary_rejects_a_misspelt_staging_key() {
     let value = json!({
-        "version": 3,
-        "runtime": { "materialization": { "payload_stagingg": "copy" } },
+        "version": 18,
+        "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategyy": "copy" } } },
     });
     let error = serde_json::from_value::<MediaPmDocument>(value)
         .expect_err("a misspelt staging key must not decode");
     assert!(
-        error.to_string().contains("payload_stagingg"),
+        error.to_string().contains("payload_staging_strategyy"),
         "the error must name the offending key: {error}"
     );
 }
@@ -991,7 +995,7 @@ fn parity_effective_payload_staging_matrix() {
         if let Some(library) = library {
             runtime.insert(
                 "conductor".to_string(),
-                json!({ "provisioned_tool_payload_staging": library }),
+                json!({ "provisioned_tools": { "payload_staging_strategy": library } }),
             );
         }
         let mut requirement = serde_json::Map::new();
@@ -999,7 +1003,7 @@ fn parity_effective_payload_staging_matrix() {
             requirement.insert("payload_staging".to_string(), json!(tool));
         }
         serde_json::from_value(json!({
-            "version": 16,
+            "version": 18,
             "tools": { "ffmpeg": requirement },
             "runtime": runtime,
         }))
@@ -1030,20 +1034,22 @@ fn parity_effective_payload_staging_matrix() {
 #[test]
 fn parity_effective_payload_staging_matches_resolved_runtime() {
     let doc: MediaPmDocument = serde_json::from_value(json!({
-        "version": 16,
+        "version": 18,
         "tools": {},
-        "runtime": { "conductor": { "provisioned_tool_payload_staging": "hard_link" } },
+        "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategy": "hard_link" } } },
     }))
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
         &doc.runtime,
-        &doc.auth,
         &mediapm::config::RuntimeBasePaths {
             workspace_root: "/w".into(),
             mediapm_dir: "/m".into(),
         },
     );
-    assert_eq!(resolved.conductor.provisioned_tool_payload_staging, PayloadStaging::HardLink);
+    assert_eq!(
+        resolved.conductor.provisioned_tools.payload_staging_strategy,
+        PayloadStaging::HardLink
+    );
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
 }
@@ -1304,6 +1310,45 @@ fn partial_export_writes_only_the_requested_contract_set() {
     );
 }
 
+/// Mediapm exports only mediapm-owned schemas; conductor exports CAS-owned
+/// metadata schemas as the closest config-bearing layer.
+#[test]
+fn schema_export_ownership_mediapm_omits_cas_metadata_conductor_owns_it() {
+    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
+    let export_dir = dir.path().join("mediapm");
+    let conductor_dir = dir.path().join("conductor");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
+
+    assert!(
+        !export_dir.join("cas-metadata").exists(),
+        "mediapm export must not contain cas-metadata"
+    );
+    for version in 1..=3 {
+        let name = format!("cas-metadata/v{version}.schema.json");
+        assert!(conductor_dir.join(&name).is_file(), "conductor export must own {name}");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(conductor_dir.join(&name)).expect("read schema"))
+                .expect("parse schema json");
+        let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            title.contains("CAS metadata"),
+            "schema {name} title identifies CAS metadata: {title}"
+        );
+    }
+
+    // Stale generated mediapm cas-metadata files are removed; unknown files preserved.
+    let stale = export_dir.join("cas-metadata");
+    std::fs::create_dir_all(&stale).expect("create stale dir");
+    std::fs::write(stale.join("v3.schema.json"), "old").expect("write stale generated");
+    std::fs::write(stale.join("keep.txt"), "keep").expect("write unknown");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("re-export contracts");
+    assert!(!stale.join("v3.schema.json").exists(), "stale generated cas-metadata schema removed");
+    assert_eq!(std::fs::read_to_string(stale.join("keep.txt")).expect("read keep"), "keep");
+    assert!(stale.is_dir(), "unknown file preserved so dir remains");
+}
+
 // ---------------------------------------------------------------------------
 // S-E1..S-E4: Rust serde strictness for mediapm config types
 // ---------------------------------------------------------------------------
@@ -1365,8 +1410,8 @@ fn strict_tool_staging_rejects_unknown_name() {
 fn strict_library_staging_rejects_inherit() {
     serde_reject::<MediaPmDocument>(
         json!({
-            "version": 16,
-            "runtime": { "conductor": { "provisioned_tool_payload_staging": "inherit" } },
+            "version": 18,
+            "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategy": "inherit" } } },
         }),
         "unknown variant `inherit`",
     );
@@ -2050,10 +2095,10 @@ fn parity_recheck_seconds_defaults_to_always() {
     );
 }
 
-/// D8: the instance lifetime default is three days, not seven.
+/// D8: the instance lifetime default is one day.
 #[test]
-fn parity_instance_ttl_defaults_to_three_days() {
-    assert_eq!(mediapm::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS, 259_200);
+fn parity_instance_ttl_defaults_to_one_day() {
+    assert_eq!(mediapm::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS, 86_400);
 }
 
 /// V15 removed the unused profiler knob, so a V14 document that states it
@@ -2177,12 +2222,12 @@ fn strict_v17_rejects_unknown_top_level_field() {
     );
 }
 
-/// R2: a minimal v17 document round-trips through the production load path.
+/// R2: a minimal v17 document loads through the production path and migrates
+/// to the current document version.
 #[test]
-fn regression_v17_minimal_document_round_trips() {
+fn regression_v17_minimal_document_loads_and_migrates_to_current() {
     let doc = decode_document(r"{ version = 17 }").expect("minimal v17 document must load");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
-    assert_eq!(doc.version, 17);
     assert_eq!(
         mediapm::config::versions::resolve_sanitize_paths(&doc.runtime),
         mediapm::config::SanitizePathsConfig::Default,
@@ -2197,8 +2242,10 @@ fn regression_v16_to_v17_migrates_global_sanitize_true_to_default() {
     let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
     assert_eq!(migrated["version"].as_f64(), Some(17.0));
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: legacy v16 `path_sanitization` name migrates to v17 `sanitize_paths`.
@@ -2209,8 +2256,10 @@ fn regression_v16_to_v17_migrates_legacy_path_sanitization_name() {
         evaluate_mod_ncl_expression(source).expect("legacy path_sanitization must migrate");
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
     assert!(migrated["runtime"]["materialization"].get("path_sanitization").is_none());
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: v16 node `sanitize_names = true` migrates recursively to `"inherit"`.
@@ -2236,8 +2285,10 @@ fn regression_v16_to_v17_migrates_node_sanitize_true_to_inherit_recursively() {
         migrated["hierarchy"][0]["children"][1]["children"][0].get("sanitize_names").is_none(),
         "missing sanitize_names must remain missing"
     );
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: v16 false/object/missing sanitize settings are preserved by migration.
@@ -2256,8 +2307,10 @@ fn regression_v16_to_v17_preserves_false_object_and_missing_sanitize() {
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_bool(), Some(false));
     assert_eq!(migrated["hierarchy"][0]["sanitize_names"][":"].as_str(), Some("_"));
     assert!(migrated["hierarchy"][0]["children"][0].get("sanitize_names").is_none());
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3/R2: v16->v17->v16 round trip preserves legacy sanitize fixtures.
@@ -2352,5 +2405,271 @@ fn strict_v17_accepts_new_sanitize_wire_values() {
         }"#,
     )
     .expect("v17 sanitize wire values must load");
-    assert_eq!(doc.version, 17);
+    assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
+}
+
+/// v18 contract: minimal document validates and defaults fill (dormant, no runtime flip).
+#[test]
+fn v18_contract_minimal_defaults_fill() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18 })"#,
+    )
+    .expect("minimal v18 document must validate");
+    assert_eq!(migrated["version"].as_u64(), Some(18));
+    assert_eq!(
+        migrated["runtime"]["mediapm"]["materialization"]["sanitize_paths"].as_str(),
+        Some("default")
+    );
+    assert!(migrated.get("auth").is_none(), "top-level auth must not exist in v18");
+    assert!(migrated["runtime"].get("tools").is_none(), "runtime.tools must not exist in v18");
+}
+
+/// v18 contract rejects wrong-context and removed keys.
+#[test]
+fn v18_contract_rejects_wrong_context_and_removed_keys() {
+    for (name, source) in [
+        (
+            "conductor_dir in mediapm paths",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, runtime = { paths = { conductor_dir = ".conductor" } } })"#,
+        ),
+        (
+            "top-level auth removed",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, auth = { auto_refresh = true } })"#,
+        ),
+        (
+            "runtime.tools removed",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, runtime = { tools = {} } })"#,
+        ),
+        (
+            "runtime.lifecycle removed",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, runtime = { lifecycle = {} } })"#,
+        ),
+        (
+            "runtime.materialization moved",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, runtime = { materialization = {} } })"#,
+        ),
+        (
+            "old mediapm path name rejected",
+            r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 ({ version = 18, runtime = { paths = { hierarchy_root_dir = "." } } })"#,
+        ),
+    ] {
+        let err = evaluate_mod_ncl_expression(source).expect_err(name);
+        let msg = err.to_string();
+        assert!(!msg.is_empty(), "{name}: error must not be empty");
+        let _ = msg;
+    }
+}
+
+/// v17 -> v18 migration preserves explicit values and moves fields (dormant, no runtime flip).
+#[test]
+fn v17_to_v18_migration_preserves_explicit_values() {
+    let source = r#"
+      let shared = (import "config/mod.ncl") in
+      shared.migrate_to 18 ({
+        version = 17,
+        auth = {
+          file = "/tmp/auth.json",
+          auto_refresh = false,
+          identity_cache_ttl_seconds = 120,
+        },
+        runtime = {
+          paths = {
+            mediapm_dir = ".m",
+            hierarchy_root_dir = "library",
+            mediapm_state_config = ".m/state.json",
+            mediapm_schema_dir = ".m/schema",
+            conductor_config = "mediapm.conductor.ncl",
+            conductor_generated_config = "mediapm.conductor.generated.ncl",
+            conductor_state_config = ".m/state.conductor.json",
+            conductor_schema_dir = ".m/config/conductor",
+            env_file = ".m/.env",
+            env_generated_file = ".m/.env.generated",
+            step_outputs = ".m/outputs",
+          },
+          materialization = {
+            strategy_order = ["copy", "hardlink"],
+            sanitize_paths = "default",
+          },
+          lifecycle = {
+            instance_ttl_seconds = 11,
+            conductor_maintenance_interval_seconds = 22,
+            cas_maintenance_interval_seconds = 33,
+            provisioned_tool_ttl_seconds = 44,
+            cas_reconstructed_cache_ttl_seconds = 55,
+            mediapm_metadata_cache_ttl_seconds = 66,
+          },
+          environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
+          conductor = { provisioned_tool_payload_staging = "copy" },
+          cas = { verify_on_read = true },
+          step_outputs = { save = false, retention_seconds = 9 },
+          instance_key_secret = { use_secret = false, require_generated_format = true },
+        },
+      })
+    "#;
+    let migrated = evaluate_mod_ncl_expression(source).expect("v17->v18 migration must evaluate");
+    assert_eq!(migrated["version"].as_u64(), Some(18));
+    assert!(migrated.get("auth").is_none(), "top-level auth must be removed");
+    let runtime = &migrated["runtime"];
+    assert!(runtime.get("tools").is_none());
+    assert!(runtime.get("lifecycle").is_none());
+    assert!(runtime.get("materialization").is_none());
+    assert!(runtime.get("environment").is_none());
+    assert!(runtime.get("step_outputs").is_none());
+    assert!(runtime.get("instance_key_secret").is_none());
+
+    let paths = &runtime["paths"];
+    assert_eq!(paths["mediapm_dir"].as_str(), Some(".m"));
+    assert_eq!(paths["mediapm_hierarchy_root_dir"].as_str(), Some("library"));
+    assert_eq!(paths["mediapm_state_config_file"].as_str(), Some(".m/state.json"));
+    assert_eq!(paths["mediapm_schema_dir"].as_str(), Some(".m/schema"));
+    assert_eq!(paths["mediapm_auth_file"].as_str(), Some("/tmp/auth.json"));
+    assert_eq!(paths["mediapm_env_generated_file"].as_str(), Some(".m/.env.generated"));
+    assert_eq!(
+        paths["mediapm_generated_conductor_config_file"].as_str(),
+        Some("mediapm.conductor.generated.ncl")
+    );
+    assert_eq!(paths["conductor_config_file"].as_str(), Some("mediapm.conductor.ncl"));
+    assert_eq!(paths["conductor_state_config_file"].as_str(), Some(".m/state.conductor.json"));
+    assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".m/config/conductor"));
+    assert_eq!(paths["conductor_env_file"].as_str(), Some(".m/.env"));
+    assert_eq!(paths["conductor_step_outputs_dir"].as_str(), Some(".m/outputs"));
+
+    let mediapm = &runtime["mediapm"];
+    assert_eq!(mediapm["auth"]["refresh_expired_login"].as_bool(), Some(false));
+    assert_eq!(mediapm["auth"]["cache_ttl_seconds"].as_u64(), Some(120));
+    assert_eq!(mediapm["metadata_cache_ttl_seconds"].as_u64(), Some(66));
+    assert_eq!(mediapm["materialization"]["sanitize_paths"].as_str(), Some("default"));
+    assert_eq!(mediapm["materialization"]["strategy_order"][0].as_str(), Some("copy"));
+
+    let cas = &runtime["cas"];
+    assert_eq!(cas["verify_on_read"].as_bool(), Some(true));
+    assert_eq!(cas["maintenance_interval_seconds"].as_u64(), Some(33));
+    assert_eq!(cas["reconstructed_cache_ttl_seconds"].as_u64(), Some(55));
+
+    let conductor = &runtime["conductor"];
+    assert_eq!(conductor["instance_ttl_seconds"].as_u64(), Some(11));
+    assert_eq!(conductor["maintenance_interval_seconds"].as_u64(), Some(22));
+    assert_eq!(conductor["provisioned_tools"]["ttl_seconds"].as_u64(), Some(44));
+    assert_eq!(conductor["provisioned_tools"]["payload_staging_strategy"].as_str(), Some("copy"));
+    assert_eq!(conductor["step_outputs"]["save"].as_bool(), Some(false));
+    assert_eq!(conductor["step_outputs"]["retention_seconds"].as_u64(), Some(9));
+    assert_eq!(conductor["instance_key_secret"]["use_secret"].as_bool(), Some(false));
+    assert_eq!(
+        conductor["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(),
+        Some("PATH")
+    );
+
+    // The migrated document must validate as v18.
+    evaluate_mod_ncl_expression(
+        r#"let v18 = (import "config/v18.ncl") in v18.validate_document_v18 (let shared = (import "config/mod.ncl") in shared.migrate_to 18 ({ version = 17, auth = { file = "/tmp/auth.json", auto_refresh = false, identity_cache_ttl_seconds = 120 }, runtime = { paths = { mediapm_dir = ".m" }, lifecycle = { mediapm_metadata_cache_ttl_seconds = 66 } } }))"#,
+    )
+    .expect("migrated v18 document must satisfy v18 contract");
+}
+
+/// v18 -> v17 down-migration preserves representable values and drops lossy v18-only fields.
+#[test]
+fn v18_to_v17_migration_is_lossy_only_for_new_path_fields() {
+    let source = r#"
+      let shared = (import "config/mod.ncl") in
+      shared.migrate_to 17 ({
+        version = 18,
+        runtime = {
+          paths = {
+            mediapm_dir = ".m",
+            mediapm_hierarchy_root_dir = "library",
+            mediapm_state_config_file = ".m/state.json",
+            mediapm_schema_dir = ".m/schema",
+            mediapm_auth_file = ".m/auth.json",
+            mediapm_env_generated_file = ".m/.env.generated",
+            mediapm_generated_conductor_config_file = "mediapm.conductor.generated.ncl",
+            conductor_config_file = "mediapm.conductor.ncl",
+            conductor_state_config_file = ".m/state.conductor.json",
+            conductor_schema_dir = ".m/config/conductor",
+            conductor_env_file = ".m/.env",
+            conductor_step_outputs_dir = ".m/outputs",
+            conductor_cache_dir = ".m/cache",
+            mediapm_cache_dir = ".m/cache",
+            conductor_gitignore_file = ".m/.gitignore",
+            conductor_env_example_file = ".m/.env.example",
+            cas_store_dir = ".m/store",
+            conductor_provisioned_tools_dir = ".m/tools",
+          },
+          cas = {
+            verify_on_read = true,
+            maintenance_interval_seconds = 33,
+            reconstructed_cache_ttl_seconds = 55,
+          },
+          conductor = {
+            environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
+            provisioned_tools = { payload_staging_strategy = "copy", ttl_seconds = 44 },
+            instance_key_secret = { use_secret = false, require_generated_format = true },
+            step_outputs = { save = false, retention_seconds = 9 },
+            instance_ttl_seconds = 11,
+            maintenance_interval_seconds = 22,
+          },
+          mediapm = {
+            auth = { refresh_expired_login = false, cache_ttl_seconds = 120 },
+            materialization = { strategy_order = ["copy", "hardlink"], sanitize_paths = "default" },
+            metadata_cache_ttl_seconds = 66,
+          },
+        },
+      })
+    "#;
+    let migrated = evaluate_mod_ncl_expression(source).expect("v18->v17 migration must evaluate");
+    assert_eq!(migrated["version"].as_u64(), Some(17));
+
+    let auth = &migrated["auth"];
+    assert_eq!(auth["file"].as_str(), Some(".m/auth.json"));
+    assert_eq!(auth["auto_refresh"].as_bool(), Some(false));
+    assert_eq!(auth["identity_cache_ttl_seconds"].as_u64(), Some(120));
+
+    let runtime = &migrated["runtime"];
+    assert_eq!(runtime["paths"]["mediapm_dir"].as_str(), Some(".m"));
+    assert_eq!(runtime["paths"]["hierarchy_root_dir"].as_str(), Some("library"));
+    assert_eq!(runtime["paths"]["mediapm_state_config"].as_str(), Some(".m/state.json"));
+    assert_eq!(runtime["paths"]["conductor_config"].as_str(), Some("mediapm.conductor.ncl"));
+    assert_eq!(runtime["paths"]["env_generated_file"].as_str(), Some(".m/.env.generated"));
+    assert!(
+        runtime["paths"].get("conductor_cache_dir").is_none(),
+        "lossy v18-only path must be dropped"
+    );
+    assert!(
+        runtime["paths"].get("mediapm_cache_dir").is_none(),
+        "lossy v18-only path must be dropped"
+    );
+    assert!(
+        runtime["paths"].get("conductor_gitignore_file").is_none(),
+        "lossy v18-only path must be dropped"
+    );
+    assert!(
+        runtime["paths"].get("conductor_env_example_file").is_none(),
+        "lossy v18-only path must be dropped"
+    );
+    assert!(runtime["paths"].get("cas_store_dir").is_none(), "lossy v18-only path must be dropped");
+    assert!(
+        runtime["paths"].get("conductor_provisioned_tools_dir").is_none(),
+        "lossy v18-only path must be dropped"
+    );
+
+    assert_eq!(runtime["materialization"]["sanitize_paths"].as_str(), Some("default"));
+    assert_eq!(runtime["materialization"]["strategy_order"][0].as_str(), Some("copy"));
+    assert_eq!(runtime["lifecycle"]["instance_ttl_seconds"].as_u64(), Some(11));
+    assert_eq!(runtime["lifecycle"]["conductor_maintenance_interval_seconds"].as_u64(), Some(22));
+    assert_eq!(runtime["lifecycle"]["cas_maintenance_interval_seconds"].as_u64(), Some(33));
+    assert_eq!(runtime["lifecycle"]["provisioned_tool_ttl_seconds"].as_u64(), Some(44));
+    assert_eq!(runtime["lifecycle"]["cas_reconstructed_cache_ttl_seconds"].as_u64(), Some(55));
+    assert_eq!(runtime["lifecycle"]["mediapm_metadata_cache_ttl_seconds"].as_u64(), Some(66));
+    assert_eq!(runtime["conductor"]["provisioned_tool_payload_staging"].as_str(), Some("copy"));
+    assert_eq!(runtime["cas"]["verify_on_read"].as_bool(), Some(true));
+    assert_eq!(runtime["step_outputs"]["save"].as_bool(), Some(false));
+    assert_eq!(runtime["instance_key_secret"]["use_secret"].as_bool(), Some(false));
+
+    // Down-migrated document must validate as v17.
+    evaluate_mod_ncl_expression(
+        r#"let shared = (import "config/mod.ncl") in let v17 = (import "config/v17.ncl") in v17.validate_document_v17 (shared.migrate_to 17 ({
+          version = 18,
+          runtime = { mediapm = { auth = { refresh_expired_login = true } } }
+        }))"#,
+    )
+    .expect("down-migrated v17 document must satisfy v17 contract");
 }

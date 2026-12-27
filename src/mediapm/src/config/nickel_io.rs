@@ -280,6 +280,10 @@ pub fn load_mediapm_state_document(
 /// cannot parse is an error, not a rebuild, so a torn write would leave a
 /// workspace that does not open.
 ///
+/// `state.json` is always written, even when the bytes are unchanged, so a
+/// sync pass leaves an audit trail and does not depend on byte-change
+/// detection.
+///
 /// # Errors
 ///
 /// Returns an error when the state cannot be serialized, and an I/O error when
@@ -651,7 +655,6 @@ mod tests {
 
         let resolved = crate::config::versions::resolve_runtime_storage(
             &document.runtime,
-            &document.auth,
             &crate::config::RuntimeBasePaths {
                 workspace_root: "/w".into(),
                 mediapm_dir: "/m".into(),
@@ -673,7 +676,7 @@ mod tests {
             "round-tripped document must not keep the old tool id:\n{rendered}"
         );
         assert!(
-            !rendered.contains("auth_file"),
+            !rendered.lines().any(|line| line.trim_start().starts_with("auth_file =")),
             "round-tripped document must not keep the legacy auth path:\n{rendered}"
         );
     }
@@ -705,7 +708,7 @@ mod tests {
     }
 
     /// A saved default document states every schema value, satisfies the
-    /// active V15 contract, and loads back as the default.
+    /// active contract, and loads back as the default.
     #[test]
     fn save_writes_an_explicit_default_that_validates_and_round_trips() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -722,10 +725,10 @@ mod tests {
 
         for expected in [
             "mediapm_dir = \".mediapm\"",
-            "step_outputs = \".mediapm/outputs\"",
-            "conductor_config = \"mediapm.conductor.ncl\"",
-            "auto_refresh = true",
-            "identity_cache_ttl_seconds =",
+            "conductor_step_outputs_dir = \".mediapm/outputs\"",
+            "conductor_config_file = \"mediapm.conductor.ncl\"",
+            "refresh_expired_login = true",
+            "cache_ttl_seconds =",
         ] {
             assert!(source.contains(expected), "expected {expected:?} in:\n{source}");
         }
@@ -748,16 +751,16 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
         let mut document = crate::config::MediaPmDocument::default();
-        document.runtime.lifecycle.instance_ttl_seconds = Some(17);
+        document.runtime.conductor.instance_ttl_seconds = 17;
         document.runtime.paths.mediapm_dir = Some("custom".to_string());
 
         save_mediapm_document(&path, &document).expect("save the stated document");
         let loaded = load_mediapm_document(&path).expect("reload");
 
-        assert_eq!(loaded.runtime.lifecycle.instance_ttl_seconds, Some(17));
+        assert_eq!(loaded.runtime.conductor.instance_ttl_seconds, 17);
         assert_eq!(loaded.runtime.paths.mediapm_dir.as_deref(), Some("custom"));
         assert_eq!(
-            loaded.runtime.paths.conductor.env_file.to_str(),
+            loaded.runtime.paths.conductor_env_file.as_deref(),
             Some("custom/.env"),
             "an omitted path gets the dynamic default of the stated layout"
         );
@@ -780,7 +783,7 @@ mod tests {
         for (index, policy) in policies.into_iter().enumerate() {
             let path = root.path().join(format!("mediapm-{index}.ncl"));
             let mut document = crate::config::MediaPmDocument::default();
-            document.runtime.materialization.sanitize_paths = Some(policy.clone());
+            document.runtime.mediapm.materialization.sanitize_paths = Some(policy.clone());
 
             save_mediapm_document(&path, &document).expect("save the stated document");
             let source = std::fs::read_to_string(&path).expect("read the saved document");
@@ -791,7 +794,7 @@ mod tests {
 
             let loaded = load_mediapm_document(&path).expect("reload");
             assert_eq!(
-                loaded.runtime.materialization.sanitize_paths,
+                loaded.runtime.mediapm.materialization.sanitize_paths,
                 Some(policy),
                 "the policy must survive the explicit save"
             );

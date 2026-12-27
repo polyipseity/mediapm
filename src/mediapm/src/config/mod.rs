@@ -196,56 +196,66 @@ pub struct PlatformInheritedEnvVars {
     pub windows: Vec<String>,
 }
 
-/// Mediapm runtime path overrides.
-///
-/// Conductor-owned path fields are inherited via
-/// [`mediapm_conductor::config::RuntimePathsConfig`]; mediapm keeps only its
-/// own path fields.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Resolved v18 path layout (mediapm context defaults).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuntimePathsConfig {
-    /// Conductor-owned path settings.
-    #[serde(flatten)]
-    pub conductor: mediapm_conductor::config::RuntimePathsConfig,
-    /// Override for the mediapm runtime/state root.
+    #[serde(default)]
+    pub cas_store_dir: PathBuf,
+    #[serde(default)]
+    pub conductor_cache_dir: PathBuf,
+    #[serde(default)]
+    pub conductor_config_file: PathBuf,
+    #[serde(default)]
+    pub conductor_env_example_file: PathBuf,
+    #[serde(default)]
+    pub conductor_env_file: PathBuf,
+    #[serde(default)]
+    pub conductor_gitignore_file: PathBuf,
+    #[serde(default)]
+    pub conductor_provisioned_tools_dir: PathBuf,
+    #[serde(default)]
+    pub conductor_schema_dir: PathBuf,
+    #[serde(default)]
+    pub conductor_state_config_file: PathBuf,
+    #[serde(default)]
+    pub conductor_step_outputs_dir: PathBuf,
+    #[serde(default)]
+    pub mediapm_cache_dir: PathBuf,
     #[serde(default)]
     pub mediapm_dir: PathBuf,
-    /// Override for the materialized library root.
     #[serde(default)]
-    pub hierarchy_root_dir: PathBuf,
-    /// Override for the mediapm state document.
+    pub mediapm_env_generated_file: PathBuf,
     #[serde(default)]
-    pub mediapm_state_config: PathBuf,
-    /// Override for the mediapm contract export directory.
+    pub mediapm_generated_conductor_config_file: PathBuf,
+    #[serde(default)]
+    pub mediapm_hierarchy_root_dir: PathBuf,
     #[serde(default)]
     pub mediapm_schema_dir: PathBuf,
+    #[serde(default)]
+    pub mediapm_state_config_file: PathBuf,
 }
 
-/// Resolved auth configuration.
-///
-/// `file` is an empty path when unset, which the path-override machinery
-/// treats as "use the runtime default" (the same rule as other path fields).
+/// Resolved auth configuration (`runtime.mediapm.auth` in v18).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     /// Full path to the versioned credential store.
-    ///
-    /// An empty path means the default (`<runtime_root>/auth.json`).
     #[serde(default)]
     pub file: PathBuf,
-    /// Refresh an expired access token before a credential-using action.
-    #[serde(default = "defaults::default_auth_auto_refresh")]
-    pub auto_refresh: bool,
-    /// Identity-cache TTL in seconds for services that cache identity.
-    #[serde(default = "defaults::default_auth_identity_cache_ttl_seconds")]
-    pub identity_cache_ttl_seconds: u64,
+    /// Refresh an expired login/credential before a credential-using action.
+    #[serde(default = "defaults::default_auth_refresh_expired_login")]
+    pub refresh_expired_login: bool,
+    /// Cache TTL in seconds for any service that caches auth/identity data.
+    #[serde(default = "defaults::default_auth_cache_ttl_seconds")]
+    pub cache_ttl_seconds: u64,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             file: PathBuf::new(),
-            auto_refresh: defaults::default_auth_auto_refresh(),
-            identity_cache_ttl_seconds: defaults::default_auth_identity_cache_ttl_seconds(),
+            refresh_expired_login: defaults::default_auth_refresh_expired_login(),
+            cache_ttl_seconds: defaults::default_auth_cache_ttl_seconds(),
         }
     }
 }
@@ -273,110 +283,51 @@ impl Default for RuntimeMaterializationConfig {
     }
 }
 
-/// Mediapm lifecycle settings.
-///
-/// The conductor-owned timings are inherited through
-/// [`mediapm_conductor::config::RuntimeLifecycleConfig`];
-/// `mediapm_metadata_cache_ttl_seconds` is mediapm-only and never appears in
-/// a conductor document.
+pub use mediapm_conductor::config::InstanceKeySecretConfig;
+pub type RuntimeStepOutputConfig = mediapm_conductor::config::StepOutputPolicy;
+
+/// Mediapm-owned runtime settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimeLifecycleConfig {
-    /// Shared conductor-owned lifecycle timings.
-    #[serde(flatten)]
-    pub conductor: mediapm_conductor::config::RuntimeLifecycleConfig,
-    /// TTL of mediapm's local source-metadata cache, in seconds.
+#[serde(deny_unknown_fields)]
+pub struct RuntimeMediapmConfig {
     #[serde(default = "defaults::default_mediapm_metadata_cache_ttl_seconds")]
-    pub mediapm_metadata_cache_ttl_seconds: u64,
+    pub metadata_cache_ttl_seconds: u64,
 }
 
-impl Default for RuntimeLifecycleConfig {
+impl Default for RuntimeMediapmConfig {
     fn default() -> Self {
-        Self {
-            conductor: mediapm_conductor::config::RuntimeLifecycleConfig::default(),
-            mediapm_metadata_cache_ttl_seconds:
-                defaults::default_mediapm_metadata_cache_ttl_seconds(),
-        }
+        Self { metadata_cache_ttl_seconds: defaults::default_mediapm_metadata_cache_ttl_seconds() }
     }
 }
 
-/// Environment settings for mediapm runtime children.
-///
-/// The conductor-owned platform environment group is flattened in, so its
-/// field names and defaults have one definition. The unused
-/// `profiler_enabled` knob V14 carried was removed in V15 because nothing in
-/// the workspace implements a profiler.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeEnvironmentConfig {
-    /// Conductor-owned platform environment settings.
-    #[serde(flatten)]
-    pub conductor: mediapm_conductor::config::RuntimePlatformEnvConfig,
-}
-
-/// Conductor-owned step-output policy, under mediapm's historical name.
-pub use mediapm_conductor::config::StepOutputPolicy as RuntimeStepOutputConfig;
-
-/// Conductor-owned instance-key secret policy.
-pub use mediapm_conductor::config::InstanceKeySecretConfig;
-
-/// Runtime storage and behavior overrides for mediapm document processing.
-///
-/// Conductor-owned groups are inherited from conductor config types; mediapm
-/// adds only its own fields.
+/// Resolved runtime config for mediapm (v18 model).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRuntimeStorage {
+    #[serde(default)]
     pub paths: RuntimePathsConfig,
+    #[serde(default)]
     pub materialization: RuntimeMaterializationConfig,
-    pub lifecycle: RuntimeLifecycleConfig,
-    pub environment: RuntimeEnvironmentConfig,
-    /// Conductor-owned runtime settings (payload staging).
     #[serde(default)]
-    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
-    /// Conductor-owned CAS read-verification settings.
-    #[serde(default)]
-    pub cas: mediapm_conductor::config::RuntimeCasConfig,
-    /// Conductor-owned step-output policy.
-    #[serde(default)]
-    pub step_outputs: mediapm_conductor::config::StepOutputPolicy,
-    /// Auth settings (credential store path, refresh policy, identity cache).
+    pub mediapm: RuntimeMediapmConfig,
     #[serde(default)]
     pub auth: AuthConfig,
-    /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
-    pub instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig,
+    pub cas: mediapm_conductor::config::RuntimeCasConfig,
+    #[serde(default)]
+    pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
 
     #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
-    /// One of three exceptions to the no-`Option` policy (see
-    /// [`Self::self_binary_dir_override`]): a field a caller sets after the
-    /// document is resolved, because a cache root is a host fact rather than
-    /// document policy. `mediapm --user-tool-cache-dir` and every hermetic test
-    /// route set it; unset resolves the OS user cache.
+    /// Host-fact override for user cache root (CLI/env/test).
     #[doc(hidden)]
     #[serde(skip)]
     pub cache_root_override: Option<PathBuf>,
-    /// Provisioned-tool TTL set by `--provisioned-tool-ttl-seconds` or its
-    /// environment variable.
-    ///
-    /// The third field a caller sets after the document is resolved, beside
-    /// [`Self::cache_root_override`] and
-    /// [`Self::self_binary_dir_override`]: an `Option` rather than a
-    /// sentinel value, because `0` and the built-in default are both real TTLs
-    /// an explicit flag may mean.
-    /// [`merge_runtime_storage`](crate::merge_runtime_storage) lets it win over
-    /// the document's `lifecycle.provisioned_tool_ttl_seconds`.
+    /// Explicit provisioned-tool TTL override (CLI/env).
     #[doc(hidden)]
     #[serde(skip)]
     pub provisioned_tool_ttl_override: Option<u64>,
-    /// Directory standing in for the running binary's directory.
-    ///
-    /// Another field a caller sets after the document is resolved, beside
-    /// [`Self::cache_root_override`]: where the executable's per-platform
-    /// siblings live is a host fact, not document policy. The provisioner
-    /// resolves `libexec/mediapm/<release-name>` under it. Hermetic tests point
-    /// it at stand-in fixtures; unset resolves `MEDIAPM_SELF_BINARY_DIR` first
-    /// and the running executable's own directory last.
+    /// Directory containing per-platform self-binary siblings (test/host fact).
     #[doc(hidden)]
     #[serde(default, skip)]
     pub self_binary_dir_override: Option<PathBuf>,
@@ -384,20 +335,12 @@ pub struct MediaRuntimeStorage {
 
 impl MediaRuntimeStorage {
     /// Maps the typed verify-on-read policy to CAS trigger strategies.
-    ///
-    /// The policy is the conductor's own type, so the OR semantics and the
-    /// parameter validation live there; this delegates rather than restating
-    /// them. An all-disabled policy yields no strategy.
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
         self.cas.verify_on_read.to_verify_strategies()
     }
 
     /// Full CAS open options derived from merged runtime config.
-    ///
-    /// This is the single resolution path for CAS open policy: verify
-    /// strategies, reconstructed-bytes cache TTL, and maintenance interval are
-    /// all derived from the same runtime config.
     #[must_use]
     pub fn cas_open_options(&self) -> mediapm_cas::CasOpenOptions {
         let mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale } =
@@ -406,18 +349,14 @@ impl MediaRuntimeStorage {
             mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale };
         mediapm_cas::CasOpenOptions {
             verify_strategies: stated.to_verify_strategies(),
-            cache_ttl: std::time::Duration::from_secs(
-                self.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
-            ),
+            cache_ttl: std::time::Duration::from_secs(self.cas.reconstructed_cache_ttl_seconds),
             maintenance_interval: std::time::Duration::from_secs(
-                self.lifecycle.conductor.cas_maintenance_interval_seconds,
+                self.cas.maintenance_interval_seconds,
             ),
-            metadata_schema_ref: None,
         }
     }
 
-    /// Verify strategies and reconstructed-bytes cache TTL for opening a CAS
-    /// cache (no maintenance-interval consumer).
+    /// Verify strategies and reconstructed-bytes cache TTL for opening a CAS cache.
     #[must_use]
     pub fn cas_open_policy(
         &self,
@@ -427,7 +366,6 @@ impl MediaRuntimeStorage {
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct RuntimeBasePaths {
     pub workspace_root: PathBuf,
     pub mediapm_dir: PathBuf,
@@ -985,13 +923,9 @@ mod tests {
                         timeout_seconds: 42,
                     }),
                 },
-            },
-            lifecycle: RuntimeLifecycleConfig {
-                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                    cas_reconstructed_cache_ttl_seconds: 123,
-                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
-                },
-                ..RuntimeLifecycleConfig::default()
+                maintenance_interval_seconds:
+                    mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+                reconstructed_cache_ttl_seconds: 123,
             },
             ..MediaRuntimeStorage::default()
         };

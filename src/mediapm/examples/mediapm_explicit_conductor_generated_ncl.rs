@@ -52,7 +52,8 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
     reset_output_root(roots)?;
     let path = roots.workspace_root.join(DOCUMENT_NAME);
     let mut document = NickelDocument::default();
-    document.runtime.paths.step_outputs = default_step_outputs(&roots.workspace_root)?;
+    document.runtime.paths.conductor_step_outputs_dir =
+        default_step_outputs(&roots.workspace_root)?;
     fs::write(&path, encode_document_explicit(document)?)?;
     Ok(fs::read_to_string(path)?)
 }
@@ -67,8 +68,12 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
 /// here.
 fn default_step_outputs(workspace_root: &Path) -> ExampleResult<PathBuf> {
     let explicit = explicit_document(&MediaPmDocument::default(), workspace_root)?;
-    let step_outputs = explicit.runtime.paths.conductor.step_outputs;
-    Ok(step_outputs)
+    let step_outputs = explicit
+        .runtime
+        .paths
+        .conductor_step_outputs_dir
+        .ok_or("explicit document missing conductor_step_outputs_dir")?;
+    Ok(PathBuf::from(step_outputs))
 }
 
 fn main() -> ExampleResult<()> {
@@ -130,7 +135,7 @@ mod tests {
 
         let decoded = decode_document(text.as_bytes()).expect("the generated document decodes");
         assert_eq!(
-            decoded.runtime.paths.step_outputs,
+            decoded.runtime.paths.conductor_step_outputs_dir,
             Path::new(".mediapm/outputs"),
             "the omitted sentinel is resolved to the default path the first sync stamps",
         );
@@ -142,12 +147,16 @@ mod tests {
 
         let value = evaluate_nickel_source_to_json(&path).expect("the document evaluates");
         let runtime = value["runtime"].as_object().expect("runtime is an object");
-        for group in
-            ["paths", "lifecycle", "cas", "environment", "conductor", "instance_key_secret"]
-        {
+        for group in ["cas", "conductor", "paths"] {
             assert!(runtime.contains_key(group), "runtime.{group} must be stated: {runtime:?}");
         }
-        assert!(runtime.contains_key("step_outputs"), "the step-output policy must be stated");
+        let conductor = runtime["conductor"].as_object().expect("runtime.conductor is an object");
+        for group in ["environment", "instance_key_secret", "provisioned_tools", "step_outputs"] {
+            assert!(
+                conductor.contains_key(group),
+                "runtime.conductor.{group} must be stated: {conductor:?}"
+            );
+        }
     }
 
     /// Ensures the documented example entry point runs end to end via `main()`.

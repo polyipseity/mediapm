@@ -278,6 +278,22 @@ pub struct DecodedConfigDocument {
     pub document: crate::config::NickelDocument,
 }
 
+/// Conductor config resolved once for one or more workflow runs.
+///
+/// Carries the merged unified config, the discovered source paths, their
+/// freshness fingerprints, and the outermost config directory. A caller that
+/// already holds the decoded generated document resolves this once and reuses
+/// it across [`RunWorkflowOptions::resolved_config`] and
+/// [`Conductor::prepare_step_outputs_run_for_config`](crate::Conductor::prepare_step_outputs_run_for_config)
+/// so a multi-workflow sync does not re-read or re-merge config for every
+/// workflow.
+#[derive(Debug, Clone)]
+pub struct ResolvedWorkflowConfig {
+    pub(crate) unified: crate::orchestration::protocol::UnifiedNickelDocument,
+    pub(crate) config_fingerprints: Vec<(PathBuf, Option<blake3::Hash>)>,
+    pub(crate) outermost_dir: PathBuf,
+}
+
 /// A caller's step-output directory request for one run.
 ///
 /// Three states, because an absent request and a failed one are different
@@ -376,6 +392,14 @@ pub struct RunWorkflowOptions {
     /// content: `encode_document` renders exactly this boundary envelope, so a
     /// stale value would run a document the disk does not hold.
     pub decoded_config_document: Option<Box<DecodedConfigDocument>>,
+    /// Pre-resolved conductor config for this run.
+    ///
+    /// When present, the run prelude reuses this config instead of discovering
+    /// and merging config sources again. The caller resolved it once from the
+    /// same decoded generated document, so a multi-workflow sync performs one
+    /// config resolution total. When absent, the run loads config from disk as
+    /// before.
+    pub resolved_config: Option<Box<ResolvedWorkflowConfig>>,
     /// Optional progress group the conductor composes its own workflow
     /// progress screen into (one overall bar + one child bar per step).
     /// When `None`, the conductor runs silently with no progress output.
@@ -407,7 +431,8 @@ impl std::fmt::Debug for RunWorkflowOptions {
             .field("host_builtins", &self.host_builtins)
             .field("deadline", &self.deadline)
             .field("step_outputs_request", &step_outputs)
-            .field("decoded_config_document", &self.decoded_config_document.as_ref().map(|_| "…"));
+            .field("decoded_config_document", &self.decoded_config_document.as_ref().map(|_| "…"))
+            .field("resolved_config", &self.resolved_config.as_ref().map(|_| "…"));
         #[cfg(feature = "progress")]
         {
             dbg.field("progress_group", &self.progress_group.as_ref().map(|_| "…"));
@@ -548,7 +573,8 @@ mod tests {
         );
         assert_eq!(StepOutputsRequest::NotRequested.failure_warning(), None);
         let root = mediapm_utils::temp::output_dir().expect("temp root");
-        let prepared = crate::outputs::prepare_step_outputs_run(root.path()).expect("run dir");
+        let prepared =
+            crate::outputs::prepare_step_outputs_run(root.path(), None).expect("run dir");
         assert_eq!(StepOutputsRequest::Prepared(Box::new(prepared)).failure_warning(), None);
     }
 

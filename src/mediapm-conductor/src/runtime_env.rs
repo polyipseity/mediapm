@@ -39,6 +39,12 @@ pub fn runtime_generated_dotenv_path(conductor_dir: &Path) -> PathBuf {
     conductor_dir.join(RUNTIME_DOTENV_GENERATED_FILE_NAME)
 }
 
+/// Returns the canonical `.env.example` path for one conductor runtime root.
+#[must_use]
+pub fn runtime_dotenv_example_path(conductor_dir: &Path) -> PathBuf {
+    conductor_dir.join(RUNTIME_DOTENV_EXAMPLE_FILE_NAME)
+}
+
 /// Ensures runtime dotenv files exist and the reference example is current.
 ///
 /// `.env` is seeded from `registry` when absent (comments only: the user
@@ -545,6 +551,9 @@ pub fn write_generated_dotenv(
         }
     }
 
+    if std::fs::read(&generated_path).ok().as_deref() == Some(content.as_bytes()) {
+        return Ok(());
+    }
     mediapm_utils::fs::write_bytes_atomically(&generated_path, content.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "writing generated runtime dotenv values".to_string(),

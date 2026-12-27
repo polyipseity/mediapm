@@ -131,7 +131,7 @@ async fn a_stale_generated_document_is_regenerated() -> Result<(), mediapm::Medi
         "the stale shape must be refused by the external-data invariant: {decode_error}"
     );
 
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         (summary.materialize.paths, summary.materialize.missing),
         (1, 0),
@@ -176,7 +176,7 @@ async fn a_stale_user_document_stops_the_sync() -> Result<(), mediapm::MediaPmEr
         .expect("the stale user document should be writable");
     let before = std::fs::read(&user_path).expect("the stale user document should be readable");
 
-    let error = sync_library_with_test_terminal(&mut service)
+    let error = Box::pin(sync_library_with_test_terminal(&mut service))
         .await
         .expect_err("a user document this build refuses must fail the sync");
     assert!(

@@ -60,7 +60,7 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
             &auth_file,
             &FailOnPrompt,
             false,
-            mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             move |url| {
                 let url = url.to_owned();
                 let handle = std::thread::spawn(move || {
@@ -246,9 +246,8 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -274,9 +273,8 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -303,9 +301,8 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -327,9 +324,8 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -367,9 +363,8 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -396,9 +391,8 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -416,9 +410,8 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
             action,
             AuthOptions {
                 offline,
-                auto_refresh: true,
-                identity_cache_ttl_seconds:
-                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                refresh_expired_login: true,
+                cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 callback_port: None,
             },
             &runtime,
@@ -494,9 +487,8 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
                 action,
                 AuthOptions {
                     offline,
-                    auto_refresh: true,
-                    identity_cache_ttl_seconds:
-                        mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                    refresh_expired_login: true,
+                    cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                     callback_port,
                 },
                 &runtime,

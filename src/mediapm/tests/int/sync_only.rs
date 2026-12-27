@@ -36,12 +36,11 @@ async fn sync_with_only(
     steps: &[SyncStep],
     observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
 ) -> Result<mediapm::SyncSummary, MediaPmError> {
-    service
-        .sync_library_with_progress_overrides(
-            SyncLibraryOptions { steps: steps.to_vec(), observer, ..SyncLibraryOptions::default() },
-            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
-        )
-        .await
+    Box::pin(service.sync_library_with_progress_overrides(
+        SyncLibraryOptions { steps: steps.to_vec(), observer, ..SyncLibraryOptions::default() },
+        SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
+    ))
+    .await
 }
 
 /// `--only tools` provisions tools and stops: no workflow instance runs and
@@ -52,7 +51,7 @@ async fn only_tools_runs_no_workflow_and_materializes_nothing() -> Result<(), Me
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let summary = sync_with_only(&mut service, &[SyncStep::Tools], None).await?;
+    let summary = Box::pin(sync_with_only(&mut service, &[SyncStep::Tools], None)).await?;
 
     assert_eq!(summary.steps, vec![SyncStep::Tools], "the selection must be carried");
     assert_eq!(summary.workflow, WorkflowStep::default(), "no workflow may run: {summary:?}");
@@ -81,7 +80,7 @@ async fn only_workflow_runs_no_tool_sync_and_materializes_nothing() -> Result<()
     // Populate the generated document and the instance cache once, so the
     // workflow-only run has a managed workflow to serve and a path that a
     // materializing run would restore.
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(first.workflow.executed >= 1, "the reference run must execute a step: {first:?}");
     let materialized = root.path().join(HIERARCHY_PATH);
     assert!(materialized.is_file(), "the reference run must materialize the path");
@@ -92,7 +91,7 @@ async fn only_workflow_runs_no_tool_sync_and_materializes_nothing() -> Result<()
     std::fs::create_dir_all(service.paths().tools_dir.join("stale-tool-payload"))
         .expect("an entry directory without its lock file");
 
-    let summary = sync_with_only(&mut service, &[SyncStep::Workflow], None).await?;
+    let summary = Box::pin(sync_with_only(&mut service, &[SyncStep::Workflow], None)).await?;
 
     assert_eq!(summary.steps, vec![SyncStep::Workflow], "the selection must be carried");
     assert!(
@@ -131,7 +130,7 @@ async fn only_materialize_runs_no_tools_or_workflow() -> Result<(), MediaPmError
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(first.workflow.executed >= 1, "the reference run must execute a step: {first:?}");
     let materialized = root.path().join(HIERARCHY_PATH);
     assert!(materialized.is_file(), "the reference run must materialize the path");
@@ -144,7 +143,7 @@ async fn only_materialize_runs_no_tools_or_workflow() -> Result<(), MediaPmError
     std::fs::create_dir_all(service.paths().tools_dir.join("stale-tool-payload"))
         .expect("an entry directory without its lock file");
 
-    let summary = sync_with_only(&mut service, &[SyncStep::Materialize], None).await?;
+    let summary = Box::pin(sync_with_only(&mut service, &[SyncStep::Materialize], None)).await?;
 
     assert_eq!(summary.steps, vec![SyncStep::Materialize], "the selection must be carried");
     assert_eq!(
@@ -181,17 +180,16 @@ async fn only_materialize_runs_no_tools_or_workflow() -> Result<(), MediaPmError
 async fn repin_tools_without_the_tools_step_is_refused() -> Result<(), MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
 
-    let error = service
-        .sync_library_with_progress_overrides(
-            SyncLibraryOptions {
-                repin_tools: true,
-                steps: vec![SyncStep::Workflow],
-                ..SyncLibraryOptions::default()
-            },
-            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
-        )
-        .await
-        .expect_err("repin without the tools step must be refused");
+    let error = Box::pin(service.sync_library_with_progress_overrides(
+        SyncLibraryOptions {
+            repin_tools: true,
+            steps: vec![SyncStep::Workflow],
+            ..SyncLibraryOptions::default()
+        },
+        SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
+    ))
+    .await
+    .expect_err("repin without the tools step must be refused");
 
     let message = error.to_string();
     assert!(message.contains("--repin-tools"), "the error must name the flag: {message}");

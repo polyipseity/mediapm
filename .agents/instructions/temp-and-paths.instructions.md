@@ -28,11 +28,11 @@ A `mediapm-output-*` root holding a CAS store may be removed once the last `File
 
 ## Janitor contract
 
-Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env (`paths: src/mediapm/src/paths.rs`). They sweep depth-1 `mediapm-*` only, never `<os-cache>/mediapm/cache/`.
+Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env. Sweep depth-1 `mediapm-*` only, never `<os-cache>/mediapm/cache/`.
 
-- `--dry-run` prints `would remove:` lines + count, exit 0. A real run probes first: a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exit 1, no `removed:` lines. Otherwise it clears readonly (30 tries, 100 ms in `.ps1`, per `remove_dir_all_with_retry`; `.sh` no retry), prints `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
-- No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it; POSIX spelling `C:/...`.
-- Self-match: tests seed dirs in a nested `scope` under a `mediapm-` sandbox and pass via `--root` (or child `TMPDIR`). Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
+- `--dry-run`: `would remove:` lines + count, exit 0. Real run probes first; surviving probe -> stderr + exit 1, no removals. Else clears readonly (30 tries, 100 ms in `.ps1`; `.sh` no retry), prints `removed:` lines + count; survivor -> `failed to remove: <path>`, continue, exit 1 with count.
+- No matches: `no mediapm temp directories found`, exit 0. Unknown arg/bad root: stderr, exit 1.
+- Self-match: seed in nested `scope` under a `mediapm-` sandbox, pass via `--root` (or child `TMPDIR`). Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
 
 ## Gates and authoring
 
@@ -44,9 +44,9 @@ Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir,
 
 `MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and is never cleaned.
 
-- `mediapm::example_isolation::IsolatedExampleRoots`: `with_cache()`/`output_only()` hold the process env lock for guard lifetime. The lock is a `parking_lot::ReentrantMutex`, so nested acquisition on one thread is safe; guards drop in reverse order, never across a thread boundary. Direct env mutation needs `example_isolation::lock_process_env()`; so do tests assuming default env (reading a seam or assuming one absent).
-- Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS/canonical output roots; bind locals, pass override for sync/provisioning/version resolution. Spawned binary: `--user-tool-cache-dir <cache_dir>` (CLI `cache_root_override`), strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache: `dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows, not home/XDG vars.
-- Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots` (`examples-and-demos.instructions.md`).
+- `IsolatedExampleRoots::with_cache()`/`output_only()` hold process env lock for guard lifetime (`parking_lot::ReentrantMutex`, nested on one thread ok). Guards drop in reverse order, never across threads. Direct env mutation needs `lock_process_env()`; so do tests assuming default env.
+- Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS/canonical output roots. Spawned binary: `--user-tool-cache-dir <cache_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
+- Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots`.
 
 ## Paths layout
 

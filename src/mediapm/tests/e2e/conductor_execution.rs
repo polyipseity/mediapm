@@ -158,7 +158,7 @@ async fn sync_executes_import_workflow() -> Result<(), mediapm::MediaPmError> {
     seed_and_add_import_source(&mut service, &uri, b"phase2 conductor execution fixture").await?;
     let media_id = media_id_from_uri(&uri);
 
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
 
     // The managed import workflow executed: at least one workflow step.
     assert!(
@@ -222,7 +222,7 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
         let uri = Url::parse("local:phase2-import").expect("url must parse");
         seed_and_add_import_source(&mut service, &uri, b"phase2 conductor execution fixture")
             .await?;
-        let summary = sync_library_with_test_terminal(&mut service).await?;
+        let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
         assert!(summary.workflow.executed >= 1, "first sync should execute the import workflow");
         first_executed = summary.workflow.executed;
         state_path = service.paths().conductor_state_config.clone();
@@ -236,7 +236,7 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
     // persist across service instances; the re-run is served entirely from
     // the persisted instances.
     let mut service = service_at(root.path(), None).await?;
-    let second_summary = sync_library_with_test_terminal(&mut service).await?;
+    let second_summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         second_summary.workflow.executed, 0,
         "the second sync must be served from the persisted instance state: {second_summary:?}"
@@ -284,7 +284,7 @@ async fn sync_with_failed_step_then_shutdown_succeeds() -> Result<(), mediapm::M
         let media_id = media_id_from_uri(&uri);
         service.add_media_source(&import_source_spec("x"), media_id.clone(), &uri, None, None)?;
 
-        let err = sync_library_with_test_terminal(&mut service)
+        let err = Box::pin(sync_library_with_test_terminal(&mut service))
             .await
             .expect_err("a failed workflow must abort sync before materialization (R53)");
         let message = err.to_string();
@@ -346,7 +346,7 @@ async fn sync_populates_managed_files_from_conductor_state() -> Result<(), media
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
-    sync_library_with_test_terminal(&mut service).await?;
+    Box::pin(sync_library_with_test_terminal(&mut service)).await?;
 
     let state = load_mediapm_state_document(&paths.mediapm_state_json)?;
     assert!(
@@ -388,10 +388,11 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     let mut service = service_at(root.path(), None).await?;
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl)?;
-    document.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
-        require_generated_format: false,
-        use_secret: false,
-    };
+    document.runtime.conductor.instance_key_secret =
+        mediapm_conductor::config::InstanceKeySecretConfig {
+            require_generated_format: false,
+            use_secret: false,
+        };
     save_mediapm_document(&ncl, &document)?;
 
     service.sync_tools().await?;
@@ -406,11 +407,11 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     let generated = mediapm_conductor::decode_document(&generated_bytes)
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
     assert!(
-        !generated.runtime.instance_key_secret.use_secret,
+        !generated.runtime.conductor.instance_key_secret.use_secret,
         "the generated document must mirror mediapm.ncl's false"
     );
     assert!(
-        !generated.runtime.instance_key_secret.require_generated_format,
+        !generated.runtime.conductor.instance_key_secret.require_generated_format,
         "the generated document must mirror the relaxed format check"
     );
 
@@ -447,17 +448,19 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     let paths = MediaPmPaths::from_root(root.path());
 
     let mut config = mediapm::MediaPmDocument::default();
-    config.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
-        use_secret: false,
-        require_generated_format: false,
-    };
+    config.runtime.conductor.instance_key_secret =
+        mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: false,
+        };
     save_mediapm_document(&paths.mediapm_ncl, &config)?;
 
     let mut stale = mediapm_conductor::NickelDocument::default();
-    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
-        use_secret: true,
-        require_generated_format: true,
-    };
+    stale.runtime.conductor.instance_key_secret =
+        mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: true,
+            require_generated_format: true,
+        };
     let encoded =
         mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
     std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
@@ -479,11 +482,11 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     let generated = mediapm_conductor::decode_document(&bytes)
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
     assert!(
-        !generated.runtime.instance_key_secret.use_secret,
+        !generated.runtime.conductor.instance_key_secret.use_secret,
         "boot must refresh a stale generated use_secret"
     );
     assert!(
-        !generated.runtime.instance_key_secret.require_generated_format,
+        !generated.runtime.conductor.instance_key_secret.require_generated_format,
         "boot must refresh a stale generated format requirement"
     );
 
@@ -502,9 +505,12 @@ async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let paths = MediaPmPaths::from_root(root.path());
     let runtime = mediapm::MediaRuntimeStorage {
-        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
-            use_secret: false,
-            require_generated_format: true,
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+                use_secret: false,
+                require_generated_format: true,
+            },
+            ..Default::default()
         },
         ..mediapm::MediaRuntimeStorage::default()
     };
@@ -540,10 +546,11 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let paths = MediaPmPaths::from_root(root.path());
     let mut stale = mediapm_conductor::NickelDocument::default();
-    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
-        use_secret: true,
-        require_generated_format: true,
-    };
+    stale.runtime.conductor.instance_key_secret =
+        mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: true,
+            require_generated_format: true,
+        };
     let encoded =
         mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
     std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
@@ -554,9 +561,12 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
         }
     })?;
     let runtime = mediapm::MediaRuntimeStorage {
-        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
-            use_secret: false,
-            require_generated_format: true,
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+                use_secret: false,
+                require_generated_format: true,
+            },
+            ..Default::default()
         },
         ..mediapm::MediaRuntimeStorage::default()
     };
@@ -574,7 +584,7 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
 
     assert!(
-        !generated.runtime.instance_key_secret.use_secret,
+        !generated.runtime.conductor.instance_key_secret.use_secret,
         "boot must mirror the merged use_secret into the generated document"
     );
 
@@ -595,9 +605,12 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
 async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 -> Result<(), mediapm::MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(mediapm::MediaRuntimeStorage {
-        step_outputs: mediapm::config::RuntimeStepOutputConfig {
-            save: false,
-            retention_seconds: Some(3600),
+        conductor: mediapm_conductor::config::RuntimeConductorConfig {
+            step_outputs: mediapm_conductor::config::StepOutputPolicy {
+                save: false,
+                retention_seconds: Some(3600),
+            },
+            ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
         ..mediapm::MediaRuntimeStorage::default()
     })
@@ -617,7 +630,7 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 
     let uri = Url::parse("local:step-output-disabled").expect("url must parse");
     seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         summary.workflow.executed >= 1,
         "the workflow must run for this test to prove anything: {summary:?}"
@@ -625,12 +638,13 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.step_outputs,
+        generated.runtime.conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: Some(3600) },
         "the first written generated document must carry the resolved policy"
     );
     // The run folder is allocated before the run, so it exists even when the
-    // policy saves nothing into it; only its contents are suppressed.
+    // policy saves nothing into it; the manifest is always written, but no
+    // captured payload file is exported.
     assert_eq!(
         summary.step_outputs_dirs.len(),
         1,
@@ -645,12 +659,14 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
         summary.step_outputs_dirs,
         "the prepared run directory is the only one left under the outputs root"
     );
+    let entries: Vec<String> = std::fs::read_dir(&summary.step_outputs_dirs[0])
+        .expect("read the prepared run directory")
+        .map(|entry| entry.expect("dir entry").file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(
-        std::fs::read_dir(&summary.step_outputs_dirs[0])
-            .expect("read the prepared run directory")
-            .count(),
-        0,
-        "a disabled policy writes no file into the prepared directory"
+        entries,
+        vec!["manifest.json".to_owned()],
+        "a disabled policy writes only the manifest, no captured payload file"
     );
 
     service.shutdown().await.expect("service shutdown");
@@ -671,11 +687,11 @@ async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory(
     let mut service = service_at(root.path(), None).await?;
     let uri = Url::parse("local:step-output-default").expect("url must parse");
     seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.step_outputs,
+        generated.runtime.conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy::default(),
         "the first written generated document must carry the default policy"
     );
@@ -876,7 +892,7 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
     let mut unkeyed =
         MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, false)).await?;
     seed_and_add_import_source(&mut unkeyed, &uri, b"unkeyed instance fixture").await?;
-    let first = sync_library_with_test_terminal(&mut unkeyed).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut unkeyed)).await?;
     assert!(first.workflow.executed >= 1, "the unkeyed run must record instances");
     unkeyed.shutdown().await.expect("unkeyed shutdown");
     drop(unkeyed);
@@ -887,7 +903,7 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
         matches!(keyed.conductor().instance_key_mode(), ResolvedSecretMode::Keyed(_)),
         "force generation must produce a keyed boot"
     );
-    let second = sync_library_with_test_terminal(&mut keyed).await?;
+    let second = Box::pin(sync_library_with_test_terminal(&mut keyed)).await?;
     assert!(
         second.workflow.executed >= 1,
         "keyed mode must miss the unkeyed instances: {second:?}"

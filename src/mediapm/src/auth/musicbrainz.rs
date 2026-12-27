@@ -308,7 +308,7 @@ pub async fn exchange_authorization_code(
 }
 
 // How long a cached account identity is trusted for display is configured by
-// `auth.identity_cache_ttl_seconds` (default: one day).
+// `runtime.mediapm.auth.cache_ttl_seconds` (default: one day).
 //
 // This is a display cache. A stale name is cosmetic: the next refresh
 // replaces it, and a failed refresh keeps the stored name.
@@ -496,11 +496,16 @@ pub async fn ensure_access_token(auth_file: &Path) -> Result<String, AuthError> 
 ///
 /// Returns [`AuthError`] when not logged in, refresh is needed but disabled,
 /// stored credentials are missing, refresh fails, or storage fails.
-pub async fn ensure_access_token_with_auto_refresh(
+pub async fn ensure_access_token_with_refresh_expired_login(
     auth_file: &Path,
-    auto_refresh: bool,
+    refresh_expired_login: bool,
 ) -> Result<String, AuthError> {
-    ensure_access_token_with_base(auth_file, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL, auto_refresh).await
+    ensure_access_token_with_base(
+        auth_file,
+        DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
+        refresh_expired_login,
+    )
+    .await
 }
 
 /// Same as [`ensure_access_token`] against a local OAuth endpoint.
@@ -523,19 +528,23 @@ pub async fn ensure_access_token_with_endpoints(
 ///
 /// Returns [`AuthError`] when no token is stored, refresh is needed but
 /// disabled, or the mock rejects the refresh request.
-pub async fn ensure_access_token_with_endpoints_and_auto_refresh(
+pub async fn ensure_access_token_with_endpoints_and_refresh_expired_login(
     auth_file: &Path,
     endpoints: &AuthEndpoints,
-    auto_refresh: bool,
+    refresh_expired_login: bool,
 ) -> Result<String, AuthError> {
-    ensure_access_token_with_base(auth_file, endpoints.musicbrainz_base.as_str(), auto_refresh)
-        .await
+    ensure_access_token_with_base(
+        auth_file,
+        endpoints.musicbrainz_base.as_str(),
+        refresh_expired_login,
+    )
+    .await
 }
 
 async fn ensure_access_token_with_base(
     auth_file: &Path,
     base_url: &str,
-    auto_refresh: bool,
+    refresh_expired_login: bool,
 ) -> Result<String, AuthError> {
     let Some(mut auth) = load_auth_file(auth_file)? else {
         return Err(not_logged_in_error());
@@ -550,7 +559,7 @@ async fn ensure_access_token_with_base(
     if !token.is_expired(current_unix_time()) {
         return Ok(token.access_token);
     }
-    if !auto_refresh {
+    if !refresh_expired_login {
         return Err(AuthError::Service(
             "the MusicBrainz access token expired and automatic refresh is disabled. Run `mediapm auth login musicbrainz`."
                 .to_owned(),
@@ -580,7 +589,7 @@ async fn ensure_access_token_with_base(
 
 /// Reports stored credential and token state without printing a secret.
 ///
-/// When `offline` is false and `auto_refresh` is true, refreshes an expired
+/// When `offline` is false and `refresh_expired_login` is true, refreshes an expired
 /// access token before reporting. A rejected or missing refresh token is
 /// reported as an expired login and the stored service record is removed.
 /// Under `--offline`, no network call is made and the stored state is reported
@@ -593,14 +602,14 @@ async fn ensure_access_token_with_base(
 pub async fn status(
     auth_file: &Path,
     offline: bool,
-    auto_refresh: bool,
-    identity_cache_ttl_seconds: u64,
+    refresh_expired_login: bool,
+    cache_ttl_seconds: u64,
 ) -> Result<AuthOutcome, AuthError> {
     status_with_base(
         auth_file,
         offline,
-        auto_refresh,
-        identity_cache_ttl_seconds,
+        refresh_expired_login,
+        cache_ttl_seconds,
         DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
     )
     .await
@@ -615,15 +624,15 @@ pub async fn status(
 pub async fn status_with_endpoints(
     auth_file: &Path,
     offline: bool,
-    auto_refresh: bool,
-    identity_cache_ttl_seconds: u64,
+    refresh_expired_login: bool,
+    cache_ttl_seconds: u64,
     endpoints: &AuthEndpoints,
 ) -> Result<AuthOutcome, AuthError> {
     status_with_base(
         auth_file,
         offline,
-        auto_refresh,
-        identity_cache_ttl_seconds,
+        refresh_expired_login,
+        cache_ttl_seconds,
         endpoints.musicbrainz_base.as_str(),
     )
     .await
@@ -675,8 +684,8 @@ fn no_refresh_status(
 async fn status_with_base(
     auth_file: &Path,
     offline: bool,
-    auto_refresh: bool,
-    identity_cache_ttl_seconds: u64,
+    refresh_expired_login: bool,
+    cache_ttl_seconds: u64,
     base_url: &str,
 ) -> Result<AuthOutcome, AuthError> {
     let Some(auth) = load_auth_file(auth_file)? else {
@@ -696,7 +705,7 @@ async fn status_with_base(
         return Ok(offline_musicbrainz_status(&auth, &token));
     }
 
-    let access_token = if auto_refresh {
+    let access_token = if refresh_expired_login {
         match ensure_access_token_with_base(auth_file, base_url, true).await {
             Ok(access_token) => access_token,
             Err(AuthError::Service(message))
@@ -738,7 +747,7 @@ async fn status_with_base(
             let username = identity.username.clone();
             auth.cache.musicbrainz_identity = Some(CacheEntry {
                 value: identity,
-                expires_at_unix: now_unix.saturating_add(identity_cache_ttl_seconds),
+                expires_at_unix: now_unix.saturating_add(cache_ttl_seconds),
             });
             changed = true;
             super::service::normalize_account(&username)
@@ -808,7 +817,7 @@ pub async fn login(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
     offline: bool,
-    identity_cache_ttl_seconds: u64,
+    cache_ttl_seconds: u64,
     callback_port: Option<u16>,
 ) -> Result<AuthOutcome, AuthError> {
     let resolved_callback_port = resolve_musicbrainz_callback_port(callback_port)?;
@@ -818,7 +827,7 @@ pub async fn login(
         auth_file,
         prompt,
         offline,
-        identity_cache_ttl_seconds,
+        cache_ttl_seconds,
         DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
         listener,
         open_browser,
@@ -835,7 +844,7 @@ pub async fn login_with_endpoints(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
     offline: bool,
-    identity_cache_ttl_seconds: u64,
+    cache_ttl_seconds: u64,
     endpoints: &AuthEndpoints,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
@@ -846,7 +855,7 @@ pub async fn login_with_endpoints(
         auth_file,
         prompt,
         offline,
-        identity_cache_ttl_seconds,
+        cache_ttl_seconds,
         endpoints.musicbrainz_base.as_str(),
         listener,
         open_browser_fn,
@@ -858,7 +867,7 @@ async fn login_with_base(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
     offline: bool,
-    identity_cache_ttl_seconds: u64,
+    cache_ttl_seconds: u64,
     base_url: &str,
     listener: TcpListener,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
@@ -925,7 +934,7 @@ async fn login_with_base(
         ResolvedIdentity::Fetched(identity) => {
             auth.cache.musicbrainz_identity = Some(CacheEntry {
                 value: identity,
-                expires_at_unix: now_unix.saturating_add(identity_cache_ttl_seconds),
+                expires_at_unix: now_unix.saturating_add(cache_ttl_seconds),
             });
         }
         ResolvedIdentity::Cached(identity) => {
@@ -935,7 +944,7 @@ async fn login_with_base(
                     .cache
                     .musicbrainz_identity
                     .as_ref()
-                    .map_or(now_unix.saturating_add(identity_cache_ttl_seconds), |entry| {
+                    .map_or(now_unix.saturating_add(cache_ttl_seconds), |entry| {
                         entry.expires_at_unix
                     }),
             });
@@ -1584,28 +1593,19 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         assert_eq!(
-            status(
-                &path,
-                true,
-                true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS
-            )
-            .await
-            .expect("status")
-            .render_plain(),
+            status(&path, true, true, crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
+                .await
+                .expect("status")
+                .render_plain(),
             "\u{2013} MusicBrainz: not logged in"
         );
 
         save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
-        let status_without_token = status(
-            &path,
-            true,
-            true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
-        )
-        .await
-        .expect("status")
-        .render_plain();
+        let status_without_token =
+            status(&path, true, true, crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
+                .await
+                .expect("status")
+                .render_plain();
         assert_eq!(status_without_token, "\u{2013} MusicBrainz: not logged in");
         assert!(!status_without_token.contains("stored-secret"));
 
@@ -1615,30 +1615,22 @@ mod tests {
             expires_at_unix: u64::MAX,
         });
         save_auth_file(&path, &auth).expect("seed token");
-        let status_with_token = status(
-            &path,
-            true,
-            true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
-        )
-        .await
-        .expect("status")
-        .render_plain();
+        let status_with_token =
+            status(&path, true, true, crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
+                .await
+                .expect("status")
+                .render_plain();
         assert_eq!(status_with_token, "\u{2713} MusicBrainz: logged in as alice");
         assert!(!status_with_token.contains("stored-secret"));
         assert!(!status_with_token.contains("access-token"));
 
         save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() - 1))))
             .expect("seed expired token");
-        let expired_status = status(
-            &path,
-            true,
-            true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
-        )
-        .await
-        .expect("status")
-        .render_plain();
+        let expired_status =
+            status(&path, true, true, crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
+                .await
+                .expect("status")
+                .render_plain();
         assert_eq!(
             expired_status, "\u{2713} MusicBrainz: logged in",
             "an expired access token with a refresh token is recoverable, so it is logged in"
@@ -1672,7 +1664,7 @@ mod tests {
             &path,
             false,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -1737,7 +1729,7 @@ mod tests {
             &path,
             false,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -1774,7 +1766,7 @@ mod tests {
             &path,
             true,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -1804,7 +1796,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -1865,7 +1857,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -1908,7 +1900,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -1956,7 +1948,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2000,7 +1992,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2046,7 +2038,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2094,7 +2086,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2140,7 +2132,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2193,7 +2185,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2243,7 +2235,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             listener,
             |url| {
@@ -2300,9 +2292,8 @@ mod tests {
                 AuthAction::Login,
                 AuthOptions {
                     offline: true,
-                    auto_refresh: true,
-                    identity_cache_ttl_seconds:
-                        crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                    refresh_expired_login: true,
+                    cache_ttl_seconds: crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                     callback_port: Some(0),
                 },
                 &runtime,
@@ -2362,7 +2353,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     callback_url(redirect, state, None, Some("access_denied"))
                 }),
@@ -2401,7 +2392,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2556,7 +2547,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             unused_base(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |_| Ok(()),
@@ -2605,7 +2596,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -2858,7 +2849,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     let mut callback = reqwest::Url::parse(redirect).expect("valid redirect URI");
                     callback.set_path("/callback2");
@@ -2913,7 +2904,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     callback_url(redirect, state, None, Some("access_denied"))
                 }),
@@ -2962,7 +2953,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, _state| {
                     callback_url(redirect, "different-state", Some("test-code"), None)
                 }),
@@ -3012,7 +3003,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     callback_url(redirect, state, Some("test-code"), None)
                 }),
@@ -3095,7 +3086,7 @@ mod tests {
                 &path,
                 &prompt,
                 true,
-                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     callback_url(redirect, state, Some("test-code"), None)
                 }),
@@ -3115,15 +3106,11 @@ mod tests {
         let credential = stored.services.musicbrainz.expect("record");
         let token = credential.session.expect("session").token;
         assert_eq!(token.scopes, ["profile", "tag"]);
-        let reported = status(
-            &path,
-            false,
-            true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
-        )
-        .await
-        .expect("status")
-        .render_plain();
+        let reported =
+            status(&path, false, true, crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
+                .await
+                .expect("status")
+                .render_plain();
         assert_eq!(reported, "\u{2713} MusicBrainz: logged in");
         assert!(!reported.contains("rating"), "ungranted scope leaked: {reported}");
         assert!(!reported.contains("collection"), "ungranted scope leaked: {reported}");
@@ -3153,7 +3140,7 @@ mod tests {
             &path,
             false,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -3170,13 +3157,10 @@ mod tests {
         assert_eq!(entry.value.username, "bob");
         assert!(
             entry.expires_at_unix
-                >= before.saturating_add(
-                    crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS
-                )
+                >= before.saturating_add(crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS)
                 && entry.expires_at_unix
-                    <= after.saturating_add(
-                        crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS
-                    ),
+                    <= after
+                        .saturating_add(crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS),
             "expires_at_unix should be now + 86_400, got {} (before={}, after={})",
             entry.expires_at_unix,
             before,
@@ -3212,7 +3196,7 @@ mod tests {
             &path,
             false,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -3250,7 +3234,7 @@ mod tests {
             &path,
             true,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -3282,7 +3266,7 @@ mod tests {
             &path,
             false,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &endpoints,
         )
         .await
@@ -3309,7 +3293,7 @@ mod tests {
             &path,
             &prompt,
             true,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
@@ -3378,7 +3362,7 @@ mod tests {
             &path,
             &login_prompt,
             false,
-            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            crate::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             &mock.server().uri(),
             bind_loopback_listener_on(0).expect("bind test listener"),
             |url| {
