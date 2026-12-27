@@ -39,7 +39,7 @@ use crate::error::ConductorError;
 
 use super::v_latest::{
     ConductorRuntimeConfigLatest, InstanceKeySecretConfigLatest, NICKEL_VERSION_LATEST,
-    NickelEnvelopeLatest, OutputPolicyLatest, StepOutputPolicyLatest, ToolSpecLatest,
+    NickelEnvelopeLatest, SaveModeLatest, StepOutputPolicyLatest, ToolSpecLatest,
     WorkflowSpecLatest,
 };
 
@@ -291,7 +291,7 @@ struct MergeState {
     /// Winning declaration per workflow name, as an index into `merged.workflows`.
     workflow_sources: BTreeMap<String, Ranked<usize>>,
     /// Winning declaration per external-data hash.
-    external_data_sources: BTreeMap<mediapm_cas::Hash, Ranked<Option<OutputPolicyLatest>>>,
+    external_data_sources: BTreeMap<mediapm_cas::Hash, Ranked<Option<SaveModeLatest>>>,
 
     /// Winning declaration of the platform env-var map.
     runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
@@ -804,9 +804,10 @@ mod tests {
     use crate::config::VerifyOnReadConfig;
     use crate::config::versions::v_latest::{
         ConductorRuntimeConfigLatest, ExternalDataEntryLatest, InstanceKeySecretConfigLatest,
-        NICKEL_VERSION_LATEST, NickelEnvelopeLatest, OutputPolicyLatest, PayloadStagingLatest,
-        RuntimeConductorConfigLatest, RuntimePlatformEnvConfigLatest, ToolKindLatest,
-        ToolRuntimeLatest, ToolSpecLatest, WorkflowSpecLatest, WorkflowStepSpecLatest,
+        NICKEL_VERSION_LATEST, NickelEnvelopeLatest, PayloadStagingLatest,
+        RuntimeConductorConfigLatest, RuntimePlatformEnvConfigLatest, SaveModeLatest,
+        ToolKindLatest, ToolRuntimeLatest, ToolSpecLatest, WorkflowSpecLatest,
+        WorkflowStepSpecLatest,
     };
 
     /// Verifies `merge_documents` with an empty list returns a default document.
@@ -1136,7 +1137,7 @@ mod tests {
     /// Builds an external-data wire entry.
     fn external_data(
         description: Option<&str>,
-        save_mode: Option<OutputPolicyLatest>,
+        save_mode: Option<SaveModeLatest>,
     ) -> ExternalDataEntryLatest {
         ExternalDataEntryLatest {
             hash: None,
@@ -1289,15 +1290,15 @@ mod tests {
     #[test]
     fn merge_documents_external_data_equal_rank_requires_agreement() {
         let hash = Hash::from_content(b"shared-payload");
-        let doc = |save: Option<OutputPolicyLatest>| {
+        let doc = |save: Option<SaveModeLatest>| {
             let mut env = envelope();
             env.external_data.insert(hash, external_data(None, save));
             env
         };
 
         let merged = merge_documents(&[
-            source("/dummy/a.ncl", doc(Some(OutputPolicyLatest::Full))),
-            source("/dummy/b.ncl", doc(Some(OutputPolicyLatest::Full))),
+            source("/dummy/a.ncl", doc(Some(SaveModeLatest::Full))),
+            source("/dummy/b.ncl", doc(Some(SaveModeLatest::Full))),
         ])
         .expect("identical explicit values at one rank agree");
         assert_eq!(
@@ -1306,8 +1307,8 @@ mod tests {
         );
 
         let err = merge_documents(&[
-            source("/dummy/a.ncl", doc(Some(OutputPolicyLatest::Bool(false)))),
-            source("/dummy/b.ncl", doc(Some(OutputPolicyLatest::Full))),
+            source("/dummy/a.ncl", doc(Some(SaveModeLatest::False))),
+            source("/dummy/b.ncl", doc(Some(SaveModeLatest::Full))),
         ])
         .expect_err("different explicit values at one rank must conflict");
         let msg = format!("{err}");
@@ -1329,9 +1330,7 @@ mod tests {
         let mut implicit_env = envelope();
         implicit_env.external_data.insert(hash, external_data(None, None));
         let mut explicit_env = envelope();
-        explicit_env
-            .external_data
-            .insert(hash, external_data(None, Some(OutputPolicyLatest::Bool(false))));
+        explicit_env.external_data.insert(hash, external_data(None, Some(SaveModeLatest::False)));
         let result = merge_documents(&[
             source("/dummy/a.ncl", implicit_env.clone()),
             source("/dummy/b.ncl", explicit_env.clone()),
@@ -1422,9 +1421,7 @@ mod tests {
         let hash = Hash::from_content(b"order-payload");
         let mut env_user = envelope();
         env_user.workflows.push(workflow("w", &["s1"]));
-        env_user
-            .external_data
-            .insert(hash, external_data(None, Some(OutputPolicyLatest::Bool(true))));
+        env_user.external_data.insert(hash, external_data(None, Some(SaveModeLatest::True)));
 
         let mut env_generated = envelope();
         env_generated.workflows.push(workflow("w", &["s1"]));
@@ -1555,22 +1552,22 @@ mod tests {
     #[test]
     fn external_data_save_policy_follows_rank() {
         let hash = Hash::from_content(b"ranked-save");
-        let doc = |save: Option<OutputPolicyLatest>| {
+        let doc = |save: Option<SaveModeLatest>| {
             let mut env = envelope();
             env.external_data.insert(hash, external_data(None, save));
             env
         };
 
         let forward = merge_documents(&[
-            ranked_source("generated.ncl", 1, doc(Some(OutputPolicyLatest::Full))),
-            ranked_source("user.ncl", 0, doc(Some(OutputPolicyLatest::Bool(false)))),
+            ranked_source("generated.ncl", 1, doc(Some(SaveModeLatest::Full))),
+            ranked_source("user.ncl", 0, doc(Some(SaveModeLatest::False))),
         ])
         .expect("ranked save policies merge");
         assert_eq!(forward.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);
 
         let reverse = merge_documents(&[
-            ranked_source("user.ncl", 0, doc(Some(OutputPolicyLatest::Bool(false)))),
-            ranked_source("generated.ncl", 1, doc(Some(OutputPolicyLatest::Full))),
+            ranked_source("user.ncl", 0, doc(Some(SaveModeLatest::False))),
+            ranked_source("generated.ncl", 1, doc(Some(SaveModeLatest::Full))),
         ])
         .expect("the rank order is the same whatever the load order");
         assert_eq!(reverse.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);

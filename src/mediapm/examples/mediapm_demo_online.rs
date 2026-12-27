@@ -2032,9 +2032,6 @@ fn configure_document_for_online_demo(
         // Machine-managed mediapm state path relative to workspace root.
         // Default: `.mediapm/state.json` (JSON always-write).
         mediapm_state_config: Some(Some(".mediapm/state.json".to_string())),
-        // Optional default runtime GC TTL in seconds.
-        // Default: 259200 (3 days).
-        instance_ttl_seconds: Some(3600),
         // Write every platform so the document can be synced from any host; the
         // stub env names are present on all platforms for offline runs.
         platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),

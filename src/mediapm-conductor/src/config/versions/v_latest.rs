@@ -33,74 +33,11 @@ pub(crate) const NICKEL_VERSION_LATEST: u32 = 14;
 // and are what `serde_json` deserializes after Nickel evaluation.
 // ---------------------------------------------------------------------------
 
-/// Latest persisted output policy: a boolean, or `"full"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OutputPolicyLatest {
-    /// Boolean save mode.
-    Bool(bool),
-    /// Full-data-preferred save mode.
-    Full,
-}
-
-impl Serialize for OutputPolicyLatest {
-    /// Writes a boolean or `"full"`; a unit variant inside an untagged enum
-    /// would serialize as `null`, which the Nickel contract never accepts.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Bool(flag) => serializer.serialize_bool(*flag),
-            Self::Full => serializer.serialize_str("full"),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for OutputPolicyLatest {
-    /// Decodes a boolean or `"full"`; any other value is an error rather than
-    /// a fallback, so a misspelt policy fails where it is written.
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use std::fmt;
-
-        use serde::de::{self, Unexpected, Visitor};
-
-        /// Visitor accepting the two wire shapes of one output policy.
-        struct OutputPolicyVisitor;
-
-        impl Visitor<'_> for OutputPolicyVisitor {
-            type Value = OutputPolicyLatest;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a boolean or \"full\"")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(OutputPolicyLatest::Bool(value))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value == "full" {
-                    Ok(OutputPolicyLatest::Full)
-                } else {
-                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
-                }
-            }
-        }
-
-        deserializer.deserialize_any(OutputPolicyVisitor)
-    }
-}
-
 /// Latest persisted save mode: a boolean, or `"full"`.
+///
+/// This is the shared wire contract for output-capture save and
+/// `external_data.<key>.save`, the surfaces that use [`SaveModeLatest`].
+/// Both accept exactly `true`, `false`, or `"full"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SaveModeLatest {
     /// Do not persist this output.
@@ -166,6 +103,26 @@ impl<'de> Deserialize<'de> for SaveModeLatest {
         }
 
         deserializer.deserialize_any(SaveModeVisitor)
+    }
+}
+
+impl From<SaveModeLatest> for crate::state::OutputSaveMode {
+    fn from(value: SaveModeLatest) -> Self {
+        match value {
+            SaveModeLatest::True => Self::Saved,
+            SaveModeLatest::False => Self::Unsaved,
+            SaveModeLatest::Full => Self::Full,
+        }
+    }
+}
+
+impl From<crate::state::OutputSaveMode> for SaveModeLatest {
+    fn from(value: crate::state::OutputSaveMode) -> Self {
+        match value {
+            crate::state::OutputSaveMode::Saved => Self::True,
+            crate::state::OutputSaveMode::Unsaved => Self::False,
+            crate::state::OutputSaveMode::Full => Self::Full,
+        }
     }
 }
 
@@ -1001,7 +958,7 @@ pub(crate) struct ExternalDataEntryLatest {
     /// Optional: absent defaults to `Saved` at the decode boundary (explicit
     /// beats implicit).
     #[serde(rename = "save", default, skip_serializing_if = "Option::is_none")]
-    pub(crate) save_mode: Option<OutputPolicyLatest>,
+    pub(crate) save_mode: Option<SaveModeLatest>,
 }
 
 /// Top-level Nickel envelope for the latest schema version.
@@ -1084,18 +1041,9 @@ impl TryFrom<NickelEnvelopeLatest> for NickelDocument {
                         hash,
                         super::super::ExternalDataEntry {
                             description: entry.description,
-                            save_mode: entry.save_mode.map_or(
-                                crate::state::OutputSaveMode::Saved,
-                                |save_mode| match save_mode {
-                                    OutputPolicyLatest::Bool(true) => {
-                                        crate::state::OutputSaveMode::Saved
-                                    }
-                                    OutputPolicyLatest::Bool(false) => {
-                                        crate::state::OutputSaveMode::Unsaved
-                                    }
-                                    OutputPolicyLatest::Full => crate::state::OutputSaveMode::Full,
-                                },
-                            ),
+                            save_mode: entry
+                                .save_mode
+                                .map_or(crate::state::OutputSaveMode::Saved, Into::into),
                         },
                     )
                 })
@@ -1128,15 +1076,7 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
                         ExternalDataEntryLatest {
                             hash: Some(hash),
                             description: entry.description,
-                            save_mode: Some(match entry.save_mode {
-                                crate::state::OutputSaveMode::Saved => {
-                                    OutputPolicyLatest::Bool(true)
-                                }
-                                crate::state::OutputSaveMode::Unsaved => {
-                                    OutputPolicyLatest::Bool(false)
-                                }
-                                crate::state::OutputSaveMode::Full => OutputPolicyLatest::Full,
-                            }),
+                            save_mode: Some(entry.save_mode.into()),
                         },
                     )
                 })
@@ -1828,27 +1768,52 @@ mod tests {
             .expect_err("null is not a save mode");
     }
 
-    /// External-data `save` round-trips through the boundary shapes instead of
-    /// matching no string and encoding as `null`.
+    /// External-data `save` uses the shared save-mode wire contract: it accepts
+    /// exactly `true`, `false`, and `"full"` and rejects malformed values.
     #[test]
     fn external_data_save_policy_round_trips_bool_and_full() {
-        for (policy, wire) in [
-            (OutputPolicyLatest::Bool(false), serde_json::json!(false)),
-            (OutputPolicyLatest::Bool(true), serde_json::json!(true)),
-            (OutputPolicyLatest::Full, serde_json::json!("full")),
+        for (policy, wire, state) in [
+            (
+                SaveModeLatest::False,
+                serde_json::json!(false),
+                crate::state::OutputSaveMode::Unsaved,
+            ),
+            (SaveModeLatest::True, serde_json::json!(true), crate::state::OutputSaveMode::Saved),
+            (SaveModeLatest::Full, serde_json::json!("full"), crate::state::OutputSaveMode::Full),
         ] {
-            assert_eq!(serde_json::to_value(&policy).expect("serialize"), wire);
-            assert_eq!(
-                serde_json::from_value::<OutputPolicyLatest>(wire).expect("deserialize"),
-                policy
-            );
+            assert_eq!(serde_json::to_value(policy).expect("serialize"), wire);
+            let decoded =
+                serde_json::from_value::<SaveModeLatest>(wire.clone()).expect("deserialize");
+            assert_eq!(decoded, policy);
+            assert_eq!(crate::state::OutputSaveMode::from(decoded), state);
+            assert_eq!(SaveModeLatest::from(state), policy);
         }
-        for rejected in
-            [serde_json::json!("false"), serde_json::json!("true"), serde_json::json!("auto")]
-        {
-            serde_json::from_value::<OutputPolicyLatest>(rejected)
+        for rejected in [
+            serde_json::json!("false"),
+            serde_json::json!("true"),
+            serde_json::json!("auto"),
+            serde_json::json!(1),
+            serde_json::json!(null),
+        ] {
+            serde_json::from_value::<SaveModeLatest>(rejected)
                 .expect_err("only a boolean or full is an output policy");
         }
+    }
+
+    /// A missing external_data `save` defaults to `Saved` through document decode.
+    #[test]
+    fn external_data_save_defaults_to_saved_on_decode() {
+        let hash = mediapm_cas::Hash::from_content(b"external-default");
+        let text = format!(
+            r#"{{
+  version = 14,
+  external_data = {{
+    "{hash}" = {{}},
+  }},
+}}"#
+        );
+        let decoded = super::super::decode_document(text.as_bytes()).expect("decode");
+        assert_eq!(decoded.external_data[&hash].save_mode, crate::state::OutputSaveMode::Saved);
     }
 
     /// Every save mode survives `encode_document` → `decode_document` through
@@ -2285,8 +2250,7 @@ mod tests {
 
     proptest! {
         /// Documents that the `SaveMode` to `SaveModeLatest` conversion is lossless
-        /// in both directions: this boundary has no `From` impl, so the mapping is
-        /// written out here to pin the variant correspondence.
+        /// in both directions.
         #[test]
         fn save_mode_conversion_roundtrip(mode: SaveMode) {
             let latest: SaveModeLatest = match mode {
@@ -2300,6 +2264,11 @@ mod tests {
                 SaveModeLatest::Full => SaveMode::Full,
             };
             prop_assert_eq!(mode, back, "SaveMode roundtrip failed for mode={:?}", mode);
+
+            let state = crate::state::OutputSaveMode::from(latest);
+            let latest_back = SaveModeLatest::from(state);
+            let state_back = crate::state::OutputSaveMode::from(latest_back);
+            prop_assert_eq!(state, state_back, "state roundtrip failed for mode={:?}", mode);
         }
     }
 }

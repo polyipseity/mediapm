@@ -261,7 +261,7 @@ pub struct RuntimeBoundaryDeviations {
 
     /// Value for `lifecycle.instance_ttl_seconds`.
     ///
-    /// The spelled-out default is the three-day
+    /// The spelled-out default is the one-day
     /// [`DEFAULT_INSTANCE_TTL_SECONDS`](crate::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS).
     pub instance_ttl_seconds: Option<u64>,
 

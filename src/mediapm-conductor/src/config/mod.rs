@@ -31,83 +31,8 @@ pub(crate) mod nickel_io;
 pub mod source;
 pub mod versions;
 
-/// Optional per-output persistence override.
-///
-/// Controls whether a workflow step output is saved to CAS, and with what
-/// level of detail.  `Bool(true)` saves normally, `Bool(false)` marks the
-/// output as unsaved (volatile only), and `Full` requests full-data preference
-/// hints during persistence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputPolicy {
-    /// Boolean save mode (`false` = unsaved, `true` = saved).
-    Bool(bool),
-    /// Full-data-preferred save mode.
-    Full,
-}
-
-impl Serialize for OutputPolicy {
-    /// Writes a boolean or `"full"`; a unit variant inside an untagged enum
-    /// would serialize as `null`, which no document contract accepts.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Bool(flag) => serializer.serialize_bool(*flag),
-            Self::Full => serializer.serialize_str("full"),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for OutputPolicy {
-    /// Decodes a boolean or `"full"`; any other value is an error rather than
-    /// a fallback, so a misspelt policy fails where it is written.
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use std::fmt;
-
-        use serde::de::{self, Unexpected, Visitor};
-
-        /// Visitor accepting the two wire shapes of one output policy.
-        struct OutputPolicyVisitor;
-
-        impl Visitor<'_> for OutputPolicyVisitor {
-            type Value = OutputPolicy;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a boolean or \"full\"")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(OutputPolicy::Bool(value))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value == "full" {
-                    Ok(OutputPolicy::Full)
-                } else {
-                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
-                }
-            }
-        }
-
-        deserializer.deserialize_any(OutputPolicyVisitor)
-    }
-}
-
-impl Default for OutputPolicy {
-    fn default() -> Self {
-        Self::Bool(true)
-    }
-}
+// `OutputPolicy` was removed as a duplicate of `SaveMode`; `SaveMode` is the
+// shared domain save-mode contract (`true | false | "full"`).
 
 /// Tool content map entry: relative path → CAS hash or inline content
 /// description string.
@@ -1757,33 +1682,6 @@ pub fn default_runtime_inherited_env_vars() -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
-    /// Verifies default `OutputPolicy` is `Bool(true)`.
-    #[test]
-    fn output_policy_default_is_saved() {
-        let policy = OutputPolicy::default();
-        assert_eq!(policy, OutputPolicy::Bool(true));
-    }
-
-    /// `OutputPolicy` round-trips through the boundary shapes instead of
-    /// matching no string and encoding as `null`.
-    #[test]
-    fn output_policy_round_trips_bool_and_full() {
-        for (policy, wire) in [
-            (OutputPolicy::Bool(false), serde_json::json!(false)),
-            (OutputPolicy::Bool(true), serde_json::json!(true)),
-            (OutputPolicy::Full, serde_json::json!("full")),
-        ] {
-            assert_eq!(serde_json::to_value(policy).expect("serialize"), wire);
-            assert_eq!(serde_json::from_value::<OutputPolicy>(wire).expect("deserialize"), policy);
-        }
-        for rejected in
-            [serde_json::json!("false"), serde_json::json!("true"), serde_json::json!("auto")]
-        {
-            serde_json::from_value::<OutputPolicy>(rejected)
-                .expect_err("only a boolean or full is an output policy");
-        }
-    }
-
     /// Verifies default `ToolRuntime` leaves impurity unset and uses three retries.
     #[test]
     fn tool_runtime_defaults() {
@@ -2112,13 +2010,13 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
-        /// `OutputPolicy` round-trips through serde_json without data loss.
+        /// `SaveMode` round-trips through serde_json without data loss.
         #[test]
-        fn output_policy_serde_roundtrip(policy: OutputPolicy) {
-            let json = serde_json::to_string(&policy).expect("serialize");
-            let back: OutputPolicy = serde_json::from_str(&json).expect("deserialize");
-            prop_assert_eq!(policy, back,
-                "OutputPolicy serde roundtrip failed: {:?} -> {:?} -> {:?}", policy, json, back);
+        fn save_mode_serde_roundtrip(mode: SaveMode) {
+            let json = serde_json::to_string(&mode).expect("serialize");
+            let back: SaveMode = serde_json::from_str(&json).expect("deserialize");
+            prop_assert_eq!(mode, back,
+                "SaveMode serde roundtrip failed: {:?} -> {:?} -> {:?}", mode, json, back);
         }
 
         /// `OutputCaptureSpec` round-trips through serde_json without data loss.
@@ -2130,17 +2028,6 @@ mod tests {
             let back_debug = format!("{back:?}");
             prop_assert_eq!(spec, back,
                 "OutputCaptureSpec serde roundtrip failed: {} -> {} -> {}", spec_debug, json, back_debug);
-        }
-    }
-
-    impl proptest::arbitrary::Arbitrary for OutputPolicy {
-        type Parameters = ();
-        type Strategy = proptest::strategy::BoxedStrategy<Self>;
-
-        fn arbitrary_with((): ()) -> Self::Strategy {
-            use proptest::strategy::Strategy;
-            prop_oneof![any::<bool>().prop_map(OutputPolicy::Bool), Just(OutputPolicy::Full),]
-                .boxed()
         }
     }
 
