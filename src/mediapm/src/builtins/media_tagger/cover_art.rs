@@ -261,6 +261,8 @@ pub(super) struct MediaTaggerHttpCache {
     store_dir: Option<PathBuf>,
     /// Optional JSON index path under the cache root.
     index_path: Option<PathBuf>,
+    /// Exported schema file used to compute the index file's `$schema` ref.
+    index_schema_file: Option<PathBuf>,
     /// In-memory cache index rows guarded for concurrent access.
     index: Arc<Mutex<MediaTaggerCacheIndex>>,
     /// Expiry policy applied to cached rows.
@@ -274,6 +276,7 @@ impl std::fmt::Debug for MediaTaggerHttpCache {
         f.debug_struct("MediaTaggerHttpCache")
             .field("store_dir", &self.store_dir)
             .field("index_path", &self.index_path)
+            .field("index_schema_file", &self.index_schema_file)
             .field("expiry", &self.expiry)
             .field("cas_open", &self.cas.is_some())
             .finish_non_exhaustive()
@@ -285,15 +288,27 @@ impl MediaTaggerHttpCache {
     ///
     /// Opens the cache CAS once when `use_cache` is enabled. A contended lock is
     /// a hard failure that names the cache directory and the escapes.
+    #[cfg(test)]
     pub(super) async fn new(
         root_dir: Option<PathBuf>,
         expiry: CacheExpiryPolicy,
         use_cache: bool,
     ) -> anyhow::Result<Self> {
+        Self::new_with_schema_file(root_dir, expiry, use_cache, None).await
+    }
+
+    /// Creates one cache policy object with an explicit index schema file.
+    pub(super) async fn new_with_schema_file(
+        root_dir: Option<PathBuf>,
+        expiry: CacheExpiryPolicy,
+        use_cache: bool,
+        index_schema_file: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
         if !use_cache {
             return Ok(Self {
                 store_dir: None,
                 index_path: None,
+                index_schema_file: None,
                 index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
                 expiry,
                 cas: None,
@@ -321,7 +336,14 @@ impl MediaTaggerHttpCache {
             None => None,
         };
 
-        Ok(Self { store_dir, index_path, index: Arc::new(Mutex::new(index)), expiry, cas })
+        Ok(Self {
+            store_dir,
+            index_path,
+            index_schema_file,
+            index: Arc::new(Mutex::new(index)),
+            expiry,
+            cas,
+        })
     }
 
     /// Expiry policy governing one cache namespace.
@@ -571,8 +593,13 @@ impl MediaTaggerHttpCache {
             format!("creating media-tagger cache directory '{}'", parent.display())
         })?;
 
+        let mut index = index.clone();
+        index.schema = self
+            .index_schema_file
+            .as_deref()
+            .map(|schema_file| mediapm_utils::path::relative_json_ref(path, schema_file));
         let rendered =
-            serde_json::to_string_pretty(index).context("encoding media-tagger cache index")?;
+            serde_json::to_string_pretty(&index).context("encoding media-tagger cache index")?;
         let bytes = format!("{rendered}\n");
 
         // Replace the destination with one rename, with no `remove_file` first.
@@ -1514,6 +1541,7 @@ mod tests {
         let writer_cache = MediaTaggerHttpCache {
             store_dir: Some(root.path().join("store")),
             index_path: Some(root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME)),
+            index_schema_file: None,
             index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
             expiry: CacheExpiryPolicy::from_seconds(60),
             cas: None,
@@ -2711,5 +2739,66 @@ mod tests {
             select_cover_art_for_tag_embedding(&selected, bool_flag("embed_only_one_front_image"));
         let actual_embedded: Vec<PicardCoverArt> = embedded.iter().map(describe).collect();
         assert_eq!(actual_embedded, contract.embedded, "one-front subset differs");
+    }
+
+    /// The media-tagger cache index writes a relative `$schema` ref that resolves
+    /// from the index file's directory to the configured schema file, and a read
+    /// ignores an unknown `$schema` value while preserving the index payload.
+    #[tokio::test]
+    async fn index_writes_relative_schema_ref_and_ignores_unknown_schema_on_read() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache_root = root.path().join("media-tagger-cache");
+        let custom_schema = root
+            .path()
+            .join("custom-schema-dir")
+            .join("cache-media-tagger-index")
+            .join("v1.schema.json");
+        std::fs::create_dir_all(custom_schema.parent().expect("schema parent"))
+            .expect("create custom schema dir");
+        std::fs::write(&custom_schema, b"{}\n").expect("write custom schema");
+
+        let cache = MediaTaggerHttpCache::new_with_schema_file(
+            Some(cache_root.clone()),
+            CacheExpiryPolicy::from_seconds(60),
+            true,
+            Some(custom_schema.clone()),
+        )
+        .await
+        .expect("open cache with custom schema");
+
+        let key = MediaTaggerHttpCache::cache_key("caa-images", "https://example.test/art.jpg");
+        let hash = Hash::from_bytes([7u8; 32]);
+        cache.upsert_index_entry(key.clone(), hash).expect("write cache index");
+
+        let index_path = cache_root.join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME);
+        let raw = std::fs::read_to_string(&index_path).expect("read index");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("parse index json");
+        let schema_ref = value["$schema"].as_str().expect("$schema string");
+        assert!(
+            !std::path::Path::new(schema_ref).is_absolute(),
+            "schema ref must be relative: {schema_ref}"
+        );
+        let resolved = index_path.parent().expect("index parent").join(schema_ref);
+        assert_eq!(
+            std::fs::canonicalize(&resolved).expect("canonicalize resolved schema ref"),
+            std::fs::canonicalize(&custom_schema).expect("canonicalize custom schema"),
+            "schema ref must resolve to the provided schema file"
+        );
+
+        // Unknown $schema values are accepted and ignored on read.
+        let mut mutated = value.clone();
+        mutated["$schema"] =
+            serde_json::Value::String("https://example.test/unknown-schema.json".to_owned());
+        std::fs::write(
+            &index_path,
+            serde_json::to_string_pretty(&mutated).expect("encode mutated index") + "\n",
+        )
+        .expect("write mutated index");
+        let loaded = load_media_tagger_cache_index(&index_path);
+        assert_eq!(loaded.version, MEDIA_TAGGER_CACHE_INDEX_VERSION);
+        assert!(
+            loaded.entries.contains_key(&key),
+            "unknown $schema must not prevent index entry from loading"
+        );
     }
 }

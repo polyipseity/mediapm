@@ -681,13 +681,18 @@ where
         runtime_gate: Arc<DirGate>,
         cancellation: StepCancellation,
         provisioned_tool_ttl_seconds: u64,
+        metadata_schema_file: Option<PathBuf>,
     ) -> Self {
-        let provision_cache = Arc::new(ProvisionCache::new_with_ttl_seconds(
+        let mut provision_cache = ProvisionCache::new_with_ttl_seconds(
             conductor_tools_dir.clone(),
             Arc::clone(&cas),
             None,
             provisioned_tool_ttl_seconds,
-        ));
+        );
+        if let Some(metadata_schema_file) = metadata_schema_file {
+            provision_cache = provision_cache.with_metadata_schema_file(metadata_schema_file);
+        }
+        let provision_cache = Arc::new(provision_cache);
         Self {
             cas,
             conductor_tmp_dir,

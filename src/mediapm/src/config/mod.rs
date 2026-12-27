@@ -353,6 +353,7 @@ impl MediaRuntimeStorage {
             maintenance_interval: std::time::Duration::from_secs(
                 self.cas.maintenance_interval_seconds,
             ),
+            maintenance_cursor_schema_file: None,
         }
     }
 

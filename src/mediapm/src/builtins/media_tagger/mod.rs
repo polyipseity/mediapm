@@ -84,6 +84,7 @@ mod tests {
                 musicbrainz_endpoint: DEFAULT_MUSICBRAINZ_ENDPOINT.to_string(),
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
@@ -157,6 +158,7 @@ mod tests {
                 musicbrainz_endpoint: DEFAULT_MUSICBRAINZ_ENDPOINT.to_string(),
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
@@ -239,6 +241,7 @@ mod tests {
                 musicbrainz_endpoint: DEFAULT_MUSICBRAINZ_ENDPOINT.to_string(),
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
@@ -304,6 +307,7 @@ mod tests {
                 musicbrainz_endpoint: "http://127.0.0.1:9/invalid".to_string(),
                 caa_endpoint: "http://127.0.0.1:9/invalid".to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: false,
                 write_tags: tags::WriteTags::default(),
@@ -370,6 +374,7 @@ mod tests {
                 musicbrainz_endpoint: DEFAULT_MUSICBRAINZ_ENDPOINT.to_string(),
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
@@ -456,6 +461,7 @@ mod tests {
                 musicbrainz_endpoint: DEFAULT_MUSICBRAINZ_ENDPOINT.to_string(),
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
+                cache_index_schema_file: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
@@ -1210,6 +1216,8 @@ pub struct InternalMediaTaggerOptions {
     /// managed cache model and avoids dedicated per-tool directories inside
     /// `store/`.
     pub cache_dir: Option<PathBuf>,
+    /// Exported schema file used to compute the cache index `$schema` reference.
+    pub cache_index_schema_file: Option<PathBuf>,
     /// Cache expiry budget in seconds.
     ///
     /// Negative values disable cache expiry and keep rows indefinitely.
@@ -1362,10 +1370,11 @@ async fn run_internal_media_tagger_impl(
         .input_path
         .as_ref()
         .map(|input_path| input_path.canonicalize().unwrap_or_else(|_| input_path.clone()));
-    let media_tagger_cache = MediaTaggerHttpCache::new(
+    let media_tagger_cache = MediaTaggerHttpCache::new_with_schema_file(
         options.cache_dir.clone(),
         CacheExpiryPolicy::from_seconds(options.cache_expiry_seconds),
         options.use_cache,
+        options.cache_index_schema_file.clone(),
     )
     .await
     .with_context(|| {

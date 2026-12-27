@@ -2374,9 +2374,17 @@ pub(crate) async fn open_workspace_cas_store(
         path: workspace_cas_root.clone(),
         source,
     })?;
-    let workspace_cas = FileSystemCas::open(&workspace_cas_root)
-        .await
-        .map_err(|source| MediaPmError::Workflow(format!("open workspace CAS store: {source}")))?;
+    let workspace_cas = FileSystemCas::open_with_options(
+        &workspace_cas_root,
+        &mediapm_cas::CasOpenOptions {
+            maintenance_cursor_schema_file: Some(
+                paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+            ),
+            ..mediapm_cas::CasOpenOptions::default()
+        },
+    )
+    .await
+    .map_err(|source| MediaPmError::Workflow(format!("open workspace CAS store: {source}")))?;
     Ok(Arc::new(workspace_cas))
 }
 

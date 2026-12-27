@@ -97,6 +97,14 @@ pub(crate) fn options_from_args(
                 })
             })
             .map(PathBuf::from),
+        cache_index_schema_file: optional_text(args, "cache_index_schema_file")
+            .or_else(|| {
+                std::env::var("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE").ok().and_then(|value| {
+                    let trimmed = value.trim().to_owned();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                })
+            })
+            .map(PathBuf::from),
         cache_expiry_seconds: number(args, "cache_expiry_seconds", DEFAULT_CACHE_EXPIRY_SECONDS)?,
         use_cache: flag(args, "use_cache", true)?,
         write_tags: {

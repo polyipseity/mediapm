@@ -391,6 +391,11 @@ where
                         .ttl_seconds
                     }
                 };
+                let provisioned_tool_metadata_schema = self
+                    .storage_paths
+                    .conductor_schema_dir
+                    .join("provisioned-tool-metadata")
+                    .join(format!("v{}.schema.json", crate::provision::VERSION));
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
@@ -398,6 +403,7 @@ where
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
                     ttl_seconds,
+                    Some(provisioned_tool_metadata_schema),
                 )
                 .await
             })

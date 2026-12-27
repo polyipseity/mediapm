@@ -35,6 +35,8 @@ pub struct ProvisionCache<C> {
     semaphore: Arc<Semaphore>,
     /// How long an unused entry survives before a sweep removes it.
     ttl_seconds: u64,
+    /// Exported provisioned-tool metadata schema file used to compute `$schema`.
+    metadata_schema_file: Option<PathBuf>,
 }
 
 impl<C: std::fmt::Debug> std::fmt::Debug for ProvisionCache<C> {
@@ -45,6 +47,7 @@ impl<C: std::fmt::Debug> std::fmt::Debug for ProvisionCache<C> {
             .field("cas", &self.cas)
             .field("semaphore", &self.semaphore)
             .field("ttl_seconds", &self.ttl_seconds)
+            .field("metadata_schema_file", &self.metadata_schema_file)
             .finish()
     }
 }
@@ -155,7 +158,15 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
             pending: Arc::new(DashMap::new()),
             semaphore: Arc::new(Semaphore::new(max_concurrent.unwrap_or(DEFAULT_MAX_CONCURRENT))),
             ttl_seconds,
+            metadata_schema_file: None,
         }
+    }
+
+    /// Sets the provisioned-tool metadata schema file used to compute `$schema`.
+    #[must_use]
+    pub fn with_metadata_schema_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.metadata_schema_file = Some(path.into());
+        self
     }
 
     /// Returns the TTL this cache's sweeps age entries against.
@@ -200,9 +211,13 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
         // back and re-check the fast path.
         loop {
             // Fast path: non-blocking shared lock + freshness check.
-            if let Some(guard) =
-                Self::try_lock_fast_path(&lock_path, &payload_dir, &metadata_path, content_map)?
-            {
+            if let Some(guard) = Self::try_lock_fast_path(
+                &lock_path,
+                &payload_dir,
+                &metadata_path,
+                content_map,
+                self.metadata_schema_file.as_deref(),
+            )? {
                 return Ok(guard);
             }
 
@@ -259,6 +274,7 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
                             ExtractPaths { entry_dir, lock_path, payload_dir, metadata_path },
                             cleanup,
                             permit,
+                            self.metadata_schema_file.clone(),
                         )
                         .await;
                 }
@@ -360,6 +376,7 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
         paths: ExtractPaths,
         cleanup: CleanupGuard,
         permit: OwnedSemaphorePermit,
+        metadata_schema_file: Option<PathBuf>,
     ) -> Result<ProvisionedTool, ConductorError> {
         // Phase 1 — classify keys and fetch all CAS bytes concurrently.
         let entries_with_bytes = fetch_all_cas_entries(Arc::clone(&self.cas), content_map).await?;
@@ -376,7 +393,7 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
             // entry while this one is still holding its lock.
             let _cleanup = cleanup;
             let _permit = permit;
-            extract_sync(&paths, &content_map, &entries_with_bytes)
+            extract_sync(&paths, &content_map, &entries_with_bytes, metadata_schema_file.as_deref())
         })
         .await
         .map_err(|join_err| {
@@ -389,6 +406,7 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
         payload_dir: &Path,
         metadata_path: &Path,
         content_map: &BTreeMap<String, Hash>,
+        metadata_schema_file: Option<&Path>,
     ) -> Result<Option<ProvisionedTool>, ConductorError> {
         // Fast bail-out when no entry exists at all.
         if !lock_path.exists() {
@@ -420,7 +438,7 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
                 }
 
                 // Cache hit!
-                record_cache_hit(metadata_path, content_map);
+                record_cache_hit(metadata_path, content_map, metadata_schema_file);
                 Ok(Some(ProvisionedTool {
                     payload_dir: payload_dir.to_path_buf(),
                     _lock_file: lock_file,

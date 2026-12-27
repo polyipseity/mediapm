@@ -298,7 +298,7 @@ pub async fn open_configured_cas(
 /// would silently keep the built-in schedule for every document.
 fn cas_open_options(
     runtime: &ConductorRuntimeConfig,
-    _paths: &RuntimeStoragePaths,
+    paths: &RuntimeStoragePaths,
 ) -> mediapm_cas::CasOpenOptions {
     // CAS metadata snapshots omit `$schema` (conductor exports the CAS-owned
     // schema; CAS remains the semantic owner of the format).
@@ -307,6 +307,9 @@ fn cas_open_options(
         cache_ttl: std::time::Duration::from_secs(runtime.cas.reconstructed_cache_ttl_seconds),
         maintenance_interval: std::time::Duration::from_secs(
             runtime.cas.maintenance_interval_seconds,
+        ),
+        maintenance_cursor_schema_file: Some(
+            paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
         ),
     }
 }
@@ -460,6 +463,7 @@ async fn cmd_state(args: StateArgs) -> Result<(), ConductorError> {
         Some(StateCommand::Compile) => {
             let conductor = ensure_conductor().await?;
             let unified = conductor.get_unified_config()?;
+            // Transient CLI view, not a persisted data document: no `$schema` link.
             let json = serde_json::to_string_pretty(&unified)
                 .map_err(|e| ConductorError::Serialization(e.to_string()))?;
             println!("{json}");
@@ -1689,6 +1693,21 @@ mod tests {
                 "  corrupted objects: 4\n",
                 "  converged epoch: 9",
             ),
+        );
+    }
+
+    #[test]
+    fn state_compile_json_view_is_transient_and_has_no_schema_link() {
+        // The `state compile` CLI output is a transient human/machine view of the
+        // merged config, not a persisted data document. Persisted data files carry
+        // `$schema`; transient result envelopes/views must not.
+        let unified = serde_json::json!({"version": 18, "workspace": {"name": "demo"}});
+        let json = serde_json::to_string_pretty(&unified).expect("serialize transient config view");
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("parse transient config view");
+        assert!(
+            value.get("$schema").is_none(),
+            "transient CLI config view must not include $schema"
         );
     }
 }
