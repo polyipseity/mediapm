@@ -791,7 +791,7 @@ where
                 options,
                 unified,
                 state,
-                outermost_dir.to_path_buf(),
+                outermost_dir.clone(),
                 self.instance_key_mode.clone(),
             )
             .await

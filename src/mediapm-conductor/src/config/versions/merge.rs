@@ -500,10 +500,15 @@ impl MergeState {
     }
 
     fn merge_runtime(&mut self, source: &SourceDocument) {
+        self.merge_runtime_conductor(source);
+        self.merge_runtime_cas(source);
+        self.merge_runtime_path_fields(source);
+    }
+
+    fn merge_runtime_conductor(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-
         if let Some(platform_env) = &rt.conductor.environment.platform_inherited_env_vars {
             fold_runtime(
                 &mut self.runtime_platform,
@@ -554,6 +559,35 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
+        if let Some(value) = rt.conductor.step_outputs {
+            fold_runtime(
+                &mut self.runtime_step_output,
+                "conductor.step_outputs",
+                rank,
+                path,
+                ResolvedStepOutput(value),
+                &mut self.conflicts,
+            );
+        }
+        if let Some(stated) = rt.conductor.instance_key_secret {
+            let current = self
+                .runtime_instance_key_secret
+                .as_ref()
+                .map_or_else(InstanceKeySecretConfigLatest::default, |r| r.value);
+            let merged_secret = InstanceKeySecretConfigLatest {
+                use_secret: current.use_secret && stated.use_secret,
+                require_generated_format: current.require_generated_format
+                    && stated.require_generated_format,
+            };
+            self.runtime_instance_key_secret =
+                Some(Ranked { rank, path: path.to_path_buf(), value: merged_secret });
+        }
+    }
+
+    fn merge_runtime_cas(&mut self, source: &SourceDocument) {
+        let rank = source.rank();
+        let path = source.path();
+        let rt = &source.envelope.runtime;
         if let Some(value) = rt.cas.maintenance_interval_seconds {
             fold_runtime(
                 &mut self.runtime_cas_maintenance_interval,
@@ -584,32 +618,6 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.step_outputs {
-            fold_runtime(
-                &mut self.runtime_step_output,
-                "conductor.step_outputs",
-                rank,
-                path,
-                ResolvedStepOutput(value),
-                &mut self.conflicts,
-            );
-        }
-
-        if let Some(stated) = rt.conductor.instance_key_secret {
-            let current = self
-                .runtime_instance_key_secret
-                .as_ref()
-                .map_or_else(InstanceKeySecretConfigLatest::default, |r| r.value);
-            let merged_secret = InstanceKeySecretConfigLatest {
-                use_secret: current.use_secret && stated.use_secret,
-                require_generated_format: current.require_generated_format
-                    && stated.require_generated_format,
-            };
-            self.runtime_instance_key_secret =
-                Some(Ranked { rank, path: path.to_path_buf(), value: merged_secret });
-        }
-
-        self.merge_runtime_path_fields(source);
     }
 
     fn merge_runtime_path_fields(&mut self, source: &SourceDocument) {
