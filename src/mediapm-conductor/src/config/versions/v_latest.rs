@@ -20,14 +20,13 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     CaptureKind, ConfigPayloadStaging, DEFAULT_TOOL_MAX_RETRIES, InstanceKeySecretConfig,
     NickelDocument, OutputCaptureSpec, PayloadStaging, RuntimeCasConfig, RuntimeConductorConfig,
-    RuntimeLifecycleConfig, RuntimePathsConfig, SaveMode, StepOutputPolicy, ToolInputKind,
-    ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, VerifyOnReadConfig, WorkflowSpec,
-    WorkflowStepSpec,
+    RuntimePathsConfig, SaveMode, StepOutputPolicy, ToolInputKind, ToolInputSpec, ToolKindSpec,
+    ToolRuntime, ToolSpec, VerifyOnReadConfig, WorkflowSpec, WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 13;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 14;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -536,80 +535,98 @@ impl StepOutputPolicyLatest {
     }
 }
 
-/// Latest persisted conductor-owned runtime settings.
+/// Latest persisted provisioned-tool settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RuntimeConductorConfigLatest {
+pub(crate) struct RuntimeConductorProvisionedToolsConfigLatest {
     /// How a step stages a tool's provisioned payload when the tool names no strategy.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_optional_via_json"
     )]
-    pub(crate) provisioned_tool_payload_staging: Option<PayloadStagingLatest>,
+    pub(crate) payload_staging_strategy: Option<PayloadStagingLatest>,
+    /// How long an unused provisioned tool entry survives, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ttl_seconds: Option<u64>,
+}
+
+/// Latest persisted conductor-owned runtime settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimeConductorConfigLatest {
+    /// Platform environment configuration (inherited env var names).
+    #[serde(default)]
+    pub(crate) environment: RuntimePlatformEnvConfigLatest,
+    /// Conductor-owned secret policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
+    /// How long an unreferenced instance survives, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) instance_ttl_seconds: Option<u64>,
+    /// Interval between conductor maintenance passes, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) maintenance_interval_seconds: Option<u64>,
+    /// Provisioned-tool settings.
+    #[serde(default)]
+    pub(crate) provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest,
+    /// Step-output policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) step_outputs: Option<StepOutputPolicyLatest>,
 }
 
 /// Latest persisted path settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimePathsConfigLatest {
-    /// Step-output directory, as the document spells it. `None` means omitted.
+    /// CAS store directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) step_outputs: Option<String>,
-    /// User conductor config path, as the document spells it. `None` means omitted.
+    pub(crate) cas_store_dir: Option<String>,
+    /// Conductor-owned cache directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_config: Option<String>,
-    /// Generated conductor config path, as the document spells it. `None` means omitted.
+    pub(crate) conductor_cache_dir: Option<String>,
+    /// User conductor config path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_generated_config: Option<String>,
-    /// Conductor state config path, as the document spells it. `None` means omitted.
+    pub(crate) conductor_config_file: Option<String>,
+    /// Conductor base directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_state_config: Option<String>,
-    /// Conductor schema directory, as the document spells it. `None` means omitted.
+    pub(crate) conductor_dir: Option<String>,
+    /// Generated env example file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_env_example_file: Option<String>,
+    /// User env file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_env_file: Option<String>,
+    /// Generated gitignore file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_gitignore_file: Option<String>,
+    /// Provisioned tools directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conductor_provisioned_tools_dir: Option<String>,
+    /// Conductor schema directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) conductor_schema_dir: Option<String>,
-    /// User env file path, as the document spells it. `None` means omitted.
+    /// Conductor state config path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) env_file: Option<String>,
-    /// Generated env file path, as the document spells it. `None` means omitted.
+    pub(crate) conductor_state_config_file: Option<String>,
+    /// Step-output directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) env_generated_file: Option<String>,
-}
-
-/// Latest persisted lifecycle timings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RuntimeLifecycleConfigLatest {
-    /// How long an unreferenced instance survives, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "instance_ttl_seconds")]
-    pub(crate) instance_ttl: Option<u64>,
-    /// Interval between conductor maintenance passes, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "conductor_maintenance_interval_seconds")]
-    pub(crate) conductor_maintenance_interval: Option<u64>,
-    /// Interval between CAS maintenance passes, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "cas_maintenance_interval_seconds")]
-    pub(crate) cas_maintenance_interval: Option<u64>,
-    /// How long an unused provisioned tool entry survives, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "provisioned_tool_ttl_seconds")]
-    pub(crate) provisioned_tool_ttl: Option<u64>,
-    /// TTL of the CAS reconstructed-bytes cache, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "cas_reconstructed_cache_ttl_seconds")]
-    pub(crate) cas_reconstructed_cache_ttl: Option<u64>,
+    pub(crate) conductor_step_outputs_dir: Option<String>,
 }
 
 /// Latest persisted CAS settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeCasConfigLatest {
-    /// How cache reads are verified. `None` means the document states no
-    /// policy, which resolves to the defaults.
+    /// How cache reads are verified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_on_read: Option<VerifyOnReadConfig>,
+    /// Interval between CAS maintenance passes, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) maintenance_interval_seconds: Option<u64>,
+    /// TTL of the CAS reconstructed-bytes cache, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reconstructed_cache_ttl_seconds: Option<u64>,
 }
 
 /// Deserializes an enum-typed field through JSON.
@@ -626,102 +643,18 @@ where
 }
 
 /// Runtime configuration for the conductor itself (not per-tool).
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ConductorRuntimeConfigLatest {
-    /// Platform environment configuration (inherited env var names).
+    /// CAS read-verification and maintenance settings.
     #[serde(default)]
-    pub(crate) environment: RuntimePlatformEnvConfigLatest,
+    pub(crate) cas: RuntimeCasConfigLatest,
     /// Conductor-owned runtime settings.
     #[serde(default)]
     pub(crate) conductor: RuntimeConductorConfigLatest,
     /// Path settings.
     #[serde(default)]
     pub(crate) paths: RuntimePathsConfigLatest,
-    /// Lifecycle timings.
-    #[serde(default)]
-    pub(crate) lifecycle: RuntimeLifecycleConfigLatest,
-    /// CAS read-verification settings.
-    #[serde(default)]
-    pub(crate) cas: RuntimeCasConfigLatest,
-    /// Step-output policy. `None` means the document states no policy, which
-    /// resolves to the defaults.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) step_outputs: Option<StepOutputPolicyLatest>,
-    /// Conductor-owned secret policy. `None` means the document states no
-    /// policy, which resolves to the defaults.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
-}
-
-impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::{Error as _, MapAccess, Visitor};
-        use std::fmt;
-
-        struct ConductorRuntimeConfigLatestVisitor;
-
-        impl<'de> Visitor<'de> for ConductorRuntimeConfigLatestVisitor {
-            type Value = ConductorRuntimeConfigLatest;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("conductor runtime config object")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut config = ConductorRuntimeConfigLatest::default();
-
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "environment" => {
-                            config.environment = map.next_value()?;
-                        }
-                        "conductor" => {
-                            config.conductor = map.next_value()?;
-                        }
-                        "paths" => {
-                            config.paths = map.next_value()?;
-                        }
-                        "lifecycle" => {
-                            config.lifecycle = map.next_value()?;
-                        }
-                        "cas" => {
-                            config.cas = map.next_value()?;
-                        }
-                        "step_outputs" => {
-                            config.step_outputs = Some(map.next_value()?);
-                        }
-                        "instance_key_secret" => {
-                            config.instance_key_secret = Some(map.next_value()?);
-                        }
-                        other => {
-                            return Err(A::Error::unknown_field(
-                                other,
-                                &[
-                                    "environment",
-                                    "conductor",
-                                    "paths",
-                                    "lifecycle",
-                                    "cas",
-                                    "step_outputs",
-                                    "instance_key_secret",
-                                ],
-                            ));
-                        }
-                    }
-                }
-
-                Ok(config)
-            }
-        }
-
-        deserializer.deserialize_map(ConductorRuntimeConfigLatestVisitor)
-    }
 }
 
 /// Latest persisted tool kind (tagged by `kind` field).
@@ -1177,7 +1110,7 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
         // Read the default before moving the document: every tool's staging
         // choice is resolved against it, and the encoder omits the choices that
         // repeat it.
-        let document_default = doc.runtime.conductor.provisioned_tool_payload_staging;
+        let document_default = doc.runtime.conductor.provisioned_tools.payload_staging_strategy;
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
             tools: doc
@@ -1219,87 +1152,73 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
 
 impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig {
     fn from(rt: ConductorRuntimeConfigLatest) -> Self {
+        let to_path = |value: Option<String>| {
+            value.map_or_else(std::path::PathBuf::new, std::path::PathBuf::from)
+        };
         super::super::ConductorRuntimeConfig {
-            environment: super::super::RuntimePlatformEnvConfig {
-                // Absent `platform_inherited_env_vars` resolves to the platform
-                // defaults; an explicitly stated value wins as-is (absent
-                // platform fields inside it resolve to their platform defaults
-                // via serde defaults on `PlatformInheritedEnvVars`).
-                platform_inherited_env_vars: rt
-                    .environment
-                    .platform_inherited_env_vars
-                    .unwrap_or_default(),
+            cas: RuntimeCasConfig {
+                verify_on_read: rt.cas.verify_on_read.unwrap_or_default(),
+                maintenance_interval_seconds: rt
+                    .cas
+                    .maintenance_interval_seconds
+                    .unwrap_or_else(crate::defaults::default_cas_maintenance_interval_seconds),
+                reconstructed_cache_ttl_seconds: rt
+                    .cas
+                    .reconstructed_cache_ttl_seconds
+                    .unwrap_or_else(crate::defaults::default_cas_reconstructed_cache_ttl_seconds),
             },
             conductor: RuntimeConductorConfig {
-                // `None` (absent in config) resolves to `in_place`.
-                provisioned_tool_payload_staging: rt
+                environment: super::super::RuntimePlatformEnvConfig {
+                    platform_inherited_env_vars: rt
+                        .conductor
+                        .environment
+                        .platform_inherited_env_vars
+                        .unwrap_or_default(),
+                },
+                instance_key_secret: rt
                     .conductor
-                    .provisioned_tool_payload_staging
-                    .map_or(PayloadStaging::default(), PayloadStaging::from),
-            },
-            paths: RuntimePathsConfig {
-                // An omitted path is the empty sentinel, which the runtime
-                // resolves to its conductor-owned default.
-                step_outputs: rt
-                    .paths
-                    .step_outputs
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                conductor_config: rt
-                    .paths
-                    .conductor_config
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                conductor_generated_config: rt
-                    .paths
-                    .conductor_generated_config
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                conductor_state_config: rt
-                    .paths
-                    .conductor_state_config
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                conductor_schema_dir: rt
-                    .paths
-                    .conductor_schema_dir
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                env_file: rt
-                    .paths
-                    .env_file
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-                env_generated_file: rt
-                    .paths
-                    .env_generated_file
-                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
-            },
-            lifecycle: RuntimeLifecycleConfig {
+                    .instance_key_secret
+                    .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
                 instance_ttl_seconds: rt
-                    .lifecycle
-                    .instance_ttl
+                    .conductor
+                    .instance_ttl_seconds
                     .unwrap_or_else(crate::defaults::default_instance_ttl_seconds),
-                conductor_maintenance_interval_seconds: rt
-                    .lifecycle
-                    .conductor_maintenance_interval
+                maintenance_interval_seconds: rt
+                    .conductor
+                    .maintenance_interval_seconds
                     .unwrap_or_else(
                         crate::defaults::default_conductor_maintenance_interval_seconds,
                     ),
-                cas_maintenance_interval_seconds: rt
-                    .lifecycle
-                    .cas_maintenance_interval
-                    .unwrap_or_else(crate::defaults::default_cas_maintenance_interval_seconds),
-                provisioned_tool_ttl_seconds: rt
-                    .lifecycle
-                    .provisioned_tool_ttl
-                    .unwrap_or_else(crate::defaults::default_provisioned_tool_ttl_seconds),
-                cas_reconstructed_cache_ttl_seconds: rt
-                    .lifecycle
-                    .cas_reconstructed_cache_ttl
-                    .unwrap_or_else(crate::defaults::default_cas_reconstructed_cache_ttl_seconds),
+                provisioned_tools: super::super::RuntimeConductorProvisionedToolsConfig {
+                    payload_staging_strategy: rt
+                        .conductor
+                        .provisioned_tools
+                        .payload_staging_strategy
+                        .map_or(PayloadStaging::default(), PayloadStaging::from),
+                    ttl_seconds: rt
+                        .conductor
+                        .provisioned_tools
+                        .ttl_seconds
+                        .unwrap_or_else(crate::defaults::default_provisioned_tool_ttl_seconds),
+                },
+                step_outputs: rt
+                    .conductor
+                    .step_outputs
+                    .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
             },
-            cas: RuntimeCasConfig { verify_on_read: rt.cas.verify_on_read.unwrap_or_default() },
-            step_outputs: rt
-                .step_outputs
-                .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
-            instance_key_secret: rt
-                .instance_key_secret
-                .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
+            paths: RuntimePathsConfig {
+                cas_store_dir: to_path(rt.paths.cas_store_dir),
+                conductor_cache_dir: to_path(rt.paths.conductor_cache_dir),
+                conductor_config_file: to_path(rt.paths.conductor_config_file),
+                conductor_dir: to_path(rt.paths.conductor_dir),
+                conductor_env_example_file: to_path(rt.paths.conductor_env_example_file),
+                conductor_env_file: to_path(rt.paths.conductor_env_file),
+                conductor_gitignore_file: to_path(rt.paths.conductor_gitignore_file),
+                conductor_provisioned_tools_dir: to_path(rt.paths.conductor_provisioned_tools_dir),
+                conductor_schema_dir: to_path(rt.paths.conductor_schema_dir),
+                conductor_state_config_file: to_path(rt.paths.conductor_state_config_file),
+                conductor_step_outputs_dir: to_path(rt.paths.conductor_step_outputs_dir),
+            },
         }
     }
 }
@@ -1310,72 +1229,77 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
             path.to_str().and_then(|value| (!value.is_empty()).then(|| value.to_string()))
         };
         ConductorRuntimeConfigLatest {
-            environment: RuntimePlatformEnvConfigLatest {
-                // Always emit the stated per-platform lists so the wire
-                // document carries the defaults explicitly when they apply.
-                platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
-            },
-            conductor: RuntimeConductorConfigLatest {
-                // `in_place` is what an absent field means, so writing it would
-                // restate the default the contract already carries.
-                provisioned_tool_payload_staging: (rt.conductor.provisioned_tool_payload_staging
-                    != PayloadStaging::InPlace)
-                    .then(|| {
-                        PayloadStagingLatest::from(rt.conductor.provisioned_tool_payload_staging)
-                    }),
-            },
-            paths: RuntimePathsConfigLatest {
-                step_outputs: path_string(&rt.paths.step_outputs),
-                conductor_config: path_string(&rt.paths.conductor_config),
-                conductor_generated_config: path_string(&rt.paths.conductor_generated_config),
-                conductor_state_config: path_string(&rt.paths.conductor_state_config),
-                conductor_schema_dir: path_string(&rt.paths.conductor_schema_dir),
-                env_file: path_string(&rt.paths.env_file),
-                env_generated_file: path_string(&rt.paths.env_generated_file),
-            },
-            lifecycle: RuntimeLifecycleConfigLatest {
-                instance_ttl: (rt.lifecycle.instance_ttl_seconds
-                    != crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
-                    .then_some(rt.lifecycle.instance_ttl_seconds),
-                conductor_maintenance_interval: (rt
-                    .lifecycle
-                    .conductor_maintenance_interval_seconds
-                    != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
-                    .then_some(rt.lifecycle.conductor_maintenance_interval_seconds),
-                cas_maintenance_interval: (rt.lifecycle.cas_maintenance_interval_seconds
-                    != crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS)
-                    .then_some(rt.lifecycle.cas_maintenance_interval_seconds),
-                provisioned_tool_ttl: (rt.lifecycle.provisioned_tool_ttl_seconds
-                    != crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS)
-                    .then_some(rt.lifecycle.provisioned_tool_ttl_seconds),
-                cas_reconstructed_cache_ttl: (rt.lifecycle.cas_reconstructed_cache_ttl_seconds
-                    != crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS)
-                    .then_some(rt.lifecycle.cas_reconstructed_cache_ttl_seconds),
-            },
             cas: RuntimeCasConfigLatest {
-                // The default policy is already what an absent field means.
                 verify_on_read: (rt.cas.verify_on_read != VerifyOnReadConfig::default())
                     .then_some(rt.cas.verify_on_read),
+                maintenance_interval_seconds: (rt.cas.maintenance_interval_seconds
+                    != crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS)
+                    .then_some(rt.cas.maintenance_interval_seconds),
+                reconstructed_cache_ttl_seconds: (rt.cas.reconstructed_cache_ttl_seconds
+                    != crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS)
+                    .then_some(rt.cas.reconstructed_cache_ttl_seconds),
             },
-            // An all-default policy is already what an absent field means.
-            step_outputs: (rt.step_outputs != StepOutputPolicy::default()).then_some(
-                StepOutputPolicyLatest {
-                    save: rt.step_outputs.save,
-                    retention_seconds: match rt.step_outputs.retention_seconds {
-                        None => RetentionSecondsLatest::Never,
-                        Some(seconds)
-                            if Some(seconds)
-                                == crate::defaults::default_step_output_retention_seconds() =>
-                        {
-                            RetentionSecondsLatest::Unstated
-                        }
-                        Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
-                    },
+            conductor: RuntimeConductorConfigLatest {
+                environment: RuntimePlatformEnvConfigLatest {
+                    platform_inherited_env_vars: Some(
+                        rt.conductor.environment.platform_inherited_env_vars,
+                    ),
                 },
-            ),
-            // An all-default policy is already what an absent field means.
-            instance_key_secret: (rt.instance_key_secret != InstanceKeySecretConfig::default())
-                .then(|| InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
+                instance_key_secret: (rt.conductor.instance_key_secret
+                    != InstanceKeySecretConfig::default())
+                .then(|| InstanceKeySecretConfigLatest::from(rt.conductor.instance_key_secret)),
+                instance_ttl_seconds: (rt.conductor.instance_ttl_seconds
+                    != crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
+                    .then_some(rt.conductor.instance_ttl_seconds),
+                maintenance_interval_seconds: (rt.conductor.maintenance_interval_seconds
+                    != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
+                    .then_some(rt.conductor.maintenance_interval_seconds),
+                provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest {
+                    payload_staging_strategy: (rt
+                        .conductor
+                        .provisioned_tools
+                        .payload_staging_strategy
+                        != PayloadStaging::InPlace)
+                        .then(|| {
+                            PayloadStagingLatest::from(
+                                rt.conductor.provisioned_tools.payload_staging_strategy,
+                            )
+                        }),
+                    ttl_seconds: (rt.conductor.provisioned_tools.ttl_seconds
+                        != crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS)
+                        .then_some(rt.conductor.provisioned_tools.ttl_seconds),
+                },
+                step_outputs: (rt.conductor.step_outputs != StepOutputPolicy::default()).then_some(
+                    StepOutputPolicyLatest {
+                        save: rt.conductor.step_outputs.save,
+                        retention_seconds: match rt.conductor.step_outputs.retention_seconds {
+                            None => RetentionSecondsLatest::Never,
+                            Some(seconds)
+                                if Some(seconds)
+                                    == crate::defaults::default_step_output_retention_seconds() =>
+                            {
+                                RetentionSecondsLatest::Unstated
+                            }
+                            Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
+                        },
+                    },
+                ),
+            },
+            paths: RuntimePathsConfigLatest {
+                cas_store_dir: path_string(&rt.paths.cas_store_dir),
+                conductor_cache_dir: path_string(&rt.paths.conductor_cache_dir),
+                conductor_config_file: path_string(&rt.paths.conductor_config_file),
+                conductor_dir: path_string(&rt.paths.conductor_dir),
+                conductor_env_example_file: path_string(&rt.paths.conductor_env_example_file),
+                conductor_env_file: path_string(&rt.paths.conductor_env_file),
+                conductor_gitignore_file: path_string(&rt.paths.conductor_gitignore_file),
+                conductor_provisioned_tools_dir: path_string(
+                    &rt.paths.conductor_provisioned_tools_dir,
+                ),
+                conductor_schema_dir: path_string(&rt.paths.conductor_schema_dir),
+                conductor_state_config_file: path_string(&rt.paths.conductor_state_config_file),
+                conductor_step_outputs_dir: path_string(&rt.paths.conductor_step_outputs_dir),
+            },
         }
     }
 }
@@ -1384,22 +1308,9 @@ impl ConductorRuntimeConfigLatest {
     /// Converts a resolved runtime config to its wire form with every
     /// conductor-owned setting stated, defaults included.
     ///
-    /// The [`From`] conversion above omits values equal to their defaults so a
-    /// hand-written user document stays minimal and an absent field keeps its
-    /// contract default. A machine-generated document is the opposite: it must
-    /// record the effective policy in full, so a later build that changes a
-    /// default cannot silently change what the document means.
-    ///
-    /// `paths.step_outputs` is written as given: the caller owns resolving an
-    /// omitted setting to the explicit path it stands for, because only the
-    /// caller knows the conductor directory and config directory it resolves
-    /// against.
-    ///
     /// # Errors
     ///
-    /// Returns a message when the step-outputs path is not valid UTF-8: the
-    /// document is text, so a path it cannot spell is refused rather than
-    /// written lossily.
+    /// Returns a message when a path is not valid UTF-8.
     pub(crate) fn from_runtime_explicit(
         rt: super::super::ConductorRuntimeConfig,
     ) -> Result<Self, String> {
@@ -1408,52 +1319,77 @@ impl ConductorRuntimeConfigLatest {
                 .ok_or_else(|| format!("{name} path {} is not valid UTF-8", path.display()))
                 .map(str::to_string)
         };
-        let step_outputs = path_string("step outputs", &rt.paths.step_outputs)?;
-        let conductor_config = path_string("conductor config", &rt.paths.conductor_config)?;
-        let conductor_generated_config =
-            path_string("conductor generated config", &rt.paths.conductor_generated_config)?;
-        let conductor_state_config =
-            path_string("conductor state config", &rt.paths.conductor_state_config)?;
-        let conductor_schema_dir =
-            path_string("conductor schema dir", &rt.paths.conductor_schema_dir)?;
-        let env_file = path_string("env file", &rt.paths.env_file)?;
-        let env_generated_file = path_string("env generated file", &rt.paths.env_generated_file)?;
         Ok(Self {
-            environment: RuntimePlatformEnvConfigLatest {
-                platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
+            cas: RuntimeCasConfigLatest {
+                verify_on_read: Some(rt.cas.verify_on_read),
+                maintenance_interval_seconds: Some(rt.cas.maintenance_interval_seconds),
+                reconstructed_cache_ttl_seconds: Some(rt.cas.reconstructed_cache_ttl_seconds),
             },
             conductor: RuntimeConductorConfigLatest {
-                provisioned_tool_payload_staging: Some(PayloadStagingLatest::from(
-                    rt.conductor.provisioned_tool_payload_staging,
+                environment: RuntimePlatformEnvConfigLatest {
+                    platform_inherited_env_vars: Some(
+                        rt.conductor.environment.platform_inherited_env_vars,
+                    ),
+                },
+                instance_key_secret: Some(InstanceKeySecretConfigLatest::from(
+                    rt.conductor.instance_key_secret,
                 )),
+                instance_ttl_seconds: Some(rt.conductor.instance_ttl_seconds),
+                maintenance_interval_seconds: Some(rt.conductor.maintenance_interval_seconds),
+                provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest {
+                    payload_staging_strategy: Some(PayloadStagingLatest::from(
+                        rt.conductor.provisioned_tools.payload_staging_strategy,
+                    )),
+                    ttl_seconds: Some(rt.conductor.provisioned_tools.ttl_seconds),
+                },
+                step_outputs: Some(StepOutputPolicyLatest {
+                    save: rt.conductor.step_outputs.save,
+                    retention_seconds: match rt.conductor.step_outputs.retention_seconds {
+                        None => RetentionSecondsLatest::Never,
+                        Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
+                    },
+                }),
             },
             paths: RuntimePathsConfigLatest {
-                step_outputs: Some(step_outputs),
-                conductor_config: Some(conductor_config),
-                conductor_generated_config: Some(conductor_generated_config),
-                conductor_state_config: Some(conductor_state_config),
-                conductor_schema_dir: Some(conductor_schema_dir),
-                env_file: Some(env_file),
-                env_generated_file: Some(env_generated_file),
+                cas_store_dir: Some(path_string("cas store dir", &rt.paths.cas_store_dir)?),
+                conductor_cache_dir: Some(path_string(
+                    "conductor cache dir",
+                    &rt.paths.conductor_cache_dir,
+                )?),
+                conductor_config_file: Some(path_string(
+                    "conductor config file",
+                    &rt.paths.conductor_config_file,
+                )?),
+                conductor_dir: Some(path_string("conductor dir", &rt.paths.conductor_dir)?),
+                conductor_env_example_file: Some(path_string(
+                    "conductor env example file",
+                    &rt.paths.conductor_env_example_file,
+                )?),
+                conductor_env_file: Some(path_string(
+                    "conductor env file",
+                    &rt.paths.conductor_env_file,
+                )?),
+                conductor_gitignore_file: Some(path_string(
+                    "conductor gitignore file",
+                    &rt.paths.conductor_gitignore_file,
+                )?),
+                conductor_provisioned_tools_dir: Some(path_string(
+                    "conductor provisioned tools dir",
+                    &rt.paths.conductor_provisioned_tools_dir,
+                )?),
+                conductor_schema_dir: Some(path_string(
+                    "conductor schema dir",
+                    &rt.paths.conductor_schema_dir,
+                )?),
+                conductor_state_config_file: Some(path_string(
+                    "conductor state config file",
+                    &rt.paths.conductor_state_config_file,
+                )?),
+                conductor_step_outputs_dir: Some(path_string(
+                    "conductor step outputs dir",
+                    &rt.paths.conductor_step_outputs_dir,
+                )?),
             },
-            lifecycle: RuntimeLifecycleConfigLatest {
-                instance_ttl: Some(rt.lifecycle.instance_ttl_seconds),
-                conductor_maintenance_interval: Some(
-                    rt.lifecycle.conductor_maintenance_interval_seconds,
-                ),
-                cas_maintenance_interval: Some(rt.lifecycle.cas_maintenance_interval_seconds),
-                provisioned_tool_ttl: Some(rt.lifecycle.provisioned_tool_ttl_seconds),
-                cas_reconstructed_cache_ttl: Some(rt.lifecycle.cas_reconstructed_cache_ttl_seconds),
-            },
-            cas: RuntimeCasConfigLatest { verify_on_read: Some(rt.cas.verify_on_read) },
-            step_outputs: Some(StepOutputPolicyLatest {
-                save: rt.step_outputs.save,
-                retention_seconds: match rt.step_outputs.retention_seconds {
-                    None => RetentionSecondsLatest::Never,
-                    Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
-                },
-            }),
-            instance_key_secret: Some(InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
         })
     }
 }
@@ -2216,16 +2152,17 @@ mod tests {
     #[test]
     fn instance_key_secret_config_latest_decodes_with_generated_format_default() {
         let latest: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
-            "instance_key_secret": { "use_secret": false }
+            "conductor": { "instance_key_secret": { "use_secret": false } }
         }))
         .expect("partial instance_key_secret decodes at the boundary");
-        let secret = latest.instance_key_secret.expect("stated secret config survives decode");
+        let secret =
+            latest.conductor.instance_key_secret.expect("stated secret config survives decode");
         assert!(!secret.use_secret);
         assert!(secret.require_generated_format);
 
         let resolved: crate::config::ConductorRuntimeConfig = latest.into();
-        assert!(!resolved.instance_key_secret.use_secret);
-        assert!(resolved.instance_key_secret.require_generated_format);
+        assert!(!resolved.conductor.instance_key_secret.use_secret);
+        assert!(resolved.conductor.instance_key_secret.require_generated_format);
     }
 
     /// The three retention states stay distinct on the wire and resolve to
@@ -2282,39 +2219,38 @@ mod tests {
     }
 
     /// Documents that a boundary `ConductorRuntimeConfigLatest` with no
-    /// stated groups resolves to `in_place`, the platform-default inherited
-    /// env names, and the lifecycle defaults through the `From` impl (no
-    /// `Option` leaks into the resolved type).
+    /// stated groups resolves to the documented defaults through the `From`
+    /// impl (no `Option` leaks into the resolved type).
     #[test]
     fn conductor_runtime_config_from_latest_absent_resolves_defaults() {
         let latest = ConductorRuntimeConfigLatest::default();
         let cfg: crate::config::ConductorRuntimeConfig = latest.into();
         assert_eq!(
-            cfg.conductor.provisioned_tool_payload_staging,
+            cfg.conductor.provisioned_tools.payload_staging_strategy,
             PayloadStaging::InPlace,
             "a document naming no default stages in place",
         );
         assert!(
-            cfg.paths.step_outputs.as_os_str().is_empty(),
+            cfg.paths.conductor_step_outputs_dir.as_os_str().is_empty(),
             "an omitted step-output path stays the empty sentinel",
         );
         assert_eq!(
-            cfg.lifecycle,
-            crate::config::RuntimeLifecycleConfig::default(),
+            cfg.conductor.instance_ttl_seconds,
+            crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "an absent lifecycle group keeps the documented defaults",
         );
         assert_eq!(
-            cfg.environment.platform_inherited_env_vars.windows.len(),
+            cfg.conductor.environment.platform_inherited_env_vars.windows.len(),
             46,
             "absent platform_inherited_env_vars resolves to the Windows defaults"
         );
         assert_eq!(
-            cfg.environment.platform_inherited_env_vars.linux.len(),
+            cfg.conductor.environment.platform_inherited_env_vars.linux.len(),
             51,
             "absent platform_inherited_env_vars resolves to the Linux defaults"
         );
         assert_eq!(
-            cfg.environment.platform_inherited_env_vars.macos.len(),
+            cfg.conductor.environment.platform_inherited_env_vars.macos.len(),
             40,
             "absent platform_inherited_env_vars resolves to the macOS defaults"
         );
@@ -2325,18 +2261,24 @@ mod tests {
     #[test]
     fn step_outputs_path_round_trips_at_boundary() {
         let stated: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
-            "paths": { "step_outputs": "custom/outputs" },
+            "paths": { "conductor_step_outputs_dir": "custom/outputs" },
         }))
         .expect("an explicit step-output path decodes");
         let resolved: crate::config::ConductorRuntimeConfig = stated.into();
-        assert_eq!(resolved.paths.step_outputs, std::path::PathBuf::from("custom/outputs"));
+        assert_eq!(
+            resolved.paths.conductor_step_outputs_dir,
+            std::path::PathBuf::from("custom/outputs")
+        );
 
         let back: ConductorRuntimeConfigLatest = resolved.into();
-        assert_eq!(back.paths.step_outputs, Some("custom/outputs".to_string()));
+        assert_eq!(back.paths.conductor_step_outputs_dir, Some("custom/outputs".to_string()));
 
         let omitted: ConductorRuntimeConfigLatest =
             crate::config::ConductorRuntimeConfig::default().into();
-        assert_eq!(omitted.paths.step_outputs, None, "the empty sentinel is not written");
+        assert_eq!(
+            omitted.paths.conductor_step_outputs_dir, None,
+            "the empty sentinel is not written"
+        );
     }
 
     use proptest::prelude::*;

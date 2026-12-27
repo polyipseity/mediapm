@@ -294,7 +294,7 @@ pub(crate) fn merged_instance_key_secret_config(
     if config_sources.is_empty() {
         return Ok(crate::config::InstanceKeySecretConfig::default());
     }
-    Ok(merge_document_sources(config_sources)?.runtime.instance_key_secret)
+    Ok(merge_document_sources(config_sources)?.runtime.conductor.instance_key_secret)
 }
 
 /// Restores human-readable fields from the document previously written at
@@ -1607,15 +1607,15 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!doc.runtime.step_outputs.save, "a stated save switch wins");
+        assert!(!doc.runtime.conductor.step_outputs.save, "a stated save switch wins");
         assert_eq!(
-            doc.runtime.step_outputs.retention_seconds, None,
+            doc.runtime.conductor.step_outputs.retention_seconds, None,
             "null retention means never expire"
         );
 
         let absent = decode_document(br"{ version = 9 }").expect("bare v9 document must load");
         assert_eq!(
-            absent.runtime.step_outputs,
+            absent.runtime.conductor.step_outputs,
             crate::config::StepOutputPolicy::default(),
             "an absent group keeps the documented defaults"
         );
@@ -1625,9 +1625,9 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!doc.runtime.step_outputs.save);
+        assert!(!doc.runtime.conductor.step_outputs.save);
         assert_eq!(
-            doc.runtime.step_outputs.retention_seconds,
+            doc.runtime.conductor.step_outputs.retention_seconds,
             crate::defaults::default_step_output_retention_seconds(),
             "an absent retention field keeps the default"
         );
@@ -2184,16 +2184,16 @@ mod tests {
         }"#;
         let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
         assert_eq!(
-            doc.runtime.conductor.provisioned_tool_payload_staging,
+            doc.runtime.conductor.provisioned_tools.payload_staging_strategy,
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
-            doc.runtime.environment.platform_inherited_env_vars.macos,
+            doc.runtime.conductor.environment.platform_inherited_env_vars.macos,
             vec!["PATH".to_string()],
-            "the flat env-var alias moves under environment"
+            "the flat env-var alias moves under conductor.environment"
         );
-        assert!(!doc.runtime.step_outputs.save, "the renamed policy keeps its fields");
-        assert_eq!(doc.runtime.step_outputs.retention_seconds, None);
+        assert!(!doc.runtime.conductor.step_outputs.save, "the renamed policy keeps its fields");
+        assert_eq!(doc.runtime.conductor.step_outputs.retention_seconds, None);
         assert_eq!(
             doc.runtime.cas.verify_on_read,
             crate::config::VerifyOnReadConfig {
@@ -2204,9 +2204,12 @@ mod tests {
             },
             "the strategy list and its knobs become the strategy object"
         );
-        assert!(!doc.runtime.instance_key_secret.use_secret, "the secret policy is unchanged");
         assert!(
-            doc.runtime.instance_key_secret.require_generated_format,
+            !doc.runtime.conductor.instance_key_secret.use_secret,
+            "the secret policy is unchanged"
+        );
+        assert!(
+            doc.runtime.conductor.instance_key_secret.require_generated_format,
             "an unstated secret-policy field keeps its default"
         );
 
@@ -2239,9 +2242,13 @@ mod tests {
         for group in ["conductor", "paths", "lifecycle", "cas"] {
             let source =
                 format!(r"{{ version = 13, runtime = {{ {group} = {{ bogus_field = 1 }} }} }}");
-            let error = decode_document(source.as_bytes())
-                .expect_err("an unknown group field must be rejected")
-                .to_string();
+            let error = migrate_document_source_to_version::<serde_json::Value>(
+                &source,
+                13,
+                "configuration document",
+            )
+            .expect_err("an unknown group field must be rejected")
+            .to_string();
             assert!(
                 error.contains("bogus_field"),
                 "the {group} group must reject an unknown field by name: {error}"
@@ -2604,9 +2611,12 @@ mod tests {
         let path = tmp.path().join("generated.ncl");
         let on_disk = crate::config::NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
-                step_outputs: crate::config::StepOutputPolicy {
-                    save: true,
-                    retention_seconds: None,
+                conductor: crate::config::RuntimeConductorConfig {
+                    step_outputs: crate::config::StepOutputPolicy {
+                        save: true,
+                        retention_seconds: None,
+                    },
+                    ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
             },
@@ -2627,11 +2637,11 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.step_outputs.save = false;
+        changed.runtime.conductor.step_outputs.save = false;
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !merged.runtime.step_outputs.save,
+            !merged.runtime.conductor.step_outputs.save,
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -2654,7 +2664,7 @@ mod tests {
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tool_payload_staging,
+            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
             crate::config::PayloadStaging::Copy
         );
 
@@ -2663,7 +2673,7 @@ mod tests {
         let error = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect_err("a real difference must still conflict");
         assert!(
-            format!("{error}").contains("provisioned_tool_payload_staging"),
+            format!("{error}").contains("payload_staging"),
             "the conflict must name the field: {error}"
         );
     }
@@ -2680,27 +2690,6 @@ mod tests {
         "workflows",
         "external_data",
         "runtime",
-        "runtime.environment",
-        "runtime.environment.platform_inherited_env_vars",
-        "runtime.environment.platform_inherited_env_vars.windows",
-        "runtime.environment.platform_inherited_env_vars.linux",
-        "runtime.environment.platform_inherited_env_vars.macos",
-        "runtime.conductor",
-        "runtime.conductor.provisioned_tool_payload_staging",
-        "runtime.paths",
-        "runtime.paths.step_outputs",
-        "runtime.paths.conductor_config",
-        "runtime.paths.conductor_generated_config",
-        "runtime.paths.conductor_state_config",
-        "runtime.paths.conductor_schema_dir",
-        "runtime.paths.env_file",
-        "runtime.paths.env_generated_file",
-        "runtime.lifecycle",
-        "runtime.lifecycle.instance_ttl_seconds",
-        "runtime.lifecycle.conductor_maintenance_interval_seconds",
-        "runtime.lifecycle.cas_maintenance_interval_seconds",
-        "runtime.lifecycle.provisioned_tool_ttl_seconds",
-        "runtime.lifecycle.cas_reconstructed_cache_ttl_seconds",
         "runtime.cas",
         "runtime.cas.verify_on_read",
         "runtime.cas.verify_on_read.always",
@@ -2709,12 +2698,37 @@ mod tests {
         "runtime.cas.verify_on_read.sample.denominator",
         "runtime.cas.verify_on_read.stale",
         "runtime.cas.verify_on_read.stale.timeout_seconds",
-        "runtime.step_outputs",
-        "runtime.step_outputs.save",
-        "runtime.step_outputs.retention_seconds",
-        "runtime.instance_key_secret",
-        "runtime.instance_key_secret.use_secret",
-        "runtime.instance_key_secret.require_generated_format",
+        "runtime.cas.maintenance_interval_seconds",
+        "runtime.cas.reconstructed_cache_ttl_seconds",
+        "runtime.conductor",
+        "runtime.conductor.environment",
+        "runtime.conductor.environment.platform_inherited_env_vars",
+        "runtime.conductor.environment.platform_inherited_env_vars.windows",
+        "runtime.conductor.environment.platform_inherited_env_vars.linux",
+        "runtime.conductor.environment.platform_inherited_env_vars.macos",
+        "runtime.conductor.instance_key_secret",
+        "runtime.conductor.instance_key_secret.use_secret",
+        "runtime.conductor.instance_key_secret.require_generated_format",
+        "runtime.conductor.instance_ttl_seconds",
+        "runtime.conductor.maintenance_interval_seconds",
+        "runtime.conductor.provisioned_tools",
+        "runtime.conductor.provisioned_tools.payload_staging_strategy",
+        "runtime.conductor.provisioned_tools.ttl_seconds",
+        "runtime.conductor.step_outputs",
+        "runtime.conductor.step_outputs.save",
+        "runtime.conductor.step_outputs.retention_seconds",
+        "runtime.paths",
+        "runtime.paths.cas_store_dir",
+        "runtime.paths.conductor_cache_dir",
+        "runtime.paths.conductor_config_file",
+        "runtime.paths.conductor_dir",
+        "runtime.paths.conductor_env_example_file",
+        "runtime.paths.conductor_env_file",
+        "runtime.paths.conductor_gitignore_file",
+        "runtime.paths.conductor_provisioned_tools_dir",
+        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_state_config_file",
+        "runtime.paths.conductor_step_outputs_dir",
     ];
 
     /// A default document whose step-output path is resolved and spelled.
@@ -2722,7 +2736,7 @@ mod tests {
         NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
                 paths: crate::config::RuntimePathsConfig {
-                    step_outputs: std::path::PathBuf::from(step_outputs),
+                    conductor_step_outputs_dir: std::path::PathBuf::from(step_outputs),
                     ..crate::config::RuntimePathsConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
@@ -2958,7 +2972,7 @@ mod tests {
     fn generated_document_round_trips_through_the_contract() {
         let document = explicit_default_document("outputs");
         let bytes = encode_generated_document(document.clone()).expect("encode generated doc");
-        let decoded = decode_document(&bytes).expect("the generated document satisfies v12");
+        let decoded = decode_document(&bytes).expect("the generated document satisfies v14");
 
         assert_eq!(
             decoded.runtime, document.runtime,
@@ -2972,7 +2986,7 @@ mod tests {
         // relative to the config directory, not silently emptied.
         let source = std::str::from_utf8(&bytes).expect("nickel source is utf-8");
         assert!(
-            source.contains("step_outputs = \"outputs\""),
+            source.contains("conductor_step_outputs_dir = \"outputs\""),
             "the resolved path must be stated: {source}"
         );
     }
@@ -2993,9 +3007,9 @@ mod tests {
         .expect("write generated document");
         let user_document = NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
-                lifecycle: crate::config::RuntimeLifecycleConfig {
+                conductor: crate::config::RuntimeConductorConfig {
                     instance_ttl_seconds: 60,
-                    ..crate::config::RuntimeLifecycleConfig::default()
+                    ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
             },
@@ -3010,7 +3024,7 @@ mod tests {
         ])
         .expect("a user value beats a generated default");
         assert_eq!(
-            merged.runtime.lifecycle.instance_ttl_seconds, 60,
+            merged.runtime.conductor.instance_ttl_seconds, 60,
             "rank 0 wins even though the generated document states the default explicitly"
         );
 
@@ -3018,7 +3032,7 @@ mod tests {
         // explicit values conflict instead of one silently winning.
         let other = dir.path().join("other.generated.ncl");
         let mut conflicting = explicit_default_document("outputs");
-        conflicting.runtime.lifecycle.instance_ttl_seconds = 60;
+        conflicting.runtime.conductor.instance_ttl_seconds = 60;
         std::fs::write(&other, encode_generated_document(conflicting).expect("encode"))
             .expect("write second generated document");
         let error = merge_document_sources(&[
@@ -3097,6 +3111,18 @@ mod tests {
             (
                 "old top-level instance_key_secret removed",
                 r#"v14.validate_document_v14 ({ version = 14, runtime = { instance_key_secret = { use_secret = true } } })"#,
+            ),
+            (
+                "unknown field rejected in runtime.cas",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { cas = { bogus_field = 1 } } })"#,
+            ),
+            (
+                "unknown field rejected in runtime.conductor",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { conductor = { bogus_field = 1 } } })"#,
+            ),
+            (
+                "unknown field rejected in runtime.paths",
+                r#"v14.validate_document_v14 ({ version = 14, runtime = { paths = { bogus_field = 1 } } })"#,
             ),
         ] {
             let err = evaluate_v14_contract_expression(source).expect_err(name);

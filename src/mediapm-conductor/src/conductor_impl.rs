@@ -182,7 +182,7 @@ fn configured_maintenance_interval_seconds(paths: &RuntimeStoragePaths) -> u64 {
     discover_config_paths(paths)
         .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
         .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |unified| {
-            unified.runtime.lifecycle.conductor_maintenance_interval_seconds
+            unified.runtime.conductor.maintenance_interval_seconds
         })
 }
 
@@ -379,7 +379,7 @@ where
                     self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
-                    runtime.lifecycle.provisioned_tool_ttl_seconds,
+                    runtime.conductor.provisioned_tools.ttl_seconds,
                 )
                 .await
             })
@@ -459,10 +459,9 @@ where
 
     /// Returns the root directory step outputs are written under.
     ///
-    /// This is `runtime.paths.step_outputs` resolved against the outermost
-    /// config document's directory, defaulting to `<conductor_dir>/outputs` when
-    /// the setting is omitted. It creates nothing; [`Self::prepare_step_outputs_run`]
-    /// allocates a run folder under it.
+    /// This is `runtime.paths.conductor_step_outputs_dir` resolved against the
+    /// outermost config document's directory, defaulting to
+    /// `<conductor_dir>/outputs` when the setting is omitted.
     ///
     /// # Errors
     ///
@@ -472,7 +471,7 @@ where
         let runtime = load_unified_config_from_paths(&config_paths)?.runtime;
         let outermost_dir = outermost_config_dir(&config_paths, &self.storage_paths.conductor_dir);
         Ok(crate::outputs::resolve_step_outputs_root(
-            &runtime.paths.step_outputs,
+            &runtime.paths.conductor_step_outputs_dir,
             &outermost_dir,
             crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
         ))
@@ -677,9 +676,9 @@ where
             outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
         // The resolved policy and export root are read before the config and
         // outermost dir are moved into the actor.
-        let step_output_policy = unified.runtime.step_outputs;
+        let step_output_policy = unified.runtime.conductor.step_outputs;
         let step_outputs_root = crate::outputs::resolve_step_outputs_root(
-            &unified.runtime.paths.step_outputs,
+            &unified.runtime.paths.conductor_step_outputs_dir,
             &outermost_dir,
             crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir),
         );
@@ -1154,6 +1153,7 @@ where
         let platform_key = crate::config::host_platform_inherited_env_var_key();
         let inherited_names = unified
             .runtime
+            .conductor
             .environment
             .platform_inherited_env_vars
             .env_names_for(platform_key)
@@ -1255,7 +1255,7 @@ where
         let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
-        let ttl_seconds = unified.runtime.lifecycle.instance_ttl_seconds;
+        let ttl_seconds = unified.runtime.conductor.instance_ttl_seconds;
         let (mut new_state, report) = client.run_gc(state, unified, ttl_seconds).await?;
         // A state file written by an earlier boot can carry no verifier. The
         // boot that resolved this facade's key mode is the one whose verifier
@@ -1572,8 +1572,7 @@ where
     let _gate = gate.lock().await;
     let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
-    let maintenance_interval_seconds =
-        unified.runtime.lifecycle.conductor_maintenance_interval_seconds;
+    let maintenance_interval_seconds = unified.runtime.conductor.maintenance_interval_seconds;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
         && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
@@ -1600,7 +1599,7 @@ where
         cas,
         &mut snapshot,
         &unified,
-        unified.runtime.lifecycle.instance_ttl_seconds,
+        unified.runtime.conductor.instance_ttl_seconds,
         cursor.as_ref(),
         stop,
     )
@@ -2370,16 +2369,19 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     let config_dir = outermost_config_dir(&user_sources, conductor_dir);
     let step_outputs_root = crate::outputs::step_outputs_root(conductor_dir);
     let step_outputs = path_relative_to(&step_outputs_root, &config_dir);
+    let default_conductor_dir = path_relative_to(conductor_dir, &config_dir);
+    let default_cache_dir = path_relative_to(&conductor_dir.join("cache"), &config_dir);
     let default_conductor_config =
         path_relative_to(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME), &config_dir);
-    let default_conductor_generated_config =
-        path_relative_to(&conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME), &config_dir);
     let default_conductor_state_config =
-        path_relative_to(&conductor_dir.join("conductor.state.json"), &config_dir);
-    let default_conductor_schema_dir = path_relative_to(&conductor_dir.join("config"), &config_dir);
+        path_relative_to(&conductor_dir.join("state.json"), &config_dir);
+    let default_conductor_schema_dir =
+        path_relative_to(&conductor_dir.join("config").join("conductor"), &config_dir);
     let default_env_file = path_relative_to(&conductor_dir.join(".env"), &config_dir);
-    let default_env_generated_file =
-        path_relative_to(&conductor_dir.join(".env.generated"), &config_dir);
+    let default_gitignore = path_relative_to(&conductor_dir.join(".gitignore"), &config_dir);
+    let default_env_example = path_relative_to(&conductor_dir.join(".env.example"), &config_dir);
+    let default_cas_store_dir = path_relative_to(&conductor_dir.join("store"), &config_dir);
+    let default_tools_dir = path_relative_to(&conductor_dir.join("tools"), &config_dir);
 
     if user_sources.is_empty() {
         write_user_document(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME))?;
@@ -2389,26 +2391,38 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     // discovered sources, and feeding it back in would resurrect a value the
     // owner just deleted.
     let mut policy = versions::merge_document_sources(&user_sources)?;
-    if policy.runtime.paths.step_outputs.as_os_str().is_empty() {
-        policy.runtime.paths.step_outputs = step_outputs;
+    if policy.runtime.paths.conductor_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_dir = default_conductor_dir;
     }
-    if policy.runtime.paths.conductor_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_config = default_conductor_config;
+    if policy.runtime.paths.conductor_cache_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_cache_dir = default_cache_dir;
     }
-    if policy.runtime.paths.conductor_generated_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_generated_config = default_conductor_generated_config;
-    }
-    if policy.runtime.paths.conductor_state_config.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_state_config = default_conductor_state_config;
+    if policy.runtime.paths.conductor_config_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_config_file = default_conductor_config;
     }
     if policy.runtime.paths.conductor_schema_dir.as_os_str().is_empty() {
         policy.runtime.paths.conductor_schema_dir = default_conductor_schema_dir;
     }
-    if policy.runtime.paths.env_file.as_os_str().is_empty() {
-        policy.runtime.paths.env_file = default_env_file;
+    if policy.runtime.paths.conductor_state_config_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_state_config_file = default_conductor_state_config;
     }
-    if policy.runtime.paths.env_generated_file.as_os_str().is_empty() {
-        policy.runtime.paths.env_generated_file = default_env_generated_file;
+    if policy.runtime.paths.conductor_env_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_file = default_env_file;
+    }
+    if policy.runtime.paths.conductor_step_outputs_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_step_outputs_dir = step_outputs;
+    }
+    if policy.runtime.paths.conductor_gitignore_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_gitignore_file = default_gitignore;
+    }
+    if policy.runtime.paths.conductor_env_example_file.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_example_file = default_env_example;
+    }
+    if policy.runtime.paths.cas_store_dir.as_os_str().is_empty() {
+        policy.runtime.paths.cas_store_dir = default_cas_store_dir;
+    }
+    if policy.runtime.paths.conductor_provisioned_tools_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_provisioned_tools_dir = default_tools_dir;
     }
     let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
     write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
@@ -2590,7 +2604,7 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom_root = dir.path().join("custom-outputs");
         let content = format!(
-            "{{ version = 12, runtime = {{ paths = {{ step_outputs = \"{}\" }} }} }}\n",
+            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{}\" }} }} }}\n",
             custom_root.display()
         );
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
@@ -3309,10 +3323,8 @@ mod tests {
             }],
             ..NickelDocument::default()
         };
-        let doc = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig { step_outputs, ..doc.runtime },
-            ..doc
-        };
+        let mut doc = doc;
+        doc.runtime.conductor.step_outputs = step_outputs;
         std::fs::write(
             dir.join("conductor.ncl"),
             versions::encode_document(doc).expect("encode config"),
@@ -3520,7 +3532,7 @@ mod tests {
     #[test]
     fn lifecycle_settings_read_from_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let content = "{ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 7, conductor_maintenance_interval_seconds = 9, provisioned_tool_ttl_seconds = 0 } } }\n";
+        let content = "{ version = 14, runtime = { cas = { maintenance_interval_seconds = 11, reconstructed_cache_ttl_seconds = 13 }, conductor = { instance_ttl_seconds = 7, maintenance_interval_seconds = 9, provisioned_tools = { ttl_seconds = 0 } } } }\n";
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
         std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
         let paths = RuntimeStoragePaths::new(dir.path());
@@ -3528,9 +3540,11 @@ mod tests {
             load_unified_config_from_paths(&discover_config_paths(&paths).expect("paths"))
                 .expect("config")
                 .runtime;
-        assert_eq!(runtime.lifecycle.instance_ttl_seconds, 7);
-        assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 9);
-        assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 0);
+        assert_eq!(runtime.conductor.instance_ttl_seconds, 7);
+        assert_eq!(runtime.conductor.maintenance_interval_seconds, 9);
+        assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 0);
+        assert_eq!(runtime.cas.maintenance_interval_seconds, 11);
+        assert_eq!(runtime.cas.reconstructed_cache_ttl_seconds, 13);
     }
 
     /// A save publishes the whole document and leaves no temporary file.
@@ -4923,8 +4937,8 @@ mod tests {
             "environment",
             "conductor",
             "paths",
-            "lifecycle",
             "cas",
+            "provisioned_tools",
             "step_outputs",
             "instance_key_secret",
         ] {
@@ -5023,51 +5037,52 @@ mod tests {
         let generated_document = versions::decode_document(&generated_bytes)
             .unwrap_or_else(|error| panic!("generated document must decode: {error}"));
         assert_eq!(
-            generated_document.runtime.paths.step_outputs,
+            generated_document.runtime.paths.conductor_step_outputs_dir,
             PathBuf::from("outputs"),
             "the omitted step-output path is written resolved, relative to the config dir"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_config,
+            generated_document.runtime.paths.conductor_config_file,
             PathBuf::from("conductor.ncl"),
-            "omitted conductor_config is resolved to the standalone default"
+            "omitted conductor_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_generated_config,
-            PathBuf::from("conductor.generated.ncl"),
-            "omitted conductor_generated_config is resolved to the standalone default"
-        );
-        assert_eq!(
-            generated_document.runtime.paths.conductor_state_config,
-            PathBuf::from("conductor.state.json"),
-            "omitted conductor_state_config is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_state_config_file,
+            PathBuf::from("state.json"),
+            "omitted conductor_state_config_file is resolved to the standalone default"
         );
         assert_eq!(
             generated_document.runtime.paths.conductor_schema_dir,
-            PathBuf::from("config"),
+            PathBuf::from("config/conductor"),
             "omitted conductor_schema_dir is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.env_file,
+            generated_document.runtime.paths.conductor_env_file,
             PathBuf::from(".env"),
-            "omitted env_file is resolved to the standalone default"
+            "omitted conductor_env_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.env_generated_file,
-            PathBuf::from(".env.generated"),
-            "omitted env_generated_file is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_gitignore_file,
+            PathBuf::from(".gitignore"),
+            "omitted conductor_gitignore_file is resolved to the standalone default"
+        );
+        assert_eq!(
+            generated_document.runtime.paths.cas_store_dir,
+            PathBuf::from("store"),
+            "omitted cas_store_dir is resolved to the standalone default"
         );
         let source = String::from_utf8(generated_bytes.clone()).expect("nickel source is utf-8");
-        for group in [
+        for group in ["cas", "conductor", "paths"] {
+            assert!(source.contains(&format!("{group} =")), "{group} must be stated: {source}");
+        }
+        for field in [
             "environment",
-            "conductor",
-            "paths",
-            "lifecycle",
-            "cas",
             "step_outputs",
             "instance_key_secret",
+            "conductor_step_outputs_dir",
+            "cas_store_dir",
         ] {
-            assert!(source.contains(&format!("{group} =")), "{group} must be stated: {source}");
+            assert!(source.contains(&format!("{field} =")), "{field} must be stated: {source}");
         }
 
         let generated_modified = std::fs::metadata(&generated)
@@ -5107,16 +5122,9 @@ mod tests {
         let conductor_dir = tmp.path().join(".conductor");
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
         let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
-        let user_document = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                lifecycle: crate::config::RuntimeLifecycleConfig {
-                    instance_ttl_seconds: 42,
-                    ..crate::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
-            ..NickelDocument::default()
-        };
+        let mut runtime = crate::config::ConductorRuntimeConfig::default();
+        runtime.conductor.instance_ttl_seconds = 42;
+        let user_document = NickelDocument { runtime, ..NickelDocument::default() };
         std::fs::write(
             &user,
             versions::encode_document(user_document).expect("encode the user document"),
@@ -5132,23 +5140,16 @@ mod tests {
                 .expect("generated document decodes")
         };
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             42,
             "the generated document reflects the user's non-default value"
         );
 
         // A hand edit to the generated file is replaced by the user policy,
         // not merged back into it.
-        let tampered = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                lifecycle: crate::config::RuntimeLifecycleConfig {
-                    instance_ttl_seconds: 7,
-                    ..crate::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
-            ..NickelDocument::default()
-        };
+        let mut tampered_runtime = crate::config::ConductorRuntimeConfig::default();
+        tampered_runtime.conductor.instance_ttl_seconds = 7;
+        let tampered = NickelDocument { runtime: tampered_runtime, ..NickelDocument::default() };
         std::fs::write(
             &generated_path,
             versions::encode_generated_document(tampered).expect("encode the tampered document"),
@@ -5157,7 +5158,7 @@ mod tests {
 
         ensure_config_documents(&paths).expect("rewrite the generated document");
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             42,
             "the generated file is not an input to its own rewrite"
         );
@@ -5174,7 +5175,7 @@ mod tests {
         .expect("remove the user override");
         ensure_config_documents(&paths).expect("refresh after the user deletion");
         assert_eq!(
-            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            read_generated().runtime.conductor.instance_ttl_seconds,
             crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "a value deleted from the user document must fall back to the default, not be resurrected from the generated file"
         );

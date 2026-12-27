@@ -39,6 +39,12 @@ pub fn runtime_generated_dotenv_path(conductor_dir: &Path) -> PathBuf {
     conductor_dir.join(RUNTIME_DOTENV_GENERATED_FILE_NAME)
 }
 
+/// Returns the canonical `.env.example` path for one conductor runtime root.
+#[must_use]
+pub fn runtime_dotenv_example_path(conductor_dir: &Path) -> PathBuf {
+    conductor_dir.join(RUNTIME_DOTENV_EXAMPLE_FILE_NAME)
+}
+
 /// Ensures runtime dotenv files exist and the reference example is current.
 ///
 /// `.env` is seeded from `registry` when absent (comments only: the user

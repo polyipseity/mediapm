@@ -297,7 +297,7 @@ let migrate_to_fn = fun requested_version => fun data =>
     migrate_to_v13_fn target data
 in
 
-let current_version_val = (13 | SupportedVersion_pred) in
+let current_version_val = (14 | SupportedVersion_pred) in
 let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] in
 
 {
@@ -306,7 +306,7 @@ let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] in
   migrate_to = migrate_to_fn,
   SupportedVersion = SupportedVersion_pred,
   # ||| Unversioned alias for the latest-schema document validator.
-  validate_document = v13_migration.validate_document_v13,
+  validate_document = v14_migration.validate_document_v14,
   # ||| Unversioned alias for the latest-schema envelope contract.
-  envelope_contract = v13_migration.envelope_contract_v13,
+  envelope_contract = v14_migration.envelope_contract_v14,
 }
