@@ -114,7 +114,7 @@ async fn sync_media_id(
 
     let document = document_with_media_id(media_id, &hash.to_string(), sanitize_names);
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service).await;
+    let outcome = Box::pin(sync_library_with_test_terminal(&mut service)).await;
     // Release the CAS `store/lock` before the caller inspects the tree.
     service.shutdown().await.expect("service shutdown");
     drop(service);
@@ -251,7 +251,7 @@ async fn sync_unreferenced_media_id(
         },
     );
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
-    let outcome = sync_library_with_test_terminal(&mut service).await;
+    let outcome = Box::pin(sync_library_with_test_terminal(&mut service)).await;
     service.shutdown().await.expect("service shutdown");
     drop(service);
     Ok((outcome, root))

@@ -83,19 +83,15 @@ mod tests {
         service: &mut mediapm::MediaPmService<mediapm_cas::FileSystemCas>,
     ) -> (SyncSummary, Vec<String>) {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let summary = service
-            .sync_library_with_progress_overrides(
-                SyncLibraryOptions {
-                    observer: Some(Arc::new(RunStartObserver { events: Arc::clone(&events) })),
-                    ..SyncLibraryOptions::default()
-                },
-                SyncProgressOverrides {
-                    terminal: Some(test_progress_terminal()),
-                    no_progress: true,
-                },
-            )
-            .await
-            .expect("library sync");
+        let summary = Box::pin(service.sync_library_with_progress_overrides(
+            SyncLibraryOptions {
+                observer: Some(Arc::new(RunStartObserver { events: Arc::clone(&events) })),
+                ..SyncLibraryOptions::default()
+            },
+            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: true },
+        ))
+        .await
+        .expect("library sync");
         let events = events.lock().unwrap().clone();
         (summary, events)
     }
@@ -111,7 +107,7 @@ mod tests {
         let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
         seed_probe_workspace(&mut service, &uri).await.expect("seed probe workspace");
 
-        let (first, first_events) = sync_recording_run_starts(&mut service).await;
+        let (first, first_events) = Box::pin(sync_recording_run_starts(&mut service)).await;
         let runs: Vec<&String> =
             first_events.iter().filter(|event| event.starts_with("run:")).collect();
         assert_eq!(runs.len(), 1, "one managed workflow is announced once: {first_events:?}");
@@ -138,7 +134,7 @@ mod tests {
             "the announcement precedes the workflow phase report: {first_events:?}"
         );
 
-        let (second, second_events) = sync_recording_run_starts(&mut service).await;
+        let (second, second_events) = Box::pin(sync_recording_run_starts(&mut service)).await;
         assert_eq!(second.workflow.executed, 0, "the re-run is all cached: {second:?}");
         let rerun_starts: Vec<&String> =
             second_events.iter().filter(|event| event.starts_with("run:")).collect();
@@ -185,24 +181,20 @@ mod tests {
         seed_probe_workspace(&mut service, &uri).await.expect("seed probe workspace");
         let warnings = Arc::new(Mutex::new(Vec::new()));
 
-        let error = service
-            .sync_library_with_progress_overrides(
-                SyncLibraryOptions {
-                    observer: Some(Arc::new(WarningObserver { warnings: Arc::clone(&warnings) })),
-                    phase_timeouts: SyncPhaseTimeouts {
-                        workflow: Some(std::time::Duration::ZERO),
-                        ..SyncPhaseTimeouts::default()
-                    },
-                    steps: vec![SyncStep::Tools, SyncStep::Workflow],
-                    ..SyncLibraryOptions::default()
+        let error = Box::pin(service.sync_library_with_progress_overrides(
+            SyncLibraryOptions {
+                observer: Some(Arc::new(WarningObserver { warnings: Arc::clone(&warnings) })),
+                phase_timeouts: SyncPhaseTimeouts {
+                    workflow: Some(std::time::Duration::ZERO),
+                    ..SyncPhaseTimeouts::default()
                 },
-                SyncProgressOverrides {
-                    terminal: Some(test_progress_terminal()),
-                    no_progress: true,
-                },
-            )
-            .await
-            .expect_err("a zero workflow budget cannot outlast the first managed workflow");
+                steps: vec![SyncStep::Tools, SyncStep::Workflow],
+                ..SyncLibraryOptions::default()
+            },
+            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: true },
+        ))
+        .await
+        .expect_err("a zero workflow budget cannot outlast the first managed workflow");
 
         assert!(
             matches!(
@@ -661,8 +653,7 @@ mod tests {
         };
         before.sort();
 
-        let err = service
-            .sync_library_with_progress_overrides(options, overrides)
+        let err = Box::pin(service.sync_library_with_progress_overrides(options, overrides))
             .await
             .expect_err("a failed workflow must abort sync before materialization");
 
@@ -722,8 +713,7 @@ mod tests {
         let overrides =
             SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false };
 
-        let err = service
-            .sync_library_with_progress_overrides(options, overrides)
+        let err = Box::pin(service.sync_library_with_progress_overrides(options, overrides))
             .await
             .expect_err("a failed workflow must abort sync");
 
@@ -852,7 +842,7 @@ mod tests {
         std::fs::create_dir_all(paths.tools_dir.join("stale-tool-payload"))
             .expect("an entry directory without its lock file");
 
-        let summary = sync_library_with_test_terminal(&mut service)
+        let summary = Box::pin(sync_library_with_test_terminal(&mut service))
             .await
             .expect("a sync over a workspace with nothing to materialize");
 
@@ -898,7 +888,7 @@ mod tests {
         std::fs::create_dir_all(paths.tools_dir.join("stale-tool-payload"))
             .expect("an entry directory without its lock file");
 
-        let error = sync_library_with_test_terminal(&mut service)
+        let error = Box::pin(sync_library_with_test_terminal(&mut service))
             .await
             .expect_err("a failed workflow must abort sync");
 

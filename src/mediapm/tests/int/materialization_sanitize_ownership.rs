@@ -114,7 +114,7 @@ async fn sync_and_read(
     let document = single_media_document(&hash.to_string(), sanitize_paths, hierarchy, metadata);
     save_mediapm_document(&service.paths().mediapm_ncl, &document).expect("save document");
 
-    let summary = sync_library_with_test_terminal(&mut service).await.expect("sync");
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await.expect("sync");
     assert!(
         summary.materialize.paths > 0,
         "{label}: expected the entry to materialize: {summary:?}"
@@ -150,7 +150,8 @@ async fn sync_expect_error(
     let document = single_media_document(&hash.to_string(), sanitize_paths, hierarchy, metadata);
     save_mediapm_document(&service.paths().mediapm_ncl, &document).expect("save document");
 
-    let error = sync_library_with_test_terminal(&mut service).await.expect_err("sync must fail");
+    let error =
+        Box::pin(sync_library_with_test_terminal(&mut service)).await.expect_err("sync must fail");
     let message = error.to_string();
     service.shutdown().await.expect("service shutdown");
     message

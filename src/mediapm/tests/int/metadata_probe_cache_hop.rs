@@ -130,7 +130,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
-    let summary = sync_library_with_test_terminal(&mut service).await?;
+    let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         summary.materialize.missing, 0,
         "the probe-bound entry must be produced by the sync: {summary:?}"

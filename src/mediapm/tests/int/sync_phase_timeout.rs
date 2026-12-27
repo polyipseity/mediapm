@@ -26,12 +26,11 @@ async fn sync_with_timeouts(
     timeouts: SyncPhaseTimeouts,
     steps: Vec<SyncStep>,
 ) -> Result<mediapm::SyncSummary, MediaPmError> {
-    service
-        .sync_library_with_progress_overrides(
-            SyncLibraryOptions { phase_timeouts: timeouts, steps, ..SyncLibraryOptions::default() },
-            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
-        )
-        .await
+    Box::pin(service.sync_library_with_progress_overrides(
+        SyncLibraryOptions { phase_timeouts: timeouts, steps, ..SyncLibraryOptions::default() },
+        SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
+    ))
+    .await
 }
 
 /// A tools phase that outlives its budget reports the tools phase.
@@ -39,11 +38,11 @@ async fn sync_with_timeouts(
 async fn the_tools_phase_reports_its_timeout() -> Result<(), MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
 
-    let error = sync_with_timeouts(
+    let error = Box::pin(sync_with_timeouts(
         &mut service,
         SyncPhaseTimeouts { tools: Some(Duration::ZERO), ..SyncPhaseTimeouts::default() },
         vec![SyncStep::Tools],
-    )
+    ))
     .await
     .expect_err("a zero tools budget expires during the tools phase");
 
@@ -81,11 +80,11 @@ async fn the_tools_phase_reports_its_timeout_with_the_cache_open() -> Result<(),
     runtime.tools.insert("yt-dlp".to_string(), ToolRequirement::default());
     let (mut service, _root, _cache) = service_with_cache(runtime).await?;
 
-    let error = sync_with_timeouts(
+    let error = Box::pin(sync_with_timeouts(
         &mut service,
         SyncPhaseTimeouts { tools: Some(Duration::from_secs(2)), ..SyncPhaseTimeouts::default() },
         vec![SyncStep::Tools],
-    )
+    ))
     .await
     .expect_err("a stalled provider outlives a 2s tools budget");
 
@@ -111,11 +110,11 @@ async fn the_materialize_phase_reports_its_timeout() -> Result<(), MediaPmError>
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let error = sync_with_timeouts(
+    let error = Box::pin(sync_with_timeouts(
         &mut service,
         SyncPhaseTimeouts { materialize: Some(Duration::ZERO), ..SyncPhaseTimeouts::default() },
         vec![SyncStep::Materialize],
-    )
+    ))
     .await
     .expect_err("a zero materialize budget cannot outlast the phase");
 
@@ -143,11 +142,11 @@ async fn the_workflow_phase_reports_its_timeout() -> Result<(), MediaPmError> {
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let error = sync_with_timeouts(
+    let error = Box::pin(sync_with_timeouts(
         &mut service,
         SyncPhaseTimeouts { workflow: Some(Duration::ZERO), ..SyncPhaseTimeouts::default() },
         vec![SyncStep::Tools, SyncStep::Workflow],
-    )
+    ))
     .await
     .expect_err("a zero workflow budget cannot outlast the first managed workflow");
 

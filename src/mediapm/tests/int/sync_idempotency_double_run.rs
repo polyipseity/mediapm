@@ -191,7 +191,7 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         first.workflow.executed >= 1,
         "the first sync must execute the import workflow before the re-run means anything: {first:?}"
@@ -224,7 +224,7 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     let outputs_root = service.paths().runtime_root.join("outputs");
     let run_dirs_before = run_output_dir_count(&outputs_root);
 
-    let second = sync_library_with_test_terminal(&mut service).await?;
+    let second = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
 
     assert_eq!(
         run_output_dir_count(&outputs_root),
@@ -392,7 +392,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         first.workflow.executed >= 1,
         "the first sync must execute the import workflow before invalidation means anything: {first:?}"
@@ -401,7 +401,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
     // Unforced re-run first: the step is a cache hit, so the invalidated run
     // below is provably re-executing a cached step, not doing work the
     // first run left undone.
-    let second = sync_library_with_test_terminal(&mut service).await?;
+    let second = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         second.workflow.executed, 0,
         "the unforced re-run must be a cache hit before invalidation is exercised: {second:?}"
@@ -416,7 +416,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
         "invalidating the cached step must mark its instance: {invalidation:?}"
     );
 
-    let forced = sync_library_with_test_terminal(&mut service).await?;
+    let forced = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         forced.workflow.executed >= 1,
         "invalidation must re-execute the cached import step: {forced:?} (unforced re-run: {second:?})"
@@ -424,7 +424,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
 
     // Consumed: with the marker cleared by re-execution, the re-recorded
     // instance serves the cache again.
-    let third = sync_library_with_test_terminal(&mut service).await?;
+    let third = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         third.workflow.executed, 0,
         "a sync after the invalidated one must be free again: {third:?}"
@@ -444,12 +444,12 @@ async fn invalidate_undo_makes_the_step_reusable_again() -> Result<(), MediaPmEr
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_probe_workspace(&mut service, &uri).await?;
 
-    let first = sync_library_with_test_terminal(&mut service).await?;
+    let first = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         first.workflow.executed >= 1,
         "the first sync must execute the import workflow before invalidation means anything: {first:?}"
     );
-    let second = sync_library_with_test_terminal(&mut service).await?;
+    let second = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(second.workflow.executed, 0, "baseline must be cached: {second:?}");
 
     let media_id = media_id_from_uri(&uri);
@@ -459,7 +459,7 @@ async fn invalidate_undo_makes_the_step_reusable_again() -> Result<(), MediaPmEr
     let undone = service.revalidate_media_step_tool_calls(&media_id, 0).await?;
     assert!(undone.changed_instances >= 1, "undo must clear the marker: {undone:?}");
 
-    let after_undo = sync_library_with_test_terminal(&mut service).await?;
+    let after_undo = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert_eq!(
         after_undo.workflow.executed, 0,
         "undo must make the step reusable again without any tool change: {after_undo:?}"

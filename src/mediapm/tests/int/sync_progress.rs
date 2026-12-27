@@ -91,13 +91,12 @@ mod tests {
             ..Default::default()
         };
 
-        service
-            .sync_library_with_progress_overrides(
-                options,
-                SyncProgressOverrides { terminal: Some(terminal), no_progress: false },
-            )
-            .await
-            .expect("library sync");
+        Box::pin(service.sync_library_with_progress_overrides(
+            options,
+            SyncProgressOverrides { terminal: Some(terminal), no_progress: false },
+        ))
+        .await
+        .expect("library sync");
 
         let grids = grids.lock().expect("grid lock").clone();
         let names: Vec<&str> = grids.iter().map(|(name, _)| *name).collect();
@@ -276,13 +275,12 @@ mod tests {
             .capacity(ROWS as usize)
             .build();
 
-        service
-            .sync_library_with_progress_overrides(
-                SyncLibraryOptions::default(),
-                SyncProgressOverrides { terminal: Some(terminal), no_progress: false },
-            )
-            .await
-            .expect("library sync");
+        Box::pin(service.sync_library_with_progress_overrides(
+            SyncLibraryOptions::default(),
+            SyncProgressOverrides { terminal: Some(terminal), no_progress: false },
+        ))
+        .await
+        .expect("library sync");
 
         let writes = recording.writes();
         let workflow_rows: Vec<&str> = writes
