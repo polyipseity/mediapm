@@ -376,14 +376,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (17 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 17"
+        mod_source.contains("current_version = (18 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 18"
     );
     assert!(
         mod_source.contains(
             "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]"
         ),
-        "mod.ncl must export supported_versions through 18 while current_version stays 17"
+        "mod.ncl must export supported_versions through 18"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,20 +391,20 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v17_migration.validate_document_v17"),
+        mod_source.contains("validate_document = v18_migration.validate_document_v18"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v17_migration.envelope_contract_v17"),
+        mod_source.contains("envelope_contract = v18_migration.envelope_contract_v18"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
         mod_source.contains("import \"v17.ncl\""),
-        "mod.ncl must import the active version file by relative name"
+        "mod.ncl must import the v17 version file by relative name"
     );
     assert!(
         mod_source.contains("import \"v18.ncl\""),
-        "mod.ncl must import the v18 version file by relative name (wired, not active)"
+        "mod.ncl must import the active version file by relative name"
     );
     assert!(
         mod_source.contains("std.number.is_integer"),
@@ -620,19 +620,19 @@ fn strict_v3_rejects_unknown_top_level_field() {
 /// The runtime boundary rejects a misspelt knob even when no contract runs.
 ///
 /// Production loads `mediapm.ncl` by evaluating it to JSON and deserializing the
-/// result, without applying `v3.ncl`; a tolerant boundary type would drop a
-/// misspelt `payload_staging` and leave the document staging the way it did
-/// before the user asked otherwise.
+/// result, without applying a version contract; a tolerant boundary type would
+/// drop a misspelt `payload_staging_strategy` and leave the document staging the
+/// way it did before the user asked otherwise.
 #[test]
 fn strict_runtime_boundary_rejects_a_misspelt_staging_key() {
     let value = json!({
-        "version": 3,
-        "runtime": { "materialization": { "payload_stagingg": "copy" } },
+        "version": 18,
+        "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategyy": "copy" } } },
     });
     let error = serde_json::from_value::<MediaPmDocument>(value)
         .expect_err("a misspelt staging key must not decode");
     assert!(
-        error.to_string().contains("payload_stagingg"),
+        error.to_string().contains("payload_staging_strategyy"),
         "the error must name the offending key: {error}"
     );
 }
@@ -995,7 +995,7 @@ fn parity_effective_payload_staging_matrix() {
         if let Some(library) = library {
             runtime.insert(
                 "conductor".to_string(),
-                json!({ "provisioned_tool_payload_staging": library }),
+                json!({ "provisioned_tools": { "payload_staging_strategy": library } }),
             );
         }
         let mut requirement = serde_json::Map::new();
@@ -1003,7 +1003,7 @@ fn parity_effective_payload_staging_matrix() {
             requirement.insert("payload_staging".to_string(), json!(tool));
         }
         serde_json::from_value(json!({
-            "version": 16,
+            "version": 18,
             "tools": { "ffmpeg": requirement },
             "runtime": runtime,
         }))
@@ -1034,9 +1034,9 @@ fn parity_effective_payload_staging_matrix() {
 #[test]
 fn parity_effective_payload_staging_matches_resolved_runtime() {
     let doc: MediaPmDocument = serde_json::from_value(json!({
-        "version": 16,
+        "version": 18,
         "tools": {},
-        "runtime": { "conductor": { "provisioned_tool_payload_staging": "hard_link" } },
+        "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategy": "hard_link" } } },
     }))
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
@@ -1410,8 +1410,8 @@ fn strict_tool_staging_rejects_unknown_name() {
 fn strict_library_staging_rejects_inherit() {
     serde_reject::<MediaPmDocument>(
         json!({
-            "version": 16,
-            "runtime": { "conductor": { "provisioned_tool_payload_staging": "inherit" } },
+            "version": 18,
+            "runtime": { "conductor": { "provisioned_tools": { "payload_staging_strategy": "inherit" } } },
         }),
         "unknown variant `inherit`",
     );
@@ -2095,10 +2095,10 @@ fn parity_recheck_seconds_defaults_to_always() {
     );
 }
 
-/// D8: the instance lifetime default is three days, not seven.
+/// D8: the instance lifetime default is one day.
 #[test]
-fn parity_instance_ttl_defaults_to_three_days() {
-    assert_eq!(mediapm::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS, 259_200);
+fn parity_instance_ttl_defaults_to_one_day() {
+    assert_eq!(mediapm::config::defaults::DEFAULT_INSTANCE_TTL_SECONDS, 86_400);
 }
 
 /// V15 removed the unused profiler knob, so a V14 document that states it
@@ -2222,12 +2222,12 @@ fn strict_v17_rejects_unknown_top_level_field() {
     );
 }
 
-/// R2: a minimal v17 document round-trips through the production load path.
+/// R2: a minimal v17 document loads through the production path and migrates
+/// to the current document version.
 #[test]
-fn regression_v17_minimal_document_round_trips() {
+fn regression_v17_minimal_document_loads_and_migrates_to_current() {
     let doc = decode_document(r"{ version = 17 }").expect("minimal v17 document must load");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
-    assert_eq!(doc.version, 17);
     assert_eq!(
         mediapm::config::versions::resolve_sanitize_paths(&doc.runtime),
         mediapm::config::SanitizePathsConfig::Default,
@@ -2242,8 +2242,10 @@ fn regression_v16_to_v17_migrates_global_sanitize_true_to_default() {
     let migrated = evaluate_mod_ncl_expression(source).expect("v16->v17 migration must evaluate");
     assert_eq!(migrated["version"].as_f64(), Some(17.0));
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: legacy v16 `path_sanitization` name migrates to v17 `sanitize_paths`.
@@ -2254,8 +2256,10 @@ fn regression_v16_to_v17_migrates_legacy_path_sanitization_name() {
         evaluate_mod_ncl_expression(source).expect("legacy path_sanitization must migrate");
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_str(), Some("default"));
     assert!(migrated["runtime"]["materialization"].get("path_sanitization").is_none());
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: v16 node `sanitize_names = true` migrates recursively to `"inherit"`.
@@ -2281,8 +2285,10 @@ fn regression_v16_to_v17_migrates_node_sanitize_true_to_inherit_recursively() {
         migrated["hierarchy"][0]["children"][1]["children"][0].get("sanitize_names").is_none(),
         "missing sanitize_names must remain missing"
     );
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3: v16 false/object/missing sanitize settings are preserved by migration.
@@ -2301,8 +2307,10 @@ fn regression_v16_to_v17_preserves_false_object_and_missing_sanitize() {
     assert_eq!(migrated["runtime"]["materialization"]["sanitize_paths"].as_bool(), Some(false));
     assert_eq!(migrated["hierarchy"][0]["sanitize_names"][":"].as_str(), Some("_"));
     assert!(migrated["hierarchy"][0]["children"][0].get("sanitize_names").is_none());
-    evaluate_mod_ncl_expression(&format!("shared.validate_document ({source})"))
-        .expect("migrated document must satisfy v17 contract");
+    evaluate_mod_ncl_expression(&format!(
+        "let v17 = (import \"config/v17.ncl\") in v17.validate_document_v17 ({source})"
+    ))
+    .expect("migrated document must satisfy v17 contract");
 }
 
 /// R3/R2: v16->v17->v16 round trip preserves legacy sanitize fixtures.
@@ -2397,7 +2405,7 @@ fn strict_v17_accepts_new_sanitize_wire_values() {
         }"#,
     )
     .expect("v17 sanitize wire values must load");
-    assert_eq!(doc.version, 17);
+    assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
 }
 
 /// v18 contract: minimal document validates and defaults fill (dormant, no runtime flip).
@@ -2658,10 +2666,10 @@ fn v18_to_v17_migration_is_lossy_only_for_new_path_fields() {
 
     // Down-migrated document must validate as v17.
     evaluate_mod_ncl_expression(
-        r#"let shared = (import "config/mod.ncl") in shared.validate_document (shared.migrate_to 17 ({
+        r#"let shared = (import "config/mod.ncl") in let v17 = (import "config/v17.ncl") in v17.validate_document_v17 (shared.migrate_to 17 ({
           version = 18,
           runtime = { mediapm = { auth = { refresh_expired_login = true } } }
         }))"#,
     )
-    .expect("down-migrated v17 document must satisfy active v17 contract");
+    .expect("down-migrated v17 document must satisfy v17 contract");
 }
