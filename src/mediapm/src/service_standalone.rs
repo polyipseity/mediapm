@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{MediaPmDocument, MediaRuntimeStorage, load_mediapm_document};
 use crate::error::MediaPmError;
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
 
 /// Returns the builtin tool ids a generated document may carry.
 ///
@@ -83,9 +83,9 @@ pub fn resolve_effective_paths_for_root(
         mediapm_hierarchy_root_dir: opt_path(&p.mediapm_hierarchy_root_dir),
         mediapm_state_config_file: opt_path(&p.mediapm_state_config_file),
         mediapm_schema_dir: if p.mediapm_schema_dir.as_os_str().is_empty() {
-            None
+            MediapmSchemaDirOverride::Default
         } else {
-            Some(Some(p.mediapm_schema_dir.clone()))
+            MediapmSchemaDirOverride::Path(p.mediapm_schema_dir.clone())
         },
         mediapm_env_generated_file: opt_path(&p.mediapm_env_generated_file),
         mediapm_generated_conductor_config_file: opt_path(

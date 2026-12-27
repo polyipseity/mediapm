@@ -2459,13 +2459,17 @@ mod tests {
         server.abort();
     }
 
-    /// Payload fetch starts before the size prefetch probe completes (overlap),
-    /// while prefetch results are still recorded before derived work. The probe is
-    /// a ranged GET that blocks until the download has arrived; the download is a
-    /// plain GET served immediately, so a sequential prefetch-then-fetch would
-    /// deadlock waiting for the probe.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fetch_overlaps_size_prefetch_and_records_probed_size() {
+    struct BlockingProbeServer {
+        addr: std::net::SocketAddr,
+        probe_arrived: Arc<std::sync::atomic::AtomicBool>,
+        download_arrived: Arc<std::sync::atomic::AtomicBool>,
+        probe_requests: Arc<std::sync::atomic::AtomicUsize>,
+        release_probe_tx: tokio::sync::oneshot::Sender<()>,
+        download_seen_rx: tokio::sync::mpsc::Receiver<()>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    async fn spawn_blocking_probe_server() -> BlockingProbeServer {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2476,14 +2480,12 @@ mod tests {
         let probe_requests = Arc::new(AtomicUsize::new(0));
         let (release_probe_tx, release_probe_rx) = tokio::sync::oneshot::channel::<()>();
         let release_probe_rx = Arc::new(tokio::sync::Mutex::new(Some(release_probe_rx)));
-        let (download_seen_tx, mut download_seen_rx) = tokio::sync::mpsc::channel::<()>(4);
-
+        let (download_seen_tx, download_seen_rx) = tokio::sync::mpsc::channel::<()>(4);
         let server = tokio::spawn({
             let probe_arrived = Arc::clone(&probe_arrived);
             let download_arrived = Arc::clone(&download_arrived);
             let probe_requests = Arc::clone(&probe_requests);
             let release_probe_rx = Arc::clone(&release_probe_rx);
-            let download_seen_tx = download_seen_tx.clone();
             async move {
                 loop {
                     let Ok((mut socket, _)) = listener.accept().await else {
@@ -2511,22 +2513,16 @@ mod tests {
                             }
                         }
                         let request = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
-                        let is_probe = request.contains("range: bytes=0-0");
-                        if is_probe {
+                        if request.contains("range: bytes=0-0") {
                             probe_requests.fetch_add(1, Ordering::SeqCst);
                             probe_arrived.store(true, Ordering::SeqCst);
-                            // Hold the probe open until the test confirms the download
-                            // started, proving overlap.
                             let rx = release_probe_rx.lock().await.take();
                             if let Some(rx) = rx {
                                 let _ = rx.await;
                             }
-                            let body = b"x";
-                            let response = format!(
-                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/19\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
-                            );
+                            let response = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/19\r\nContent-Length: 1\r\nConnection: close\r\n\r\n";
                             let _ = socket.write_all(response.as_bytes()).await;
-                            let _ = socket.write_all(body).await;
+                            let _ = socket.write_all(b"x").await;
                         } else {
                             download_arrived.store(true, Ordering::SeqCst);
                             let _ = download_seen_tx.send(()).await;
@@ -2543,14 +2539,41 @@ mod tests {
                 }
             }
         });
+        BlockingProbeServer {
+            addr,
+            probe_arrived,
+            download_arrived,
+            probe_requests,
+            release_probe_tx,
+            download_seen_rx,
+            server,
+        }
+    }
 
+    /// Payload fetch starts before the size prefetch probe completes (overlap),
+    /// while prefetch results are still recorded before derived work. The probe is
+    /// a ranged GET that blocks until the download has arrived; the download is a
+    /// plain GET served immediately, so a sequential prefetch-then-fetch would
+    /// deadlock waiting for the probe.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_overlaps_size_prefetch_and_records_probed_size() {
+        use std::sync::atomic::Ordering;
+
+        let BlockingProbeServer {
+            addr,
+            probe_arrived,
+            download_arrived,
+            probe_requests,
+            release_probe_tx,
+            mut download_seen_rx,
+            server,
+        } = spawn_blocking_probe_server().await;
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
         let cache =
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-
         let fetch = ResolvedToolFetch {
             tool_id: "yt-dlp".to_string(),
             sources: vec![ResolvedSource {
@@ -2567,7 +2590,6 @@ mod tests {
         };
         let outcome =
             PreResolveOutcome::Resolved(fetch, test_metadata("", "test-canonical", false, 1));
-
         let provision =
             fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &tracker, outcome);
         let controller = async {
@@ -2580,7 +2602,6 @@ mod tests {
             let _ = release_probe_tx.send(());
         };
         let (result, ()) = tokio::join!(provision, controller);
-
         match result {
             Ok(Some(payload)) => {
                 assert_eq!(payload.canonical_version, "test-canonical");
@@ -2589,7 +2610,6 @@ mod tests {
             Ok(None) => panic!("expected provisioned payload"),
             Err(e) => panic!("provision should succeed: {e:?}"),
         }
-
         server.abort();
         cache.shutdown().await;
     }

@@ -49,7 +49,7 @@ use crate::hierarchy::{
 use crate::materializer;
 use crate::metadata_cache::MetadataCache;
 use crate::output::{ProgressBarApi, ProgressScreenApi, ProgressTerminal};
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
 pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
 use crate::sync_report::PhaseDeadline;
@@ -603,7 +603,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_dir: pathbuf_to_opt(p.mediapm_dir.clone()),
             mediapm_hierarchy_root_dir: pathbuf_to_opt(p.mediapm_hierarchy_root_dir.clone()),
             mediapm_state_config_file: pathbuf_to_opt(p.mediapm_state_config_file.clone()),
-            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone()).map(Some),
+            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone())
+                .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
             mediapm_env_generated_file: pathbuf_to_opt(p.mediapm_env_generated_file.clone()),
             mediapm_generated_conductor_config_file: pathbuf_to_opt(
                 p.mediapm_generated_conductor_config_file.clone(),
@@ -3114,7 +3115,7 @@ mod tests {
         assert_eq!(first.workflow.failed, 0, "first sync must not fail workflow steps");
         assert_eq!(first.workflow.blocked, 0, "first sync must not block workflow steps");
 
-        let observed_paths = vec![
+        let observed_paths = [
             service.paths().mediapm_state_json.clone(),
             service.paths().conductor_state_config.clone(),
             service.paths().auth_file.clone(),

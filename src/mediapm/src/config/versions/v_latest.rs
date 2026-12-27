@@ -258,7 +258,7 @@ pub fn resolve_runtime_storage(
                 .unwrap_or_else(defaults::default_mediapm_metadata_cache_ttl_seconds),
         },
         auth: resolve_auth_config(latest),
-        cas: latest.cas.clone(),
+        cas: latest.cas,
         conductor: latest.conductor.clone(),
         tools: latest.tools.clone(),
         cache_root_override: None,

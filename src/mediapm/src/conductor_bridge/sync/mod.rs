@@ -2495,7 +2495,7 @@ pub(crate) fn stamp_conductor_runtime(
     })?;
     let p = &runtime.paths;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
-        cas: runtime.cas.clone(),
+        cas: runtime.cas,
         conductor: runtime.conductor.clone(),
         paths: mediapm_conductor::config::RuntimePathsConfig {
             cas_store_dir: effective_config_path(

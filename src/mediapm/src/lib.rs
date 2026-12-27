@@ -1053,9 +1053,9 @@ pub fn merge_runtime_storage(
             },
         },
         cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
-            config_value.cas.clone()
+            config_value.cas
         } else {
-            override_value.cas.clone()
+            override_value.cas
         },
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),

@@ -63,7 +63,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::MediaPmError;
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
 
 pub use document::MediaPmDocument;
 pub use v_latest::MediaRuntimeStorageLatest;
@@ -308,6 +308,9 @@ fn spelled_path(knob: &str) -> String {
     )
 }
 
+/// Builds a fully spelled-out runtime-storage boundary value for the active
+/// schema version.
+#[must_use]
 pub fn runtime_boundary(_deviations: RuntimeBoundaryDeviations) -> MediaRuntimeStorageLatest {
     use super::defaults;
     MediaRuntimeStorageLatest {
@@ -379,6 +382,15 @@ pub const CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldExcep
     },
 ];
 
+/// Materializes one document into its fully explicit, schema-complete form.
+///
+/// The result carries every effective value, including defaults, so it can be
+/// written back as a self-contained config document.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when a resolved path cannot be spelled as
+/// UTF-8 in the config document.
 pub fn explicit_document(
     document: &MediaPmDocument,
     config_dir: &Path,
@@ -392,7 +404,7 @@ pub fn explicit_document(
     let config_dir_s = config_dir;
 
     let runtime = MediaRuntimeStorageLatest {
-        cas: resolved.cas.clone(),
+        cas: resolved.cas,
         conductor: resolved.conductor.clone(),
         mediapm: v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
@@ -502,7 +514,8 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
             &resolved.paths.mediapm_generated_conductor_config_file,
         ),
         mediapm_hierarchy_root_dir: stated(&resolved.paths.mediapm_hierarchy_root_dir),
-        mediapm_schema_dir: stated(&resolved.paths.mediapm_schema_dir).map(Some),
+        mediapm_schema_dir: stated(&resolved.paths.mediapm_schema_dir)
+            .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
         mediapm_state_config_file: stated(&resolved.paths.mediapm_state_config_file),
         mediapm_auth_file: stated(&resolved.auth.file),
     }
@@ -961,11 +974,21 @@ pub fn validate_v17_document(source: &str) -> Result<Value, MediaPmError> {
 }
 
 /// Applies one V18 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
 pub fn apply_v18_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
     apply_version_contract("v18", contract_name, source)
 }
 
 /// Validates one V18 mediapm document source against the active `v18.ncl` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
 pub fn validate_v18_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v18_contract("validate_document_v18", source)
 }
@@ -1703,7 +1726,7 @@ mod tests {
         .expect("the v11 policy migrates to the active version");
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated doc must deserialize");
-        let policy = document.runtime.conductor.step_outputs.clone();
+        let policy = document.runtime.conductor.step_outputs;
         assert!(!policy.save);
         assert_eq!(policy.retention_seconds, None, "null means never expire");
     }

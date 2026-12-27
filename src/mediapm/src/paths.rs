@@ -2,13 +2,28 @@
 
 use std::path::{Path, PathBuf};
 
+/// Three-state override for the mediapm schema export directory.
+///
+/// `Default` keeps the resolved default (`{runtime_root}/config/mediapm/`),
+/// `Disabled` skips export, and `Path` exports to an explicit directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum MediapmSchemaDirOverride {
+    /// Use the default `{runtime_root}/config/mediapm/`.
+    #[default]
+    Default,
+    /// Disable mediapm schema export.
+    Disabled,
+    /// Export to this explicit path.
+    Path(PathBuf),
+}
+
 /// Path-override parameters resolved from `mediapm.ncl` runtime storage (v18).
 #[derive(Debug, Default, Clone)]
 pub struct MediaPmPathOverrides {
     pub mediapm_dir: Option<PathBuf>,
     pub mediapm_hierarchy_root_dir: Option<PathBuf>,
     pub mediapm_state_config_file: Option<PathBuf>,
-    pub mediapm_schema_dir: Option<Option<PathBuf>>,
+    pub mediapm_schema_dir: MediapmSchemaDirOverride,
     pub mediapm_env_generated_file: Option<PathBuf>,
     pub mediapm_generated_conductor_config_file: Option<PathBuf>,
     pub mediapm_auth_file: Option<PathBuf>,
@@ -123,121 +138,109 @@ impl MediaPmPaths {
     #[must_use]
     pub fn with_overrides(&self, overrides: &MediaPmPathOverrides) -> Self {
         let config_dir = self.mediapm_ncl.parent().unwrap_or(&self.root_dir);
-
-        let runtime_root = overrides
-            .mediapm_dir
-            .clone()
-            .map_or_else(|| self.runtime_root.clone(), |raw| resolve_path(config_dir, raw));
-
-        let hierarchy_root_dir = normalize_path(
-            &overrides
-                .mediapm_hierarchy_root_dir
-                .clone()
-                .map_or_else(|| config_dir.to_path_buf(), |raw| resolve_path(config_dir, raw)),
-        );
-
+        let runtime_root =
+            resolve_override(config_dir, overrides.mediapm_dir.clone(), &self.runtime_root);
+        let hierarchy_root_dir = normalize_path(&resolve_override(
+            config_dir,
+            overrides.mediapm_hierarchy_root_dir.clone(),
+            config_dir,
+        ));
         let conductor_tmp_dir = mediapm_utils::temp::runtime_dir_for_workspace(&self.root_dir);
-
-        let conductor_user_ncl = overrides
-            .conductor_config_file
-            .clone()
-            .map_or_else(|| self.conductor_user_ncl.clone(), |raw| resolve_path(config_dir, raw));
-
-        let conductor_generated_ncl =
-            overrides.mediapm_generated_conductor_config_file.clone().map_or_else(
-                || self.conductor_generated_ncl.clone(),
-                |raw| resolve_path(config_dir, raw),
-            );
-
-        let conductor_state_config = overrides.conductor_state_config_file.clone().map_or_else(
-            || runtime_root.join("state.conductor.json"),
-            |raw| resolve_path(config_dir, raw),
+        let mediapm_cache_dir = resolve_override(
+            config_dir,
+            overrides.mediapm_cache_dir.clone(),
+            &runtime_root.join("cache"),
         );
-
-        let conductor_schema_dir = overrides.conductor_schema_dir.clone().map_or_else(
-            || runtime_root.join("config").join("conductor"),
-            |raw| resolve_path(config_dir, raw),
-        );
-
-        let mediapm_state_json = overrides
-            .mediapm_state_config_file
-            .clone()
-            .map_or_else(|| runtime_root.join("state.json"), |raw| resolve_path(config_dir, raw));
-
-        let env_file = overrides
-            .conductor_env_file
-            .clone()
-            .map_or_else(|| runtime_root.join(".env"), |raw| resolve_path(config_dir, raw));
-
-        let env_generated_file = overrides.mediapm_env_generated_file.clone().map_or_else(
-            || runtime_root.join(".env.generated"),
-            |raw| resolve_path(config_dir, raw),
-        );
-
         let schema_export_dir = match &overrides.mediapm_schema_dir {
-            None => Some(runtime_root.join("config").join("mediapm")),
-            Some(None) => None,
-            Some(Some(raw)) => Some(resolve_path(config_dir, raw)),
+            MediapmSchemaDirOverride::Default => Some(runtime_root.join("config").join("mediapm")),
+            MediapmSchemaDirOverride::Disabled => None,
+            MediapmSchemaDirOverride::Path(raw) => Some(resolve_path(config_dir, raw)),
         };
-
-        let auth_file = overrides
-            .mediapm_auth_file
-            .clone()
-            .map_or_else(|| runtime_root.join("auth.json"), |raw| resolve_path(config_dir, raw));
-
-        let mediapm_cache_dir = overrides
-            .mediapm_cache_dir
-            .clone()
-            .map_or_else(|| runtime_root.join("cache"), |raw| resolve_path(config_dir, raw));
-        let conductor_cache_dir = overrides
-            .conductor_cache_dir
-            .clone()
-            .map_or_else(|| mediapm_cache_dir.clone(), |raw| resolve_path(config_dir, raw));
-        let cas_store_dir = overrides
-            .cas_store_dir
-            .clone()
-            .map_or_else(|| runtime_root.join("store"), |raw| resolve_path(config_dir, raw));
-        let env_example_file = overrides
-            .conductor_env_example_file
-            .clone()
-            .map_or_else(|| runtime_root.join(".env.example"), |raw| resolve_path(config_dir, raw));
-        let gitignore_file = overrides
-            .conductor_gitignore_file
-            .clone()
-            .map_or_else(|| runtime_root.join(".gitignore"), |raw| resolve_path(config_dir, raw));
-        let step_outputs_dir = overrides
-            .conductor_step_outputs_dir
-            .clone()
-            .map_or_else(|| runtime_root.join("outputs"), |raw| resolve_path(config_dir, raw));
-        let tools_dir = overrides
-            .conductor_provisioned_tools_dir
-            .clone()
-            .map_or_else(|| runtime_root.join("tools"), |raw| resolve_path(config_dir, raw));
-
         Self {
             root_dir: self.root_dir.clone(),
             mediapm_ncl: self.mediapm_ncl.clone(),
-            conductor_user_ncl,
-            conductor_generated_ncl,
-            conductor_state_config,
+            conductor_user_ncl: resolve_override(
+                config_dir,
+                overrides.conductor_config_file.clone(),
+                &self.conductor_user_ncl,
+            ),
+            conductor_generated_ncl: resolve_override(
+                config_dir,
+                overrides.mediapm_generated_conductor_config_file.clone(),
+                &self.conductor_generated_ncl,
+            ),
+            conductor_state_config: resolve_override(
+                config_dir,
+                overrides.conductor_state_config_file.clone(),
+                &runtime_root.join("state.conductor.json"),
+            ),
             conductor_tmp_dir,
-            conductor_schema_dir,
-            mediapm_state_json,
-            env_file,
-            env_generated_file,
-            env_example_file,
+            conductor_schema_dir: resolve_override(
+                config_dir,
+                overrides.conductor_schema_dir.clone(),
+                &runtime_root.join("config").join("conductor"),
+            ),
+            mediapm_state_json: resolve_override(
+                config_dir,
+                overrides.mediapm_state_config_file.clone(),
+                &runtime_root.join("state.json"),
+            ),
+            env_file: resolve_override(
+                config_dir,
+                overrides.conductor_env_file.clone(),
+                &runtime_root.join(".env"),
+            ),
+            env_generated_file: resolve_override(
+                config_dir,
+                overrides.mediapm_env_generated_file.clone(),
+                &runtime_root.join(".env.generated"),
+            ),
+            env_example_file: resolve_override(
+                config_dir,
+                overrides.conductor_env_example_file.clone(),
+                &runtime_root.join(".env.example"),
+            ),
             schema_export_dir,
             runtime_root: runtime_root.clone(),
             hierarchy_root_dir,
-            tools_dir,
-            mediapm_cache_dir,
-            conductor_cache_dir,
-            cas_store_dir,
-            gitignore_file,
-            step_outputs_dir,
-            auth_file,
+            tools_dir: resolve_override(
+                config_dir,
+                overrides.conductor_provisioned_tools_dir.clone(),
+                &runtime_root.join("tools"),
+            ),
+            mediapm_cache_dir: mediapm_cache_dir.clone(),
+            conductor_cache_dir: resolve_override(
+                config_dir,
+                overrides.conductor_cache_dir.clone(),
+                &mediapm_cache_dir,
+            ),
+            cas_store_dir: resolve_override(
+                config_dir,
+                overrides.cas_store_dir.clone(),
+                &runtime_root.join("store"),
+            ),
+            gitignore_file: resolve_override(
+                config_dir,
+                overrides.conductor_gitignore_file.clone(),
+                &runtime_root.join(".gitignore"),
+            ),
+            step_outputs_dir: resolve_override(
+                config_dir,
+                overrides.conductor_step_outputs_dir.clone(),
+                &runtime_root.join("outputs"),
+            ),
+            auth_file: resolve_override(
+                config_dir,
+                overrides.mediapm_auth_file.clone(),
+                &runtime_root.join("auth.json"),
+            ),
         }
     }
+}
+
+#[must_use]
+fn resolve_override(config_dir: &Path, raw: Option<PathBuf>, default: &Path) -> PathBuf {
+    raw.map_or_else(|| default.to_path_buf(), |raw| resolve_path(config_dir, raw))
 }
 
 #[must_use]

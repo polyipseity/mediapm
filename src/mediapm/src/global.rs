@@ -136,8 +136,7 @@ impl MediaPmGlobalPaths {
     fn with_user_config_file(mut self, user_config_file: PathBuf) -> Self {
         let user_config_dir = user_config_file
             .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.user_config_dir.clone());
+            .map_or_else(|| self.user_config_dir.clone(), Path::to_path_buf);
         let user_config_schema_file =
             crate::config::user_config::user_config_schema_path_for(&user_config_file);
         self.user_config_dir = user_config_dir;
@@ -186,7 +185,7 @@ impl MediaPmGlobalPaths {
 fn default_user_config_paths() -> (PathBuf, PathBuf, PathBuf) {
     let file = crate::config::user_config::user_config_path_with(None)
         .unwrap_or_else(|_| PathBuf::from("mediapm").join("config.json"));
-    let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("mediapm"));
+    let dir = file.parent().map_or_else(|| PathBuf::from("mediapm"), Path::to_path_buf);
     let schema = crate::config::user_config::user_config_schema_path_for(&file);
     (dir, file, schema)
 }
