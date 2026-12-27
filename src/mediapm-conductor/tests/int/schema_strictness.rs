@@ -582,15 +582,16 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v13_migration.validate_document_v13"),
+        mod_source.contains("validate_document = v14_migration.validate_document_v14"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v13_migration.envelope_contract_v13"),
+        mod_source.contains("envelope_contract = v14_migration.envelope_contract_v14"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]"),
+        mod_source
+            .contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"),
         "mod.ncl must name every version the build carries a contract for"
     );
 }
@@ -1064,7 +1065,7 @@ fn parity_the_document_level_staging_default_round_trips() {
     let encoded = encode_document(doc).expect("encode");
     let text = String::from_utf8(encoded.clone()).expect("encoded document is UTF-8");
     assert!(
-        text.contains("payload_staging = \"hard_link\""),
+        text.contains("payload_staging_strategy = \"hard_link\""),
         "the encoder has to write the default it was given: {text}"
     );
     assert!(
@@ -1273,7 +1274,7 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
     let encoded = encode_document(doc).expect("encode");
     let text = String::from_utf8(encoded.clone()).expect("encoded document is UTF-8");
     assert_eq!(
-        text.matches("payload_staging = \"hard_link\"").count(),
+        text.matches("payload_staging_strategy = \"hard_link\"").count(),
         1,
         "the default is written once, on the document: {text}"
     );
@@ -1936,7 +1937,7 @@ fn strict_serde_document_rejects_unknown_field() {
 #[test]
 fn strict_platform_env_rejects_unknown_key() {
     let msg = serde_reject::<ConductorRuntimeConfig>(serde_json::json!({
-        "environment": { "platform_inherited_env_vars": { "bsd": [] } },
+        "conductor": { "environment": { "platform_inherited_env_vars": { "bsd": [] } } },
     }));
     assert!(msg.contains("bsd"), "error must name the unknown key: {msg}");
 }
@@ -1945,7 +1946,7 @@ fn strict_platform_env_rejects_unknown_key() {
 #[test]
 fn strict_platform_env_rejects_empty_env_name() {
     let msg = serde_reject::<ConductorRuntimeConfig>(serde_json::json!({
-        "environment": { "platform_inherited_env_vars": { "linux": [""] } },
+        "conductor": { "environment": { "platform_inherited_env_vars": { "linux": [""] } } },
     }));
     assert!(msg.contains("non-empty"), "error must explain the non-empty rule: {msg}");
 }

@@ -82,7 +82,7 @@ where
     let _probe_drop = MaintenanceProbeDrop(Arc::clone(&ctx.probe));
     let mut interval = effective_maintenance_interval(
         ctx.interval_override,
-        configured_maintenance_interval_seconds(&ctx.paths),
+        configured_maintenance_interval_seconds(&ctx.paths, &ctx.last_run_config),
     );
     let mut first_pass = true;
     loop {
@@ -178,10 +178,15 @@ fn effective_maintenance_interval(override_seconds: u64, fallback_seconds: u64) 
     }
 }
 
-fn configured_maintenance_interval_seconds(paths: &RuntimeStoragePaths) -> u64 {
-    discover_config_paths(paths)
-        .and_then(|config_paths| load_unified_config_from_paths(&config_paths))
-        .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |unified| {
+fn configured_maintenance_interval_seconds(
+    paths: &RuntimeStoragePaths,
+    cached_config: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
+) -> u64 {
+    let Ok(config_paths) = discover_config_paths(paths) else {
+        return crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS;
+    };
+    unified_config_for_pass(&config_paths, cached_config)
+        .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |(unified, _)| {
             unified.runtime.conductor.maintenance_interval_seconds
         })
 }
@@ -1343,8 +1348,8 @@ where
     /// Panics if the in-memory orchestration state mutex is poisoned.
     pub async fn run_gc(&self) -> Result<crate::gc::ConductorGcReport, ConductorError> {
         ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
-        let client = self.ensure_actor_client(None).await?;
         let unified = load_unified_config(self.storage_paths())?;
+        let client = self.ensure_actor_client(Some(&unified)).await?;
         let waiting = ForegroundWaiter::enter(&self.foreground_waiters);
         let gate = self.state_gate.lock().await;
         drop(waiting);
@@ -2543,11 +2548,9 @@ mod tests {
             None,
         );
 
-        assert_eq!(conductor.step_outputs_root().expect("root"), runtime_root.join("outputs"));
-        assert!(
-            !conductor.step_outputs_root().expect("root").exists(),
-            "announcing the root must not create it"
-        );
+        let root = conductor.step_outputs_root().expect("root");
+        assert_eq!(root, runtime_root.join("outputs"));
+        assert!(!root.exists(), "announcing the root must not create it");
     }
 
     /// A configured step-outputs root is read from runtime config.
@@ -2569,6 +2572,7 @@ mod tests {
         );
 
         assert_eq!(conductor.step_outputs_root().expect("root"), custom_root);
+        let _ = take_unified_config_resolutions();
         let prepared = conductor.prepare_step_outputs_run().expect("run dir");
         assert!(
             prepared.dir().starts_with(&custom_root),
@@ -4061,6 +4065,9 @@ mod tests {
             "no pass may start before a run has finished",
         );
 
+        // The background task's startup config load shares this thread-local under
+        // #[tokio::test]'s current-thread runtime.
+        let _ = take_unified_config_resolutions();
         conductor
             .run_workflow("default", crate::RunWorkflowOptions::default())
             .await
@@ -4106,6 +4113,7 @@ mod tests {
         );
 
         write_single_workflow_config(dir.path(), "rewritten");
+        let _ = take_unified_config_resolutions();
         let (third, reused) = unified_config_for_pass(&config_paths, &cached).expect("third load");
         assert!(!reused, "a rewritten source forces a reload");
         assert!(third.workflows.contains_key("rewritten"), "the reload carries the new content");
@@ -4881,6 +4889,7 @@ mod tests {
         );
 
         // Exact catalog key resolves (then fails because builtins have no process).
+        let _ = take_unified_config_resolutions();
         let err = conductor
             .run_tool_passthrough("mediapm.tools.echo@somehash", &[])
             .await
