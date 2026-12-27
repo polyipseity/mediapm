@@ -28,6 +28,7 @@ pub mod orchestration;
 mod outputs;
 pub mod provision;
 pub mod runtime_env;
+pub mod schema_export;
 pub mod state;
 pub mod task_pool;
 pub mod tools;

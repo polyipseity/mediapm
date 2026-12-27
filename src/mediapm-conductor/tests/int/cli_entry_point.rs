@@ -474,7 +474,7 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
     ]);
     assert!(run.success, "export-schemas failed; stderr: {}", run.stderr);
 
-    // Expected files are written with the exact embedded source content.
+    // Expected files are written with the exact embedded source content (banner-stamped).
     let conductor_sources: std::collections::BTreeMap<&str, &str> =
         mediapm_conductor::config::versions::contract_sources().iter().copied().collect();
     let mut expected: Vec<String> = conductor_sources.keys().map(|n| (*n).to_string()).collect();
@@ -483,7 +483,22 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
         let bytes =
             std::fs::read(output.join(name)).unwrap_or_else(|e| panic!("conductor {name}: {e}"));
         let text = std::str::from_utf8(&bytes).expect("utf8");
-        assert_eq!(text, *conductor_sources.get(name.as_str()).expect("source"), "{name}");
+        let expected_text = format!(
+            "{}{}",
+            mediapm_utils::generated::GENERATED_FILE_BANNER,
+            conductor_sources.get(name.as_str()).expect("source")
+        );
+        assert_eq!(text, expected_text, "{name}");
+    }
+
+    // Conductor exports CAS-owned metadata schemas (semantic owner: CAS) and its own state schemas.
+    for version in 1..=3 {
+        let name = format!("cas-metadata/v{version}.schema.json");
+        assert!(output.join(&name).is_file(), "missing {name}");
+    }
+    for version in 1..=7 {
+        let name = format!("state/v{version}.schema.json");
+        assert!(output.join(&name).is_file(), "missing {name}");
     }
 
     // Stale old-layout NCL files removed.

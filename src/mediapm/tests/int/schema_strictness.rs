@@ -1310,6 +1310,45 @@ fn partial_export_writes_only_the_requested_contract_set() {
     );
 }
 
+/// Mediapm exports only mediapm-owned schemas; conductor exports CAS-owned
+/// metadata schemas as the closest config-bearing layer.
+#[test]
+fn schema_export_ownership_mediapm_omits_cas_metadata_conductor_owns_it() {
+    let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
+    let export_dir = dir.path().join("mediapm");
+    let conductor_dir = dir.path().join("conductor");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("export contracts");
+
+    assert!(
+        !export_dir.join("cas-metadata").exists(),
+        "mediapm export must not contain cas-metadata"
+    );
+    for version in 1..=3 {
+        let name = format!("cas-metadata/v{version}.schema.json");
+        assert!(conductor_dir.join(&name).is_file(), "conductor export must own {name}");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(conductor_dir.join(&name)).expect("read schema"))
+                .expect("parse schema json");
+        let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            title.contains("CAS metadata"),
+            "schema {name} title identifies CAS metadata: {title}"
+        );
+    }
+
+    // Stale generated mediapm cas-metadata files are removed; unknown files preserved.
+    let stale = export_dir.join("cas-metadata");
+    std::fs::create_dir_all(&stale).expect("create stale dir");
+    std::fs::write(stale.join("v3.schema.json"), "old").expect("write stale generated");
+    std::fs::write(stale.join("keep.txt"), "keep").expect("write unknown");
+    mediapm::export_config_contracts(Some(&export_dir), Some(&conductor_dir))
+        .expect("re-export contracts");
+    assert!(!stale.join("v3.schema.json").exists(), "stale generated cas-metadata schema removed");
+    assert_eq!(std::fs::read_to_string(stale.join("keep.txt")).expect("read keep"), "keep");
+    assert!(stale.is_dir(), "unknown file preserved so dir remains");
+}
+
 // ---------------------------------------------------------------------------
 // S-E1..S-E4: Rust serde strictness for mediapm config types
 // ---------------------------------------------------------------------------

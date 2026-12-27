@@ -440,7 +440,10 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// export that target without creating or mutating the other directory.
 ///
 /// Also exports JSON Schemas (2020-12, via schemars) for non-Nickel JSON data
-/// files into the same roots.
+/// files into the same roots. Mediapm exports only mediapm-owned schemas;
+/// conductor-owned and CAS-owned schemas are exported by the conductor exporter
+/// (the closest config-bearing layer; CAS remains the semantic owner of its
+/// metadata format).
 ///
 /// # Errors
 ///
@@ -454,11 +457,8 @@ pub fn export_config_contracts(
         export_mediapm_json_schemas(export_dir)?;
     }
     if let Some(export_dir) = conductor_schema_dir {
-        write_contract_schema_tree(
-            export_dir,
-            mediapm_conductor::config::versions::contract_sources(),
-        )?;
-        export_conductor_json_schemas(export_dir)?;
+        mediapm_conductor::schema_export::export_config_contracts(export_dir)
+            .map_err(MediaPmError::Conductor)?;
     }
     Ok(())
 }
@@ -477,11 +477,6 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
             schema,
         ));
     }
-    for (version, schema) in
-        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
-    {
-        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
-    }
     for (version, schema) in crate::config::user_config::json_schema_values() {
         files.push((dir.join("user-config").join(format!("v{version}.schema.json")), schema));
     }
@@ -489,23 +484,6 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
         write_json_schema_file(path, value)?;
     }
     remove_stale_mediapm_json_schema_paths(dir, &files)?;
-    Ok(())
-}
-
-fn export_conductor_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
-    let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
-    for (version, schema) in mediapm_conductor::state::versions::json_schema_values() {
-        files.push((dir.join("state").join(format!("v{version}.schema.json")), schema));
-    }
-    for (version, schema) in
-        mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
-    {
-        files.push((dir.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
-    }
-    for (path, value) in &files {
-        write_json_schema_file(path, value)?;
-    }
-    remove_stale_conductor_json_schema_paths(dir, &files)?;
     Ok(())
 }
 
@@ -593,23 +571,13 @@ fn remove_stale_mediapm_json_schema_paths(
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     remove_empty_dir_if_present(&dir.join("cas"))?;
     // Remove stale generated version files in current flat type dirs (keep unknown files).
-    for type_dir in ["state", "auth", "cache-materialization", "cas-metadata", "user-config"] {
+    for type_dir in ["state", "auth", "cache-materialization", "user-config"] {
         remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
-    Ok(())
-}
-
-fn remove_stale_conductor_json_schema_paths(
-    dir: &Path,
-    written_files: &[(PathBuf, serde_json::Value)],
-) -> Result<(), MediaPmError> {
-    let written: std::collections::BTreeSet<PathBuf> =
-        written_files.iter().map(|(p, _)| p.clone()).collect();
-    cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
-    remove_empty_dir_if_present(&dir.join("cas"))?;
-    for type_dir in ["state", "cas-metadata"] {
-        remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
-    }
+    // CAS metadata schemas are exported by conductor (closest config-bearing
+    // layer); remove stale generated files left by older mediapm exports.
+    remove_stale_generated_schema_files_in_dir(&dir.join("cas-metadata"), &written)?;
+    remove_empty_dir_if_present(&dir.join("cas-metadata"))?;
     Ok(())
 }
 
@@ -1659,7 +1627,6 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
-            ("cas-metadata", 3u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {
@@ -1682,9 +1649,13 @@ mod tests {
         assert_flat_schema_layout(
             &mediapm_dir,
             &actual_mediapm,
-            &["state", "auth", "cache-materialization", "cas-metadata", "user-config"],
+            &["state", "auth", "cache-materialization", "user-config"],
         );
         assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
+        assert!(
+            !mediapm_dir.join("cas-metadata").exists(),
+            "mediapm export must not own CAS metadata schemas (conductor owns them)"
+        );
 
         assert_schema_provenance_and_shape(&actual_mediapm, "mediapm");
         assert_schema_provenance_and_shape(&actual_conductor, "conductor");
@@ -1717,7 +1688,6 @@ mod tests {
             mediapm_dir.join("state/v5.schema.json"),
             mediapm_dir.join("auth/v6.schema.json"),
             mediapm_dir.join("cache-materialization/v2.schema.json"),
-            mediapm_dir.join("cas-metadata/v3.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
             conductor_dir.join("cas-metadata/v3.schema.json"),
@@ -1825,7 +1795,6 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
-            ("cas-metadata", 3u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {

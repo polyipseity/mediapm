@@ -298,23 +298,16 @@ pub async fn open_configured_cas(
 /// would silently keep the built-in schedule for every document.
 fn cas_open_options(
     runtime: &ConductorRuntimeConfig,
-    paths: &RuntimeStoragePaths,
+    _paths: &RuntimeStoragePaths,
 ) -> mediapm_cas::CasOpenOptions {
-    let sample = paths
-        .cas_store_dir
-        .join("v1")
-        .join("blake3")
-        .join("00")
-        .join("00")
-        .join("metadata-v3.json");
-    let schema_file = paths.conductor_schema_dir.join("cas-metadata").join("v3.schema.json");
+    // CAS metadata snapshots omit `$schema` (conductor exports the CAS-owned
+    // schema; CAS remains the semantic owner of the format).
     mediapm_cas::CasOpenOptions {
         verify_strategies: runtime.to_verify_strategies(),
         cache_ttl: std::time::Duration::from_secs(runtime.cas.reconstructed_cache_ttl_seconds),
         maintenance_interval: std::time::Duration::from_secs(
             runtime.cas.maintenance_interval_seconds,
         ),
-        metadata_schema_ref: Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file)),
     }
 }
 
@@ -1009,18 +1002,6 @@ mod tests {
             options.maintenance_interval,
             std::time::Duration::from_secs(333),
             "the document's CAS maintenance interval reaches the open options",
-        );
-        let schema_ref = options
-            .metadata_schema_ref
-            .as_deref()
-            .expect("standalone CAS metadata schema ref is set");
-        assert!(
-            schema_ref.ends_with("cas-metadata/v3.schema.json"),
-            "standalone CAS metadata schema ref points at the exported schema: {schema_ref}"
-        );
-        assert!(
-            !std::path::Path::new(schema_ref).is_absolute(),
-            "standalone CAS metadata schema ref is relative: {schema_ref}"
         );
 
         // Lifecycle/provisioned-tool TTL/step-outputs are read from the merged

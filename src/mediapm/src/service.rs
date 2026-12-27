@@ -1951,18 +1951,9 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let mut cas_options = merged_runtime.cas_open_options();
-        if let Some(schema_dir) = effective_paths.schema_export_dir.as_ref() {
-            let sample = conductor_cas_root
-                .join("v1")
-                .join("blake3")
-                .join("00")
-                .join("00")
-                .join("metadata-v3.json");
-            let schema_file = schema_dir.join("cas-metadata").join("v3.schema.json");
-            cas_options.metadata_schema_ref =
-                Some(mediapm_utils::path::relative_json_ref(&sample, &schema_file));
-        }
+        let cas_options = merged_runtime.cas_open_options();
+        // CAS metadata snapshots omit `$schema` by design (conductor exports the
+        // CAS-owned schema; CAS remains the semantic owner of the format).
         let cas = FileSystemCas::open_with_options(&conductor_cas_root, &cas_options)
             .await
             .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
