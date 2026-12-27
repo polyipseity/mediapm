@@ -1144,22 +1144,24 @@ pub fn merge_platform_inherited_env_vars(
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
 /// The options carry the progress wiring the run reports through, the phase
-/// deadline when the caller set one, and the step-outputs request for the run
-/// folder a caller allocated ahead of it: the conductor enforces the deadline,
-/// so a run that outlives its budget drains and answers instead of executing
-/// on, and it fills a prepared folder instead of allocating a second one while
-/// never retrying a caller's failed allocation.
+/// deadline when the caller set one, the step-outputs request for the run
+/// folder a caller allocated ahead of it, and the pre-resolved config when the
+/// caller already merged the generated document: the conductor enforces the
+/// deadline, fills a prepared folder instead of allocating a second one, and
+/// reuses the resolved config instead of re-reading it.
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
     deadline: Option<std::time::Instant>,
     step_outputs_request: mediapm_conductor::StepOutputsRequest,
     decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
+    resolved_config: Option<Box<mediapm_conductor::api::ResolvedWorkflowConfig>>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
         step_outputs_request,
         decoded_config_document,
+        resolved_config,
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),

@@ -2322,6 +2322,27 @@ impl MediaPmService<FileSystemCas> {
                 .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
                 .map(|workflow| workflow.name.clone())
                 .collect();
+            // Resolve conductor config once for the whole workflow phase: the
+            // prelude, step-output allocation, and actor startup all reuse this
+            // merged config instead of reloading it per workflow.
+            let resolved_workflow_config = if workflow_names.is_empty() {
+                None
+            } else {
+                Some(
+                    self.conductor
+                        .resolve_workflow_config(Some(
+                            &mediapm_conductor::api::DecodedConfigDocument {
+                                path: effective_paths.conductor_generated_ncl.clone(),
+                                document: generated_doc.clone(),
+                            },
+                        ))
+                        .map_err(|e| {
+                            MediaPmError::Workflow(format!(
+                                "failed to resolve conductor config: {e}"
+                            ))
+                        })?,
+                )
+            };
 
             // The conductor allocates each run folder before its workflow
             // starts, so the exact directory is known up front and announced
@@ -2348,7 +2369,11 @@ impl MediaPmService<FileSystemCas> {
                 // not retry, so it never exports into an unannounced folder;
                 // the run summary carries the warning instead of the sync
                 // failing. The observer only hears about a folder that exists.
-                let step_outputs_request = match self.conductor.prepare_step_outputs_run() {
+                let step_outputs_request = match &resolved_workflow_config {
+                    Some(resolved) => self.conductor.prepare_step_outputs_run_for_config(resolved),
+                    None => self.conductor.prepare_step_outputs_run(),
+                };
+                let step_outputs_request = match step_outputs_request {
                     Ok(run) => {
                         if let Some(observer) = &observer {
                             observer.on_workflow_run_start(run.dir());
@@ -2371,6 +2396,7 @@ impl MediaPmService<FileSystemCas> {
                         path: effective_paths.conductor_generated_ncl.clone(),
                         document: generated_doc.clone(),
                     })),
+                    resolved_workflow_config.clone().map(Box::new),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;

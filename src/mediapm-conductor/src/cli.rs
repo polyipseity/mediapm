@@ -358,6 +358,7 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         deadline: None,
         step_outputs_request,
         decoded_config_document: None,
+        resolved_config: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };

@@ -11,6 +11,7 @@ fn workflow_options_do_not_register_media_tagger_runner() {
         None,
         mediapm_conductor::StepOutputsRequest::NotRequested,
         None,
+        None,
     );
     assert!(
         options.host_builtins.get("media-tagger").is_none(),
@@ -26,6 +27,7 @@ fn workflow_options_do_not_register_media_tag_edit_runner() {
         None,
         None,
         mediapm_conductor::StepOutputsRequest::NotRequested,
+        None,
         None,
     );
     assert!(

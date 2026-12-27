@@ -115,13 +115,17 @@ impl PreparedStepOutputsRun {
 /// a candidate is taken, so two allocations in one millisecond cannot
 /// collide. The initial `manifest.json` is written before the workflow starts,
 /// so every allocated run directory is never empty and "nothing materialized"
-/// is distinguishable from a missing manifest.
+/// is distinguishable from a missing manifest. When a schema file is supplied,
+/// the manifest carries a `$schema` reference relative to the manifest file.
 pub(crate) fn prepare_step_outputs_run(
     outputs_root: &Path,
-    manifest_schema_ref: Option<String>,
+    manifest_schema_file: Option<&Path>,
 ) -> Result<PreparedStepOutputsRun, ConductorError> {
     let now_ms = unix_now_ms();
     let dir = create_unique_run_dir(outputs_root, now_ms)?;
+    let manifest_schema_ref = manifest_schema_file.map(|schema_file| {
+        mediapm_utils::path::relative_json_ref(&dir.join(STEP_OUTPUT_MANIFEST_FILE), schema_file)
+    });
     let manifest = StepOutputManifest {
         schema: manifest_schema_ref.clone(),
         version: STEP_OUTPUT_MANIFEST_VERSION,
@@ -158,6 +162,13 @@ const STEP_OUTPUT_TEXT_LIMIT_BYTES: u64 = 1024 * 1024;
 
 /// File name of the manifest that indexes one run directory.
 const STEP_OUTPUT_MANIFEST_FILE: &str = "manifest.json";
+
+/// Path to the exported step-output manifest schema (v1) inside a conductor
+/// schema directory.
+#[must_use]
+pub(crate) fn step_output_manifest_schema_file(schema_dir: &Path) -> PathBuf {
+    schema_dir.join("step-outputs").join("v1.schema.json")
+}
 
 /// JSON Schema for the step-output run manifest (v1).
 #[must_use]
