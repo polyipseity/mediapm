@@ -211,6 +211,7 @@ pub(crate) fn extract_sync(
     persist_cache_metadata(
         &paths.metadata_path,
         &Metadata {
+            schema: None,
             version: VERSION,
             content_map: content_map.clone(),
             // Read where the entry is published: an extraction that waited on

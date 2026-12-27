@@ -384,6 +384,7 @@ mod tests {
     fn migration_maps_key_material_and_keeps_unkeyed_facts() {
         let key = Hash::from_content(b"key");
         let state = v6::ConductorStateV6 {
+            schema: None,
             version: v6::CONDUCTOR_STATE_VERSION_V6,
             conductor_gc_ran_at: 9,
             step_instances: BTreeMap::from([(

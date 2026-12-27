@@ -216,6 +216,22 @@ fn export_json_schemas(output: &Path) -> Result<(), ConductorError> {
     {
         files.push((output.join("cas-metadata").join(format!("v{version}.schema.json")), schema));
     }
+    for (version, schema) in crate::maintenance::json_schema_values() {
+        files.push((
+            output.join("maintenance-cursor").join(format!("v{version}.schema.json")),
+            schema,
+        ));
+    }
+    for (version, schema) in crate::cache::cache_index_json_schema_values() {
+        files.push((
+            output.join("tools-index").join(format!("v{version}.schema.json")),
+            schema.clone(),
+        ));
+        files.push((
+            output.join("tool-metadata-index").join(format!("v{version}.schema.json")),
+            schema,
+        ));
+    }
     for (path, value) in &files {
         write_json_schema_file(path, value)?;
     }
@@ -317,7 +333,14 @@ fn remove_stale_json_schema_paths(
     // Old nested layout: cas/metadata/vN.schema.json.
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     prune_empty_schema_dir(&dir.join("cas"))?;
-    for type_dir in ["state", "cas-metadata"] {
+    for type_dir in [
+        "state",
+        "cas-metadata",
+        "maintenance-cursor",
+        "tools-index",
+        "tool-metadata-index",
+        "step-outputs",
+    ] {
         remove_stale_generated_json_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
     Ok(())

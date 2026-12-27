@@ -30,9 +30,9 @@ use mediapm::output::{
 use mediapm::{
     MediaMetadataValue, MediaPmGlobalPaths, MediaPmPaths, MediaRuntimeStorage, MediaSourceSpec,
     MediaStep, MediaStepTool, OutputVariantValue, TransformInputValue, YtDlpOutputKind,
-    YtDlpOutputVariantConfig, ensure_global_directory_layout, global_tool_cache_clear,
-    global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
-    media_id_from_uri, resolve_effective_paths_for_root,
+    YtDlpOutputVariantConfig, ensure_global_directory_layout_with_overrides,
+    global_tool_cache_clear, global_tool_cache_prune_expired, global_tool_cache_status,
+    load_runtime_dotenv, media_id_from_uri, resolve_effective_paths_for_root,
 };
 #[cfg(feature = "media-tag-edit")]
 use mediapm_cli::InternalMediaTagEditArgs;
@@ -777,7 +777,10 @@ async fn main_cli() -> anyhow::Result<()> {
         }
         Command::Global { command } => match command {
             GlobalCommand::Path => {
-                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
+                let paths = resolve_global_paths(
+                    cli_user_tool_cache_dir.as_deref(),
+                    cli.user_config_file.as_deref(),
+                )?;
                 println!(
                     "{}",
                     format_report_block(
@@ -787,18 +790,27 @@ async fn main_cli() -> anyhow::Result<()> {
                             ("user_tool_cache_dir", &paths.user_tool_cache_dir.display()),
                             ("tool_cache_store", &paths.tool_cache_store_dir.display()),
                             ("tool_cache_index", &paths.tool_cache_index.display()),
+                            ("user_config_dir", &paths.user_config_dir.display()),
+                            ("user_config_file", &paths.user_config_file.display()),
+                            ("user_config_schema_file", &paths.user_config_schema_file.display()),
                         ],
                     )
                 );
                 Ok(())
             }
             GlobalCommand::Init => {
-                ensure_global_directory_layout(cli_user_tool_cache_dir.as_deref())?;
-                let paths = resolve_global_paths(cli_user_tool_cache_dir.as_deref())?;
+                let paths = ensure_global_directory_layout_with_overrides(
+                    cli_user_tool_cache_dir.as_deref(),
+                    cli.user_config_file.as_deref(),
+                )?;
                 print_result(
                     StatusIcon::Success,
                     "global dir initialized",
-                    &[("path", &paths.root_dir.display() as &dyn std::fmt::Display)],
+                    &[
+                        ("path", &paths.root_dir.display() as &dyn std::fmt::Display),
+                        ("user_config_dir", &paths.user_config_dir.display()),
+                        ("user_config_file", &paths.user_config_file.display()),
+                    ],
                     None,
                 );
                 Ok(())
@@ -924,15 +936,19 @@ async fn main_cli() -> anyhow::Result<()> {
 
 /// Resolves the global directory paths a `global` command reports or creates.
 ///
-/// Wraps [`MediaPmGlobalPaths::resolve`] so the two arms that print their result
-/// word one failure message: whichever way the resolution failed, the operator
-/// needs the directory name and not the internal reason.
+/// Wraps [`MediaPmGlobalPaths::resolve_with_overrides`] so callers share one
+/// failure message. The reported user config dir is derived from the resolved
+/// config file path (override wins over the platform default).
 fn resolve_global_paths(
     cache_root_override: Option<&std::path::Path>,
+    user_config_file_override: Option<&std::path::Path>,
 ) -> anyhow::Result<MediaPmGlobalPaths> {
-    MediaPmGlobalPaths::resolve(cache_root_override).ok_or_else(|| {
-        anyhow::anyhow!("could not resolve global user directory for this environment")
-    })
+    MediaPmGlobalPaths::resolve_with_overrides(cache_root_override, user_config_file_override)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not resolve global user cache or config directory for this environment"
+            )
+        })
 }
 
 /// Resolves the CLI recheck override a `sync` invocation asked for.

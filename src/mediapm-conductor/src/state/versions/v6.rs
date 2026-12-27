@@ -146,6 +146,10 @@ pub(crate) struct ToolCallInstanceV6 {
     description = "Conductor persisted orchestration state (version 6, historical). Generated schema; this file is machine-managed."
 )]
 pub(crate) struct ConductorStateV6 {
+    /// JSON Schema reference (relative path). Accepted when present.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub schema: Option<String>,
     /// Schema version marker.
     pub version: u32,
     /// Conductor GC reference clock (nanoseconds since Unix epoch).
@@ -194,6 +198,7 @@ pub(crate) fn from_v5_into_v6(state: v5::ConductorStateV5) -> ConductorStateV6 {
     let step_instances = backfill_step_instances(&tool_call_instances);
 
     ConductorStateV6 {
+        schema: None,
         version: CONDUCTOR_STATE_VERSION_V6,
         conductor_gc_ran_at: state.aux.conductor_gc_epoch.0,
         step_instances,

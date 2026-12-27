@@ -102,7 +102,8 @@ pub use config::{
 pub use error::MediaPmError;
 pub use global::{
     CacheTtls, CacheTtlsFromUserTimings, GlobalToolCachePruneSummary, GlobalToolCacheStatus,
-    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout, global_tool_cache_clear,
+    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout,
+    ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status,
 };
 pub use materializer::MaterializeReport;
@@ -477,6 +478,9 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
             schema,
         ));
     }
+    for (version, schema) in crate::metadata_cache::json_schema_values() {
+        files.push((dir.join("cache-metadata").join(format!("v{version}.schema.json")), schema));
+    }
     for (version, schema) in crate::config::user_config::json_schema_values() {
         files.push((dir.join("user-config").join(format!("v{version}.schema.json")), schema));
     }
@@ -571,7 +575,7 @@ fn remove_stale_mediapm_json_schema_paths(
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     remove_empty_dir_if_present(&dir.join("cas"))?;
     // Remove stale generated version files in current flat type dirs (keep unknown files).
-    for type_dir in ["state", "auth", "cache-materialization", "user-config"] {
+    for type_dir in ["state", "auth", "cache-materialization", "cache-metadata", "user-config"] {
         remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
     // CAS metadata schemas are exported by conductor (closest config-bearing
@@ -1627,6 +1631,7 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
+            ("cache-metadata", 2u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {
@@ -1649,7 +1654,7 @@ mod tests {
         assert_flat_schema_layout(
             &mediapm_dir,
             &actual_mediapm,
-            &["state", "auth", "cache-materialization", "user-config"],
+            &["state", "auth", "cache-materialization", "cache-metadata", "user-config"],
         );
         assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
         assert!(
@@ -1688,6 +1693,7 @@ mod tests {
             mediapm_dir.join("state/v5.schema.json"),
             mediapm_dir.join("auth/v6.schema.json"),
             mediapm_dir.join("cache-materialization/v2.schema.json"),
+            mediapm_dir.join("cache-metadata/v2.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
             conductor_dir.join("cas-metadata/v3.schema.json"),
@@ -1795,6 +1801,7 @@ mod tests {
             ("state", 5u32),
             ("auth", 6u32),
             ("cache-materialization", 2u32),
+            ("cache-metadata", 2u32),
             ("user-config", 1u32),
         ] {
             for v in 1..=versions {

@@ -243,6 +243,7 @@ pub(crate) fn record_cache_hit(metadata_path: &Path, content_map: &BTreeMap<Stri
     // taken then can be minutes old by the time the entry is refreshed, which
     // shortens the life of the payload the hit just proved is current.
     let metadata = Metadata {
+        schema: None,
         version: crate::provision::VERSION,
         content_map: content_map.clone(),
         last_used_unix_seconds: now_unix_seconds(),
@@ -474,6 +475,7 @@ mod tests {
     /// the wrong document, or one that publishes none, fails on it.
     fn metadata_last_used(last_used_unix_seconds: u64) -> Metadata {
         Metadata {
+            schema: None,
             version: crate::provision::VERSION,
             content_map: std::collections::BTreeMap::new(),
             last_used_unix_seconds,

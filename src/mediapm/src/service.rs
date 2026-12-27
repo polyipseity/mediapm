@@ -466,6 +466,15 @@ struct ToolsPhaseOutcome {
     generated_doc: NickelDocument,
 }
 
+fn metadata_cache_schema_ref(paths: &MediaPmPaths) -> Option<String> {
+    paths.schema_export_dir.as_ref().map(|d| {
+        mediapm_utils::path::relative_json_ref(
+            &paths.workspace_mediapm_cache_dir().join("metadata.json"),
+            &d.join("cache-metadata").join("v2.schema.json"),
+        )
+    })
+}
+
 #[expect(
     private_bounds,
     reason = "WorkspaceProvisioningCas is an internal workspace-provisioning seam and widening its visibility is outside this cleanup"
@@ -478,7 +487,11 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// Runtime storage overrides default to [`MediaRuntimeStorage::default()`].
     #[must_use]
     pub fn new(conductor: Conductor<Cas>, paths: MediaPmPaths) -> Self {
-        let metadata_cache = Arc::new(MetadataCache::open(&paths.workspace_mediapm_cache_dir()));
+        let metadata_cache = Arc::new(MetadataCache::open_with_ttl_and_schema(
+            &paths.workspace_mediapm_cache_dir(),
+            crate::metadata_cache::METADATA_CACHE_ENTRY_TTL_SECONDS,
+            metadata_cache_schema_ref(&paths),
+        ));
         Self {
             conductor,
             paths,
@@ -516,9 +529,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         runtime_storage_overrides: MediaRuntimeStorage,
         metadata_ttl_seconds: u64,
     ) -> Self {
-        let metadata_cache = Arc::new(MetadataCache::open_with_ttl(
+        let metadata_cache = Arc::new(MetadataCache::open_with_ttl_and_schema(
             &paths.workspace_mediapm_cache_dir(),
             metadata_ttl_seconds,
+            metadata_cache_schema_ref(&paths),
         ));
         Self {
             conductor,

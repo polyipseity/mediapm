@@ -184,6 +184,7 @@ impl From<v6::ConductorStateV6> for ConductorState {
 impl From<ConductorState> for v6::ConductorStateV6 {
     fn from(state: ConductorState) -> Self {
         Self {
+            schema: None,
             version: v6::CONDUCTOR_STATE_VERSION_V6,
             conductor_gc_ran_at: state.conductor_gc_ran_at.as_unix_nanos(),
             step_instances: state
@@ -586,6 +587,7 @@ mod tests {
     fn sample_v6_state_bytes() -> Vec<u8> {
         let key = Hash::from_content(b"key");
         let state = v6::ConductorStateV6 {
+            schema: None,
             version: v6::CONDUCTOR_STATE_VERSION_V6,
             conductor_gc_ran_at: 9,
             step_instances: BTreeMap::from([(

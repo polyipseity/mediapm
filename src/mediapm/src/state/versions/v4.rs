@@ -47,6 +47,10 @@ use crate::error::MediaPmError;
     description = "Mediapm persisted runtime state (version 4, historical). Generated schema; edit mediapm config, not this file."
 )]
 pub(super) struct MediaPmStateV4 {
+    /// JSON Schema reference (relative path). Accepted when present.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    pub(super) schema: Option<String>,
     /// Schema version marker (always 4).
     pub(super) version: u32,
     /// Managed files keyed by filesystem path.
@@ -126,6 +130,7 @@ pub(super) fn decode_v4(value: Value) -> Result<MediaPmStateV4, MediaPmError> {
 /// a shape that is already V4's.
 pub(super) fn from_v3_into_v4(v3: MediaPmStateV3) -> MediaPmStateV4 {
     MediaPmStateV4 {
+        schema: None,
         version: 4,
         managed_files: v3.managed_files,
         managed_tools: v3.managed_tools,

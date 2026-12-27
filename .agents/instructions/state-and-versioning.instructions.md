@@ -22,24 +22,25 @@ applyTo: "src/**/*.rs, **/*.ncl"
 - `mediapm.ncl` user intent; `conductor.generated.ncl` machine runtime; legacy `state.ncl` auto-migrated on load then deleted; never write new `.ncl` state.
 - Missing, unknown, or unparseable version aborts load; never rebuild empty. Only a missing file rebuilds.
 - `state.conductor.json` has independent integer ladder loaded separately.
+- Mediapm/conductor JSON data files write a relative `$schema` (CAS metadata excepted); reads ignore unknown `$schema`. User config (`dirs::config_dir()/mediapm/config.json`) and tool-cache indexes keep adjacent `*.vN.schema.json`; `mediapm global init` creates cache dirs and missing config dir/file/schema.
 
 ## Credentials outside state
 
-Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v6 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v5 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside the runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+Versioned `auth.json` (path/overrides in `temp-and-paths.instructions.md`), v6 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v5 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
 
 ## mediapm state shape
 
 - `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 18`; V1-V4 migrated read-only, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files`, `managed_tools`; no per-media progress map. v17 sanitize: `sanitize_paths` `"default"`/`false`/object; `sanitize_names` `"inherit"`/`"default"`/`false`/object; ownership per node/component (folder/leaf independent; child `"inherit"` takes parent node's effective setting).
 - Current config docs: mediapm v18, conductor v14. Export ownership: mediapm exports mediapm-owned schemas only; conductor exports conductor-owned+CAS-owned schemas (CAS semantic owner, conductor closest config-bearing exporter). CAS metadata JSON omits `$schema` (exception; decode tolerates legacy `$schema`).
-- Mediapm v18 config: `runtime.mediapm` is the flat mediapm-owned block (`auth`, `materialization`, `metadata_cache_ttl_seconds`); `runtime.cas` and `runtime.conductor` are split; no `runtime.tools`. Auth is `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`; renamed from `auth.auto_refresh` / `auth.identity_cache_ttl_seconds`); `mediapm_auth_file` is a path field. Paths use context-specific base dirs (`mediapm_dir` for mediapm, `conductor_dir` for conductor); mediapm rejects `conductor_dir`, conductor rejects `mediapm_dir`/`mediapm_*`. Mediapm paths carry `mediapm_hierarchy_root_dir`, separate `mediapm_cache_dir` and `conductor_cache_dir` (same value allowed; defaults context-dependent), and `mediapm_env_generated_file`; conductor derives the standalone generated env path (`<conductor_env_file>.generated`) and has no `env_generated_file` config field.
-- Generated config docs are full explicit (every effective value, including defaults), with deterministic sorted keys, the shared generated banner, and no per-field comments. Keep config edits full explicit with deterministic sorted keys.
+- Mediapm v18 config: `runtime.mediapm` is the flat mediapm-owned block (`auth`, `materialization`, `metadata_cache_ttl_seconds`); `runtime.cas` and `runtime.conductor` are split; no `runtime.tools`. Auth is `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`). Paths use context-specific base dirs (`mediapm_dir`/`conductor_dir`); each side rejects the other side's base/prefix. Mediapm paths carry `mediapm_hierarchy_root_dir`, separate `mediapm_cache_dir`/`conductor_cache_dir` (same value allowed), and `mediapm_env_generated_file`; conductor derives standalone `<conductor_env_file>.generated` and has no `env_generated_file` field.
+- Generated config docs are full explicit (every effective value, including defaults), deterministic sorted keys, shared generated banner, no per-field comments. Keep config edits full explicit with deterministic sorted keys.
 - Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
 - No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
 
 ## Versioned struct protocol
 
-One unversioned source of truth per surface; each version in its own `versions/` file with `pub(crate)` envelopes; `versions/mod.rs` sole bridge and one version-tag location (payload/envelope, document, or filename). Sequential `From`/`migrate_*` hops, no optics; migration keeps content, not provenance; unknown/unreadable version errors, old read paths stay.
+One unversioned source of truth per surface; each version in its own `versions/` file with `pub(crate)` envelopes; `versions/mod.rs` sole bridge and one version-tag location. Sequential `From`/`migrate_*` hops, no optics; migration keeps content, not provenance; unknown/unreadable version errors, old read paths stay.
 
 ## Strict `versions/` boundary
 
@@ -70,7 +71,7 @@ Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18
 
 - D8: each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`); migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never alias.
 - Step option overrides reuse flat source key names (no dot parsing). No namespace prefix; cross-tool key collisions unsupported.
-- Wire spellings stay pinned/case-sensitive (`musicbrainz`, `acoustid`) across identifier renames; clap/serde/config tests cover mapping.
+- Wire spellings stay pinned/case-sensitive (`musicbrainz`, `acoustid`) across renames; clap/serde/config tests cover mapping.
 
 ## Hash, checksum, and normalization
 

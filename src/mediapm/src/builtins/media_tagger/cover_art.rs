@@ -179,6 +179,9 @@ pub(super) struct CachedValue<T> {
 /// construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MediaTaggerCacheIndex {
+    /// JSON Schema reference (relative path). Accepted when present.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub(super) schema: Option<String>,
     /// Envelope version marker.
     version: u32,
     /// Cache metadata rows keyed by logical cache namespace + lookup key.
@@ -188,7 +191,7 @@ pub(super) struct MediaTaggerCacheIndex {
 
 impl Default for MediaTaggerCacheIndex {
     fn default() -> Self {
-        Self { version: MEDIA_TAGGER_CACHE_INDEX_VERSION, entries: BTreeMap::new() }
+        Self { schema: None, version: MEDIA_TAGGER_CACHE_INDEX_VERSION, entries: BTreeMap::new() }
     }
 }
 
@@ -1479,6 +1482,7 @@ mod tests {
         let live_key =
             MediaTaggerHttpCache::cache_key("caa-images", "https://example.test/live.jpg");
         let live_index = MediaTaggerCacheIndex {
+            schema: None,
             version: MEDIA_TAGGER_CACHE_INDEX_VERSION,
             entries: BTreeMap::from([(
                 live_key.clone(),

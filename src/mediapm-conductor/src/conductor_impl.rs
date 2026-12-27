@@ -1609,8 +1609,13 @@ where
             Ok((MaintenancePassOutcome::Completed { config_reused }, maintenance_interval_seconds))
         }
         crate::gc::StateGcOutcome::Paused { cursor } => {
+            let schema_ref = Some(mediapm_utils::path::relative_json_ref(
+                cursor_path,
+                &paths.conductor_schema_dir.join("maintenance-cursor").join("v1.schema.json"),
+            ));
             if let Err(error) =
-                crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor).await
+                crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)
+                    .await
             {
                 tracing::warn!("could not save conductor maintenance cursor: {error}");
             }
