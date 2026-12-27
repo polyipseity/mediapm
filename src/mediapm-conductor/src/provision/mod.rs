@@ -49,7 +49,7 @@ pub(crate) mod extract;
 pub(crate) mod helpers;
 mod provisioner;
 mod retain;
-mod types;
+pub(crate) mod types;
 
 pub use helpers::{link_to_sandbox, link_to_sandbox_filtered, sanitize_tool_id};
 pub use provisioner::ProvisionCache;

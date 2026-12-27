@@ -65,7 +65,19 @@ const SAVE_EVERY_UNITS: u64 = 32;
 ///
 /// The order is the pass order, so a resumed pass skips every phase before the
 /// recorded one. `Ord` is derived from the declaration order on purpose.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MaintenancePhase {
     /// Replay committed WAL entries and materialize their objects.
@@ -102,12 +114,58 @@ pub(crate) struct MaintenanceProgress {
 /// hex spelling of a hash. Unknown fields are ignored so a newer writer's
 /// cursor still reads here, and any field this reader cannot make sense of
 /// downgrades the whole cursor to absent.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm CAS maintenance cursor v1",
+    description = "CAS maintenance cursor (version 1). Generated schema; this file is machine-managed."
+)]
 struct CursorDocument {
+    /// On-disk schema version; always 1 for this record.
     version: u32,
+    /// Phase the interrupted pass should continue with.
     phase: MaintenancePhase,
+    /// Last completed hash in that phase, as canonical hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after: Option<String>,
+}
+
+/// Returns JSON Schemas for every readable CAS maintenance cursor version.
+///
+/// Each entry is `(version, schema)` for a version this build can read.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, json_schema_value())]
+}
+
+fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(CursorDocument)).expect("schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm CAS maintenance cursor v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "CAS maintenance cursor (version 1). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "On-disk schema version; always 1 for this record."
+                }),
+            );
+        }
+    }
+    value
 }
 
 /// File-backed maintenance cursor at `<store root>/maintenance.json`.
@@ -597,5 +655,24 @@ mod tests {
             !dir.path().join(MAINTENANCE_CURSOR_FILE).exists(),
             "a transient pass must not write a cursor into an unrelated directory"
         );
+    }
+
+    /// Every readable cursor version has a schema and the current schema
+    /// describes the current wire record.
+    #[test]
+    fn json_schema_values_cover_every_readable_cursor_version() {
+        let values = json_schema_values();
+        let versions: Vec<u32> = values.iter().map(|(version, _)| *version).collect();
+        assert_eq!(versions, vec![1]);
+
+        let schema = &values[0].1;
+        assert_eq!(schema["title"], "mediapm CAS maintenance cursor v1");
+        assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
+        assert_eq!(schema["properties"]["version"]["const"], 1);
+        assert!(schema["properties"]["phase"].is_object(), "phase schema present");
+        assert!(schema["properties"]["after"].is_object(), "after schema present");
+        let required = schema["required"].as_array().expect("required is array");
+        assert!(required.iter().any(|v| v == "version"));
+        assert!(required.iter().any(|v| v == "phase"));
     }
 }

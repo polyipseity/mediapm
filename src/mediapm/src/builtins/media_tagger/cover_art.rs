@@ -177,10 +177,15 @@ pub(super) struct CachedValue<T> {
 /// [`MediaTaggerHttpCache`] checks freshness per read and retires stale
 /// and dangling rows in the one `evict_expired` pass it runs at
 /// construction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm media-tagger cache index v1",
+    description = "Media-tagger HTTP cache index (version 1). Generated schema; this file is machine-managed."
+)]
 pub(super) struct MediaTaggerCacheIndex {
     /// JSON Schema reference (relative path). Accepted when present.
     #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
     pub(super) schema: Option<String>,
     /// Envelope version marker.
     version: u32,
@@ -196,12 +201,49 @@ impl Default for MediaTaggerCacheIndex {
 }
 
 /// One media-tagger cache metadata row persisted inside `index.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub(super) struct MediaTaggerCacheIndexEntry {
     /// CAS hash text pointing at cached payload bytes under `store/`.
     hash: String,
     /// Time when payload was fetched/written (Unix seconds).
     fetched_unix_seconds: u64,
+}
+
+/// Returns JSON Schemas for every readable media-tagger cache index version.
+#[must_use]
+pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, json_schema_value())]
+}
+
+fn json_schema_value() -> serde_json::Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(MediaTaggerCacheIndex))
+        .expect("media-tagger cache index schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm media-tagger cache index v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "Media-tagger HTTP cache index (version 1). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "Envelope version marker."
+                }),
+            );
+        }
+    }
+    value
 }
 
 /// Persistent on-disk HTTP cache used by media-tagger metadata helpers.

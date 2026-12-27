@@ -34,7 +34,7 @@ use tokio::process::Command;
 use crate::auth::store::AcoustIdCredential;
 
 mod acoustid;
-mod cover_art;
+pub(crate) mod cover_art;
 mod gate;
 pub mod images;
 mod musicbrainz;
