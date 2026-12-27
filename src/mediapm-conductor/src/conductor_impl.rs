@@ -2594,13 +2594,16 @@ mod tests {
         );
 
         let first = conductor.prepare_step_outputs_run().expect("first run dir");
+        let _ = take_unified_config_resolutions();
         let second = conductor.prepare_step_outputs_run().expect("second run dir");
 
         assert!(first.dir().is_dir());
         assert!(second.dir().is_dir());
         assert_ne!(first.dir(), second.dir(), "two runs never share a directory");
-        assert!(first.dir().starts_with(conductor.step_outputs_root().expect("root")));
-        assert!(second.dir().starts_with(conductor.step_outputs_root().expect("root")));
+        let _ = take_unified_config_resolutions();
+        let root = conductor.step_outputs_root().expect("root");
+        assert!(first.dir().starts_with(&root));
+        assert!(second.dir().starts_with(&root));
     }
 
     /// A pre-resolved config is loaded once and reused by multiple workflow
@@ -2851,6 +2854,7 @@ mod tests {
             .await
             .expect("housekeeping problems must not fail the run");
 
+        let _ = take_unified_config_resolutions();
         let allocation_error = conductor
             .prepare_step_outputs_run()
             .expect_err("the blocked root must fail allocation, or this test pins nothing");
@@ -2895,6 +2899,7 @@ mod tests {
         );
         let prepared = conductor.prepare_step_outputs_run().expect("prepared run dir");
         let expected = prepared.dir().to_path_buf();
+        let _ = take_unified_config_resolutions();
         let options = crate::RunWorkflowOptions {
             step_outputs_request: crate::StepOutputsRequest::Prepared(Box::new(prepared)),
             ..crate::RunWorkflowOptions::default()
@@ -2902,6 +2907,7 @@ mod tests {
 
         let summary = conductor.run_workflow("default", options).await.expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         assert_eq!(summary.step_outputs_dir.as_deref(), Some(expected.as_path()));
         assert_eq!(
             run_dir_count(&conductor.step_outputs_root().expect("root")),
@@ -2932,6 +2938,7 @@ mod tests {
 
         let summary = conductor.run_workflow("default", options).await.expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         assert!(summary.step_outputs_dir.is_none(), "no folder was allocated");
         assert_eq!(
             summary.warnings,
@@ -2963,6 +2970,7 @@ mod tests {
             .await
             .expect("workflow run");
 
+        let _ = take_unified_config_resolutions();
         let outputs = summary.step_outputs_dir.expect("the run allocated a folder");
         assert!(outputs.is_dir(), "the reported folder exists: {}", outputs.display());
         assert_eq!(run_dir_count(&conductor.step_outputs_root().expect("root")), 1);
@@ -4795,6 +4803,7 @@ mod tests {
             .await
             .expect("initial workflow run");
 
+        let _ = take_unified_config_resolutions();
         let mut state = conductor.get_state().expect("state");
         let v7_key = downgrade_step_a_instance_to_v7(&mut state);
         conductor.replace_resolved_state(state).expect("replace downgraded state");
