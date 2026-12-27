@@ -37,9 +37,9 @@ use crate::conductor_bridge::sync::{
 use crate::config::ToolRecheck;
 use crate::config::versions;
 use crate::config::{
-    InstanceKeySecretConfig, MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec,
-    RuntimeBasePaths, ToolRequirement, load_mediapm_document, load_mediapm_state_document,
-    save_mediapm_document, save_mediapm_state_document,
+    MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec, RuntimeBasePaths,
+    ToolRequirement, load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
+    save_mediapm_state_document,
 };
 use crate::error::MediaPmError;
 use crate::global::CacheTtls;
@@ -495,7 +495,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         paths: MediaPmPaths,
         runtime_storage_overrides: MediaRuntimeStorage,
     ) -> Self {
-        let metadata_ttl = runtime_storage_overrides.lifecycle.mediapm_metadata_cache_ttl_seconds;
+        let metadata_ttl = runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds;
         Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
             paths,
@@ -584,24 +584,30 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// from it instead of re-evaluating `mediapm.ncl` per derivation.
     #[must_use]
     fn resolve_effective_paths_from(&self, merged: &MediaRuntimeStorage) -> MediaPmPaths {
+        let p = &merged.paths;
         let overrides = MediaPmPathOverrides {
-            mediapm_dir: pathbuf_to_opt(merged.paths.mediapm_dir.clone()),
-            hierarchy_root_dir: pathbuf_to_opt(merged.paths.hierarchy_root_dir.clone()),
-            conductor_config: pathbuf_to_opt(merged.paths.conductor.conductor_config.clone()),
-            conductor_generated_config: pathbuf_to_opt(
-                merged.paths.conductor.conductor_generated_config.clone(),
+            mediapm_dir: pathbuf_to_opt(p.mediapm_dir.clone()),
+            mediapm_hierarchy_root_dir: pathbuf_to_opt(p.mediapm_hierarchy_root_dir.clone()),
+            mediapm_state_config_file: pathbuf_to_opt(p.mediapm_state_config_file.clone()),
+            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone()).map(Some),
+            mediapm_env_generated_file: pathbuf_to_opt(p.mediapm_env_generated_file.clone()),
+            mediapm_generated_conductor_config_file: pathbuf_to_opt(
+                p.mediapm_generated_conductor_config_file.clone(),
             ),
-            conductor_state_config: pathbuf_to_opt(
-                merged.paths.conductor.conductor_state_config.clone(),
+            mediapm_auth_file: pathbuf_to_opt(merged.auth.file.clone()),
+            mediapm_cache_dir: pathbuf_to_opt(p.mediapm_cache_dir.clone()),
+            conductor_config_file: pathbuf_to_opt(p.conductor_config_file.clone()),
+            conductor_schema_dir: pathbuf_to_opt(p.conductor_schema_dir.clone()),
+            conductor_state_config_file: pathbuf_to_opt(p.conductor_state_config_file.clone()),
+            conductor_env_file: pathbuf_to_opt(p.conductor_env_file.clone()),
+            conductor_env_example_file: pathbuf_to_opt(p.conductor_env_example_file.clone()),
+            conductor_gitignore_file: pathbuf_to_opt(p.conductor_gitignore_file.clone()),
+            conductor_step_outputs_dir: pathbuf_to_opt(p.conductor_step_outputs_dir.clone()),
+            conductor_provisioned_tools_dir: pathbuf_to_opt(
+                p.conductor_provisioned_tools_dir.clone(),
             ),
-            conductor_schema_dir: pathbuf_to_opt(
-                merged.paths.conductor.conductor_schema_dir.clone(),
-            ),
-            media_state_config: pathbuf_to_opt(merged.paths.mediapm_state_config.clone()),
-            env_file: pathbuf_to_opt(merged.paths.conductor.env_file.clone()),
-            env_generated_file: pathbuf_to_opt(merged.paths.conductor.env_generated_file.clone()),
-            auth_file: pathbuf_to_opt(merged.auth.file.clone()),
-            mediapm_schema_dir: pathbuf_to_opt(merged.paths.mediapm_schema_dir.clone()).map(Some),
+            conductor_cache_dir: pathbuf_to_opt(p.conductor_cache_dir.clone()),
+            cas_store_dir: pathbuf_to_opt(p.cas_store_dir.clone()),
         };
         self.paths.with_overrides(&overrides)
     }
@@ -646,8 +652,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             workspace_root: self.paths.root_dir.clone(),
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
-        let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&runtime, &doc.auth, &base_paths);
+        let resolved_doc_runtime = versions::resolve_runtime_storage(&runtime, &base_paths);
         merge_runtime_storage(&resolved_doc_runtime, &self.runtime_storage_overrides)
     }
 
@@ -1122,7 +1127,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Fetch metadata via ffprobe (cache hit skips the probe).
         let effective = self.resolve_effective_runtime_storage()?;
         let env_pairs = crate::child_env::host_inherited_env_pairs(
-            &effective.environment.conductor.platform_inherited_env_vars,
+            &effective.conductor.environment.platform_inherited_env_vars,
         );
         let metadata = fetch_local_source_metadata(
             path,
@@ -1768,7 +1773,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.step_outputs,
+            runtime_storage.conductor.step_outputs,
         )?;
 
         Ok(ToolsPhaseOutcome {
@@ -1913,7 +1918,7 @@ impl MediaPmService<FileSystemCas> {
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
         let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&document.runtime, &document.auth, &base_paths);
+            versions::resolve_runtime_storage(&document.runtime, &base_paths);
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
@@ -1928,8 +1933,11 @@ impl MediaPmService<FileSystemCas> {
         // those merged values too, which keeps provisioning and the running
         // conductor on one policy.
         let config_policy = MediapmSecretPolicy {
-            use_secret: merged_runtime.instance_key_secret.use_secret,
-            require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
+            use_secret: merged_runtime.conductor.instance_key_secret.use_secret,
+            require_generated_format: merged_runtime
+                .conductor
+                .instance_key_secret
+                .require_generated_format,
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_runtime_into_generated_document(&effective_paths, &merged_runtime)?;
@@ -1994,7 +2002,7 @@ impl MediaPmService<FileSystemCas> {
             conductor,
             effective_paths,
             runtime_storage_overrides,
-            merged_runtime.lifecycle.mediapm_metadata_cache_ttl_seconds,
+            merged_runtime.mediapm.metadata_cache_ttl_seconds,
         ))
     }
 
@@ -2575,8 +2583,8 @@ impl MediaPmService<FileSystemCas> {
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
                 &self
                     .resolve_effective_runtime_storage_from(&document)
-                    .environment
                     .conductor
+                    .environment
                     .platform_inherited_env_vars,
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
@@ -2708,10 +2716,10 @@ impl MediaPmService<InMemoryCas> {
             path: paths.runtime_root.clone(),
             source,
         })?;
-        let default_instance_key_secret = InstanceKeySecretConfig::default();
+        let default_secret = mediapm_conductor::config::InstanceKeySecretConfig::default();
         let config_policy = MediapmSecretPolicy {
-            use_secret: default_instance_key_secret.use_secret,
-            require_generated_format: default_instance_key_secret.require_generated_format,
+            use_secret: default_secret.use_secret,
+            require_generated_format: default_secret.require_generated_format,
         };
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
@@ -2879,7 +2887,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let mut document = MediaPmDocument::default();
-        document.runtime.lifecycle.mediapm_metadata_cache_ttl_seconds = Some(7);
+        document.runtime.mediapm.metadata_cache_ttl_seconds = Some(7);
         save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
             .expect("write the mediapm document");
         // Only the cache root is an override; the TTL has to travel from the
@@ -3415,13 +3423,9 @@ mod tests {
                     always: true,
                     ..mediapm_conductor::config::VerifyOnReadConfig::default()
                 },
-            },
-            lifecycle: crate::config::RuntimeLifecycleConfig {
-                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                    cas_reconstructed_cache_ttl_seconds: 123,
-                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::RuntimeLifecycleConfig::default()
+                maintenance_interval_seconds:
+                    mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+                reconstructed_cache_ttl_seconds: 123,
             },
             ..MediaRuntimeStorage::default()
         };

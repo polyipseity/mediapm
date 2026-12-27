@@ -50,9 +50,8 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
     let options = AuthOptions {
         offline: true,
-        auto_refresh: true,
-        identity_cache_ttl_seconds:
-            mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        refresh_expired_login: true,
+        cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
         callback_port: None,
     };
     let service = AuthServiceId::AcoustId;
@@ -158,9 +157,8 @@ async fn acoustid_status_offline_keeps_the_report_unwrapped() {
         AuthAction::Status,
         AuthOptions {
             offline: true,
-            auto_refresh: true,
-            identity_cache_ttl_seconds:
-                mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            refresh_expired_login: true,
+            cache_ttl_seconds: mediapm::config::defaults::DEFAULT_AUTH_CACHE_TTL_SECONDS,
             callback_port: None,
         },
         &runtime,

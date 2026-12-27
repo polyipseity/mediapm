@@ -416,22 +416,20 @@ async fn main_cli() -> anyhow::Result<()> {
     // block with only these fields set would have produced.
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
-            conductor: mediapm_conductor::config::RuntimePathsConfig {
-                step_outputs: std::path::PathBuf::new(),
-                conductor_config: cli.conductor_config.clone().unwrap_or_default(),
-                conductor_generated_config: cli
-                    .conductor_generated_config
-                    .clone()
-                    .unwrap_or_default(),
-                conductor_state_config: cli.conductor_state_config.clone().unwrap_or_default(),
-                conductor_schema_dir: PathBuf::new(),
-                env_file: cli.env_file.clone().unwrap_or_default(),
-                env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
-            },
             mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
-            hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
-            mediapm_state_config: cli.media_state_config.clone().unwrap_or_default(),
+            mediapm_hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
+            mediapm_state_config_file: cli.media_state_config.clone().unwrap_or_default(),
             mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
+            conductor_config_file: cli.conductor_config.clone().unwrap_or_default(),
+            mediapm_generated_conductor_config_file: cli
+                .conductor_generated_config
+                .clone()
+                .unwrap_or_default(),
+            conductor_state_config_file: cli.conductor_state_config.clone().unwrap_or_default(),
+            conductor_schema_dir: PathBuf::new(),
+            conductor_env_file: cli.env_file.clone().unwrap_or_default(),
+            mediapm_env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
+            ..RuntimePathsConfig::default()
         },
         auth: mediapm::config::AuthConfig {
             file: cli.auth_file.clone().unwrap_or_default(),
@@ -440,7 +438,6 @@ async fn main_cli() -> anyhow::Result<()> {
         materialization: RuntimeMaterializationConfig::default(),
         cache_root_override: cli_user_tool_cache_dir.clone(),
         provisioned_tool_ttl_override: cli.provisioned_tool_ttl_seconds,
-
         ..MediaRuntimeStorage::default()
     };
     let _passthrough_rt = rt.clone();
@@ -877,21 +874,21 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            let (auth_auto_refresh, auth_identity_cache_ttl_seconds) =
+            let (auth_refresh_expired_login, auth_cache_ttl_seconds) =
                 mediapm::config::load_mediapm_document(&paths.mediapm_ncl).ok().map_or_else(
                     || {
                         (
-                            mediapm::config::defaults::default_auth_auto_refresh(),
-                            mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+                            mediapm::config::defaults::default_auth_refresh_expired_login(),
+                            mediapm::config::defaults::default_auth_cache_ttl_seconds(),
                         )
                     },
                     |doc| {
                         (
-                            doc.auth.auto_refresh.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_auto_refresh,
+                            doc.runtime.mediapm.auth.refresh_expired_login.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_refresh_expired_login,
                             ),
-                            doc.auth.identity_cache_ttl_seconds.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_identity_cache_ttl_seconds,
+                            doc.runtime.mediapm.auth.cache_ttl_seconds.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_cache_ttl_seconds,
                             ),
                         )
                     },
@@ -902,8 +899,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 invocation,
                 &paths.auth_file,
                 &prompt,
-                auth_auto_refresh,
-                auth_identity_cache_ttl_seconds,
+                auth_refresh_expired_login,
+                auth_cache_ttl_seconds,
             )
             .await
             {

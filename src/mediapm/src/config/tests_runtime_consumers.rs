@@ -21,85 +21,142 @@ use crate::config::versions::{
 const CONSUMERS: &[(&str, &str)] = &[
     (
         "runtime.cas.verify_on_read.always",
-        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_policy and open_configured_cas (mediapm-conductor/src/cli.rs)",
+        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_options/to_verify_strategies (mediapm/src/config/mod.rs)",
     ),
     (
         "runtime.cas.verify_on_read.modified",
-        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_policy and open_configured_cas (mediapm-conductor/src/cli.rs)",
+        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_options/to_verify_strategies (mediapm/src/config/mod.rs)",
     ),
     (
         "runtime.cas.verify_on_read.sample.denominator",
-        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_policy and open_configured_cas (mediapm-conductor/src/cli.rs)",
+        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_options/to_verify_strategies (mediapm/src/config/mod.rs)",
     ),
     (
         "runtime.cas.verify_on_read.stale.timeout_seconds",
-        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_policy and open_configured_cas (mediapm-conductor/src/cli.rs)",
+        "CasVerifyTriggerStrategy read by MediaRuntimeStorage::cas_open_options/to_verify_strategies (mediapm/src/config/mod.rs)",
     ),
     (
-        "runtime.environment.platform_inherited_env_vars.windows",
-        "mediapm_utils::child_env::host_env_pairs via mediapm/src/child_env.rs and Conductor::run_cas_passthrough",
+        "runtime.cas.maintenance_interval_seconds",
+        "CasOpenOptions::maintenance_interval via MediaRuntimeStorage::cas_open_options (mediapm/src/config/mod.rs)",
     ),
     (
-        "runtime.environment.platform_inherited_env_vars.linux",
-        "mediapm_utils::child_env::host_env_pairs via mediapm/src/child_env.rs and Conductor::run_cas_passthrough",
+        "runtime.cas.reconstructed_cache_ttl_seconds",
+        "CasOpenOptions cache_ttl via MediaRuntimeStorage::cas_open_options (mediapm/src/config/mod.rs)",
     ),
     (
-        "runtime.environment.platform_inherited_env_vars.macos",
-        "mediapm_utils::child_env::host_env_pairs via mediapm/src/child_env.rs and Conductor::run_cas_passthrough",
+        "runtime.conductor.environment.platform_inherited_env_vars.linux",
+        "mediapm_utils::child_env::host_env_pairs via conductor runtime config consumers",
     ),
     (
-        "runtime.instance_key_secret.use_secret",
+        "runtime.conductor.environment.platform_inherited_env_vars.macos",
+        "mediapm_utils::child_env::host_env_pairs via conductor runtime config consumers",
+    ),
+    (
+        "runtime.conductor.environment.platform_inherited_env_vars.windows",
+        "mediapm_utils::child_env::host_env_pairs via conductor runtime config consumers",
+    ),
+    (
+        "runtime.conductor.instance_key_secret.require_generated_format",
         "boot_secret_mode through InstanceKeySecretPolicy (mediapm-conductor)",
     ),
     (
-        "runtime.instance_key_secret.require_generated_format",
+        "runtime.conductor.instance_key_secret.use_secret",
         "boot_secret_mode through InstanceKeySecretPolicy (mediapm-conductor)",
     ),
     (
-        "runtime.lifecycle.cas_maintenance_interval_seconds",
-        "CasOpenOptions::maintenance_interval for FileSystemCas::open_with_options (mediapm/src/service.rs)",
+        "runtime.conductor.instance_ttl_seconds",
+        "Conductor::with_gc_settings / conductor runtime config",
     ),
     (
-        "runtime.lifecycle.cas_reconstructed_cache_ttl_seconds",
-        "Cas::open_with_strategies_and_cache_ttl (mediapm-conductor/src/cli.rs)",
-    ),
-    ("runtime.lifecycle.conductor_maintenance_interval_seconds", "Conductor::with_gc_settings"),
-    ("runtime.lifecycle.instance_ttl_seconds", "Conductor::with_gc_settings"),
-    (
-        "runtime.lifecycle.mediapm_metadata_cache_ttl_seconds",
-        "MetadataCache::open_with_ttl (MediaPmService::new_fs_at_with_runtime_storage_overrides)",
+        "runtime.conductor.maintenance_interval_seconds",
+        "Conductor::with_gc_settings / conductor runtime config",
     ),
     (
-        "runtime.lifecycle.provisioned_tool_ttl_seconds",
+        "runtime.conductor.provisioned_tools.payload_staging_strategy",
+        "effective_payload_staging (mediapm/src/conductor_bridge/sync) and conductor runtime config",
+    ),
+    (
+        "runtime.conductor.provisioned_tools.ttl_seconds",
         "Conductor::with_provisioned_tool_ttl_seconds and tool provisioning",
     ),
     (
-        "runtime.conductor.provisioned_tool_payload_staging",
-        "effective_payload_staging (mediapm/src/conductor_bridge/sync)",
-    ),
-    (
-        "runtime.materialization.strategy_order",
-        "resolve_strategy_order selects the materializer's method order",
-    ),
-    (
-        "runtime.materialization.sanitize_paths",
-        "resolve_sanitize_paths feeds flatten_hierarchy_nodes_for_runtime",
-    ),
-    ("runtime.paths.conductor_config", "MediaPmPaths::conductor_user_ncl"),
-    ("runtime.paths.conductor_generated_config", "MediaPmPaths::conductor_generated_ncl"),
-    ("runtime.paths.conductor_schema_dir", "MediaPmPaths::conductor_schema_dir"),
-    ("runtime.paths.conductor_state_config", "MediaPmPaths::conductor_state_config"),
-    ("runtime.paths.env_file", "MediaPmPaths::env_file"),
-    ("runtime.paths.env_generated_file", "MediaPmPaths::env_generated_file"),
-    ("runtime.paths.hierarchy_root_dir", "MediaPmPaths::hierarchy_root_dir"),
-    ("runtime.paths.mediapm_dir", "MediaPmPaths::runtime_root"),
-    ("runtime.paths.mediapm_schema_dir", "MediaPmPaths::schema_export_dir"),
-    ("runtime.paths.mediapm_state_config", "MediaPmPaths::mediapm_state_json"),
-    ("runtime.paths.step_outputs", "resolved_step_outputs_root and Conductor::step_outputs_root"),
-    ("runtime.step_outputs.save", "export_step_outputs (mediapm-conductor/src/outputs.rs)"),
-    (
-        "runtime.step_outputs.retention_seconds",
+        "runtime.conductor.step_outputs.retention_seconds",
         "export_step_outputs (mediapm-conductor/src/outputs.rs)",
+    ),
+    (
+        "runtime.conductor.step_outputs.save",
+        "export_step_outputs (mediapm-conductor/src/outputs.rs)",
+    ),
+    (
+        "runtime.mediapm.auth.cache_ttl_seconds",
+        "resolve_auth_config (mediapm/src/config/versions/v_latest.rs)",
+    ),
+    (
+        "runtime.mediapm.auth.refresh_expired_login",
+        "resolve_auth_config (mediapm/src/config/versions/v_latest.rs)",
+    ),
+    (
+        "runtime.mediapm.materialization.sanitize_paths",
+        "resolve_runtime_storage/resolve_sanitize_paths feeds flatten_hierarchy_nodes_for_runtime",
+    ),
+    (
+        "runtime.mediapm.materialization.strategy_order",
+        "resolve_runtime_storage/resolve_strategy_order selects the materializer's method order",
+    ),
+    (
+        "runtime.mediapm.metadata_cache_ttl_seconds",
+        "resolve_runtime_storage and MetadataCache open (mediapm/src/service.rs)",
+    ),
+    ("runtime.paths.cas_store_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    ("runtime.paths.conductor_cache_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    (
+        "runtime.paths.conductor_config_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.conductor_env_example_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    ("runtime.paths.conductor_env_file", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    (
+        "runtime.paths.conductor_gitignore_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.conductor_provisioned_tools_dir",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.conductor_schema_dir",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.conductor_state_config_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.conductor_step_outputs_dir",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    ("runtime.paths.mediapm_auth_file", "MediaPmPaths::with_overrides / resolve_auth_config"),
+    ("runtime.paths.mediapm_cache_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    ("runtime.paths.mediapm_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    (
+        "runtime.paths.mediapm_env_generated_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.mediapm_generated_conductor_config_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    (
+        "runtime.paths.mediapm_hierarchy_root_dir",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
+    ),
+    ("runtime.paths.mediapm_schema_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    (
+        "runtime.paths.mediapm_state_config_file",
+        "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
 ];
 
@@ -124,16 +181,17 @@ fn leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String
 /// a `skip_serializing_if` when the enumeration runs.
 fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     let mut boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    boundary.paths.conductor.step_outputs = std::path::PathBuf::from("outputs");
-    boundary.conductor.provisioned_tool_payload_staging =
+    boundary.paths.conductor_step_outputs_dir = Some("outputs".to_string());
+    boundary.conductor.provisioned_tools.payload_staging_strategy =
         mediapm_conductor::PayloadStaging::InPlace;
-    boundary.materialization.sanitize_paths = Some(crate::config::SanitizePathsConfig::Default);
-    boundary.environment.platform_inherited_env_vars =
-        Some(mediapm_conductor::config::PlatformInheritedEnvVars {
+    boundary.mediapm.materialization.sanitize_paths =
+        Some(crate::config::SanitizePathsConfig::Default);
+    boundary.conductor.environment.platform_inherited_env_vars =
+        mediapm_conductor::config::PlatformInheritedEnvVars {
             windows: vec!["PATH".to_string()],
             linux: vec!["PATH".to_string()],
             macos: vec!["PATH".to_string()],
-        });
+        };
     boundary
 }
 

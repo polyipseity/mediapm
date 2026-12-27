@@ -217,7 +217,7 @@ fn sanitize_paths_comes_from_the_document() {
     let sanitize = |policy: crate::config::SanitizePathsConfig| {
         let mut document = single_media_document("src1", HierarchyPath::simple("album"));
         let global = policy.clone();
-        document.runtime.materialization.sanitize_paths = Some(policy);
+        document.runtime.mediapm.materialization.sanitize_paths = Some(policy);
         let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
         flattened[0].path_components = vec![crate::config::FlattenedPathComponent::new(
             "AC/DC".to_string(),

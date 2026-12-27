@@ -1041,13 +1041,15 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
         &doc.runtime,
-        &doc.auth,
         &mediapm::config::RuntimeBasePaths {
             workspace_root: "/w".into(),
             mediapm_dir: "/m".into(),
         },
     );
-    assert_eq!(resolved.conductor.provisioned_tool_payload_staging, PayloadStaging::HardLink);
+    assert_eq!(
+        resolved.conductor.provisioned_tools.payload_staging_strategy,
+        PayloadStaging::HardLink
+    );
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
 }

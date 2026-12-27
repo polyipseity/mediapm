@@ -77,44 +77,38 @@ pub fn resolve_effective_paths_for_root(
     root_dir: &Path,
     runtime_storage_overrides: &MediaRuntimeStorage,
 ) -> MediaPmPaths {
+    let p = &runtime_storage_overrides.paths;
     let overrides = MediaPmPathOverrides {
-        mediapm_dir: opt_path(&runtime_storage_overrides.paths.mediapm_dir),
-        hierarchy_root_dir: opt_path(&runtime_storage_overrides.paths.hierarchy_root_dir),
-        conductor_config: opt_path(&runtime_storage_overrides.paths.conductor.conductor_config),
-        conductor_generated_config: opt_path(
-            &runtime_storage_overrides.paths.conductor.conductor_generated_config,
-        ),
-        conductor_state_config: opt_path(
-            &runtime_storage_overrides.paths.conductor.conductor_state_config,
-        ),
-        conductor_schema_dir: opt_path(
-            &runtime_storage_overrides.paths.conductor.conductor_schema_dir,
-        ),
-        media_state_config: opt_path(&runtime_storage_overrides.paths.mediapm_state_config),
-        env_file: opt_path(&runtime_storage_overrides.paths.conductor.env_file),
-        env_generated_file: opt_path(&runtime_storage_overrides.paths.conductor.env_generated_file),
-        auth_file: opt_path(&runtime_storage_overrides.auth.file),
-        mediapm_schema_dir: if runtime_storage_overrides
-            .paths
-            .mediapm_schema_dir
-            .as_os_str()
-            .is_empty()
-        {
+        mediapm_dir: opt_path(&p.mediapm_dir),
+        mediapm_hierarchy_root_dir: opt_path(&p.mediapm_hierarchy_root_dir),
+        mediapm_state_config_file: opt_path(&p.mediapm_state_config_file),
+        mediapm_schema_dir: if p.mediapm_schema_dir.as_os_str().is_empty() {
             None
         } else {
-            Some(Some(runtime_storage_overrides.paths.mediapm_schema_dir.clone()))
+            Some(Some(p.mediapm_schema_dir.clone()))
         },
+        mediapm_env_generated_file: opt_path(&p.mediapm_env_generated_file),
+        mediapm_generated_conductor_config_file: opt_path(
+            &p.mediapm_generated_conductor_config_file,
+        ),
+        mediapm_auth_file: opt_path(&runtime_storage_overrides.auth.file),
+        mediapm_cache_dir: opt_path(&p.mediapm_cache_dir),
+        conductor_config_file: opt_path(&p.conductor_config_file),
+        conductor_schema_dir: opt_path(&p.conductor_schema_dir),
+        conductor_state_config_file: opt_path(&p.conductor_state_config_file),
+        conductor_env_file: opt_path(&p.conductor_env_file),
+        conductor_env_example_file: opt_path(&p.conductor_env_example_file),
+        conductor_gitignore_file: opt_path(&p.conductor_gitignore_file),
+        conductor_step_outputs_dir: opt_path(&p.conductor_step_outputs_dir),
+        conductor_provisioned_tools_dir: opt_path(&p.conductor_provisioned_tools_dir),
+        conductor_cache_dir: opt_path(&p.conductor_cache_dir),
+        cas_store_dir: opt_path(&p.cas_store_dir),
     };
     MediaPmPaths::from_root(root_dir).with_overrides(&overrides)
 }
 
 /// Resolves the workspace runtime policy for a root, merging the mediapm
 /// document with caller overrides exactly as the service does.
-///
-/// Standalone entry points that touch a CAS without building a service (the
-/// global tool-cache maintenance commands) use this so the verify strategies
-/// and reconstructed-bytes cache TTL they open with are the same ones a run
-/// would use.
 ///
 /// # Errors
 ///
@@ -133,7 +127,7 @@ pub fn resolve_effective_runtime_storage_for_root(
         mediapm_dir: effective_paths.runtime_root.clone(),
     };
     let resolved_document_runtime =
-        crate::config::versions::resolve_runtime_storage(&runtime, &doc.auth, &base_paths);
+        crate::config::versions::resolve_runtime_storage(&runtime, &base_paths);
     Ok(crate::merge_runtime_storage(&resolved_document_runtime, runtime_storage_overrides))
 }
 

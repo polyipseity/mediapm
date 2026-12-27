@@ -364,13 +364,9 @@ mod tests {
                     always: true,
                     ..mediapm_conductor::config::VerifyOnReadConfig::default()
                 },
-            },
-            lifecycle: crate::config::RuntimeLifecycleConfig {
-                conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
-                    cas_reconstructed_cache_ttl_seconds: 123,
-                    ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
-                },
-                ..crate::config::RuntimeLifecycleConfig::default()
+                maintenance_interval_seconds:
+                    mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+                reconstructed_cache_ttl_seconds: 123,
             },
             ..crate::config::MediaRuntimeStorage::default()
         }
