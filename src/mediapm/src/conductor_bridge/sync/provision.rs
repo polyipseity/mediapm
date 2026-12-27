@@ -411,30 +411,35 @@ pub(super) async fn fetch_and_import_tool_payload(
         fetch_bar_cb.set_total(total);
         fetch_bar_cb.set_position(position);
     }));
-    // Phase 1b: Prefetch expected sizes with a one-byte ranged GET (the method
-    // the fetch uses — `HEAD` is refused by martin-riedl). The fetch row stays
-    // visible across the probe.
-    prefetch_expected_sizes(&mut fetch.sources).await;
-
-    // One pool handle for the source phases (fetch and process): its optional
-    // `MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap bounds the joined futures of both,
-    // and its cancellation token is what each source and member checkpoint
-    // reads. The handle stays alive until both calls return, so the token is
-    // never dropped mid-phase.
+    // Phase 1b+2: Overlap expected-size probes with source fetch. The fetch row
+    // stays visible across the probe. Both futures start before either is
+    // awaited (`tokio::join!`) so the ranged-GET probes do not add their full
+    // latency to the download. The prefetch is best-effort (failures are
+    // degraded, never propagated); the fetch result carries the phase error.
+    // All prefetched work is awaited and recorded before derived work below.
     let source_pool = TaskPool::for_source_fetch();
-    let downloaded =
-        match fetch_tool_sources(&fetch, cache, TOOL_CONTENT_DOMAIN, fetch_progress, &source_pool)
-            .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                finish_error_bars(&error_bars);
-                return Err(ProvisionFailure {
-                    phase: ProvisionPhase::Fetch,
-                    source: MediaPmError::Workflow(format!("fetch failed: {e}")),
-                });
-            }
-        };
+    let (prefetch_results, downloaded_result) = tokio::join!(
+        probe_expected_sizes(&fetch.sources, prefetch_cap()),
+        fetch_tool_sources(&fetch, cache, TOOL_CONTENT_DOMAIN, fetch_progress, &source_pool)
+    );
+    // Barrier: record prefetch results before derived work (process phase).
+    apply_expected_sizes(&mut fetch.sources, prefetch_results.clone());
+    let mut downloaded = match downloaded_result {
+        Ok(d) => d,
+        Err(e) => {
+            finish_error_bars(&error_bars);
+            return Err(ProvisionFailure {
+                phase: ProvisionPhase::Fetch,
+                source: MediaPmError::Workflow(format!("fetch failed: {e}")),
+            });
+        }
+    };
+    for (idx, total) in prefetch_results {
+        if let Some(entry) = downloaded.entries.get_mut(idx) {
+            let actual = entry.bytes.len() as u64;
+            entry.expected_size = Some(total.max(actual));
+        }
+    }
     // Set fetch bar RHS message if some sources were cache-served.
     if downloaded.cached_count > 0 {
         let cached_count = u32::try_from(downloaded.cached_count).unwrap_or(u32::MAX);
@@ -591,14 +596,34 @@ fn prefetch_cap() -> usize {
 
 /// Probes run concurrently, bounded by the configured source-fetch concurrency
 /// and never above the HTTP per-host gate default (4).
+#[cfg(test)]
 async fn prefetch_expected_sizes(sources: &mut [ResolvedSource]) {
     prefetch_expected_sizes_with_cap(sources, prefetch_cap()).await;
 }
 
 /// Probes run concurrently with an explicit cap.
+#[cfg(test)]
 async fn prefetch_expected_sizes_with_cap(sources: &mut [ResolvedSource], cap: usize) {
+    let results = probe_expected_sizes(sources, cap).await;
+    apply_expected_sizes(sources, results);
+}
+
+/// Applies probed sizes to sources. Runs after the probe barrier so derived
+/// work (process/finalization) sees every recorded size.
+fn apply_expected_sizes(sources: &mut [ResolvedSource], results: Vec<(usize, u64)>) {
+    for (idx, content_length) in results {
+        sources[idx].expected_size = Some(content_length);
+    }
+}
+
+/// Probes each source's expected byte size without mutating the source list.
+///
+/// Returns `(source_index, total_bytes)` pairs for probes that produced a
+/// usable total. Failures are silently ignored, preserving the existing
+/// degradation policy: the source keeps its previous/hint size.
+async fn probe_expected_sizes(sources: &[ResolvedSource], cap: usize) -> Vec<(usize, u64)> {
     let Ok(client) = mediapm_conductor::http::client::shared_http_client() else {
-        return;
+        return Vec::new();
     };
     let probe_timeout = std::time::Duration::from_secs(10);
     let cap = cap.max(1);
@@ -651,9 +676,7 @@ async fn prefetch_expected_sizes_with_cap(sources: &mut [ResolvedSource], cap: u
         .collect();
 
     let results: Vec<Option<(usize, u64)>> = futures_util::future::join_all(tasks).await;
-    for (idx, content_length) in results.into_iter().flatten() {
-        sources[idx].expected_size = Some(content_length);
-    }
+    results.into_iter().flatten().collect()
 }
 
 /// Tests for the provisioning pipeline: phase ordering, progress reporting,
@@ -2434,6 +2457,141 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    /// Payload fetch starts before the size prefetch probe completes (overlap),
+    /// while prefetch results are still recorded before derived work. The probe is
+    /// a ranged GET that blocks until the download has arrived; the download is a
+    /// plain GET served immediately, so a sequential prefetch-then-fetch would
+    /// deadlock waiting for the probe.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_overlaps_size_prefetch_and_records_probed_size() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let probe_arrived = Arc::new(AtomicBool::new(false));
+        let download_arrived = Arc::new(AtomicBool::new(false));
+        let probe_requests = Arc::new(AtomicUsize::new(0));
+        let (release_probe_tx, release_probe_rx) = tokio::sync::oneshot::channel::<()>();
+        let release_probe_rx = Arc::new(tokio::sync::Mutex::new(Some(release_probe_rx)));
+        let (download_seen_tx, mut download_seen_rx) = tokio::sync::mpsc::channel::<()>(4);
+
+        let server = tokio::spawn({
+            let probe_arrived = Arc::clone(&probe_arrived);
+            let download_arrived = Arc::clone(&download_arrived);
+            let probe_requests = Arc::clone(&probe_requests);
+            let release_probe_rx = Arc::clone(&release_probe_rx);
+            let download_seen_tx = download_seen_tx.clone();
+            async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let probe_arrived = Arc::clone(&probe_arrived);
+                    let download_arrived = Arc::clone(&download_arrived);
+                    let probe_requests = Arc::clone(&probe_requests);
+                    let release_probe_rx = Arc::clone(&release_probe_rx);
+                    let download_seen_tx = download_seen_tx.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0_u8; 4096];
+                        let mut read = 0_usize;
+                        loop {
+                            let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            read += n;
+                            if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                            if read == buf.len() {
+                                buf.resize(buf.len() * 2, 0);
+                            }
+                        }
+                        let request = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
+                        let is_probe = request.contains("range: bytes=0-0");
+                        if is_probe {
+                            probe_requests.fetch_add(1, Ordering::SeqCst);
+                            probe_arrived.store(true, Ordering::SeqCst);
+                            // Hold the probe open until the test confirms the download
+                            // started, proving overlap.
+                            let rx = release_probe_rx.lock().await.take();
+                            if let Some(rx) = rx {
+                                let _ = rx.await;
+                            }
+                            let body = b"x";
+                            let response = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/19\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = socket.write_all(response.as_bytes()).await;
+                            let _ = socket.write_all(body).await;
+                        } else {
+                            download_arrived.store(true, Ordering::SeqCst);
+                            let _ = download_seen_tx.send(()).await;
+                            let payload = b"fake-binary-payload";
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            );
+                            let _ = socket.write_all(response.as_bytes()).await;
+                            let _ = socket.write_all(payload).await;
+                        }
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            }
+        });
+
+        let cas = new_in_memory_cas();
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache =
+            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
+        let cache = UserLevelCache::from_cache(cache);
+        let tracker = RecordingProgressTracker::new();
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "yt-dlp".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("http://{addr}/payload.bin")],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let outcome =
+            PreResolveOutcome::Resolved(fetch, test_metadata("", "test-canonical", false, 1));
+
+        let provision =
+            fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &tracker, outcome);
+        let controller = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), download_seen_rx.recv())
+                .await
+                .expect("payload download should start while prefetch probe is blocked")
+                .expect("download signal");
+            assert!(probe_arrived.load(Ordering::SeqCst), "prefetch probe must have started");
+            assert!(download_arrived.load(Ordering::SeqCst), "payload download must have started");
+            let _ = release_probe_tx.send(());
+        };
+        let (result, ()) = tokio::join!(provision, controller);
+
+        match result {
+            Ok(Some(payload)) => {
+                assert_eq!(payload.canonical_version, "test-canonical");
+                assert_eq!(probe_requests.load(Ordering::SeqCst), 1, "one probe per lookup");
+            }
+            Ok(None) => panic!("expected provisioned payload"),
+            Err(e) => panic!("provision should succeed: {e:?}"),
+        }
+
+        server.abort();
+        cache.shutdown().await;
     }
 
     // -- Progress bar label format tests (shortened phases + version) --
