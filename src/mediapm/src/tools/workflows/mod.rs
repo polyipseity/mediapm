@@ -4597,4 +4597,332 @@ mod tests {
             "non-identifier options must still be forwarded: {keys:?}"
         );
     }
+
+    /// Source identifier defaults must not add noise to generated media-tagger inputs.
+    #[test]
+    fn media_tagger_workflow_omits_default_source_identifiers() {
+        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        let source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![],
+            )],
+        );
+        let document = media_document("song-a", source);
+
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+
+        for key in [
+            "musicbrainz_recording_id",
+            "musicbrainz_release_id",
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ] {
+            assert!(
+                !metadata_step.inputs.contains_key(key),
+                "default source identifier '{key}' must not be emitted into the workflow"
+            );
+        }
+    }
+
+    /// Non-default source identifier intents are inherited into generated metadata inputs.
+    #[test]
+    fn media_tagger_workflow_inherits_non_default_source_identifier_intents() {
+        use crate::config::{IdentifierIntent, Isrc, Iswc, Mbid};
+
+        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        let mut source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![],
+            )],
+        );
+        source.identifiers = crate::config::MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::None,
+            musicbrainz_release_id: IdentifierIntent::Required,
+            musicbrainz_release_group_id: IdentifierIntent::Explicit(
+                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            ),
+            musicbrainz_track_id: IdentifierIntent::Infer,
+            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
+            discid: IdentifierIntent::None,
+            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+        };
+        let document = media_document("song-a", source);
+
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+
+        let string_input = |key: &str| -> Option<String> {
+            metadata_step.inputs.get(key).and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.clone()),
+                mediapm_conductor::InputBinding::Vec(_) => None,
+            })
+        };
+
+        assert_eq!(string_input("musicbrainz_recording_id"), Some("none".to_string()));
+        assert_eq!(string_input("musicbrainz_release_id"), Some("required".to_string()));
+        assert_eq!(
+            string_input("musicbrainz_release_group_id"),
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string())
+        );
+        assert!(
+            !metadata_step.inputs.contains_key("musicbrainz_track_id"),
+            "infer is the tagger default for track id and must not be emitted"
+        );
+        assert_eq!(string_input("isrc"), Some("USRC17607839".to_string()));
+        assert_eq!(string_input("discid"), Some("none".to_string()));
+        assert_eq!(string_input("iswc"), Some("T-345.246.800-1".to_string()));
+    }
+
+    /// Step identifier options override source identifiers per key.
+    #[test]
+    fn media_tagger_workflow_step_identifier_overrides_source_identifier() {
+        use crate::config::{IdentifierIntent, Mbid};
+
+        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        let mut source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![("musicbrainz_recording_id", "none"), ("isrc", "GBAYE0000351")],
+            )],
+        );
+        source.identifiers.musicbrainz_recording_id = IdentifierIntent::Explicit(
+            Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+        );
+        source.identifiers.isrc = IdentifierIntent::Required;
+        let document = media_document("song-a", source);
+
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+
+        assert_eq!(
+            metadata_step.inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("none".to_string())),
+            "step option must override source explicit identifier"
+        );
+        assert_eq!(
+            metadata_step.inputs.get("isrc"),
+            Some(&mediapm_conductor::InputBinding::String("GBAYE0000351".to_string())),
+            "step option must override source non-default intent"
+        );
+    }
+
+    /// Mixed step and source identifier keys are merged independently per key.
+    #[test]
+    fn media_tagger_workflow_mixes_step_and_source_identifier_keys() {
+        use crate::config::{IdentifierIntent, Isrc, Mbid};
+
+        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        let mut source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555")],
+            )],
+        );
+        source.identifiers.musicbrainz_recording_id = IdentifierIntent::Infer;
+        source.identifiers.musicbrainz_release_id = IdentifierIntent::Explicit(
+            Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+        );
+        source.identifiers.isrc =
+            IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc"));
+        let document = media_document("song-a", source);
+
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+
+        assert_eq!(
+            metadata_step.inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("infer".to_string())),
+            "source non-default infer must be inherited when the step does not override the key"
+        );
+        assert_eq!(
+            metadata_step.inputs.get("musicbrainz_release_id"),
+            Some(&mediapm_conductor::InputBinding::String(
+                "11111111-2222-3333-4444-555555555555".to_string()
+            )),
+            "step override must win for the same key"
+        );
+        assert_eq!(
+            metadata_step.inputs.get("isrc"),
+            Some(&mediapm_conductor::InputBinding::String("USRC17607839".to_string())),
+            "source explicit identifier must be inherited independently"
+        );
+        assert!(
+            !metadata_step.inputs.contains_key("musicbrainz_release_group_id"),
+            "default source identifier must remain omitted"
+        );
+    }
+
+    /// All seven identifier keys are inherited when each source intent differs from the tagger default.
+    #[test]
+    fn media_tagger_workflow_inherits_all_seven_source_identifier_keys() {
+        use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
+
+        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        let mut source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![],
+            )],
+        );
+        source.identifiers = crate::config::MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::None,
+            musicbrainz_release_id: IdentifierIntent::None,
+            musicbrainz_release_group_id: IdentifierIntent::Required,
+            musicbrainz_track_id: IdentifierIntent::Required,
+            isrc: IdentifierIntent::None,
+            discid: IdentifierIntent::Required,
+            iswc: IdentifierIntent::None,
+        };
+        let document = media_document("song-a", source);
+
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+
+        let expected = [
+            ("musicbrainz_recording_id", "none"),
+            ("musicbrainz_release_id", "none"),
+            ("musicbrainz_release_group_id", "required"),
+            ("musicbrainz_track_id", "required"),
+            ("isrc", "none"),
+            ("discid", "required"),
+            ("iswc", "none"),
+        ];
+        for (key, value) in expected {
+            assert_eq!(
+                metadata_step.inputs.get(key),
+                Some(&mediapm_conductor::InputBinding::String(value.to_string())),
+                "source identifier '{key}' must be inherited"
+            );
+        }
+
+        // Also prove explicit forms work in a generated workflow for each typed slot.
+        let mut source = media_source(
+            "",
+            vec![("default", ZERO_HASH)],
+            vec![media_step(
+                MediaStepTool::MediaTagger,
+                vec!["default"],
+                vec![("tagged", generic_output_variant("output_content"))],
+                vec![],
+            )],
+        );
+        source.identifiers = crate::config::MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(
+                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            ),
+            musicbrainz_release_id: IdentifierIntent::Explicit(
+                Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
+            ),
+            musicbrainz_release_group_id: IdentifierIntent::Explicit(
+                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            ),
+            musicbrainz_track_id: IdentifierIntent::Explicit(
+                Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
+            ),
+            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
+            discid: IdentifierIntent::Explicit(
+                DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            ),
+            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+        };
+        let document = media_document("song-b", source);
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = plan.workflows.get(&managed_workflow_name("song-b")).expect("workflow");
+        let metadata_step =
+            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
+                || {
+                    panic!(
+                        "metadata step not found; step ids: {:?}",
+                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                    )
+                },
+            );
+        let explicit_expected = [
+            ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
+            ("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555"),
+            ("musicbrainz_release_group_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            ("musicbrainz_track_id", "12345678-1234-1234-1234-1234567890ab"),
+            ("isrc", "USRC17607839"),
+            ("discid", "XzPS7vW.HPHsYemQh0HBUGr8vuU-"),
+            ("iswc", "T-345.246.800-1"),
+        ];
+        for (key, value) in explicit_expected {
+            assert_eq!(
+                metadata_step.inputs.get(key),
+                Some(&mediapm_conductor::InputBinding::String(value.to_string())),
+                "explicit source identifier '{key}' must be inherited"
+            );
+        }
+    }
 }
