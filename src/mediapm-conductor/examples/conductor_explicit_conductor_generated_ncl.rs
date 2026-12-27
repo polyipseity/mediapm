@@ -45,7 +45,7 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
     reset_output_root(roots)?;
     let path = roots.workspace_root.join(DOCUMENT_NAME);
     let mut document = NickelDocument::default();
-    document.runtime.paths.step_outputs = default_step_outputs();
+    document.runtime.paths.conductor_step_outputs_dir = default_step_outputs();
     fs::write(&path, encode_generated_document(document)?)?;
     Ok(fs::read_to_string(path)?)
 }
@@ -142,7 +142,7 @@ mod tests {
         );
         assert_eq!(
             resolve_step_outputs_root(
-                &decoded.runtime.paths.step_outputs,
+                &decoded.runtime.paths.conductor_step_outputs_dir,
                 &roots.workspace_root,
                 step_outputs_root.clone(),
             ),
@@ -151,7 +151,8 @@ mod tests {
         );
 
         let mut expected_runtime = NickelDocument::default().runtime;
-        expected_runtime.paths.step_outputs = decoded.runtime.paths.step_outputs.clone();
+        expected_runtime.paths.conductor_step_outputs_dir =
+            decoded.runtime.paths.conductor_step_outputs_dir.clone();
         assert_eq!(decoded.runtime, expected_runtime, "every other runtime value is the default");
 
         assert_eq!(

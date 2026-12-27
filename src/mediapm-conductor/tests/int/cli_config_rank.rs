@@ -15,7 +15,7 @@ use std::path::Path;
 
 use mediapm_conductor::NickelDocument;
 use mediapm_conductor::config::{
-    ConductorRuntimeConfig, StepOutputPolicy, versions::encode_document,
+    ConductorRuntimeConfig, RuntimeConductorConfig, StepOutputPolicy, versions::encode_document,
 };
 
 use crate::run_binary;
@@ -30,9 +30,12 @@ const OTHER_RETENTION: u64 = 200;
 fn write_retention_doc(path: &Path, retention_seconds: u64) {
     let document = NickelDocument {
         runtime: ConductorRuntimeConfig {
-            step_outputs: StepOutputPolicy {
-                save: true,
-                retention_seconds: Some(retention_seconds),
+            conductor: RuntimeConductorConfig {
+                step_outputs: StepOutputPolicy {
+                    save: true,
+                    retention_seconds: Some(retention_seconds),
+                },
+                ..RuntimeConductorConfig::default()
             },
             ..ConductorRuntimeConfig::default()
         },

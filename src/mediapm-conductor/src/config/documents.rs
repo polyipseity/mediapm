@@ -2039,7 +2039,7 @@ mod tests {
         let mut doc = NickelDocument::default();
         match platform {
             "windows" => {
-                doc.runtime.conductor.environment.platform_inherited_env_vars.windows.clear()
+                doc.runtime.conductor.environment.platform_inherited_env_vars.windows.clear();
             }
             "linux" => doc.runtime.conductor.environment.platform_inherited_env_vars.linux.clear(),
             "macos" => doc.runtime.conductor.environment.platform_inherited_env_vars.macos.clear(),

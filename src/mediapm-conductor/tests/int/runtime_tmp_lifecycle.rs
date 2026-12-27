@@ -132,8 +132,8 @@ async fn default_runtime_tmp_is_removed_after_a_failed_workflow() {
             vec![crate::bare_step("s1", "no-such-tool", &[])],
         )],
     );
-    doc.runtime.lifecycle.instance_ttl_seconds = 86_400;
-    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = interval_secs;
+    doc.runtime.conductor.instance_ttl_seconds = 86_400;
+    doc.runtime.conductor.maintenance_interval_seconds = interval_secs;
     crate::write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());
     let state_file = paths.state_file_path.clone();

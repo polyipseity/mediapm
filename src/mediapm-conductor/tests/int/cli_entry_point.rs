@@ -727,7 +727,7 @@ fn boot_creates_the_standalone_config_documents() {
         "the user document states nothing the owner did not choose"
     );
     assert_eq!(
-        generated_document.runtime.paths.step_outputs,
+        generated_document.runtime.paths.conductor_step_outputs_dir,
         std::path::PathBuf::from("outputs"),
         "the generated document states the resolved step-output path"
     );

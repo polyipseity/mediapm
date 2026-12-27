@@ -1840,9 +1840,7 @@ fn record_unified_config_resolution() {
             count.set(value + 1);
             value + 1
         });
-        if n == 2 {
-            panic!("config resolution #{n}");
-        }
+        assert!(n != 2, "config resolution #{n}");
     }
 }
 
@@ -2814,7 +2812,7 @@ mod tests {
         assert_eq!(manifest["outputs"], serde_json::json!([]));
         let file_count = std::fs::read_dir(&outputs)
             .expect("run dir")
-            .filter_map(|entry| entry.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|entry| entry.file_name() != "manifest.json")
             .count();
         assert_eq!(file_count, 0, "save = false must write no captured file");

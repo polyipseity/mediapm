@@ -3102,27 +3102,27 @@ mod tests {
             ),
             (
                 "old lifecycle group removed",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { lifecycle = {} } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { lifecycle = {} } })",
             ),
             (
                 "old top-level step_outputs removed",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { step_outputs = { save = true } } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { step_outputs = { save = true } } })",
             ),
             (
                 "old top-level instance_key_secret removed",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { instance_key_secret = { use_secret = true } } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { instance_key_secret = { use_secret = true } } })",
             ),
             (
                 "unknown field rejected in runtime.cas",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { cas = { bogus_field = 1 } } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { cas = { bogus_field = 1 } } })",
             ),
             (
                 "unknown field rejected in runtime.conductor",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { conductor = { bogus_field = 1 } } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { conductor = { bogus_field = 1 } } })",
             ),
             (
                 "unknown field rejected in runtime.paths",
-                r#"v14.validate_document_v14 ({ version = 14, runtime = { paths = { bogus_field = 1 } } })"#,
+                r"v14.validate_document_v14 ({ version = 14, runtime = { paths = { bogus_field = 1 } } })",
             ),
         ] {
             let err = evaluate_v14_contract_expression(source).expect_err(name);

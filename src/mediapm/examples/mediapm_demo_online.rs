@@ -4847,7 +4847,7 @@ async fn run_auth_command(
         auth_file,
         prompt,
         true,
-        mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+        mediapm::config::defaults::default_auth_cache_ttl_seconds(),
     )
     .await?;
     println!("{}", outcome.render_styled());
