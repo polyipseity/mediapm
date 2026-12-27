@@ -1392,6 +1392,7 @@ mod tests {
             .expect("load mediapm.ncl");
         let envs = doc
             .runtime
+            .conductor
             .environment
             .platform_inherited_env_vars
             .as_ref()
