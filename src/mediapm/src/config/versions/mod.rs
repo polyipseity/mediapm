@@ -4,7 +4,7 @@
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
 //! versioned contracts are `v1.ncl` through `v<N>.ncl`, where `N` is
-//! `mod.ncl`'s `current_version` (17 today); `mod.ncl` is the registry that
+//! `mod.ncl`'s `current_version` (19 today); `mod.ncl` is the registry that
 //! owns `current_version`, `supported_versions`, and the `migrate_to`
 //! dispatch. Each version file owns the migrations that touch it: `vN.ncl`
 //! exports `migrate_v(N-1)_to_vN` for `N > 1`, and `migrate_v(N+1)_to_vN`
@@ -123,9 +123,12 @@ pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
 /// The `v17.ncl` contract, which owns the migrations up from `v16` and down
 /// from `v18`.
 pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
-/// The `v18.ncl` contract, the active version, which owns the migration up
-/// from `v17`.
+/// The `v18.ncl` contract, which owns the migrations up from `v17` and down
+/// from `v19`.
 pub(crate) const V18_NCL_SOURCE: &str = include_str!("v18.ncl");
+/// The `v19.ncl` contract, the active version, which owns the migration up
+/// from `v18`.
+pub(crate) const V19_NCL_SOURCE: &str = include_str!("v19.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -153,6 +156,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("config/v16.ncl", V16_NCL_SOURCE),
     ("config/v17.ncl", V17_NCL_SOURCE),
     ("config/v18.ncl", V18_NCL_SOURCE),
+    ("config/v19.ncl", V19_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -1004,7 +1008,7 @@ pub fn apply_v18_contract(contract_name: &str, source: &str) -> Result<Value, Me
     apply_version_contract("v18", contract_name, source)
 }
 
-/// Validates one V18 mediapm document source against the active `v18.ncl` contract.
+/// Validates one V18 mediapm document source against the `v18.ncl` contract.
 ///
 /// # Errors
 ///
@@ -1012,6 +1016,26 @@ pub fn apply_v18_contract(contract_name: &str, source: &str) -> Result<Value, Me
 /// validation or cannot be evaluated.
 pub fn validate_v18_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v18_contract("validate_document_v18", source)
+}
+
+/// Applies one V19 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v19_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v19", contract_name, source)
+}
+
+/// Validates one V19 mediapm document source against the active `v19.ncl` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v19_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v19_contract("validate_document_v19", source)
 }
 
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
@@ -1059,7 +1083,7 @@ mod tests {
 
     use super::v_latest::{MediaRuntimeStorageLatest, RuntimePathsConfigLatest};
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V18_NCL_SOURCE,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V19_NCL_SOURCE,
         apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
         explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
         spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
@@ -2150,15 +2174,81 @@ mod tests {
         assert_eq!(value["version"], 14);
     }
 
-    /// The unversioned registry aliases resolve to the active V18 contract.
+    /// The unversioned registry aliases resolve to the active V19 contract.
     #[test]
-    fn active_registry_aliases_resolve_to_v18() {
+    fn active_registry_aliases_resolve_to_v19() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 18);
-        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 18 }")
-            .expect("the active alias validates a v18 document");
-        assert_eq!(validated["version"], 18);
+        assert_eq!(current, 19);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 19 }")
+            .expect("the active alias validates a v19 document");
+        assert_eq!(validated["version"], 19);
+    }
+
+    /// v18 -> v19 renames tool runtime `impure` to `pure` (inverted) and v19 -> v18
+    /// restores `impure`; absence is preserved on both hops.
+    #[test]
+    fn v18_v19_round_trip_preserves_tool_runtime_purity() {
+        let up = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 19 {
+  version = 18,
+  tools = {
+    impure_tool = { runtime = { impure = true } },
+    pure_tool = { runtime = { impure = false } },
+    inherited_tool = { runtime = {} },
+    no_runtime_tool = {},
+  },
+}"#,
+        )
+        .expect("v18 tool runtime impure migrates to v19 pure");
+        assert_eq!(up["version"], 19);
+        assert_eq!(up["tools"]["impure_tool"]["runtime"]["pure"], serde_json::json!(false));
+        assert_eq!(up["tools"]["pure_tool"]["runtime"]["pure"], serde_json::json!(true));
+        assert!(
+            up["tools"]["inherited_tool"]["runtime"].get("pure").is_none(),
+            "absent impure must remain absent: {}",
+            up["tools"]["inherited_tool"]["runtime"]
+        );
+        assert!(
+            up["tools"]["inherited_tool"]["runtime"].get("impure").is_none(),
+            "old field must not remain: {}",
+            up["tools"]["inherited_tool"]["runtime"]
+        );
+        assert!(up["tools"]["no_runtime_tool"].get("runtime").is_none());
+
+        let down = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 18 (shared.migrate_to 19 {
+  version = 18,
+  tools = {
+    impure_tool = { runtime = { impure = true } },
+    pure_tool = { runtime = { impure = false } },
+    inherited_tool = { runtime = {} },
+  },
+})"#,
+        )
+        .expect("v19 pure migrates back to v18 impure");
+        assert_eq!(down["version"], 18);
+        assert_eq!(down["tools"]["impure_tool"]["runtime"]["impure"], serde_json::json!(true));
+        assert_eq!(down["tools"]["pure_tool"]["runtime"]["impure"], serde_json::json!(false));
+        assert!(down["tools"]["impure_tool"]["runtime"].get("pure").is_none());
+        assert!(
+            down["tools"]["inherited_tool"]["runtime"].get("impure").is_none(),
+            "absent pure must remain absent on down migration: {}",
+            down["tools"]["inherited_tool"]["runtime"]
+        );
+
+        let err = super::validate_v19_document(
+            r#"{
+  version = 19,
+  tools = { t = { runtime = { impure = true } } },
+}"#,
+        )
+        .expect_err("v19 must reject tool runtime impure");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
+            "error should mention impure/extra field: {msg}"
+        );
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,
@@ -2173,13 +2263,13 @@ mod tests {
 
     /// The full `mediapm.ncl` schema surface the all-explicit writer must cover.
     ///
-    /// Pinned to the V18 contract (`v18.ncl`): top-level fields, the runtime
+    /// Pinned to the V19 contract (`v19.ncl`): top-level fields, the runtime
     /// groups and their leaves. Entries of `media`, `hierarchy`, and `tools`
     /// are user content written as stated, so the groups themselves are the
     /// leaves listed here. The contract's optional-only leaf records cannot be
     /// enumerated through Nickel (`std.record.fields` does not see an optional
     /// field with no value), so this list is the schema's readable form and
-    /// [`schema_field_list_matches_the_v18_contract`] derives the same surface
+    /// [`schema_field_list_matches_the_v19_contract`] derives the same surface
     /// from the contract source and fails when the two drift.
     const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
         "version",
@@ -2253,22 +2343,22 @@ mod tests {
         }
     }
 
-    /// The field paths the V18 document contract declares, derived from its
+    /// The field paths the V19 document contract declares, derived from its
     /// source.
     ///
-    /// The walk starts at `MediaPmDocumentV18` and follows only what the
+    /// The walk starts at `MediaPmDocumentV19` and follows only what the
     /// document can hold as a value: a named record contract is expanded, an
     /// array or an open record (`{ _ : T }`) stops at the group, and an inline
     /// closed record (or a union alias reaching one) contributes its own
     /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
     /// user-content tree, not runtime schema.
-    fn v18_document_field_paths() -> BTreeSet<String> {
+    fn v19_document_field_paths() -> BTreeSet<String> {
         let mut definitions = BTreeMap::new();
-        for (name, body) in nickel_definitions(V18_NCL_SOURCE) {
+        for (name, body) in nickel_definitions(V19_NCL_SOURCE) {
             definitions.entry(name).or_insert(body);
         }
         let mut paths = BTreeSet::new();
-        expand_contract(&definitions, "MediaPmDocumentV18", "", &mut paths, &mut Vec::new());
+        expand_contract(&definitions, "MediaPmDocumentV19", "", &mut paths, &mut Vec::new());
         paths
     }
 
@@ -2498,16 +2588,16 @@ mod tests {
     }
 
     /// The hand list is the readable schema, but the contract is the source of
-    /// truth: a field added to `v18.ncl` fails this guard instead of silently
+    /// truth: a field added to `v19.ncl` fails this guard instead of silently
     /// escaping the coverage test.
     #[test]
-    fn schema_field_list_matches_the_v18_contract() {
+    fn schema_field_list_matches_the_v19_contract() {
         let listed: BTreeSet<String> =
             MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
         assert_eq!(
             listed,
-            v18_document_field_paths(),
-            "the hand list and the V18 document contract must declare the same surface"
+            v19_document_field_paths(),
+            "the hand list and the V19 document contract must declare the same surface"
         );
     }
 

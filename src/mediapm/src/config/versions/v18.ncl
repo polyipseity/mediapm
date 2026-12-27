@@ -796,6 +796,41 @@ let migrate_v17_to_v18_fn = fun data =>
   base & { version = 18, runtime = runtime_v18 }
 in
 
+# ||| Migrates one v19 mediapm document to v18.
+# |||
+# ||| v19 renamed tool runtime override `impure` to `pure` (inverted meaning).
+let migrate_v19_to_v18_fn = fun data =>
+  let migrate_tool_runtime = fun rt =>
+    if !std.is_record rt then
+      rt
+    else if std.record.has_field "impure" rt then
+      rt
+    else if std.record.has_field "pure" rt then
+      (drop_field_v18 "pure" rt) & { impure = !rt.pure }
+    else
+      rt
+  in
+  let migrate_tool = fun tool =>
+    if std.is_record tool && std.record.has_field "runtime" tool && std.is_record tool.runtime then
+      (drop_field_v18 "runtime" tool) & { runtime = migrate_tool_runtime tool.runtime }
+    else
+      tool
+  in
+  let base = drop_field_v18 "version" (drop_field_v18 "tools" data) in
+  base
+  & (if std.record.has_field "tools" data then
+      {
+        tools =
+          if std.is_record data.tools then
+            data.tools |> std.record.map (fun _k => fun v => migrate_tool v)
+          else
+            data.tools,
+      }
+    else
+      {})
+  & { version = 18 }
+in
+
 {
   # ||| Validates one V18 mediapm document, filling in defaults.
   validate_document_v18 = fun document => document | _media_pm_document_v18,
@@ -803,6 +838,8 @@ in
   envelope_contract_v18 = _media_pm_document_v18,
   # ||| Migrates one V17 document to V18.
   migrate_v17_to_v18 = migrate_v17_to_v18_fn,
+  # ||| Migrates one V19 document to V18.
+  migrate_v19_to_v18 = migrate_v19_to_v18_fn,
   MbidV18 = MbidV18,
   IsrcV18 = IsrcV18,
   DiscIdV18 = DiscIdV18,

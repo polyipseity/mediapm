@@ -99,8 +99,8 @@ managed tool content root for sd
       kind = "builtin",
       name = "archive",
       runtime = {
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
     },
@@ -109,8 +109,8 @@ managed tool content root for sd
       kind = "builtin",
       name = "echo",
       runtime = {
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
     },
@@ -119,8 +119,8 @@ managed tool content root for sd
       kind = "builtin",
       name = "export",
       runtime = {
-        impure = true,
-        max_concurrent_calls = 0,
+        pure = false,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
     },
@@ -946,8 +946,8 @@ managed tool content root for sd
           "macos/" = "5395bd8b989dedef9fef28a79bd58f5ef275a4e85c397e7a2d03fcfc2e74b25b",
           "windows/" = "1dd72c4f2214aa101d0ffd8034786726722ebdae27b3a1a43d8febf7b7c492df",
         },
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -961,8 +961,8 @@ managed tool content root for sd
       kind = "executable",
       name = "ffmpeg",
       runtime = {
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -974,8 +974,8 @@ managed tool content root for sd
       kind = "builtin",
       name = "fs",
       runtime = {
-        impure = true,
-        max_concurrent_calls = 0,
+        pure = false,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
     },
@@ -984,8 +984,8 @@ managed tool content root for sd
       kind = "builtin",
       name = "import",
       runtime = {
-        impure = true,
-        max_concurrent_calls = 0,
+        pure = false,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
     },
@@ -1196,8 +1196,8 @@ managed tool content root for sd
         content_map = {
           "mediapm" = "blake3:1111111111111111111111111111111111111111111111111111111111111111",
         },
-        impure = true,
-        max_concurrent_calls = 0,
+        pure = false,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1249,8 +1249,8 @@ managed tool content root for sd
         content_map = {
           "mediapm" = "blake3:2222222222222222222222222222222222222222222222222222222222222222",
         },
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1264,8 +1264,8 @@ managed tool content root for sd
       kind = "executable",
       name = "rsgain",
       runtime = {
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1612,8 +1612,8 @@ managed tool content root for sd
           "macos/" = "ba398dbf68b249148e041df757bd2c277d254b7959fbafb35d4548af1c2ee004",
           "windows/" = "2f35eeb65805dea80913c417868d9cc021fcf917ee89778a733f5efc249fb477",
         },
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1627,8 +1627,8 @@ managed tool content root for sd
       kind = "executable",
       name = "sd",
       runtime = {
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1702,8 +1702,8 @@ managed tool content root for sd
           "macos/" = "e3a6643c314427f8537f21b9c63173777b7b372c1148124fdd29b6a4f57dae54",
           "windows/" = "880cc271805d796e64b4677cd6c7be22e7ac186f6cc2cda04e928e2d29aebab0",
         },
-        impure = false,
-        max_concurrent_calls = 0,
+        pure = true,
+        max_concurrent_calls = null,
         max_retries = 0,
       },
       success_codes = [
@@ -1711,13 +1711,12 @@ managed tool content root for sd
       ],
     },
   },
-  version = 2,
+  version = 15,
   workflows = [
     {
       description = m%%"
 Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
 "%%,
-      impure = false,
       name = "mediapm.media.demo.local.dQw4w9WgXcQ",
       steps = [
         {
@@ -1726,7 +1725,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             hash = "blake3:1f88e0efabb673588e0fb93bc882bca077eb4e8ecb1f77c3240b630ede2312ac",
             kind = "cas_hash",
           },
-          max_retries = 0,
+          runtime = {
+            max_retries = 0,
+          },
           outputs = {
             video_untagged = {
               capture = "stdout",
@@ -1746,7 +1747,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             output_path_0 = "output-0.m4a",
             vn = "true",
           },
-          max_retries = 0,
+          runtime = {
+            max_retries = 0,
+          },
           outputs = {
             primary = {
               capture = "file_regex:^output-0(?:[.][^/\\\\]+)?$",
@@ -1764,7 +1767,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             input_content = "${step_output[\"2.1/ffmpeg/audio/transcode\"][\"primary\"]}",
             input_extension = "m4a",
           },
-          max_retries = 0,
+          runtime = {
+            max_retries = 0,
+          },
           outputs = {
             output_content = {
               capture = "file_regex:^input[.](?:flac|ogg|oga|spx|opus|mp2|mp3|mp4|m4a|wma|wv|ape|wav|aiff|aif|snd|tak)$",
@@ -1782,7 +1787,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             input_content = "${step_output[\"3.1/rsgain/audio/loudness\"][\"output_content\"]}",
             musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
           },
-          max_retries = 0,
+          runtime = {
+            max_retries = 0,
+          },
           outputs = {
             content = {
               capture = "file:metadata/output.ffmeta",
@@ -1808,7 +1815,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             ffmetadata_content = "${step_output[\"4.1/media-tagger/audio/metadata\"][\"content\"]}",
             input_content = "${step_output[\"3.1/rsgain/audio/loudness\"][\"output_content\"]}",
           },
-          max_retries = 0,
+          runtime = {
+            max_retries = 0,
+          },
           outputs = {
             content = {
               capture = "file:output/tagged",

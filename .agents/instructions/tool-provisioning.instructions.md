@@ -51,7 +51,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 - `apply_preset(...)` dispatches to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy lives only in `ToolSpec.runtime`; `ToolDefinition` derives runtime. Unknown tool panics.
 - Mediapm presets build `(ToolSpec, ToolRuntime)`; fetched-tool presets delegate to `workflows::*::build_*_spec()`, `media_tagger.rs` to `workflows::media_tagger::build_media_tagger_spec()`. Conductor presets expose `apply()` for `sd`,`echo`,`archive`,`export`,`fs`,`import`.
-- Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Capture shape resolver-owned; invalid combos `MPM-E011`. Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep impure flags/concurrency/retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
+- Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Capture shape resolver-owned; invalid combos `MPM-E011`. Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep purity, concurrency, and retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
 
 ## Tool requirements
 

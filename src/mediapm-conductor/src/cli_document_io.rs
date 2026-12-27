@@ -83,7 +83,6 @@ mod tests {
             name: "w".to_string(),
             display_name: display_name.map(ToOwned::to_owned),
             description: description.map(ToOwned::to_owned),
-            impure: false,
             steps: Vec::new(),
         }
     }

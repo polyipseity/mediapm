@@ -783,7 +783,7 @@ impl MergeState {
 /// Two workflow definitions conflict when any field EXCEPT the human-readable
 /// `display_name`/`description` differs (those are never compared, rule 1).
 fn workflow_conflicts(a: &WorkflowSpecLatest, b: &WorkflowSpecLatest) -> bool {
-    a.name != b.name || a.impure != b.impure || a.steps != b.steps
+    a.name != b.name || a.steps != b.steps
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,7 +1117,6 @@ mod tests {
             name: name.into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: step_ids
                 .iter()
                 .map(|id| WorkflowStepSpecLatest {
@@ -1213,7 +1212,7 @@ mod tests {
     }
 
     /// Verifies `merge_documents` merges identical workflow re-declarations
-    /// (same name, impure flag, and steps) into a single entry.
+    /// (same name and steps) into a single entry.
     #[test]
     fn merge_documents_identical_workflows_merge_cleanly() {
         let mut env1 = envelope();
@@ -1446,7 +1445,6 @@ mod tests {
         assert_eq!(forward.workflows.len(), reverse.workflows.len());
         for (a, b) in forward.workflows.iter().zip(reverse.workflows.iter()) {
             assert_eq!(a.name, b.name);
-            assert_eq!(a.impure, b.impure);
             assert_eq!(a.steps, b.steps);
         }
     }

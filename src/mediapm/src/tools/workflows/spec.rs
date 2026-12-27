@@ -113,7 +113,7 @@ pub(crate) fn assemble_tool_spec(
     inputs: BTreeMap<String, ToolInputSpec>,
     outputs: BTreeMap<String, OutputCaptureSpec>,
     default_inputs: BTreeMap<String, InputBinding>,
-    impure: bool,
+    pure: bool,
 ) -> ToolDefinition {
     ToolDefinition::new(ToolSpec {
         version: None,
@@ -128,7 +128,7 @@ pub(crate) fn assemble_tool_spec(
         outputs,
         runtime: ToolRuntime {
             content_map,
-            impure: Some(impure),
+            pure: Some(pure),
             inherited_env_vars: Vec::new(),
             ..ToolRuntime::default()
         },

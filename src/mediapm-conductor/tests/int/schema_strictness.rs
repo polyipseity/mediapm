@@ -582,16 +582,17 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v14_migration.validate_document_v14"),
+        mod_source.contains("validate_document = v15_migration.validate_document_v15"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v14_migration.envelope_contract_v14"),
+        mod_source.contains("envelope_contract = v15_migration.envelope_contract_v15"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source
-            .contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"),
+        mod_source.contains(
+            "supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"
+        ),
         "mod.ncl must name every version the build carries a contract for"
     );
 }
@@ -1733,10 +1734,14 @@ fn strict_serde_step_spec_rejects_unknown_field() {
 #[test]
 fn strict_serde_runtime_rejects_unknown_field() {
     let msg = serde_reject::<ToolRuntime>(serde_json::json!({
-        "impure": true,
         "bogus_field": 1,
     }));
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
+
+    let msg = serde_reject::<ToolRuntime>(serde_json::json!({
+        "impure": true,
+    }));
+    assert!(msg.contains("impure"), "legacy impure config field must be rejected: {msg}");
 }
 
 /// The v12 contract and Rust bridge carry the verify strategy object through

@@ -1391,7 +1391,6 @@ fn build_media_workflow_plan_with_limits(
             name: managed_workflow_name(media_id),
             description: (!source.description.is_empty()).then(|| source.description.clone()),
             display_name: None,
-            impure: false,
             steps: Vec::new(),
         };
         let mut variant_producers = BTreeMap::<String, VariantProducer>::new();

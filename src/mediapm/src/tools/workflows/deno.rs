@@ -151,7 +151,7 @@ pub(crate) fn build_deno_spec(
         build_deno_inputs(),
         build_deno_outputs(),
         build_deno_default_input_defaults(),
-        false, // impure
+        true, // pure
     );
     // The hermetic stub chain publishes these names in the host environment.
     // Declaring them lets whitelisted deno steps receive the invocation log when
@@ -199,7 +199,7 @@ mod tests {
         let content_map = BTreeMap::from([("bin/deno".to_string(), "abc123".to_string())]);
         let os_exec_paths = BTreeMap::from([("linux".into(), "deno".into())]);
         let runtime = build_deno_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.impure, Some(false));
+        assert_eq!(runtime.pure, Some(true));
         assert_eq!(runtime.max_concurrent_calls, None);
         assert_eq!(
             runtime.max_retries,

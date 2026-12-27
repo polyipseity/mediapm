@@ -65,6 +65,8 @@ pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
 /// Source of the v14 Nickel contract.
 pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
+/// Source of the v15 Nickel contract.
+pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -96,6 +98,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("config/v12.ncl", V12_NCL_SOURCE),
         ("config/v13.ncl", V13_NCL_SOURCE),
         ("config/v14.ncl", V14_NCL_SOURCE),
+        ("config/v15.ncl", V15_NCL_SOURCE),
     ]
 }
 
@@ -105,7 +108,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file
 /// relative path within the scratch/export layout.
@@ -128,6 +131,7 @@ pub(super) fn resolve_version_contract(
         12 => Ok("config/v12.ncl"),
         13 => Ok("config/v13.ncl"),
         14 => Ok("config/v14.ncl"),
+        15 => Ok("config/v15.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -690,12 +694,12 @@ mod tests {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
         let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
-            .chain((1..=14).map(|version| format!("config/v{version}.ncl")))
+            .chain((1..=15).map(|version| format!("config/v{version}.ncl")))
             .collect();
         expected.sort();
         let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(actual, expected, "contract sources must be flat config/ version files");
-        for version in 1..=14 {
+        for version in 1..=15 {
             let name = format!("config/v{version}.ncl");
             let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
@@ -2416,10 +2420,10 @@ mod tests {
     }
 
     #[test]
-    fn omitted_impure_defaults_from_builtin_registry() {
+    fn omitted_pure_defaults_from_builtin_registry() {
         let impure_doc = decode_document(
             br#"{
-            version = 7,
+            version = 15,
             tools = {
                 "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1" },
             },
@@ -2428,8 +2432,11 @@ mod tests {
         )
         .expect("fs builtin doc should load");
         let impure = impure_doc.tools.get("imp").expect("fs tool");
-        assert_eq!(impure.runtime.impure, None, "omitted impure stays absent");
-        assert!(impure.effective_impure(), "omitted impure on impure builtin must resolve impure");
+        assert_eq!(impure.runtime.pure, None, "omitted pure override stays absent");
+        assert!(
+            impure.effective_impure(),
+            "omitted pure override on impure builtin must resolve impure"
+        );
         let unified = impure_doc.to_unified();
         assert!(
             unified.tools.get("imp").expect("unified").is_impure,
@@ -2438,7 +2445,7 @@ mod tests {
 
         let pure_doc = decode_document(
             br#"{
-            version = 7,
+            version = 15,
             tools = {
                 "e" = { kind = "builtin", name = "echo", builtin_id = "echo@v1" },
             },
@@ -2447,8 +2454,11 @@ mod tests {
         )
         .expect("echo builtin doc should load");
         let pure = pure_doc.tools.get("e").expect("echo tool");
-        assert_eq!(pure.runtime.impure, None, "omitted impure stays absent");
-        assert!(!pure.effective_impure(), "omitted impure on pure builtin must resolve pure");
+        assert_eq!(pure.runtime.pure, None, "omitted pure override stays absent");
+        assert!(
+            !pure.effective_impure(),
+            "omitted pure override on pure builtin must resolve pure"
+        );
         let unified = pure_doc.to_unified();
         assert!(
             !unified.tools.get("e").expect("unified").is_impure,
@@ -2457,10 +2467,96 @@ mod tests {
     }
 
     #[test]
-    fn explicit_impure_false_overrides_impure_builtin_default() {
+    fn explicit_pure_true_overrides_impure_builtin_default() {
         let doc = decode_document(
             br#"{
-            version = 7,
+            version = 15,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "fs",
+                    builtin_id = "fs@v1",
+                    runtime = { pure = true },
+                },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("explicit pure=true should load");
+        let tool = doc.tools.get("imp").expect("tool");
+        assert_eq!(tool.runtime.pure, Some(true));
+        assert!(!tool.effective_impure(), "explicit pure=true wins over registry impurity");
+        assert!(!doc.to_unified().tools.get("imp").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn explicit_pure_false_overrides_pure_builtin_default() {
+        let doc = decode_document(
+            br#"{
+            version = 15,
+            tools = {
+                "e" = {
+                    kind = "builtin",
+                    name = "echo",
+                    builtin_id = "echo@v1",
+                    runtime = { pure = false },
+                },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("explicit pure=false should load");
+        let tool = doc.tools.get("e").expect("tool");
+        assert_eq!(tool.runtime.pure, Some(false));
+        assert!(tool.effective_impure(), "explicit pure=false wins over registry purity");
+        assert!(doc.to_unified().tools.get("e").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn executable_omitted_pure_resolves_pure() {
+        let doc = decode_document(
+            br#"{
+            version = 15,
+            tools = {
+                "t" = { kind = "executable", name = "t", command = ["true"] },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("executable doc should load");
+        let tool = doc.tools.get("t").expect("tool");
+        assert_eq!(tool.runtime.pure, None);
+        assert!(!tool.effective_impure());
+        assert!(!doc.to_unified().tools.get("t").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn v14_tool_runtime_impure_true_migrates_to_pure_false() {
+        let doc = decode_document(
+            br#"{
+            version = 14,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "fs",
+                    builtin_id = "fs@v1",
+                    runtime = { impure = true },
+                },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("v14 impure=true should migrate");
+        let tool = doc.tools.get("imp").expect("tool");
+        assert_eq!(tool.runtime.pure, Some(false));
+        assert!(tool.effective_impure());
+    }
+
+    #[test]
+    fn v14_tool_runtime_impure_false_migrates_to_pure_true() {
+        let doc = decode_document(
+            br#"{
+            version = 14,
             tools = {
                 "imp" = {
                     kind = "builtin",
@@ -2472,29 +2568,231 @@ mod tests {
             workflows = [],
         }"#,
         )
-        .expect("explicit impure=false should load");
+        .expect("v14 impure=false should migrate");
         let tool = doc.tools.get("imp").expect("tool");
-        assert_eq!(tool.runtime.impure, Some(false));
-        assert!(!tool.effective_impure(), "explicit false wins over registry impure");
-        assert!(!doc.to_unified().tools.get("imp").expect("unified").is_impure);
+        assert_eq!(tool.runtime.pure, Some(true));
+        assert!(!tool.effective_impure());
     }
 
     #[test]
-    fn executable_omitted_impure_resolves_false() {
+    fn v14_tool_runtime_absent_impure_stays_absent() {
         let doc = decode_document(
             br#"{
-            version = 7,
+            version = 14,
             tools = {
                 "t" = { kind = "executable", name = "t", command = ["true"] },
             },
             workflows = [],
         }"#,
         )
-        .expect("executable doc should load");
+        .expect("v14 omitted impure should migrate");
         let tool = doc.tools.get("t").expect("tool");
-        assert_eq!(tool.runtime.impure, None);
+        assert_eq!(tool.runtime.pure, None);
         assert!(!tool.effective_impure());
-        assert!(!doc.to_unified().tools.get("t").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn v14_workflow_impure_is_dropped_on_migration() {
+        let doc = decode_document(
+            br#"{
+            version = 14,
+            tools = {},
+            workflows = [
+                {
+                    name = "w",
+                    impure = true,
+                    steps = [],
+                },
+            ],
+        }"#,
+        )
+        .expect("v14 workflow impure should migrate by dropping");
+        assert_eq!(doc.workflows.len(), 1);
+        assert_eq!(doc.workflows[0].name, "w");
+    }
+
+    #[test]
+    fn v15_rejects_workflow_impure_field() {
+        let err = decode_document(
+            br#"{
+            version = 15,
+            tools = {},
+            workflows = [
+                {
+                    name = "w",
+                    impure = true,
+                    steps = [],
+                },
+            ],
+        }"#,
+        )
+        .expect_err("v15 must reject workflow impure");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
+            "error should mention rejected field: {msg}"
+        );
+    }
+
+    #[test]
+    fn v15_rejects_tool_runtime_impure_field() {
+        let err = decode_document(
+            br#"{
+            version = 15,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    runtime = { impure = true },
+                },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect_err("v15 must reject runtime.impure");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
+            "error should mention rejected field: {msg}"
+        );
+    }
+
+    #[test]
+    fn v14_to_latest_to_latest_roundtrip_preserves_runtime_pure() {
+        let v14 = decode_document(
+            br#"{
+            version = 14,
+            tools = {
+                "impure_tool" = {
+                    kind = "builtin",
+                    name = "fs",
+                    builtin_id = "fs@v1",
+                    runtime = { impure = true },
+                },
+                "pure_tool" = {
+                    kind = "builtin",
+                    name = "fs",
+                    builtin_id = "fs@v1",
+                    runtime = { impure = false },
+                },
+                "inherited" = {
+                    kind = "builtin",
+                    name = "fs",
+                    builtin_id = "fs@v1",
+                },
+            },
+            workflows = [
+                { name = "w", impure = true, steps = [] },
+            ],
+        }"#,
+        )
+        .expect("v14 doc should decode");
+
+        let bytes = encode_document(v14).expect("encode");
+        let decoded = decode_document(&bytes).expect("decode re-encoded");
+        let impure_tool = decoded.tools.get("impure_tool").expect("impure_tool");
+        let pure_tool = decoded.tools.get("pure_tool").expect("pure_tool");
+        let inherited = decoded.tools.get("inherited").expect("inherited");
+        assert_eq!(impure_tool.runtime.pure, Some(false));
+        assert_eq!(pure_tool.runtime.pure, Some(true));
+        assert_eq!(inherited.runtime.pure, None);
+        assert!(impure_tool.effective_impure());
+        assert!(!pure_tool.effective_impure());
+        assert!(inherited.effective_impure(), "fs builtin default remains impure");
+        assert_eq!(decoded.workflows.len(), 1);
+        assert_eq!(decoded.workflows[0].name, "w");
+    }
+
+    /// v14 -> v15 -> v14 preserves tool runtime purity inversion losslessly.
+    /// Workflow `impure` is dropped by v14 -> v15 and is not restored because
+    /// v14 never read it; absence is the truthful round-trip.
+    #[test]
+    fn v14_to_v15_to_v14_migration_preserves_tool_runtime_purity() {
+        let source = r#"{
+  version = 14,
+  tools = {
+    "impure_tool" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+      runtime = { impure = true },
+    },
+    "pure_tool" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+      runtime = { impure = false },
+    },
+    "inherited" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+    },
+  },
+  workflows = [
+    { name = "w", impure = true, steps = [] },
+  ],
+}"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(source, 15, "configuration document")
+        .expect("v14->v15 migration must evaluate");
+        assert_eq!(migrated["version"].as_f64(), Some(15.0));
+        assert_eq!(migrated["tools"]["impure_tool"]["runtime"]["pure"].as_bool(), Some(false));
+        assert_eq!(migrated["tools"]["pure_tool"]["runtime"]["pure"].as_bool(), Some(true));
+        let inherited_runtime = migrated["tools"]["inherited"].get("runtime");
+        assert!(
+            inherited_runtime.is_none()
+                || inherited_runtime.and_then(|runtime| runtime.get("pure")).is_none(),
+            "inherited tool must not gain a pure override"
+        );
+        assert!(
+            migrated["workflows"][0].get("impure").is_none(),
+            "workflow impure must be dropped"
+        );
+
+        let back =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r#"{
+  version = 15,
+  tools = {
+    "impure_tool" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+      runtime = { pure = false },
+    },
+    "pure_tool" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+      runtime = { pure = true },
+    },
+    "inherited" = {
+      kind = "builtin",
+      name = "fs",
+      builtin_id = "fs@v1",
+    },
+  },
+  workflows = [
+    { name = "w", steps = [] },
+  ],
+}"#,
+                14,
+                "configuration document",
+            )
+            .expect("v15->v14 migration must evaluate");
+        assert_eq!(back["version"].as_f64(), Some(14.0));
+        assert_eq!(back["tools"]["impure_tool"]["runtime"]["impure"].as_bool(), Some(true));
+        assert_eq!(back["tools"]["pure_tool"]["runtime"]["impure"].as_bool(), Some(false));
+        let inherited_runtime = back["tools"]["inherited"].get("runtime");
+        assert!(
+            inherited_runtime.is_none()
+                || inherited_runtime.and_then(|runtime| runtime.get("impure")).is_none(),
+            "inherited tool must not gain an impure override on down-migration"
+        );
+        assert!(back["workflows"][0].get("impure").is_none(), "workflow impure is not restored");
     }
 
     #[test]

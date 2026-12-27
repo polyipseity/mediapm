@@ -148,9 +148,10 @@ fn fetched_none_registers_a_spec_without_a_version() {
 /// The runtime the no-payload arm records is the one its entry declares.
 ///
 /// `media-tagger` reaches the network, so the definition mediapm supplies for it
-/// says `impure`, and the entry a run loads is what a step's retry policy reads.
-/// A hardcoded `false` here would let the sync record a classification its own
-/// document contradicts, which is the state this arm used to write.
+/// marks the tool impure, and the entry a run loads is what a step's retry
+/// policy reads. A hardcoded pure value here would let the sync record a
+/// classification its own document contradicts, which is the state this arm used
+/// to write.
 #[cfg(feature = "media-tagger")]
 #[test]
 fn fetched_none_stamps_the_runtime_its_entry_declares() {
@@ -187,8 +188,8 @@ fn fetched_none_stamps_the_runtime_its_entry_declares() {
     let spec =
         generated_doc.tools.get("mediapm.tools.media-tagger").expect("the arm writes the entry");
     assert_eq!(
-        spec.runtime.impure,
-        Some(true),
+        spec.runtime.pure,
+        Some(false),
         "the tagger reaches the network, so the definition it is written from is impure",
     );
 }
@@ -1197,7 +1198,7 @@ async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
     let expected =
         build_tool_spec("media-tag-edit", BTreeMap::new(), &BTreeMap::new(), limits).runtime();
     let synced_runtime = &synced.tools[key].runtime;
-    assert_eq!(synced_runtime.impure, expected.impure, "media-tag-edit impure after sync");
+    assert_eq!(synced_runtime.pure, expected.pure, "media-tag-edit pure after sync");
     assert_eq!(
         synced_runtime.max_concurrent_calls, expected.max_concurrent_calls,
         "media-tag-edit max_concurrent_calls after sync"
@@ -1254,7 +1255,7 @@ async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
         let expected =
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
         let actual = &synced.tools[key].runtime;
-        assert_eq!(actual.impure, expected.impure, "{tool_id} impure after sync");
+        assert_eq!(actual.pure, expected.pure, "{tool_id} pure after sync");
         assert_eq!(
             actual.max_concurrent_calls, expected.max_concurrent_calls,
             "{tool_id} max_concurrent_calls after sync"
@@ -1280,7 +1281,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).into_spec();
         spec.name.clone_from(&key);
         // Simulate stale policy left behind by an older build.
-        spec.runtime.impure = Some(false);
+        spec.runtime.pure = Some(true);
         spec.runtime.max_concurrent_calls = Some(99);
         spec.runtime.max_retries = 99;
         doc.tools.insert(key.clone(), spec);
@@ -1297,7 +1298,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
         let stamped = &doc.tools[&key];
         let expected =
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
-        assert_eq!(stamped.runtime.impure, expected.impure, "{tool_id} impure");
+        assert_eq!(stamped.runtime.pure, expected.pure, "{tool_id} pure");
         assert_eq!(
             stamped.runtime.max_concurrent_calls, expected.max_concurrent_calls,
             "{tool_id} max_concurrent_calls"
@@ -1561,7 +1562,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         "sd".to_owned(),
         serde_json::json!({
             "runtime": {
-                "impure": true,
+                "pure": false,
                 "inherited_env_vars": ["EXTRA_VAR"],
                 "max_concurrent_calls": 2,
                 "max_retries": 7
@@ -1593,7 +1594,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         .find(|key| managed_tool_logical_id(key) == "sd")
         .expect("sd entry exists");
     let runtime = &synced.tools[key].runtime;
-    assert_eq!(runtime.impure, Some(true), "impure override should win");
+    assert_eq!(runtime.pure, Some(false), "pure override should win (forced impure)");
     assert!(
         runtime.inherited_env_vars.contains(&"EXTRA_VAR".to_string()),
         "env union keeps user var"
@@ -1717,23 +1718,23 @@ async fn user_runtime_override_reaches_builtin_spec() {
     let spec = synced.tools.get("import@v1").expect("import builtin spec exists");
     assert_eq!(spec.runtime.max_retries, 9, "override should apply to builtin");
     assert!(spec.runtime.inherited_env_vars.contains(&"IMPORT_EXTRA".to_string()));
-    // D17: generated doc carries no impure unless overridden.
+    // D17: generated doc carries no pure override unless overridden.
     assert_eq!(
-        spec.runtime.impure, None,
-        "builtin impure should not be restated unless overridden"
+        spec.runtime.pure, None,
+        "builtin pure override should not be restated unless overridden"
     );
 }
 
-/// Generated doc for a builtin carries no `impure` unless overridden.
+/// Generated doc for a builtin carries no `pure` override unless overridden.
 #[test]
-fn generated_doc_builtin_has_no_impure_unless_overridden() {
+fn generated_doc_builtin_has_no_pure_unless_overridden() {
     let mut generated_doc = NickelDocument::default();
     crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
     for builtin in mediapm_conductor::tools::production_builtins() {
         let spec = generated_doc.tools.get(builtin.builtin_id).expect("builtin registered");
         assert_eq!(
-            spec.runtime.impure, None,
-            "builtin {} should not carry impure unless overridden",
+            spec.runtime.pure, None,
+            "builtin {} should not carry pure override unless overridden",
             builtin.builtin_id
         );
     }
@@ -1764,9 +1765,9 @@ fn tool_runtime_override_rejects_mediapm_owned_fields() {
     assert!(err.contains("unknown field"), "payload_staging must be rejected: {err}");
 }
 
-/// A mediapm runtime override can set `impure=false` for an impure builtin.
+/// A mediapm runtime override can set `pure=true` for an impure builtin.
 #[test]
-fn runtime_override_can_set_impure_false_for_impure_builtin() {
+fn runtime_override_can_set_pure_true_for_impure_builtin() {
     let mut generated_doc = NickelDocument::default();
     crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
 
@@ -1777,7 +1778,7 @@ fn runtime_override_can_set_impure_false_for_impure_builtin() {
     assert!(export.is_impure, "test requires export builtin to be impure");
 
     let tool_req: crate::config::ToolRequirement = serde_json::from_value(serde_json::json!({
-        "runtime": { "impure": false }
+        "runtime": { "pure": true }
     }))
     .expect("parse tool requirement");
 
@@ -1790,8 +1791,8 @@ fn runtime_override_can_set_impure_false_for_impure_builtin() {
 
     let spec = generated_doc.tools.get(export_id).expect("export spec exists");
     assert_eq!(
-        spec.runtime.impure,
-        Some(false),
-        "override must set impure=false on impure builtin and carry it in generated spec"
+        spec.runtime.pure,
+        Some(true),
+        "override must set pure=true on impure builtin and carry it in generated spec"
     );
 }

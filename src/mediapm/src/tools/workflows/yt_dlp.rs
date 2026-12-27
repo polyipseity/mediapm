@@ -867,7 +867,7 @@ pub(crate) fn build_yt_dlp_spec(
         build_yt_dlp_inputs(),
         build_yt_dlp_outputs(),
         build_yt_dlp_default_input_defaults(),
-        true, // impure — yt-dlp requires network
+        false, // pure=false: yt-dlp requires network
     );
     // yt-dlp is the one tool that overrides both policies: a download must not
     // run beside another one, and a failed download must not silently repeat a

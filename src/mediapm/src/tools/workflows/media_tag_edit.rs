@@ -160,7 +160,7 @@ pub(crate) fn build_media_tag_edit_spec(
         inputs,
         default_inputs,
         outputs,
-        runtime: ToolRuntime { impure: Some(false), content_map, ..ToolRuntime::default() },
+        runtime: ToolRuntime { pure: Some(true), content_map, ..ToolRuntime::default() },
     })
 }
 
@@ -192,7 +192,7 @@ mod tests {
         assert!(matches!(spec.kind, ToolKindSpec::Executable { .. }));
         assert_eq!(spec.name, MEDIA_TAG_EDIT_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4);
-        assert_eq!(runtime.impure, Some(false));
+        assert_eq!(runtime.pure, Some(true));
         assert!(spec.inputs[INPUT_CONTENT].required);
         assert!(!spec.inputs.contains_key("tag_payload_content"));
         assert!(!spec.inputs[INPUT_COVER_ART_CONTENT].required);

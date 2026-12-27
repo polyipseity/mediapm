@@ -26,7 +26,7 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 14;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 15;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -313,9 +313,9 @@ pub(crate) struct ToolRuntimeLatest {
     /// Content map.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) content_map: BTreeMap<String, String>,
-    /// Impure flag. `None` means "use the kind default".
+    /// Explicit purity override. `None` means "use the kind default".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) impure: Option<bool>,
+    pub(crate) pure: Option<bool>,
     /// Inherited env var names to resolve from host environment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) inherited_env_vars: Vec<String>,
@@ -934,9 +934,6 @@ pub(crate) struct WorkflowSpecLatest {
     /// Description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
-    /// Impure flag.
-    #[serde(default)]
-    pub(crate) impure: bool,
     /// Ordered steps.
     #[serde(default)]
     pub(crate) steps: Vec<WorkflowStepSpecLatest>,
@@ -1455,7 +1452,7 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
 fn tool_runtime_from_latest(rt: ToolRuntimeLatest) -> ToolRuntime {
     ToolRuntime {
         content_map: rt.content_map,
-        impure: rt.impure,
+        pure: rt.pure,
         inherited_env_vars: rt.inherited_env_vars,
         max_concurrent_calls: rt.max_concurrent_calls,
         max_retries: rt.max_retries.unwrap_or(DEFAULT_TOOL_MAX_RETRIES),
@@ -1488,7 +1485,7 @@ fn tool_runtime_to_latest(rt: ToolRuntime, document_default: PayloadStaging) -> 
     let resolved = rt.payload_staging.resolve(document_default);
     ToolRuntimeLatest {
         content_map: rt.content_map,
-        impure: rt.impure,
+        pure: rt.pure,
         inherited_env_vars: rt.inherited_env_vars,
         max_concurrent_calls: rt.max_concurrent_calls,
         max_retries: (rt.max_retries != DEFAULT_TOOL_MAX_RETRIES).then_some(rt.max_retries),
@@ -1502,7 +1499,6 @@ fn workflow_spec_from_latest(spec: WorkflowSpecLatest) -> Result<WorkflowSpec, C
         name: spec.name,
         display_name: spec.display_name,
         description: spec.description,
-        impure: spec.impure,
         steps: spec.steps.into_iter().map(step_spec_from_latest).collect::<Result<Vec<_>, _>>()?,
     })
 }
@@ -1512,7 +1508,6 @@ fn workflow_spec_to_latest(spec: WorkflowSpec) -> WorkflowSpecLatest {
         name: spec.name,
         display_name: spec.display_name,
         description: spec.description,
-        impure: spec.impure,
         steps: spec.steps.into_iter().map(step_spec_to_latest).collect(),
     }
 }
@@ -1912,7 +1907,6 @@ mod tests {
                 name: "test.workflow".to_string(),
                 description: None,
                 display_name: None,
-                impure: false,
                 steps: vec![WorkflowStepSpec {
                     id: "step-0".to_string(),
                     tool: "import".to_string(),
@@ -1987,7 +1981,7 @@ mod tests {
                         )]),
                         runtime: ToolRuntime {
                             content_map: BTreeMap::new(),
-                            impure: Some(true),
+                            pure: Some(false),
                             inherited_env_vars: Vec::new(),
                             max_concurrent_calls: Some(2),
                             max_retries: 1,
@@ -2085,10 +2079,9 @@ mod tests {
 
         let err = serde_json::from_value::<ToolRuntimeLatest>(serde_json::json!({
             "impure": true,
-            "bogus_field": 1,
         }))
-        .expect_err("unknown ToolRuntimeLatest field must be rejected");
-        assert!(format!("{err}").contains("bogus_field"));
+        .expect_err("legacy impure field must be rejected in latest ToolRuntimeLatest");
+        assert!(format!("{err}").contains("impure"));
 
         let err = serde_json::from_value::<OutputCaptureSpecLatest>(serde_json::json!({
             "name": "out",

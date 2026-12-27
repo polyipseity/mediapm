@@ -3633,7 +3633,6 @@ mod tests {
             name: "mediapm.media.test".to_string(),
             display_name: None,
             description: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 id: INFOJSON_STEP_ID.to_string(),
                 tool: "yt-dlp".to_string(),
@@ -3856,7 +3855,6 @@ mod tests {
             name: workflow_name.to_string(),
             display_name: None,
             description: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 id: step_id.to_string(),
                 tool: "yt-dlp".to_string(),
@@ -3895,7 +3893,7 @@ mod tests {
                 default_inputs: BTreeMap::new(),
                 runtime: ToolRuntime {
                     content_map: BTreeMap::new(),
-                    impure: Some(true),
+                    pure: Some(false),
                     payload_staging: ConfigPayloadStaging::Inherit,
                     ..ToolRuntime::default()
                 },
@@ -5090,7 +5088,6 @@ mod tests {
             name: managed_workflow_name("youtube.dQw4w9WgXcQ"),
             description: None,
             display_name: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
@@ -5318,7 +5315,6 @@ mod tests {
             name: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
             display_name: None,
             description: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
@@ -5467,7 +5463,6 @@ mod tests {
             name: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
             display_name: None,
             description: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),

@@ -1288,14 +1288,14 @@ fn ensure_prefixed_tool_alias(
 /// Applies a mediapm per-tool runtime override onto a conductor tool runtime.
 ///
 /// Merge rules (D18/R): per-field override over preset/registry default;
-/// `inherited_env_vars` union, sorted and deduped; `impure` explicit wins;
+/// `inherited_env_vars` union, sorted and deduped; explicit `pure` override wins;
 /// `max_concurrent_calls`/`max_retries` override verbatim. `content_map` and
 /// `payload_staging` are mediapm-owned and never touched.
 fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::ToolRequirement) {
     let o = &tool_req.runtime;
-    match o.impure {
-        crate::config::ImpureOverride::Inherit => {}
-        crate::config::ImpureOverride::Set(v) => runtime.impure = Some(v),
+    match o.pure {
+        crate::config::PureOverride::Inherit => {}
+        crate::config::PureOverride::Set(v) => runtime.pure = Some(v),
     }
     if !o.inherited_env_vars.is_empty() {
         let mut merged: BTreeSet<String> = runtime.inherited_env_vars.iter().cloned().collect();
@@ -1379,7 +1379,7 @@ fn stamp_preset_policy(
     let Some(entry) = generated_doc.tools.get_mut(&key) else {
         return;
     };
-    entry.runtime.impure = preset_runtime.impure;
+    entry.runtime.pure = preset_runtime.pure;
     entry.runtime.inherited_env_vars.clone_from(&preset_runtime.inherited_env_vars);
     entry.runtime.max_concurrent_calls = preset_runtime.max_concurrent_calls;
     entry.runtime.max_retries = preset_runtime.max_retries;
@@ -1426,7 +1426,7 @@ fn apply_runtime_override_to_doc_entry(
     if let Some(entry) = generated_doc.tools.get_mut(&key) {
         // Reset only overrideable fields; keep mediapm-owned content_map/payload_staging.
         let defaults = ToolRuntime::default();
-        entry.runtime.impure = defaults.impure;
+        entry.runtime.pure = defaults.pure;
         entry.runtime.inherited_env_vars = defaults.inherited_env_vars;
         entry.runtime.max_concurrent_calls = defaults.max_concurrent_calls;
         entry.runtime.max_retries = defaults.max_retries;

@@ -578,15 +578,16 @@ pub struct ToolRuntime {
     /// conflicts where two entries would write the same file path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub content_map: ToolContentMap,
-    /// Whether this tool performs impure (side-effecting) operations.
+    /// Explicit purity override for this tool.
     ///
     /// `None` means "use the kind default": builtin tools resolve to the
-    /// registry's declared impurity, executable tools resolve to `false`. An
-    /// explicit value wins. Resolution happens before identity derivation so
+    /// registry's declared purity/impurity, executable tools resolve to pure.
+    /// An explicit value wins. `Some(true)` forces pure, `Some(false)` forces
+    /// impure. Resolution happens before identity derivation so
     /// retries/provenance see the resolved value; keeping `None` distinct from
     /// `Some(false)` preserves "absent" in serialized documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub impure: Option<bool>,
+    pub pure: Option<bool>,
     /// Environment variable names to inherit from the host process.
     ///
     /// These are resolved at `to_unified()` time against the current host
@@ -626,7 +627,7 @@ impl Default for ToolRuntime {
     fn default() -> Self {
         Self {
             content_map: BTreeMap::new(),
-            impure: None,
+            pure: None,
             inherited_env_vars: Vec::new(),
             max_concurrent_calls: None,
             // Three retries is the documented default and the only reason this is
@@ -1367,7 +1368,7 @@ pub struct ToolSpec {
     /// Declared output specifications for this tool keyed by output name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, OutputCaptureSpec>,
-    /// Runtime configuration (`content_map`, impure, concurrency, retry, etc.).
+    /// Runtime configuration (`content_map`, pure override, concurrency, retry, etc.).
     #[serde(default)]
     pub runtime: ToolRuntime,
 }
@@ -1375,12 +1376,13 @@ pub struct ToolSpec {
 impl ToolSpec {
     /// Returns the effective impurity for this tool.
     ///
-    /// An explicit `runtime.impure` wins. Otherwise builtins use the
-    /// registry's declared impurity and executable tools default to pure.
+    /// An explicit `runtime.pure` override wins (`true` => pure, `false` =>
+    /// impure). Otherwise builtins use the registry's declared impurity and
+    /// executable tools default to pure.
     #[must_use]
     pub fn effective_impure(&self) -> bool {
-        if let Some(explicit) = self.runtime.impure {
-            return explicit;
+        if let Some(pure) = self.runtime.pure {
+            return !pure;
         }
         match &self.kind {
             ToolKindSpec::Builtin { builtin_id } => {
@@ -1417,9 +1419,6 @@ pub struct WorkflowSpec {
     /// preserved per name at save time from the file being overwritten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Whether this workflow contains impure (side-effecting) steps.
-    #[serde(default)]
-    pub impure: bool,
     /// Ordered list of workflow steps before topological sorting.
     #[serde(default)]
     pub steps: Vec<WorkflowStepSpec>,
@@ -1686,7 +1685,7 @@ mod tests {
     #[test]
     fn tool_runtime_defaults() {
         let rt = ToolRuntime::default();
-        assert_eq!(rt.impure, None);
+        assert_eq!(rt.pure, None);
         assert_eq!(rt.max_retries, DEFAULT_TOOL_MAX_RETRIES);
         assert_eq!(rt.max_concurrent_calls, None);
         assert!(rt.content_map.is_empty());

@@ -291,7 +291,6 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
             name: "default".to_string(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![metadata_step, writer_step],
         }],
         ..NickelDocument::default()

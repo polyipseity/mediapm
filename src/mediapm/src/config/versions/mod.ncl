@@ -5,9 +5,9 @@
 # into the current version's module.  Version-local contracts and migration
 # edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`, `v5.ncl`,
 # `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, `v11.ncl`, `v12.ncl`,
-# `v13.ncl`, `v14.ncl`, `v15.ncl`, `v16.ncl`, `v17.ncl`, and `v18.ncl` (each
-# version file owns the migration into that version; this module only
-# dispatches).
+# `v13.ncl`, `v14.ncl`, `v15.ncl`, `v16.ncl`, `v17.ncl`, `v18.ncl`, and
+# `v19.ncl` (each version file owns the migration into that version; this
+# module only dispatches).
 #
 # STRICT VERSION SEPARATION: this is the only cross-version file.  It holds
 # only the registry (version guards, `current_version`, `supported_versions`,
@@ -32,6 +32,7 @@ let v15_migration = import "v15.ncl" in
 let v16_migration = import "v16.ncl" in
 let v17_migration = import "v17.ncl" in
 let v18_migration = import "v18.ncl" in
+let v19_migration = import "v19.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
@@ -51,12 +52,12 @@ let DocumentEnvelopeContract = {
 in
 
 # ||| Numeric predicate accepting exactly the currently supported document
-# versions (1 through 18).  Built with `std.contract.from_predicate` so it can
+# versions (1 through 19).  Built with `std.contract.from_predicate` so it can
 # be applied with `|` (a plain function used as a contract would receive the
 # contract label instead of the value).
 let SupportedVersion_pred =
   std.contract.from_predicate (
-    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13 || version == 14 || version == 15 || version == 16 || version == 17 || version == 18
+    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13 || version == 14 || version == 15 || version == 16 || version == 17 || version == 18 || version == 19
   )
 in
 
@@ -455,7 +456,7 @@ in
 
 # ||| Migration edge over the whole supported set: the V18 hops wrap the
 # ||| V17 registry, so every pair keeps one implementation.
-let migrate_to_fn = fun target_version data =>
+let migrate_to_through_v18_fn = fun target_version data =>
   let version = data.version | SupportedVersion_pred in
   let target = target_version | SupportedVersion_pred in
   if version == 18 && target == 18 then
@@ -466,6 +467,21 @@ let migrate_to_fn = fun target_version data =>
     v18_migration.migrate_v17_to_v18 (migrate_to_through_v17_fn 17 data)
   else
     migrate_to_through_v17_fn target data
+in
+
+# ||| Migration edge over the whole supported set: the V19 hops wrap the
+# ||| V18 registry, so every pair keeps one implementation.
+let migrate_to_fn = fun target_version data =>
+  let version = data.version | SupportedVersion_pred in
+  let target = target_version | SupportedVersion_pred in
+  if version == 19 && target == 19 then
+    data
+  else if version == 19 then
+    migrate_to_through_v18_fn target (v18_migration.migrate_v19_to_v18 data)
+  else if target == 19 then
+    v19_migration.migrate_v18_to_v19 (migrate_to_through_v18_fn 18 data)
+  else
+    migrate_to_through_v18_fn target data
 in
 
 # Record-field shorthand (`{ VersionContract, }`) self-references the field
@@ -480,12 +496,12 @@ let _document_envelope_contract = DocumentEnvelopeContract in
   DocumentEnvelopeContract = _document_envelope_contract,
 
   SupportedVersion = SupportedVersion_pred,
-  current_version = (18 | SupportedVersion_pred),
-  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+  current_version = (19 | SupportedVersion_pred),
+  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
 
   migrate_to = migrate_to_fn,
 
-  # ||| Unversioned aliases resolve to the active (V18) module.
-  validate_document = v18_migration.validate_document_v18,
-  envelope_contract = v18_migration.envelope_contract_v18,
+  # ||| Unversioned aliases resolve to the active (V19) module.
+  validate_document = v19_migration.validate_document_v19,
+  envelope_contract = v19_migration.envelope_contract_v19,
 }

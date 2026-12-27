@@ -691,7 +691,7 @@ pub(crate) fn build_media_tagger_spec(
         default_inputs: build_media_tagger_default_inputs(),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
-            impure: Some(true),
+            pure: Some(false),
             max_concurrent_calls: Some(1),
             content_map,
             inherited_env_vars: vec![
@@ -778,11 +778,7 @@ mod tests {
         );
         assert_eq!(spec.name, MEDIA_TAGGER_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
-        assert_eq!(
-            runtime.impure,
-            Some(true),
-            "tagging reaches the network, so the step is impure"
-        );
+        assert_eq!(runtime.pure, Some(false), "tagging reaches the network, so the step is impure");
         assert_eq!(
             runtime.max_concurrent_calls,
             Some(1),

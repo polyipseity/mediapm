@@ -60,13 +60,7 @@ fn step_with_input(id: &str, tool: &str, key: &str, value: &str) -> WorkflowStep
 }
 
 fn workflow(name: &str, steps: Vec<WorkflowStepSpec>) -> WorkflowSpec {
-    WorkflowSpec {
-        name: name.to_string(),
-        description: None,
-        display_name: None,
-        impure: false,
-        steps,
-    }
+    WorkflowSpec { name: name.to_string(), description: None, display_name: None, steps }
 }
 
 #[test]
