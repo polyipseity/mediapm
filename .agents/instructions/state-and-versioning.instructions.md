@@ -17,7 +17,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 ## Conventions
 
 - Integer `version` only (`1,2,...`); no decimal markers or `v1.0.schema.json`. Versions are contract epochs; new shipped contracts start at `1`.
-- Legacy pre-integer data decodes, migrates forward, persists as current integer version. History is one file per major (`v1.ncl`, ...); explicit integer migration edges. Each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`).
+- Legacy pre-integer data decodes, migrates forward, persists as current integer version. History is one file per major (`v1.ncl`, ...); explicit integer migration edges. each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`).
 - Deterministic selection: exact validates; older migrates stepwise; unsupported/future fails fast (never clamp).
 
 ## Strictness
