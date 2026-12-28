@@ -202,6 +202,7 @@ pub fn ensure_global_directory_layout_with_overrides(
             .ok_or_else(|| {
             anyhow::anyhow!("cannot resolve global cache root or user config directory")
         })?;
+    migrate_legacy_cache_layout(&paths.user_cache_dir)?;
     std::fs::create_dir_all(paths.tool_cache_store_dir()).map_err(|source| {
         anyhow::anyhow!(
             "creating global tool cache store '{}' failed: {source}",
@@ -217,6 +218,60 @@ pub fn ensure_global_directory_layout_with_overrides(
         },
     )?;
     Ok(paths)
+}
+
+fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
+    let legacy = user_cache_dir.join("cache");
+    if !legacy.is_dir() {
+        return Ok(());
+    }
+    for name in ["tools.json", "tool_metadata.json"] {
+        let from = legacy.join(name);
+        let to = user_cache_dir.join(name);
+        if from.is_file() && !to.exists() {
+            if let Err(_) = std::fs::rename(&from, &to) {
+                std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)).map_err(
+                    |source| {
+                        anyhow::anyhow!(
+                            "migrating legacy cache file '{}' failed: {source}",
+                            from.display()
+                        )
+                    },
+                )?;
+            }
+        }
+    }
+    let legacy_store = legacy.join("store");
+    let new_store = user_cache_dir.join("store");
+    if legacy_store.is_dir() && !new_store.exists() {
+        if let Err(_) = std::fs::rename(&legacy_store, &new_store) {
+            copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
+                anyhow::anyhow!(
+                    "migrating legacy cache store '{}' failed: {source}",
+                    legacy_store.display()
+                )
+            })?;
+            let _ = std::fs::remove_dir_all(&legacy_store);
+        }
+    }
+    let _ = std::fs::remove_dir(&legacy);
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    std::fs::remove_dir_all(src)?;
+    Ok(())
 }
 
 /// Opens the user-level tool cache **without** the background prune loop.
