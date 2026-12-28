@@ -1725,7 +1725,7 @@ where
         crate::gc::StateGcOutcome::Paused { cursor } => {
             let schema_ref = Some(mediapm_utils::path::relative_json_ref(
                 cursor_path,
-                &paths.conductor_schema_dir.join("maintenance").join("v1.schema.json"),
+                &paths.conductor_schema_dir.join("conductor-maintenance").join("v1.schema.json"),
             ));
             if let Err(error) =
                 crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)

@@ -2767,7 +2767,7 @@ mod tests {
         let custom_schema = root
             .path()
             .join("custom-schema-dir")
-            .join("cache-media-tagger-index")
+            .join("cache-media-tagger-network-index")
             .join("v1.schema.json");
         std::fs::create_dir_all(custom_schema.parent().expect("schema parent"))
             .expect("create custom schema dir");

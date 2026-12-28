@@ -476,7 +476,7 @@ fn metadata_cache_schema_ref(paths: &MediaPmPaths) -> Option<String> {
     paths.schema_export_dir.as_ref().map(|d| {
         mediapm_utils::path::relative_json_ref(
             &paths.workspace_mediapm_cache_dir().join("metadata.json"),
-            &d.join("cache-metadata").join("v2.schema.json"),
+            &d.join("cache-workspace-metadata").join("v2.schema.json"),
         )
     })
 }

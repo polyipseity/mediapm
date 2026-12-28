@@ -183,6 +183,13 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
+            name: "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+            default: "",
+            doc: "tagger network cache index schema file path exported for payload ${env.*} resolution; derived/exported by mediapm.",
+            group: EnvVarGroup::Core,
+            scope: EnvVarScope::Runtime,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_AUTH_FILE",
             default: "",
             doc: "Workspace auth file path (`auth.file`). Default: `.mediapm/auth.json`; also exported for payload `${env.*}` resolution.",
@@ -273,6 +280,7 @@ mod tests {
             "MEDIAPM_USER_CONFIG_DIR",
             "MEDIAPM_OAUTH_CALLBACK_PORT",
             "MEDIAPM_TAGGER_CACHE_DIR",
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
             "MEDIAPM_AUTH_FILE",
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",

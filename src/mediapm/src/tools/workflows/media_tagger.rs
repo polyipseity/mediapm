@@ -440,6 +440,10 @@ fn build_media_tagger_metadata_inputs(
         "auth_file".to_string(),
         InputBinding::String("${env.MEDIAPM_AUTH_FILE}".to_string()),
     );
+    inputs.insert(
+        "cache_index_schema_file".to_string(),
+        InputBinding::String("${env.MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE}".to_string()),
+    );
     inputs
 }
 
@@ -607,6 +611,7 @@ pub(crate) fn build_media_tagger_spec(
     let accepted_inputs = [
         "acoustid_endpoint",
         "cache_dir",
+        "cache_index_schema_file",
         "cache_expiry_seconds",
         "caa_approved_only",
         "caa_endpoint",
@@ -700,6 +705,7 @@ pub(crate) fn build_media_tagger_spec(
             inherited_env_vars: vec![
                 "MEDIAPM_TAGGER_CACHE_DIR".to_string(),
                 "MEDIAPM_AUTH_FILE".to_string(),
+                "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE".to_string(),
             ],
             ..ToolRuntime::default()
         },
@@ -931,6 +937,58 @@ mod tests {
         assert!(
             inputs.get("auth_file").is_some_and(|v| matches!(v, mediapm_conductor::InputBinding::String(s) if s.starts_with("${env."))),
             "auth_file must be an environment reference, not a literal path"
+        );
+    }
+
+    /// The tagger cache index schema path travels as an inherited env ref (never key material).
+    #[test]
+    fn the_spec_and_metadata_inputs_wire_cache_index_schema_file() {
+        let (spec, _runtime) =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+        assert!(
+            spec.inputs.contains_key("cache_index_schema_file"),
+            "media-tagger spec must declare cache_index_schema_file input"
+        );
+        assert!(
+            spec.runtime
+                .inherited_env_vars
+                .iter()
+                .any(|name| name == "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE"),
+            "media-tagger spec must inherit MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE: {:?}",
+            spec.runtime.inherited_env_vars
+        );
+        let ToolKindSpec::Executable { command, .. } = spec.kind else {
+            panic!("expected executable tool kind");
+        };
+        let joined = command.join(" ");
+        assert!(
+            joined.contains("--cache-index-schema-file"),
+            "command must forward cache_index_schema_file: {joined}"
+        );
+        assert!(
+            joined.contains("inputs.cache_index_schema_file"),
+            "command must reference cache_index_schema_file input: {joined}"
+        );
+
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "/workspace/cache/media-tagger",
+            &MediaIdentifiers::default(),
+        );
+        assert_eq!(
+            inputs.get("cache_index_schema_file").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                mediapm_conductor::InputBinding::Vec(_) => None,
+            }),
+            Some("${env.MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE}"),
+            "cache_index_schema_file must be the inherited env ref, not a literal path"
         );
     }
 

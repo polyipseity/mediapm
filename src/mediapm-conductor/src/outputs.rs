@@ -167,7 +167,7 @@ const STEP_OUTPUT_MANIFEST_FILE: &str = "manifest.json";
 /// schema directory.
 #[must_use]
 pub(crate) fn step_output_manifest_schema_file(schema_dir: &Path) -> PathBuf {
-    schema_dir.join("step-outputs").join("v1.schema.json")
+    schema_dir.join("step-output-manifest").join("v1.schema.json")
 }
 
 /// JSON Schema for the step-output run manifest (v1).
