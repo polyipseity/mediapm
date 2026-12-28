@@ -875,7 +875,7 @@ mod tests {
         crate::export_config_contracts(Some(&schema_root), None).expect("export schemas");
 
         let cache_file = cache_dir.join(CACHE_FILE_NAME);
-        let schema_file = schema_root.join("cache-metadata/v2.schema.json");
+        let schema_file = schema_root.join("cache-workspace-metadata/v2.schema.json");
         let schema_ref = mediapm_utils::path::relative_json_ref(&cache_file, &schema_file);
 
         let cache = MetadataCache::open_with_ttl_and_schema(

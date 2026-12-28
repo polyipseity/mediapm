@@ -1113,8 +1113,8 @@ fn normalize_index_file_name(value: &str) -> String {
 /// Persisted cache index file envelope (`*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm conductor cache index v2",
-    description = "Conductor cache index (version 2). Generated schema; this file is machine-managed."
+    title = "mediapm user cache index v2",
+    description = "Generic structure of a mediapm user cache index (version 2). Exporters apply domain-specific names and descriptions."
 )]
 struct CacheIndex {
     /// JSON Schema reference (relative path). Accepted and emitted by conductor.
@@ -1170,8 +1170,8 @@ struct CacheIndexEntry {
 /// field and migrates rows to v2.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm conductor cache index v1",
-    description = "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
+    title = "mediapm user cache index v1",
+    description = "Generic structure of a mediapm user cache index (version 1, historical). Exporters apply domain-specific names and descriptions."
 )]
 struct CacheIndexV1Schema {
     /// Envelope version marker (1).
@@ -1184,30 +1184,21 @@ struct CacheIndexV1Schema {
 fn cache_index_v1_json_schema_value() -> serde_json::Value {
     let mut value = serde_json::to_value(schemars::schema_for!(CacheIndexV1Schema))
         .expect("cache index v1 schema serializes");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "title".to_owned(),
-            serde_json::Value::String("mediapm conductor cache index v1".to_owned()),
+    if let Some(properties) = value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("properties"))
+        .and_then(|v| v.as_object_mut())
+    {
+        properties.insert(
+            "version".to_owned(),
+            serde_json::json!({
+                "type": "integer",
+                "const": 1,
+                "format": "uint32",
+                "minimum": 0,
+                "description": "Envelope version marker (1)."
+            }),
         );
-        object.insert(
-            "description".to_owned(),
-            serde_json::Value::String(
-                "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
-                    .to_owned(),
-            ),
-        );
-        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
-            properties.insert(
-                "version".to_owned(),
-                serde_json::json!({
-                    "type": "integer",
-                    "const": 1,
-                    "format": "uint32",
-                    "minimum": 0,
-                    "description": "Envelope version marker (1)."
-                }),
-            );
-        }
     }
     value
 }
@@ -1215,38 +1206,58 @@ fn cache_index_v1_json_schema_value() -> serde_json::Value {
 fn cache_index_v2_json_schema_value() -> serde_json::Value {
     let mut value = serde_json::to_value(schemars::schema_for!(CacheIndex))
         .expect("cache index v2 schema serializes");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "title".to_owned(),
-            serde_json::Value::String("mediapm conductor cache index v2".to_owned()),
+    if let Some(properties) = value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("properties"))
+        .and_then(|v| v.as_object_mut())
+    {
+        properties.insert(
+            "version".to_owned(),
+            serde_json::json!({
+                "type": "integer",
+                "const": 2,
+                "format": "uint32",
+                "minimum": 0,
+                "description": "Envelope version marker."
+            }),
         );
-        object.insert(
-            "description".to_owned(),
-            serde_json::Value::String(
-                "Conductor cache index (version 2). Generated schema; this file is machine-managed."
-                    .to_owned(),
-            ),
-        );
-        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
-            properties.insert(
-                "version".to_owned(),
-                serde_json::json!({
-                    "type": "integer",
-                    "const": 2,
-                    "format": "uint32",
-                    "minimum": 0,
-                    "description": "Envelope version marker."
-                }),
-            );
-        }
     }
     value
 }
 
-/// Returns JSON Schemas for every readable cache index version.
+/// Returns generic JSON Schemas for every readable user cache index version.
+///
+/// The schemas describe the structural cache-index envelope only. Callers that
+/// export a persisted index file must set a domain-specific title and
+/// description naming the owning scope and exact data path.
 #[must_use]
 pub fn cache_index_json_schema_values() -> Vec<(u32, serde_json::Value)> {
     vec![(1, cache_index_v1_json_schema_value()), (2, cache_index_v2_json_schema_value())]
+}
+
+/// Returns JSON Schemas for every readable user cache index version with
+/// caller-supplied domain metadata.
+#[must_use]
+pub fn cache_index_json_schema_values_with_metadata(
+    title_prefix: &str,
+    description: &str,
+) -> Vec<(u32, serde_json::Value)> {
+    cache_index_json_schema_values()
+        .into_iter()
+        .map(|(version, mut value)| {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "title".to_owned(),
+                    serde_json::Value::String(format!("{title_prefix} v{version}")),
+                );
+                object.insert(
+                    "description".to_owned(),
+                    serde_json::Value::String(description.to_owned()),
+                );
+            }
+            (version, value)
+        })
+        .collect()
 }
 
 /// Loads one index file from disk asynchronously, falling back to an empty

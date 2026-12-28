@@ -1206,10 +1206,9 @@ fn media_tool_media_tagger_options(
         musicbrainz_endpoint: args.musicbrainz_endpoint,
         caa_endpoint: args.caa_endpoint,
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
-        cache_index_schema_file: paths
-            .schema_export_dir
-            .as_ref()
-            .map(|schema_dir| schema_dir.join("cache-media-tagger-index").join("v1.schema.json")),
+        cache_index_schema_file: paths.schema_export_dir.as_ref().map(|schema_dir| {
+            schema_dir.join("cache-media-tagger-http-index").join("v1.schema.json")
+        }),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
         use_cache: args.use_cache,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::parse(&args.write_tags)

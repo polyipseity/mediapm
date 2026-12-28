@@ -179,8 +179,8 @@ pub(super) struct CachedValue<T> {
 /// construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm media-tagger cache index v1",
-    description = "Media-tagger HTTP cache index (version 1). Generated schema; this file is machine-managed."
+    title = "mediapm media-tagger HTTP cache index v1",
+    description = "Mediapm-owned media-tagger HTTP cache index (index.json). Records freshness metadata for cached HTTP payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
 )]
 pub(super) struct MediaTaggerCacheIndex {
     /// JSON Schema reference (relative path). Accepted when present.
@@ -221,12 +221,12 @@ fn json_schema_value() -> serde_json::Value {
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "title".to_owned(),
-            serde_json::Value::String("mediapm media-tagger cache index v1".to_owned()),
+            serde_json::Value::String("mediapm media-tagger HTTP cache index v1".to_owned()),
         );
         object.insert(
             "description".to_owned(),
             serde_json::Value::String(
-                "Media-tagger HTTP cache index (version 1). Generated schema; this file is machine-managed."
+                "Mediapm-owned media-tagger HTTP cache index (index.json). Records freshness metadata for cached HTTP payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
                     .to_owned(),
             ),
         );
