@@ -366,7 +366,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         !paths.conductor_generated_ncl.exists(),
         "this fixture must not pre-create the generated document"
     );
-    let policy = crate::config::RuntimeStepOutputConfig { save: false, retention_seconds: None };
+    let policy = crate::config::RuntimeStepOutputConfig { enabled: false, retention_seconds: None };
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
     let runtime = runtime_with(
@@ -395,7 +395,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
         document.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
+        mediapm_conductor::config::StepOutputPolicy { enabled: false, retention_seconds: None },
         "the first written generated document must carry the caller's policy"
     );
 }
@@ -493,7 +493,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
                 ..Default::default()
             },
             step_outputs: crate::config::RuntimeStepOutputConfig {
-                save: false,
+                enabled: false,
                 retention_seconds: None,
             },
             ..Default::default()
@@ -552,8 +552,8 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             "        ttl_seconds = 86400,\n",
             "      }},\n",
             "      step_outputs = {{\n",
+            "        enabled = false,\n",
             "        retention_seconds = null,\n",
-            "        save = false,\n",
             "      }},\n",
             "    }},\n",
             "    paths = {{\n",
@@ -650,8 +650,9 @@ fn generated_runtime_states_defaults_explicitly() {
         "      instance_ttl_seconds = 86400,\n      maintenance_interval_seconds = 86400,",
         "      provisioned_tools = {\n        payload_staging_strategy = \"in_place\",",
         "        ttl_seconds = 86400,",
-        "      step_outputs = {\n        retention_seconds = 604800,",
-        "        save = true,",
+        "      step_outputs = {",
+        "        enabled = true,",
+        "        retention_seconds = 604800,",
         "        require_generated_format = true,",
         "        use_secret = true,",
         "      conductor_step_outputs_dir = \".mediapm/outputs\",",
@@ -1016,7 +1017,7 @@ fn mirror_runtime_states_the_full_runtime() {
     let runtime = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                save: false,
+                enabled: false,
                 retention_seconds: None,
             },
             ..Default::default()
@@ -1028,7 +1029,7 @@ fn mirror_runtime_states_the_full_runtime() {
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
         document.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
+        mediapm_conductor::config::StepOutputPolicy { enabled: false, retention_seconds: None },
         "the generated document must carry the effective policy, including never-expire"
     );
     assert_eq!(

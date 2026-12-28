@@ -607,7 +607,7 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
     let (mut service, _root, _cache) = service_with_cache(mediapm::MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                save: false,
+                enabled: false,
                 retention_seconds: Some(3600),
             },
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
@@ -639,7 +639,10 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
     let generated = read_generated_doc(&service);
     assert_eq!(
         generated.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: Some(3600) },
+        mediapm_conductor::config::StepOutputPolicy {
+            enabled: false,
+            retention_seconds: Some(3600)
+        },
         "the first written generated document must carry the resolved policy"
     );
     // The run folder is allocated before the run, so it exists even when the

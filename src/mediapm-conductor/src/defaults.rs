@@ -148,16 +148,16 @@ pub fn default_verify_strategies() -> Vec<VerifyTriggerStrategy> {
 pub const DEFAULT_OUTPUT_VARIANT: &str = "primary";
 
 /// Whether captured step outputs are written by default.
-pub const DEFAULT_STEP_OUTPUT_SAVE: bool = true;
+pub const DEFAULT_STEP_OUTPUTS_ENABLED: bool = true;
 
 /// Default retention for written step-output run directories, in seconds
 /// (seven days).
 pub const DEFAULT_STEP_OUTPUT_RETENTION_SECONDS: u64 = 604_800;
 
-/// Serde default for the step-output save switch.
+/// Serde default for the step-output enablement switch.
 #[must_use]
-pub const fn default_step_output_save() -> bool {
-    DEFAULT_STEP_OUTPUT_SAVE
+pub const fn default_step_outputs_enabled() -> bool {
+    DEFAULT_STEP_OUTPUTS_ENABLED
 }
 
 /// Serde default for the step-output retention in seconds.

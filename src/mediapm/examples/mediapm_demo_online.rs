@@ -1542,15 +1542,9 @@ fn configure_document_for_online_demo(
     // and the hermetic path must not fetch the real CAA (`save_images_to_tags`
     // gates CAA fetch/embedding; see media_tagger options). The online route
     // leaves `save_images_to_tags` at the tagger default.
+    // Source identifiers already declare the recording/release MBIDs; the tagger
+    // inherits them per key, so the step does not repeat them.
     let mut media_tagger_options = BTreeMap::from([
-        (
-            "musicbrainz_recording_id".to_string(),
-            TransformInputValue::String(DEMO_MEDIA_TAGGER_RECORDING_MBID.to_string()),
-        ),
-        (
-            "musicbrainz_release_id".to_string(),
-            TransformInputValue::String(DEMO_MEDIA_TAGGER_RELEASE_MBID.to_string()),
-        ),
         ("write_images".to_string(), TransformInputValue::String("none".to_string())),
         ("write_tags".to_string(), TransformInputValue::String("all".to_string())),
     ]);

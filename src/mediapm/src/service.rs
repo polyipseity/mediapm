@@ -270,7 +270,7 @@ fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError
     let cache_index_schema_file = effective_paths
         .schema_export_dir
         .as_ref()
-        .map(|schema_dir| schema_dir.join("cache-media-tagger-index").join("v1.schema.json"));
+        .map(|schema_dir| schema_dir.join("cache-media-tagger-http-index").join("v1.schema.json"));
     // SAFETY: single deterministic process-global values; callers needing
     // isolation hold the process-env lock.
     unsafe {
@@ -3353,6 +3353,7 @@ mod tests {
             domain: "tool_metadata".to_string(),
             index_file_name: "tool_metadata.json".to_string(),
             entry_ttl_seconds: 24 * 60 * 60,
+            index_schema_ref: None,
         };
         let cache = Cache::open(cache_root, &[domain]).await.expect("seed cache opens");
         let api_key = format!(

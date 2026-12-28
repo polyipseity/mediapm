@@ -150,20 +150,16 @@ pub struct Cli {
     /// override for `runtime.media_state_config`.
     #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIA_STATE_CONFIG)]
     pub media_state_config: Option<PathBuf>,
-    /// User-level tool download cache root for this run.
+    /// User-scope cache root directory for this run.
     ///
-    /// Overrides the default OS user cache directory (which holds `store/` and
-    /// `tools.json`). Set this to keep downloaded tools in an isolated
-    /// directory during tests or scripted runs.
-    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_TOOL_CACHE_DIR)]
-    pub user_tool_cache_dir: Option<PathBuf>,
-    /// User-scope config file path for this run.
+    /// Overrides the default OS cache directory (`<cache dir>/mediapm`).
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CACHE_DIR)]
+    pub user_cache_dir: Option<PathBuf>,
+    /// User-scope config root directory for this run.
     ///
-    /// Overrides the default platform config file
-    /// (`<config dir>/mediapm/config.json`). Set this to read or generate the
-    /// user-scope config at a specific location.
-    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CONFIG_FILE)]
-    pub user_config_file: Option<PathBuf>,
+    /// Overrides the default OS config directory (`<config dir>/mediapm`).
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_USER_CONFIG_DIR)]
+    pub user_config_dir: Option<PathBuf>,
     /// overrides the generic user cache entry TTL, in seconds: a cache domain
     /// without a dedicated TTL uses it, `0` makes every entry stale, and unset
     /// keeps the user config document's value (7 days when it says nothing).

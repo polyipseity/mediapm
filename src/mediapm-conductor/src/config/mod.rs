@@ -1078,15 +1078,18 @@ impl Serialize for VerifyOnReadConfig {
 
 /// Policy for the conductor-owned step-output directory.
 ///
-/// `save` decides whether a successful run's captured outputs are written, and
-/// `retention_seconds` how long written run directories are kept: `None` never
-/// expires them, and an absent field keeps the seven-day default.
+/// `enabled` decides whether a successful run's captured outputs are written,
+/// and `retention_seconds` how long written run directories are kept: `None`
+/// never expires them, and an absent field keeps the seven-day default.
+///
+/// This is boolean enablement, not [`SaveMode`] (`true | false | "full"`),
+/// which applies to output-capture and `external_data` save settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepOutputPolicy {
     /// Whether a successful run's captured outputs are written.
-    #[serde(default = "crate::defaults::default_step_output_save")]
-    pub save: bool,
+    #[serde(default = "crate::defaults::default_step_outputs_enabled")]
+    pub enabled: bool,
     /// Retention for written run directories, in seconds; `None` never expires.
     #[serde(default = "crate::defaults::default_step_output_retention_seconds")]
     pub retention_seconds: Option<u64>,
@@ -1095,7 +1098,7 @@ pub struct StepOutputPolicy {
 impl Default for StepOutputPolicy {
     fn default() -> Self {
         Self {
-            save: crate::defaults::DEFAULT_STEP_OUTPUT_SAVE,
+            enabled: crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED,
             retention_seconds: crate::defaults::default_step_output_retention_seconds(),
         }
     }

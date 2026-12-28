@@ -382,7 +382,7 @@ fn resolve_export_work(
     exclude_dir: Option<&Path>,
     warnings: &mut Vec<String>,
 ) -> ExportWork {
-    if work != ExportWork::AllCached || !policy.save || captured.is_empty() {
+    if work != ExportWork::AllCached || !policy.enabled || captured.is_empty() {
         return work;
     }
     match newest_recorded_outputs(outputs_root, exclude_dir, warnings) {
@@ -514,7 +514,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     );
 
     if work == ExportWork::Executed
-        && policy.save
+        && policy.enabled
         && !captured.is_empty()
         && let Some(run) = run
         && let Err(error) = write_run_outputs(
@@ -1144,7 +1144,7 @@ mod tests {
             &run_state,
             &names("w"),
             ExportWork::FailedOrBlocked,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             Some(&run),
         )
         .await;
@@ -1181,7 +1181,7 @@ mod tests {
             &captured_state,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: false, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: false, retention_seconds: Some(1) },
             Some(&unsaved_run),
         )
         .await;
@@ -1265,7 +1265,7 @@ mod tests {
             &cached_state,
             &names("w"),
             ExportWork::AllCached,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             Some(&cached_run),
         )
         .await;
@@ -1381,7 +1381,7 @@ mod tests {
             &empty,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: true, retention_seconds: None },
+            StepOutputPolicy { enabled: true, retention_seconds: None },
             Some(&prepared(&outputs_root, 500_000)),
         )
         .await;
@@ -1394,7 +1394,7 @@ mod tests {
             &empty,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             Some(&prepared(&outputs_root, 2_000)),
         )
         .await;
@@ -1420,7 +1420,7 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             Some(&prepared(&outputs_root, 10_000)),
         )
         .await;
@@ -1490,7 +1490,7 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             Some(&run),
         )
         .await;
@@ -1519,7 +1519,7 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
             None,
         )
         .await;

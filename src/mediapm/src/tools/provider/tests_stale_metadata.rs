@@ -37,11 +37,13 @@ async fn open_cache(root: &std::path::Path, metadata_ttl_seconds: u64) -> Cache 
                 domain: METADATA_DOMAIN.to_string(),
                 index_file_name: "tool_metadata.json".to_string(),
                 entry_ttl_seconds: metadata_ttl_seconds,
+                index_schema_ref: None,
             },
             CacheDomainConfig {
                 domain: PAYLOAD_DOMAIN.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             },
         ],
     )

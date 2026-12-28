@@ -5583,6 +5583,7 @@ mod tests {
                 domain: "download".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -5683,6 +5684,7 @@ mod tests {
                 domain: "download".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -5767,6 +5769,7 @@ mod tests {
                 domain: "download".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -5927,6 +5930,7 @@ mod tests {
                 domain: "download".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -9629,6 +9633,7 @@ mod tests {
                 domain: "tools".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await

@@ -14,12 +14,14 @@ use crate::error::ConductorError;
 /// Writes embedded Nickel contract sources (`config/mod.ncl` and
 /// `config/v1.ncl` ... `config/vN.ncl`) and JSON Schemas (2020-12, via
 /// schemars) for conductor-owned and CAS-owned data files:
-/// - `state` (conductor state)
+/// - `state` (conductor orchestration state)
 /// - `cas-metadata`, `cas-maintenance` (semantic owner: mediapm-cas)
-/// - `maintenance`
-/// - `tools-index`, `tool-metadata-index`
-/// - `provisioned-tool-metadata`
-/// - `step-outputs`
+/// - `conductor-maintenance` (conductor maintenance cursor)
+/// - `provisioned-tool-metadata` (provisioned tool metadata)
+/// - `step-output-manifest` (step-output run manifest)
+///
+/// User-cache schemas (`user-cache-tools`, `user-cache-tool-metadata`) are
+/// mediapm-owned and exported by `mediapm::export_config_contracts`.
 ///
 /// Every exported text file carries the shared generated-file banner. Files
 /// whose bytes are already identical are left untouched. Stale generated files
@@ -225,15 +227,8 @@ fn export_json_schemas(output: &Path) -> Result<(), ConductorError> {
             .push((output.join("cas-maintenance").join(format!("v{version}.schema.json")), schema));
     }
     for (version, schema) in crate::maintenance::json_schema_values() {
-        files.push((output.join("maintenance").join(format!("v{version}.schema.json")), schema));
-    }
-    for (version, schema) in crate::cache::cache_index_json_schema_values() {
         files.push((
-            output.join("tools-index").join(format!("v{version}.schema.json")),
-            schema.clone(),
-        ));
-        files.push((
-            output.join("tool-metadata-index").join(format!("v{version}.schema.json")),
+            output.join("conductor-maintenance").join(format!("v{version}.schema.json")),
             schema,
         ));
     }
@@ -244,7 +239,7 @@ fn export_json_schemas(output: &Path) -> Result<(), ConductorError> {
         ));
     }
     files.push((
-        output.join("step-outputs").join("v1.schema.json"),
+        output.join("step-output-manifest").join("v1.schema.json"),
         crate::outputs::step_output_manifest_json_schema_value(),
     ));
     for (path, value) in &files {
@@ -348,18 +343,20 @@ fn remove_stale_json_schema_paths(
     // Old nested layout: cas/metadata/vN.schema.json.
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     prune_empty_schema_dir(&dir.join("cas"))?;
-    // Old directory name before `maintenance-cursor` was renamed to `maintenance`.
-    remove_stale_generated_json_schema_files_in_dir(&dir.join("maintenance-cursor"), &written)?;
-    prune_empty_schema_dir(&dir.join("maintenance-cursor"))?;
+    // Obsolete/stale conductor-owned generated schema dirs.
+    for type_dir in
+        ["maintenance-cursor", "maintenance", "step-outputs", "tools-index", "tool-metadata-index"]
+    {
+        remove_stale_generated_json_schema_files_in_dir(&dir.join(type_dir), &written)?;
+        prune_empty_schema_dir(&dir.join(type_dir))?;
+    }
     for type_dir in [
         "state",
         "cas-metadata",
         "cas-maintenance",
-        "maintenance",
-        "tools-index",
-        "tool-metadata-index",
+        "conductor-maintenance",
         "provisioned-tool-metadata",
-        "step-outputs",
+        "step-output-manifest",
     ] {
         remove_stale_generated_json_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }

@@ -248,7 +248,7 @@ fn runtime_value<T>(slot: Option<Ranked<T>>) -> Option<T> {
 /// - **Runtime** — per-field, with the same rank rule: a lower rank wins, an
 ///   equal rank with different values errors
 ///   ([`MergeConflict::ConflictingRuntime`]), and a higher rank's differing
-///   value is ignored. `step_outputs` policies compare resolved, so `{ save }`
+///   value is ignored. `step_outputs` policies compare resolved, so `{ enabled }`
 ///   and `{ save, retention_seconds = <default> }` agree. The
 ///   `instance_key_secret` booleans combine by logical AND instead, so any
 ///   document's `false` restricts the policy and `true` never conflicts with
@@ -964,11 +964,11 @@ mod tests {
             document
         };
         let implicit_retention = StepOutputPolicyLatest {
-            save: true,
+            enabled: true,
             retention_seconds: RetentionSecondsLatest::Unstated,
         };
         let explicit_default = StepOutputPolicyLatest {
-            save: true,
+            enabled: true,
             retention_seconds: RetentionSecondsLatest::Seconds(
                 crate::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS,
             ),
@@ -989,7 +989,7 @@ mod tests {
             source(
                 "short.ncl",
                 stated(StepOutputPolicyLatest {
-                    save: true,
+                    enabled: true,
                     retention_seconds: RetentionSecondsLatest::Seconds(60),
                 }),
             ),

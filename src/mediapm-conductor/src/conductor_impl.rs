@@ -2801,7 +2801,7 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         write_capturing_workflow_config_with_policy(
             dir.path(),
-            crate::config::StepOutputPolicy { save: false, retention_seconds: None },
+            crate::config::StepOutputPolicy { enabled: false, retention_seconds: None },
         );
         let conductor = Conductor::new(
             RuntimeStoragePaths::new(dir.path()),

@@ -126,9 +126,12 @@ pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
 /// The `v18.ncl` contract, which owns the migrations up from `v17` and down
 /// from `v19`.
 pub(crate) const V18_NCL_SOURCE: &str = include_str!("v18.ncl");
-/// The `v19.ncl` contract, the active version, which owns the migration up
-/// from `v18`.
+/// The `v19.ncl` contract, which owns the migrations up from `v18` and down
+/// from `v20`.
 pub(crate) const V19_NCL_SOURCE: &str = include_str!("v19.ncl");
+/// The `v20.ncl` contract, the active version, which owns the migration up
+/// from `v19`.
+pub(crate) const V20_NCL_SOURCE: &str = include_str!("v20.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -157,6 +160,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("config/v17.ncl", V17_NCL_SOURCE),
     ("config/v18.ncl", V18_NCL_SOURCE),
     ("config/v19.ncl", V19_NCL_SOURCE),
+    ("config/v20.ncl", V20_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -1028,7 +1032,7 @@ pub fn apply_v19_contract(contract_name: &str, source: &str) -> Result<Value, Me
     apply_version_contract("v19", contract_name, source)
 }
 
-/// Validates one V19 mediapm document source against the active `v19.ncl` contract.
+/// Validates one V19 mediapm document source against the `v19.ncl` contract.
 ///
 /// # Errors
 ///
@@ -1036,6 +1040,26 @@ pub fn apply_v19_contract(contract_name: &str, source: &str) -> Result<Value, Me
 /// validation or cannot be evaluated.
 pub fn validate_v19_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v19_contract("validate_document_v19", source)
+}
+
+/// Applies one V20 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v20_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v20", contract_name, source)
+}
+
+/// Validates one V20 mediapm document source against the active `v20.ncl` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v20_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v20_contract("validate_document_v20", source)
 }
 
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
@@ -1083,7 +1107,7 @@ mod tests {
 
     use super::v_latest::{MediaRuntimeStorageLatest, RuntimePathsConfigLatest};
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V19_NCL_SOURCE,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V20_NCL_SOURCE,
         apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
         explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
         spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
@@ -1187,8 +1211,8 @@ mod tests {
             crate::config::defaults::default_provisioned_tool_ttl_seconds()
         );
         assert_eq!(
-            resolved.conductor.step_outputs.save,
-            crate::config::defaults::default_step_output_save()
+            resolved.conductor.step_outputs.enabled,
+            crate::config::defaults::default_step_outputs_enabled()
         );
         assert_eq!(
             resolved.conductor.step_outputs.retention_seconds,
@@ -1492,7 +1516,7 @@ mod tests {
             mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
             "the write direction spells out the provisioned-tool TTL"
         );
-        assert!(boundary.conductor.step_outputs.save);
+        assert!(boundary.conductor.step_outputs.enabled);
 
         assert_eq!(
             boundary.conductor.provisioned_tools.payload_staging_strategy,
@@ -1737,12 +1761,12 @@ mod tests {
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v11 doc must deserialize");
-        assert!(document.runtime.conductor.step_outputs.save, "absent keeps the default policy");
+        assert!(document.runtime.conductor.step_outputs.enabled, "absent keeps the default policy");
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
         );
-        assert!(resolved.conductor.step_outputs.save);
+        assert!(resolved.conductor.step_outputs.enabled);
         assert_eq!(
             resolved.conductor.step_outputs.retention_seconds,
             Some(mediapm_conductor::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS)
@@ -1779,7 +1803,7 @@ mod tests {
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated doc must deserialize");
         let policy = document.runtime.conductor.step_outputs;
-        assert!(!policy.save);
+        assert!(!policy.enabled);
         assert_eq!(policy.retention_seconds, None, "null means never expire");
     }
 
@@ -2181,15 +2205,52 @@ mod tests {
         assert_eq!(value["version"], 14);
     }
 
-    /// The unversioned registry aliases resolve to the active V19 contract.
+    /// The unversioned registry aliases resolve to the active V20 contract.
     #[test]
-    fn active_registry_aliases_resolve_to_v19() {
+    fn active_registry_aliases_resolve_to_v20() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 19);
-        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 19 }")
-            .expect("the active alias validates a v19 document");
-        assert_eq!(validated["version"], 19);
+        assert_eq!(current, 20);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 20 }")
+            .expect("the active alias validates a v20 document");
+        assert_eq!(validated["version"], 20);
+    }
+
+    /// v19 -> v20 renames step-output policy `save` to `enabled` and migrates
+    /// back losslessly.
+    #[test]
+    fn v19_v20_round_trip_preserves_step_output_enabled() {
+        let up = evaluate_mod_ncl_expression(
+            r"shared.migrate_to 20 {
+  version = 19,
+  runtime = {
+    conductor = {
+      step_outputs = { save = false, retention_seconds = null },
+    },
+  },
+}",
+        )
+        .expect("v19 step_outputs.save migrates to v20 enabled");
+        assert_eq!(up["version"], 20);
+        assert_eq!(up["runtime"]["conductor"]["step_outputs"]["enabled"], false);
+        assert!(up["runtime"]["conductor"]["step_outputs"]["retention_seconds"].is_null());
+        assert!(up["runtime"]["conductor"]["step_outputs"].get("save").is_none());
+
+        let down = evaluate_mod_ncl_expression(
+            r"shared.migrate_to 19 {
+  version = 20,
+  runtime = {
+    conductor = {
+      step_outputs = { enabled = true, retention_seconds = 30 },
+    },
+  },
+}",
+        )
+        .expect("v20 enabled migrates back to v19 save");
+        assert_eq!(down["version"], 19);
+        assert_eq!(down["runtime"]["conductor"]["step_outputs"]["save"], true);
+        assert_eq!(down["runtime"]["conductor"]["step_outputs"]["retention_seconds"], 30);
+        assert!(down["runtime"]["conductor"]["step_outputs"].get("enabled").is_none());
     }
 
     /// v18 -> v19 renames tool runtime `impure` to `pure` (inverted) and v19 -> v18
@@ -2276,7 +2337,7 @@ mod tests {
     /// leaves listed here. The contract's optional-only leaf records cannot be
     /// enumerated through Nickel (`std.record.fields` does not see an optional
     /// field with no value), so this list is the schema's readable form and
-    /// [`schema_field_list_matches_the_v19_contract`] derives the same surface
+    /// [`schema_field_list_matches_the_v20_contract`] derives the same surface
     /// from the contract source and fails when the two drift.
     const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
         "version",
@@ -2309,7 +2370,7 @@ mod tests {
         "runtime.conductor.provisioned_tools.payload_staging_strategy",
         "runtime.conductor.provisioned_tools.ttl_seconds",
         "runtime.conductor.step_outputs",
-        "runtime.conductor.step_outputs.save",
+        "runtime.conductor.step_outputs.enabled",
         "runtime.conductor.step_outputs.retention_seconds",
         "runtime.mediapm",
         "runtime.mediapm.auth",
@@ -2350,22 +2411,22 @@ mod tests {
         }
     }
 
-    /// The field paths the V19 document contract declares, derived from its
+    /// The field paths the V20 document contract declares, derived from its
     /// source.
     ///
-    /// The walk starts at `MediaPmDocumentV19` and follows only what the
+    /// The walk starts at `MediaPmDocumentV20` and follows only what the
     /// document can hold as a value: a named record contract is expanded, an
     /// array or an open record (`{ _ : T }`) stops at the group, and an inline
     /// closed record (or a union alias reaching one) contributes its own
     /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
     /// user-content tree, not runtime schema.
-    fn v19_document_field_paths() -> BTreeSet<String> {
+    fn v20_document_field_paths() -> BTreeSet<String> {
         let mut definitions = BTreeMap::new();
-        for (name, body) in nickel_definitions(V19_NCL_SOURCE) {
+        for (name, body) in nickel_definitions(V20_NCL_SOURCE) {
             definitions.entry(name).or_insert(body);
         }
         let mut paths = BTreeSet::new();
-        expand_contract(&definitions, "MediaPmDocumentV19", "", &mut paths, &mut Vec::new());
+        expand_contract(&definitions, "MediaPmDocumentV20", "", &mut paths, &mut Vec::new());
         paths
     }
 
@@ -2595,16 +2656,16 @@ mod tests {
     }
 
     /// The hand list is the readable schema, but the contract is the source of
-    /// truth: a field added to `v19.ncl` fails this guard instead of silently
+    /// truth: a field added to `v20.ncl` fails this guard instead of silently
     /// escaping the coverage test.
     #[test]
-    fn schema_field_list_matches_the_v19_contract() {
+    fn schema_field_list_matches_the_v20_contract() {
         let listed: BTreeSet<String> =
             MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
         assert_eq!(
             listed,
-            v19_document_field_paths(),
-            "the hand list and the V19 document contract must declare the same surface"
+            v20_document_field_paths(),
+            "the hand list and the V20 document contract must declare the same surface"
         );
     }
 

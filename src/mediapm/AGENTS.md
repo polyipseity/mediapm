@@ -14,7 +14,7 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `tools/` | Preset/provider dispatch, workflows |
 | `builtins/media_tagger/` | AcoustID, cover art, ffmetadata, MusicBrainz |
 | `materializer/` | CAS->filesystem, playlists, ZIP, progress |
-| `paths.rs`, `global.rs` | Paths, user cache |
+| `paths.rs`, `global.rs` | Paths, user cache/config dirs (`user_cache_dir`, `user_config_dir`) |
 | `sync_report.rs`, `output/` | Reports, CLI formatting/progress |
 | `metadata_cache.rs`, `source_metadata.rs` | Metadata cache, ffprobe |
 | `error.rs` | `MediaPmError` taxonomy |

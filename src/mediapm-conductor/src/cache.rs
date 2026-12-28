@@ -104,6 +104,8 @@ pub struct CacheDomainConfig {
     pub index_file_name: String,
     /// Entry TTL in seconds for automatic cache eviction in this domain.
     pub entry_ttl_seconds: u64,
+    /// Optional `$schema` reference written into the index file.
+    pub index_schema_ref: Option<String>,
 }
 
 /// Internal state for one named cache domain.
@@ -114,6 +116,8 @@ struct DomainState {
     index: Arc<Mutex<CacheIndex>>,
     /// Entry TTL in seconds for automatic cache eviction.
     entry_ttl_seconds: u64,
+    /// Optional `$schema` reference written into the index file.
+    index_schema_ref: Option<String>,
     /// Unix seconds of the last `touch()`-driven index persistence.
     /// 0 means "not persisted yet" — first `touch()` after construction
     /// or restart always persists.
@@ -133,6 +137,7 @@ impl Clone for DomainState {
             index_path: self.index_path.clone(),
             index: self.index.clone(),
             entry_ttl_seconds: self.entry_ttl_seconds,
+            index_schema_ref: self.index_schema_ref.clone(),
             last_touch_persist: AtomicU64::new(self.last_touch_persist.load(Ordering::Relaxed)),
             in_flight_writes: Arc::clone(&self.in_flight_writes),
         }
@@ -399,7 +404,12 @@ async fn open_domain_setup_with_cache_ttl(
         if !index_path.exists() {
             let ip = index_path.clone();
             let idx = index.clone();
-            match tokio::task::spawn_blocking(move || write_index_file(&ip, &idx)).await {
+            let schema_ref = config.index_schema_ref.clone();
+            match tokio::task::spawn_blocking(move || {
+                write_index_file(&ip, &idx, schema_ref.as_deref())
+            })
+            .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     tracing::warn!(
@@ -421,6 +431,7 @@ async fn open_domain_setup_with_cache_ttl(
                 index_path,
                 index: Arc::new(Mutex::new(index)),
                 entry_ttl_seconds: config.entry_ttl_seconds,
+                index_schema_ref: config.index_schema_ref.clone(),
                 last_touch_persist: AtomicU64::new(0),
                 in_flight_writes: Arc::new(InFlightIndexWrites::default()),
             },
@@ -515,7 +526,11 @@ async fn prune_expired_inner_core(
         let index = write_state.index.lock().map_err(|_| {
             ConductorError::Internal("locking cache index mutex failed".to_string())
         })?;
-        let result = write_index_file(&write_state.index_path, &index);
+        let result = write_index_file(
+            &write_state.index_path,
+            &index,
+            write_state.index_schema_ref.as_deref(),
+        );
         drop(write_lease);
         result
     })
@@ -988,7 +1003,13 @@ impl Cache {
         // write so this persist cannot be overtaken by, or overtake, another
         // writer to the same domain — see
         // `concurrent_index_persists_publish_in_mutation_order`.
-        if should_persist && let Err(e) = write_index_file(&domain_state.index_path, &index) {
+        if should_persist
+            && let Err(e) = write_index_file(
+                &domain_state.index_path,
+                &index,
+                domain_state.index_schema_ref.as_deref(),
+            )
+        {
             tracing::warn!("cache touch persist failed for domain {domain}: {e}");
         }
     }
@@ -1045,7 +1066,11 @@ impl Cache {
         // Persist under the index mutex so this write cannot be overtaken by,
         // or overtake, another writer to the same domain — see
         // `concurrent_index_persists_publish_in_mutation_order`.
-        if let Err(e) = write_index_file(&domain_state.index_path, &index) {
+        if let Err(e) = write_index_file(
+            &domain_state.index_path,
+            &index,
+            domain_state.index_schema_ref.as_deref(),
+        ) {
             tracing::warn!("cache index remove persist failed for domain {domain}: {e}");
         }
     }
@@ -1081,7 +1106,13 @@ impl Cache {
         // that had already persisted a newer one, erasing a live row from the
         // file the prune's own reference scan reads — see
         // `concurrent_index_persists_publish_in_mutation_order`.
-        if should_persist && let Err(e) = write_index_file(&domain_state.index_path, &index) {
+        if should_persist
+            && let Err(e) = write_index_file(
+                &domain_state.index_path,
+                &index,
+                domain_state.index_schema_ref.as_deref(),
+            )
+        {
             tracing::warn!("cache index persist failed for domain {domain}: {e}");
         }
     }
@@ -1113,8 +1144,8 @@ fn normalize_index_file_name(value: &str) -> String {
 /// Persisted cache index file envelope (`*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm conductor cache index v2",
-    description = "Conductor cache index (version 2). Generated schema; this file is machine-managed."
+    title = "mediapm user cache index v2",
+    description = "Generic structure of a mediapm user cache index (version 2). Exporters apply domain-specific names and descriptions."
 )]
 struct CacheIndex {
     /// JSON Schema reference (relative path). Accepted and emitted by conductor.
@@ -1170,8 +1201,8 @@ struct CacheIndexEntry {
 /// field and migrates rows to v2.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm conductor cache index v1",
-    description = "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
+    title = "mediapm user cache index v1",
+    description = "Generic structure of a mediapm user cache index (version 1, historical). Exporters apply domain-specific names and descriptions."
 )]
 struct CacheIndexV1Schema {
     /// Envelope version marker (1).
@@ -1184,30 +1215,21 @@ struct CacheIndexV1Schema {
 fn cache_index_v1_json_schema_value() -> serde_json::Value {
     let mut value = serde_json::to_value(schemars::schema_for!(CacheIndexV1Schema))
         .expect("cache index v1 schema serializes");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "title".to_owned(),
-            serde_json::Value::String("mediapm conductor cache index v1".to_owned()),
+    if let Some(properties) = value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("properties"))
+        .and_then(|v| v.as_object_mut())
+    {
+        properties.insert(
+            "version".to_owned(),
+            serde_json::json!({
+                "type": "integer",
+                "const": 1,
+                "format": "uint32",
+                "minimum": 0,
+                "description": "Envelope version marker (1)."
+            }),
         );
-        object.insert(
-            "description".to_owned(),
-            serde_json::Value::String(
-                "Conductor cache index (version 1, historical). Generated schema; this file is machine-managed."
-                    .to_owned(),
-            ),
-        );
-        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
-            properties.insert(
-                "version".to_owned(),
-                serde_json::json!({
-                    "type": "integer",
-                    "const": 1,
-                    "format": "uint32",
-                    "minimum": 0,
-                    "description": "Envelope version marker (1)."
-                }),
-            );
-        }
     }
     value
 }
@@ -1215,38 +1237,58 @@ fn cache_index_v1_json_schema_value() -> serde_json::Value {
 fn cache_index_v2_json_schema_value() -> serde_json::Value {
     let mut value = serde_json::to_value(schemars::schema_for!(CacheIndex))
         .expect("cache index v2 schema serializes");
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "title".to_owned(),
-            serde_json::Value::String("mediapm conductor cache index v2".to_owned()),
+    if let Some(properties) = value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("properties"))
+        .and_then(|v| v.as_object_mut())
+    {
+        properties.insert(
+            "version".to_owned(),
+            serde_json::json!({
+                "type": "integer",
+                "const": 2,
+                "format": "uint32",
+                "minimum": 0,
+                "description": "Envelope version marker."
+            }),
         );
-        object.insert(
-            "description".to_owned(),
-            serde_json::Value::String(
-                "Conductor cache index (version 2). Generated schema; this file is machine-managed."
-                    .to_owned(),
-            ),
-        );
-        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
-            properties.insert(
-                "version".to_owned(),
-                serde_json::json!({
-                    "type": "integer",
-                    "const": 2,
-                    "format": "uint32",
-                    "minimum": 0,
-                    "description": "Envelope version marker."
-                }),
-            );
-        }
     }
     value
 }
 
-/// Returns JSON Schemas for every readable cache index version.
+/// Returns generic JSON Schemas for every readable user cache index version.
+///
+/// The schemas describe the structural cache-index envelope only. Callers that
+/// export a persisted index file must set a domain-specific title and
+/// description naming the owning scope and exact data path.
 #[must_use]
 pub fn cache_index_json_schema_values() -> Vec<(u32, serde_json::Value)> {
     vec![(1, cache_index_v1_json_schema_value()), (2, cache_index_v2_json_schema_value())]
+}
+
+/// Returns JSON Schemas for every readable user cache index version with
+/// caller-supplied domain metadata.
+#[must_use]
+pub fn cache_index_json_schema_values_with_metadata(
+    title_prefix: &str,
+    description: &str,
+) -> Vec<(u32, serde_json::Value)> {
+    cache_index_json_schema_values()
+        .into_iter()
+        .map(|(version, mut value)| {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "title".to_owned(),
+                    serde_json::Value::String(format!("{title_prefix} v{version}")),
+                );
+                object.insert(
+                    "description".to_owned(),
+                    serde_json::Value::String(description.to_owned()),
+                );
+            }
+            (version, value)
+        })
+        .collect()
 }
 
 /// Loads one index file from disk asynchronously, falling back to an empty
@@ -1303,71 +1345,6 @@ fn collect_referenced_hashes_from_indexes(cache_root: &Path) -> BTreeSet<String>
     referenced
 }
 
-fn adjacent_index_schema_file_name(index_path: &Path) -> String {
-    let stem = index_path.file_stem().and_then(|s| s.to_str()).unwrap_or("index");
-    format!("{stem}.v{INDEX_VERSION}.schema.json")
-}
-
-fn encode_cache_index_schema_json() -> Result<Vec<u8>, ConductorError> {
-    let mut bytes =
-        serde_json::to_vec_pretty(&cache_index_v2_json_schema_value()).map_err(|error| {
-            ConductorError::Serialization(format!("encoding cache index schema: {error}"))
-        })?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-fn remove_stale_adjacent_index_schemas(
-    index_path: &Path,
-    current_schema_name: &str,
-) -> Result<(), ConductorError> {
-    let Some(parent) = index_path.parent() else {
-        return Ok(());
-    };
-    let Some(stem) = index_path.file_stem().and_then(|s| s.to_str()) else {
-        return Ok(());
-    };
-    let prefix = format!("{stem}.v");
-    let suffix = ".schema.json";
-    let entries = fs::read_dir(parent).map_err(|source| ConductorError::Io {
-        operation: "reading cache index directory for schema cleanup".to_string(),
-        path: parent.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| ConductorError::Io {
-            operation: "reading cache index directory entry for schema cleanup".to_string(),
-            path: parent.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name == current_schema_name {
-            continue;
-        }
-        if name.starts_with(&prefix)
-            && name.ends_with(suffix)
-            && name[prefix.len()..name.len() - suffix.len()].chars().all(|ch| ch.is_ascii_digit())
-        {
-            let stale = entry.path();
-            match fs::remove_file(&stale) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(ConductorError::Io {
-                        operation: "removing stale cache index schema".to_string(),
-                        path: stale,
-                        source,
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Writes one index envelope through the shared atomic publish.
 ///
 /// The replacement is a single rename, so a reader observes either the previous
@@ -1375,18 +1352,12 @@ fn remove_stale_adjacent_index_schemas(
 /// writer: `collect_referenced_hashes_from_indexes` reads only the `*.json`
 /// files under the cache root and maps a missing one to an empty index, so a
 /// window in which the file does not exist makes a prune scan treat a live
-/// reference as absent and delete a payload that is still indexed. Removing the
-/// destination before the rename would open exactly that window, and
-/// `mediapm_utils::fs::write_bytes_atomically` does not: it renames the
-/// temporary over the target in one step, from the target's own directory, so
-/// the replacement never crosses a filesystem boundary.
-///
-/// The window is reachable in normal operation, not only under a foreground
-/// prune: `prune_expired_inner_core` rewrites the index of every domain on every
-/// pass, before its `expired_keys.is_empty()` early return, and the background
-/// maintenance loop walks all domains with no cooldown gate. Guarded by
-/// `index_rewrite_never_hides_a_live_reference_from_the_prune_scan`.
-fn write_index_file(index_path: &Path, index: &CacheIndex) -> Result<(), ConductorError> {
+/// reference as absent and delete a payload that is still indexed.
+fn write_index_file(
+    index_path: &Path,
+    index: &CacheIndex,
+    index_schema_ref: Option<&str>,
+) -> Result<(), ConductorError> {
     let parent = index_path.parent().ok_or_else(|| {
         ConductorError::Workflow(format!(
             "resolving cache index parent directory for '{}' failed",
@@ -1398,19 +1369,11 @@ fn write_index_file(index_path: &Path, index: &CacheIndex) -> Result<(), Conduct
         path: parent.to_path_buf(),
         source,
     })?;
-    let schema_name = adjacent_index_schema_file_name(index_path);
-    let schema_path = index_path.with_file_name(&schema_name);
-    let schema_bytes = encode_cache_index_schema_json()?;
-    mediapm_utils::fs::write_bytes_atomically(&schema_path, &schema_bytes).map_err(|source| {
-        ConductorError::Io {
-            operation: "writing cache index schema".to_string(),
-            path: schema_path,
-            source,
-        }
-    })?;
 
     let mut index_to_write = index.clone();
-    index_to_write.schema = Some(schema_name.clone());
+    if let Some(schema_ref) = index_schema_ref {
+        index_to_write.schema = Some(schema_ref.to_owned());
+    }
     let rendered = serde_json::to_string_pretty(&index_to_write)
         .map_err(|error| ConductorError::Serialization(format!("encoding cache index: {error}")))?;
     mediapm_utils::fs::write_bytes_atomically(index_path, format!("{rendered}\n").as_bytes())
@@ -1419,8 +1382,6 @@ fn write_index_file(index_path: &Path, index: &CacheIndex) -> Result<(), Conduct
             path: index_path.to_path_buf(),
             source,
         })?;
-
-    remove_stale_adjacent_index_schemas(index_path, &schema_name)?;
     Ok(())
 }
 
@@ -1535,7 +1496,9 @@ impl Drop for Cache {
                 tracing::warn!("cache domain {domain} mutex poisoned on drop, skipping");
                 continue;
             };
-            if let Err(e) = write_index_file(&state.index_path, &guard) {
+            if let Err(e) =
+                write_index_file(&state.index_path, &guard, state.index_schema_ref.as_deref())
+            {
                 tracing::warn!("cache domain {domain} flush on drop failed: {e}");
             }
         }
@@ -1658,6 +1621,7 @@ impl Cache {
             domain: "test".to_string(),
             index_file_name: index_file_name.to_string(),
             entry_ttl_seconds,
+            index_schema_ref: None,
         };
         let (cas, domains_map) = open_domain_setup(root, &[config], verify_strategies).await?;
         let prune_cancel = Arc::new(PruneCancel::default());
@@ -1696,6 +1660,7 @@ impl Cache {
             domain: "test".to_string(),
             index_file_name: index_file_name.to_string(),
             entry_ttl_seconds,
+            index_schema_ref: None,
         };
         let (cas, domains_map) = open_domain_setup(root, &[config], Vec::new()).await?;
         let prune_cancel = Arc::new(PruneCancel::default());
@@ -1769,6 +1734,7 @@ mod tests {
             domain: "test".to_string(),
             index_file_name: "tools.json".to_string(),
             entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            index_schema_ref: None,
         }];
         let cache = Cache::open_with_strategies_cache_ttl_and_prune_interval(
             root.path(),
@@ -1809,6 +1775,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1846,6 +1813,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1905,6 +1873,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1948,6 +1917,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1984,6 +1954,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2005,6 +1976,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 100,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -2034,6 +2006,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 10,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -2066,6 +2039,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2089,6 +2063,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2115,6 +2090,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2136,6 +2112,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2169,6 +2146,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 1,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -2203,6 +2181,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -2231,6 +2210,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -2263,11 +2243,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
             ],
             &clock,
@@ -2320,11 +2302,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 3600,
+                    index_schema_ref: None,
                 },
             ],
         )
@@ -2408,11 +2392,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 3600,
+                    index_schema_ref: None,
                 },
             ],
         )
@@ -2520,8 +2506,9 @@ mod tests {
                 super::CacheIndexEntry { hash: live_hash.clone(), last_access_unix_seconds: 1 },
             )]),
         };
-        super::write_index_file(&content_path, &content_index).expect("seed content index");
-        super::write_index_file(&metadata_path, &metadata_index).expect("seed metadata index");
+        super::write_index_file(&content_path, &content_index, None).expect("seed content index");
+        super::write_index_file(&metadata_path, &metadata_index, None)
+            .expect("seed metadata index");
 
         let stop = std::sync::atomic::AtomicBool::new(false);
         let (missed, scans, scans_during_rewrites) = std::thread::scope(|scope| {
@@ -2542,7 +2529,7 @@ mod tests {
                             last_access_unix_seconds: round + 1,
                         },
                     );
-                    super::write_index_file(&writer_path, &index)
+                    super::write_index_file(&writer_path, &index, None)
                         .expect("rewrite the metadata index");
                     round += 1;
                 }
@@ -2656,6 +2643,7 @@ mod tests {
                 domain: DOMAIN.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2743,6 +2731,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2784,6 +2773,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2805,6 +2795,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2845,6 +2836,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2892,6 +2884,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -2979,6 +2972,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3019,11 +3013,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 1,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 3600,
+                    index_schema_ref: None,
                 },
             ],
             &clock,
@@ -3060,11 +3056,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
             ],
         )
@@ -3116,6 +3114,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
+                index_schema_ref: Some("tools.v2.schema.json".to_string()),
             }],
             &clock,
         )
@@ -3167,6 +3166,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 86_400,
+                index_schema_ref: Some("tools.v2.schema.json".to_string()),
             }],
         )
         .await
@@ -3216,6 +3216,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 86_400,
+                index_schema_ref: Some("tools.v2.schema.json".to_string()),
             }],
         )
         .await
@@ -3284,6 +3285,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 1,
+                index_schema_ref: None,
             }],
             &clock,
             Arc::clone(&prune_passes),
@@ -3336,6 +3338,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 86_400,
+                index_schema_ref: None,
             }],
             &clock,
             Arc::clone(&prune_passes),
@@ -3382,6 +3385,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
             Arc::clone(&prune_passes),
@@ -3435,6 +3439,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
             Arc::clone(&prune_passes),
@@ -3475,12 +3480,8 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            BTreeSet::from([
-                "store".to_string(),
-                "tools.json".to_string(),
-                "tools.v2.schema.json".to_string(),
-            ]),
-            "the cancelled loop must leave no checkpoint or pause artifact (the adjacent schema is not a checkpoint)"
+            BTreeSet::from(["store".to_string(), "tools.json".to_string()]),
+            "the cancelled loop must leave no checkpoint or pause artifact"
         );
         cache.shutdown().await;
     }
@@ -3518,11 +3519,13 @@ mod tests {
                     domain: "content".to_string(),
                     index_file_name: "tools.json".to_string(),
                     entry_ttl_seconds: 0,
+                    index_schema_ref: None,
                 },
                 CacheDomainConfig {
                     domain: "metadata".to_string(),
                     index_file_name: "tool_metadata.json".to_string(),
                     entry_ttl_seconds: 3600,
+                    index_schema_ref: None,
                 },
             ],
         )
@@ -3583,6 +3586,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3603,6 +3607,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3638,6 +3643,7 @@ mod tests {
                 domain: domain.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -3660,6 +3666,7 @@ mod tests {
                 domain: domain.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             &clock,
         )
@@ -3691,6 +3698,7 @@ mod tests {
                 domain: domain.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3714,6 +3722,7 @@ mod tests {
                 domain: domain.to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3813,6 +3822,7 @@ mod tests {
                 domain: "default".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3847,6 +3857,7 @@ mod tests {
                 domain: "default".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -3881,6 +3892,7 @@ mod tests {
                 domain: "default".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             vec![VerifyTriggerStrategy::Always],
         )
@@ -3929,6 +3941,7 @@ mod tests {
                 domain: "default".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
             vec![VerifyTriggerStrategy::Always],
         )
@@ -3979,6 +3992,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -4001,6 +4015,7 @@ mod tests {
                         domain: "test".to_string(),
                         index_file_name: "tools.json".to_string(),
                         entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                        index_schema_ref: None,
                     }],
                 )
                 .await
@@ -4034,6 +4049,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -4053,6 +4069,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -4074,6 +4091,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -4091,6 +4109,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -4112,6 +4131,7 @@ mod tests {
             domain: "test".to_string(),
             index_file_name: "tools.json".to_string(),
             entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            index_schema_ref: None,
         }];
         let value = Cache::with_open(root.path(), &domains, |cache| {
             Box::pin(async move {
@@ -4134,6 +4154,7 @@ mod tests {
             domain: "test".to_string(),
             index_file_name: "tools.json".to_string(),
             entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            index_schema_ref: None,
         }];
         let result = Cache::with_open(root.path(), &domains, |_cache| Box::pin(async {})).await;
         assert!(result.is_err(), "open failure must propagate from scoped helper");

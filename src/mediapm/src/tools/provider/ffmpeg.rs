@@ -1321,6 +1321,7 @@ mod tests {
                 domain: "tool_metadata".to_string(),
                 index_file_name: "tool_metadata.json".to_string(),
                 entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1525,6 +1526,7 @@ mod tests {
                 domain: "tool_metadata".to_string(),
                 index_file_name: "tool_metadata.json".to_string(),
                 entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -1683,6 +1685,7 @@ mod tests {
                 domain: "tool_metadata".to_string(),
                 index_file_name: "tool_metadata.json".to_string(),
                 entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+                index_schema_ref: None,
             }],
         )
         .await

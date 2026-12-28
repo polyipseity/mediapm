@@ -39,11 +39,11 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-/// Environment variable overriding the user-config file path.
+/// Environment variable overriding the user-scope config directory.
 ///
 /// The default is the platform config directory; a test or a scripted run sets
 /// this so it never reads or generates the real user document.
-pub const USER_CONFIG_FILE_ENV: &str = "MEDIAPM_USER_CONFIG_FILE";
+pub const USER_CONFIG_DIR_ENV: &str = "MEDIAPM_USER_CONFIG_DIR";
 
 /// Default generic cache entry TTL (7 days).
 pub const DEFAULT_USER_CACHE_ENTRY_TTL_SECONDS: u64 =
@@ -192,7 +192,7 @@ pub fn user_config_path_in(config_dir: &Path) -> PathBuf {
 
 /// Returns the user-config document path.
 ///
-/// `MEDIAPM_USER_CONFIG_FILE` wins when set; otherwise this is
+/// `MEDIAPM_USER_CONFIG_DIR` wins when set; otherwise this is
 /// `dirs::config_dir()/mediapm/config.json`.
 ///
 /// # Errors
@@ -209,23 +209,33 @@ pub fn user_config_schema_path_for(config_file: &Path) -> PathBuf {
     config_file.with_file_name(versions::adjacent_schema_file_name(config_file))
 }
 
-/// Returns the user-config document path, preferring an explicit override.
+/// Returns the user-config root directory, preferring an explicit override.
 ///
-/// Precedence for the path itself: `override_path` > `MEDIAPM_USER_CONFIG_FILE`
+/// Precedence for the path itself: `override_dir` > `MEDIAPM_USER_CONFIG_DIR`
 /// environment variable > platform config directory.
 ///
 /// # Errors
 ///
 /// Returns [`UserConfigError::NoConfigDir`] when the platform exposes no
 /// config directory and no override is set.
-pub fn user_config_path_with(override_path: Option<&Path>) -> Result<PathBuf, UserConfigError> {
-    if let Some(path) = override_path {
+pub fn user_config_dir_with(override_dir: Option<&Path>) -> Result<PathBuf, UserConfigError> {
+    if let Some(path) = override_dir {
         return Ok(path.to_path_buf());
     }
-    if let Some(path) = std::env::var_os(USER_CONFIG_FILE_ENV) {
+    if let Some(path) = std::env::var_os(USER_CONFIG_DIR_ENV) {
         return Ok(PathBuf::from(path));
     }
-    dirs::config_dir().map(|dir| user_config_path_in(&dir)).ok_or(UserConfigError::NoConfigDir)
+    dirs::config_dir().map(|dir| dir.join("mediapm")).ok_or(UserConfigError::NoConfigDir)
+}
+
+/// Returns the user-config document path, preferring an explicit directory override.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError::NoConfigDir`] when the platform exposes no
+/// config directory and no override is set.
+pub fn user_config_path_with(override_dir: Option<&Path>) -> Result<PathBuf, UserConfigError> {
+    Ok(user_config_dir_with(override_dir)?.join("config.json"))
 }
 
 /// Loads the user config from its default path, generating it when missing.
@@ -602,9 +612,9 @@ mod tests {
     #[test]
     fn the_path_seam_overrides_the_platform_config_directory() {
         let _env = crate::example_isolation::lock_process_env();
-        let _restore = EnvRestore(USER_CONFIG_FILE_ENV, std::env::var_os(USER_CONFIG_FILE_ENV));
+        let _restore = EnvRestore(USER_CONFIG_DIR_ENV, std::env::var_os(USER_CONFIG_DIR_ENV));
         // SAFETY: the env lock is held and the guard restores the variable.
-        unsafe { std::env::remove_var(USER_CONFIG_FILE_ENV) };
+        unsafe { std::env::remove_var(USER_CONFIG_DIR_ENV) };
         let platform = user_config_path().expect("a platform config dir");
         assert_eq!(
             platform,
@@ -612,8 +622,11 @@ mod tests {
         );
 
         // SAFETY: the env lock is held and the guard restores the variable.
-        unsafe { std::env::set_var(USER_CONFIG_FILE_ENV, "/custom/config.json") };
-        assert_eq!(user_config_path().expect("seam path"), PathBuf::from("/custom/config.json"));
+        unsafe { std::env::set_var(USER_CONFIG_DIR_ENV, "/custom/config-dir") };
+        assert_eq!(
+            user_config_path().expect("seam path"),
+            PathBuf::from("/custom/config-dir/config.json")
+        );
     }
 
     /// Overrides win per setting, and an explicit `0` is a value, not absence.

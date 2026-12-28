@@ -84,7 +84,7 @@ const CONSUMERS: &[(&str, &str)] = &[
         "export_step_outputs (mediapm-conductor/src/outputs.rs)",
     ),
     (
-        "runtime.conductor.step_outputs.save",
+        "runtime.conductor.step_outputs.enabled",
         "export_step_outputs (mediapm-conductor/src/outputs.rs)",
     ),
     (
