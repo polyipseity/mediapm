@@ -1564,17 +1564,24 @@ mod tests {
     }
 
     /// The v18 boundary spells out every path explicitly, including the state
-    /// config path, so the generated document records the effective layout.
+    /// config path; an explicit `null` stays unset rather than silently
+    /// taking that default.
     #[test]
     fn explicitly_unset_state_config_differs_from_the_default() {
-        let boundary = runtime_boundary(RuntimeBoundaryDeviations {
+        let default_boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
+        let explicitly_unset = runtime_boundary(RuntimeBoundaryDeviations {
             mediapm_state_config: Some(None),
             ..Default::default()
         });
 
         assert_eq!(
-            boundary.paths.mediapm_state_config_file.as_deref(),
-            Some(".mediapm/state.json")
+            explicitly_unset.paths.mediapm_state_config_file, None,
+            "an explicit null must remain unset"
+        );
+        assert_eq!(
+            default_boundary.paths.mediapm_state_config_file.as_deref(),
+            Some(".mediapm/state.json"),
+            "the default boundary spells out the state config path"
         );
     }
 

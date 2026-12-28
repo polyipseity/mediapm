@@ -78,7 +78,7 @@ pub use mediapm_conductor::ConfigPayloadStaging;
 /// Payload staging strategy a choice resolves to.
 ///
 /// Re-exported beside [`ConfigPayloadStaging`]: both appear on the document
-/// surface ([`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`]
+/// surface ([`mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`]
 /// and [`ToolRequirement::payload_staging`]).
 pub use mediapm_conductor::PayloadStaging;
 
@@ -638,7 +638,7 @@ pub struct ToolRequirement {
     pub max_output_slots: u32,
     /// How this tool's payload is staged, or `Inherit` for the library-wide
     /// default in
-    /// [`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`].
+    /// [`mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`].
     ///
     /// Omitted from serialization when inherited, so a document states only the
     /// tools that chose differently.
