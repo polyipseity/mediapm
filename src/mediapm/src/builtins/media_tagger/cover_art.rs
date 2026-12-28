@@ -22,8 +22,8 @@ use super::images::{ImageType, WriteImages};
 use super::musicbrainz::MusicBrainzPayload;
 use super::util::{join_unique, normalize_optional_text};
 use super::{
-    MEDIA_TAGGER_CACHE_INDEX_FILE_NAME, MEDIA_TAGGER_CACHE_INDEX_VERSION,
     MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS, MEDIA_TAGGER_HTTP_RETRY_BASE_DELAY_MILLIS,
+    MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME, MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION,
     cover_art_slot_flag_member_name, cover_art_slot_image_member_name,
 };
 
@@ -102,7 +102,7 @@ enum CoverArtProvider {
 ///
 /// Downloaded image bytes and AcoustID fingerprint answers rarely change,
 /// so their rows outlive the metadata namespaces; see
-/// [`MediaTaggerHttpCache::expiry_for_namespace`].
+/// [`MediaTaggerNetworkCache::expiry_for_namespace`].
 pub(super) const MEDIA_TAGGER_LONG_LIVED_MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
 
 /// Cache namespace for MusicBrainz recording/release payloads.
@@ -168,21 +168,21 @@ pub(super) struct CachedValue<T> {
     pub(super) is_fresh: bool,
 }
 
-/// JSON cache index for media-tagger HTTP response rows.
+/// JSON cache index for media-tagger network response rows.
 ///
 /// Deliberately shaped unlike the conductor cache index: this is a
 /// freshness index - rows carry `fetched_unix_seconds` and age against
 /// their namespace policy - and it has no prune phase, so it holds no
 /// `last_prune_unix_seconds` field. Nothing ages in the background here:
-/// [`MediaTaggerHttpCache`] checks freshness per read and retires stale
+/// [`MediaTaggerNetworkCache`] checks freshness per read and retires stale
 /// and dangling rows in the one `evict_expired` pass it runs at
 /// construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(
-    title = "mediapm media-tagger HTTP cache index v1",
-    description = "Mediapm-owned media-tagger HTTP cache index (index.json). Records freshness metadata for cached HTTP payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
+    title = "mediapm media-tagger network cache index v1",
+    description = "Mediapm-owned media-tagger network cache index (index.json). Records freshness metadata for cached network payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
 )]
-pub(super) struct MediaTaggerCacheIndex {
+pub(super) struct MediaTaggerNetworkCacheIndex {
     /// JSON Schema reference (relative path). Accepted when present.
     #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
     #[schemars(rename = "$schema")]
@@ -191,18 +191,22 @@ pub(super) struct MediaTaggerCacheIndex {
     version: u32,
     /// Cache metadata rows keyed by logical cache namespace + lookup key.
     #[serde(default)]
-    entries: BTreeMap<String, MediaTaggerCacheIndexEntry>,
+    entries: BTreeMap<String, MediaTaggerNetworkCacheIndexEntry>,
 }
 
-impl Default for MediaTaggerCacheIndex {
+impl Default for MediaTaggerNetworkCacheIndex {
     fn default() -> Self {
-        Self { schema: None, version: MEDIA_TAGGER_CACHE_INDEX_VERSION, entries: BTreeMap::new() }
+        Self {
+            schema: None,
+            version: MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION,
+            entries: BTreeMap::new(),
+        }
     }
 }
 
 /// One media-tagger cache metadata row persisted inside `index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(super) struct MediaTaggerCacheIndexEntry {
+pub(super) struct MediaTaggerNetworkCacheIndexEntry {
     /// CAS hash text pointing at cached payload bytes under `store/`.
     hash: String,
     /// Time when payload was fetched/written (Unix seconds).
@@ -216,17 +220,17 @@ pub(crate) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
 }
 
 fn json_schema_value() -> serde_json::Value {
-    let mut value = serde_json::to_value(schemars::schema_for!(MediaTaggerCacheIndex))
+    let mut value = serde_json::to_value(schemars::schema_for!(MediaTaggerNetworkCacheIndex))
         .expect("media-tagger cache index schema serializes");
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "title".to_owned(),
-            serde_json::Value::String("mediapm media-tagger HTTP cache index v1".to_owned()),
+            serde_json::Value::String("mediapm media-tagger network cache index v1".to_owned()),
         );
         object.insert(
             "description".to_owned(),
             serde_json::Value::String(
-                "Mediapm-owned media-tagger HTTP cache index (index.json). Records freshness metadata for cached HTTP payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
+                "Mediapm-owned media-tagger network cache index (index.json). Records freshness metadata for cached network payloads used by media-tagger metadata lookups. Generated schema; this file is machine-managed."
                     .to_owned(),
             ),
         );
@@ -246,7 +250,7 @@ fn json_schema_value() -> serde_json::Value {
     value
 }
 
-/// Persistent on-disk HTTP cache used by media-tagger metadata helpers.
+/// Persistent on-disk network cache used by media-tagger metadata helpers.
 ///
 /// A JSON index (`index.json`) plus a CAS `store/` of payload bytes
 /// under one cache root; an empty root disables caching. Rows age by
@@ -256,7 +260,7 @@ fn json_schema_value() -> serde_json::Value {
 /// [`Self::evict_expired`] once to retire stale and dangling rows and
 /// reclaim their blobs.
 #[derive(Clone)]
-pub(super) struct MediaTaggerHttpCache {
+pub(super) struct MediaTaggerNetworkCache {
     /// Optional CAS storage directory under the cache root.
     store_dir: Option<PathBuf>,
     /// Optional JSON index path under the cache root.
@@ -264,16 +268,16 @@ pub(super) struct MediaTaggerHttpCache {
     /// Exported schema file used to compute the index file's `$schema` ref.
     index_schema_file: Option<PathBuf>,
     /// In-memory cache index rows guarded for concurrent access.
-    index: Arc<Mutex<MediaTaggerCacheIndex>>,
+    index: Arc<Mutex<MediaTaggerNetworkCacheIndex>>,
     /// Expiry policy applied to cached rows.
     expiry: CacheExpiryPolicy,
     /// Cache CAS handle opened once for the whole run (R46).
     cas: Option<Arc<FileSystemCas>>,
 }
 
-impl std::fmt::Debug for MediaTaggerHttpCache {
+impl std::fmt::Debug for MediaTaggerNetworkCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MediaTaggerHttpCache")
+        f.debug_struct("MediaTaggerNetworkCache")
             .field("store_dir", &self.store_dir)
             .field("index_path", &self.index_path)
             .field("index_schema_file", &self.index_schema_file)
@@ -283,7 +287,7 @@ impl std::fmt::Debug for MediaTaggerHttpCache {
     }
 }
 
-impl MediaTaggerHttpCache {
+impl MediaTaggerNetworkCache {
     /// Creates one cache policy object from optional directory + expiry config.
     ///
     /// Opens the cache CAS once when `use_cache` is enabled. A contended lock is
@@ -309,7 +313,7 @@ impl MediaTaggerHttpCache {
                 store_dir: None,
                 index_path: None,
                 index_schema_file: None,
-                index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
+                index: Arc::new(Mutex::new(MediaTaggerNetworkCacheIndex::default())),
                 expiry,
                 cas: None,
             });
@@ -317,9 +321,11 @@ impl MediaTaggerHttpCache {
         let normalized_root = root_dir.filter(|path| !path.as_os_str().is_empty());
 
         let store_dir = normalized_root.as_ref().map(|path| path.join("store"));
-        let index_path =
-            normalized_root.as_ref().map(|path| path.join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME));
-        let index = index_path.as_deref().map(load_media_tagger_cache_index).unwrap_or_default();
+        let index_path = normalized_root
+            .as_ref()
+            .map(|path| path.join(MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME));
+        let index =
+            index_path.as_deref().map(load_media_tagger_network_cache_index).unwrap_or_default();
         let cas = match store_dir.as_ref() {
             Some(dir) => Some(Arc::new(FileSystemCas::open(dir).await.map_err(|error| {
                 let holder = match &error {
@@ -557,7 +563,7 @@ impl MediaTaggerHttpCache {
             .map_err(|_| anyhow::anyhow!("locking media-tagger cache index mutex failed"))?;
         index.entries.insert(
             cache_key,
-            MediaTaggerCacheIndexEntry {
+            MediaTaggerNetworkCacheIndexEntry {
                 hash: hash.to_string(),
                 fetched_unix_seconds: now_unix_seconds(),
             },
@@ -578,7 +584,10 @@ impl MediaTaggerHttpCache {
     }
 
     /// Persists current media-tagger cache index JSON with replace-on-rename semantics.
-    pub(super) fn write_index_file(&self, index: &MediaTaggerCacheIndex) -> anyhow::Result<()> {
+    pub(super) fn write_index_file(
+        &self,
+        index: &MediaTaggerNetworkCacheIndex,
+    ) -> anyhow::Result<()> {
         let Some(path) = self.index_path.as_ref() else {
             return Ok(());
         };
@@ -608,8 +617,8 @@ impl MediaTaggerHttpCache {
         // temp file and a same-directory rename, so a reader sees the old or new
         // index, never an absent or partial file. Removing the destination
         // beforehand would open a window in which `index.json` does not
-        // exist, and the file's only reader, `load_media_tagger_cache_index`
-        // (reached solely from `MediaTaggerHttpCache::new`), maps a missing file
+        // exist, and the file's only reader, `load_media_tagger_network_cache_index`
+        // (reached solely from `MediaTaggerNetworkCache::new`), maps a missing file
         // to an empty index. A cache constructed inside that window would start
         // with no rows, re-download what it wants, and its first
         // `upsert_index_entry` would persist an index built from that empty map
@@ -726,19 +735,21 @@ impl MediaTaggerHttpCache {
 /// Missing or malformed index files fall back to an empty index so metadata
 /// fetching remains best-effort and non-blocking.
 #[must_use]
-pub(super) fn load_media_tagger_cache_index(index_path: &Path) -> MediaTaggerCacheIndex {
+pub(super) fn load_media_tagger_network_cache_index(
+    index_path: &Path,
+) -> MediaTaggerNetworkCacheIndex {
     let Ok(raw) = fs::read_to_string(index_path) else {
-        return MediaTaggerCacheIndex::default();
+        return MediaTaggerNetworkCacheIndex::default();
     };
 
-    let Ok(index) = serde_json::from_str::<MediaTaggerCacheIndex>(&raw) else {
-        return MediaTaggerCacheIndex::default();
+    let Ok(index) = serde_json::from_str::<MediaTaggerNetworkCacheIndex>(&raw) else {
+        return MediaTaggerNetworkCacheIndex::default();
     };
 
-    if index.version == MEDIA_TAGGER_CACHE_INDEX_VERSION {
+    if index.version == MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION {
         index
     } else {
-        MediaTaggerCacheIndex::default()
+        MediaTaggerNetworkCacheIndex::default()
     }
 }
 
@@ -810,7 +821,7 @@ pub(super) async fn http_get_with_retry(
 )]
 pub(super) async fn collect_musicbrainz_cover_art(
     payload: &MusicBrainzPayload,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     caa_endpoint: &str,
     providers_expression: &str,
     write_images: &WriteImages,
@@ -939,7 +950,7 @@ fn select_cover_art_images(
 /// Do NOT create a [`reqwest::Client`] locally — always use the shared instance.
 async fn fetch_cover_art_entries(
     endpoint: &str,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     write_images: &WriteImages,
     image_size: CaaImageSizePreference,
     caa_approved_only: bool,
@@ -1267,7 +1278,7 @@ pub(super) async fn persist_cover_art_slot_artifacts(
     output_path: &Path,
     selected_cover_art: &[SelectedCoverArt],
     slot_count: usize,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     deadline: Instant,
 ) -> anyhow::Result<()> {
     let artifact_directory = resolve_cover_art_artifact_directory(output_path);
@@ -1358,7 +1369,7 @@ pub(super) fn resolve_cover_art_artifact_directory(output_path: &Path) -> PathBu
 pub(super) async fn download_cover_art_bytes(
     http_client: &reqwest::Client,
     url: &str,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     deadline: Instant,
 ) -> anyhow::Result<Option<Vec<u8>>> {
     let cached_bytes = cache.read_cover_art_bytes(url).await;
@@ -1413,7 +1424,7 @@ mod tests {
     #[tokio::test]
     async fn use_cache_false_does_not_open_the_store() {
         let dir = mediapm_utils::temp::output_dir().expect("tempdir");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(dir.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(0),
             false,
@@ -1452,7 +1463,7 @@ mod tests {
         let mut ready = [0_u8; 6];
         std::io::Read::read_exact(&mut stdout, &mut ready).expect("lock holder ready");
 
-        let error = MediaTaggerHttpCache::new(
+        let error = MediaTaggerNetworkCache::new(
             Some(dir.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(0),
             true,
@@ -1484,10 +1495,10 @@ mod tests {
     ///
     /// # Who reads the file
     ///
-    /// [`MediaTaggerHttpCache`] loads `index.json` exactly once, in
-    /// [`MediaTaggerHttpCache::new`], through
-    /// [`load_media_tagger_cache_index`], which maps both a missing and a
-    /// malformed file to [`MediaTaggerCacheIndex::default`] — an index with
+    /// [`MediaTaggerNetworkCache`] loads `index.json` exactly once, in
+    /// [`MediaTaggerNetworkCache::new`], through
+    /// [`load_media_tagger_network_cache_index`], which maps both a missing and a
+    /// malformed file to [`MediaTaggerNetworkCacheIndex::default`] — an index with
     /// no rows. Every later lookup in `read_json_payload` /
     /// `read_bytes_payload` is served from the mutex-guarded in-memory index
     /// that `new` populated, so no *other* file read exists. The reader that
@@ -1518,7 +1529,7 @@ mod tests {
     /// # How the overlap is forced
     ///
     /// A rewriting thread performs the index write back to back while the
-    /// reader thread samples [`load_media_tagger_cache_index`] for the whole
+    /// reader thread samples [`load_media_tagger_network_cache_index`] for the whole
     /// rewrite window, which is the same "drive the racing operation
     /// explicitly instead of waiting for it" shape as
     /// `index_rewrite_never_hides_a_live_reference_from_the_prune_scan` in
@@ -1538,11 +1549,11 @@ mod tests {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         // The writer only rewrites the index file and holds no CAS handle, so
         // nothing in this test contends for the store's directory lock.
-        let writer_cache = MediaTaggerHttpCache {
+        let writer_cache = MediaTaggerNetworkCache {
             store_dir: Some(root.path().join("store")),
-            index_path: Some(root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME)),
+            index_path: Some(root.path().join(MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME)),
             index_schema_file: None,
-            index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
+            index: Arc::new(Mutex::new(MediaTaggerNetworkCacheIndex::default())),
             expiry: CacheExpiryPolicy::from_seconds(60),
             cas: None,
         };
@@ -1550,13 +1561,13 @@ mod tests {
         // The live row lives only in this file, so a reader can miss it only
         // while the file is missing, never because of anything else.
         let live_key =
-            MediaTaggerHttpCache::cache_key("caa-images", "https://example.test/live.jpg");
-        let live_index = MediaTaggerCacheIndex {
+            MediaTaggerNetworkCache::cache_key("caa-images", "https://example.test/live.jpg");
+        let live_index = MediaTaggerNetworkCacheIndex {
             schema: None,
-            version: MEDIA_TAGGER_CACHE_INDEX_VERSION,
+            version: MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION,
             entries: BTreeMap::from([(
                 live_key.clone(),
-                MediaTaggerCacheIndexEntry {
+                MediaTaggerNetworkCacheIndexEntry {
                     hash: Hash::from_bytes([9u8; 32]).to_string(),
                     fetched_unix_seconds: 1,
                 },
@@ -1586,8 +1597,8 @@ mod tests {
             let mut reads = 0usize;
             let mut reads_during_rewrites = 0usize;
             while !writer.is_finished() || reads < MIN_READS {
-                // The reader under test is `load_media_tagger_cache_index`, the
-                // file's only reader: `MediaTaggerHttpCache::new` calls it once
+                // The reader under test is `load_media_tagger_network_cache_index`, the
+                // file's only reader: `MediaTaggerNetworkCache::new` calls it once
                 // and every later lookup is served from memory. Sampling it
                 // directly keeps the race on the file itself. Constructing a
                 // whole cache instead would open a CAS handle per iteration, and
@@ -1595,8 +1606,8 @@ mod tests {
                 // fail-fast `flock`) with unrelated tests running in this
                 // process, turning a file-atomicity test into a lock-scheduling
                 // one.
-                let loaded = load_media_tagger_cache_index(
-                    &root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME),
+                let loaded = load_media_tagger_network_cache_index(
+                    &root.path().join(MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME),
                 );
                 reads += 1;
                 if !writer.is_finished() {
@@ -1622,7 +1633,7 @@ mod tests {
              cache constructions could not see the live row, and the first persist from such a \
              cache erases every row the file held"
         );
-        let final_reader = MediaTaggerHttpCache::new(
+        let final_reader = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -1685,7 +1696,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let allowed = WriteImages::parse("all").expect("all types");
@@ -1727,7 +1738,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let http_client = shared_http_client().expect("shared HTTP client");
@@ -1768,7 +1779,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let allowed = WriteImages::parse("all").expect("all types");
@@ -1797,7 +1808,7 @@ mod tests {
     /// instant and hermetic.
     #[tokio::test]
     async fn a_cover_art_transport_failure_is_an_error_not_a_stale_fallback() {
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let allowed = WriteImages::parse("all").expect("all types");
@@ -1841,7 +1852,7 @@ mod tests {
             .await;
 
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
             true,
@@ -1885,7 +1896,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let http_client = shared_http_client().expect("shared HTTP client");
@@ -1918,7 +1929,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let allowed = WriteImages::parse("all").expect("all types");
@@ -1975,7 +1986,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
         let selected = collect_musicbrainz_cover_art(
@@ -2024,7 +2035,7 @@ mod tests {
     #[tokio::test]
     async fn regression_a_post_filter_caa_row_reads_as_a_miss() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -2046,7 +2057,7 @@ mod tests {
         let read = cache.read_cover_art_entries(endpoint).await;
         assert!(read.is_none(), "a post-filter row must not satisfy a raw-response read");
 
-        let key = MediaTaggerHttpCache::cache_key("caa-entries", endpoint);
+        let key = MediaTaggerNetworkCache::cache_key("caa-entries", endpoint);
         assert!(
             !cache.index.lock().expect("index lock").entries.contains_key(&key),
             "the undecodable row must drop out of the index so it stops costing a decode per lookup"
@@ -2146,7 +2157,7 @@ mod tests {
             .await;
 
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -2198,8 +2209,13 @@ mod tests {
     }
 
     /// Back-dates one cache row, standing in for elapsed wall time.
-    fn age_index_row(cache: &MediaTaggerHttpCache, namespace: &str, key: &str, age_seconds: u64) {
-        let index_key = MediaTaggerHttpCache::cache_key(namespace, key);
+    fn age_index_row(
+        cache: &MediaTaggerNetworkCache,
+        namespace: &str,
+        key: &str,
+        age_seconds: u64,
+    ) {
+        let index_key = MediaTaggerNetworkCache::cache_key(namespace, key);
         let mut index = cache.index.lock().expect("index lock");
         let entry = index.entries.get_mut(&index_key).expect("row to back-date");
         entry.fetched_unix_seconds = now_unix_seconds().saturating_sub(age_seconds);
@@ -2209,7 +2225,7 @@ mod tests {
     #[tokio::test]
     async fn image_rows_outlive_metadata_rows_on_a_short_base_policy() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
             true,
@@ -2250,7 +2266,7 @@ mod tests {
     #[tokio::test]
     async fn acoustid_rows_outlive_musicbrainz_rows_on_a_day_base_policy() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(24 * 60 * 60),
             true,
@@ -2317,7 +2333,7 @@ mod tests {
     #[tokio::test]
     async fn a_never_expire_base_keeps_every_namespace_fresh() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(-1),
             true,
@@ -2348,7 +2364,7 @@ mod tests {
     #[tokio::test]
     async fn a_raised_base_policy_carries_the_long_lived_tier() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60 * 24 * 60 * 60),
             true,
@@ -2374,8 +2390,8 @@ mod tests {
     }
 
     /// Reads one index row's blob hash for store-level assertions.
-    fn index_row_hash(cache: &MediaTaggerHttpCache, namespace: &str, key: &str) -> Hash {
-        let logical_key = MediaTaggerHttpCache::cache_key(namespace, key);
+    fn index_row_hash(cache: &MediaTaggerNetworkCache, namespace: &str, key: &str) -> Hash {
+        let logical_key = MediaTaggerNetworkCache::cache_key(namespace, key);
         cache
             .index
             .lock()
@@ -2394,7 +2410,7 @@ mod tests {
     #[tokio::test]
     async fn eviction_drops_expired_rows_and_reclaims_only_their_blobs() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
             true,
@@ -2424,7 +2440,7 @@ mod tests {
         assert_eq!(dropped, 1, "only the expired metadata row is retired");
 
         let expired_key =
-            MediaTaggerHttpCache::cache_key("caa-entries", "https://example.test/expired");
+            MediaTaggerNetworkCache::cache_key("caa-entries", "https://example.test/expired");
         assert!(
             !cache.index.lock().expect("index lock").entries.contains_key(&expired_key),
             "the expired row must be gone from the index"
@@ -2448,7 +2464,7 @@ mod tests {
     #[tokio::test]
     async fn eviction_drops_a_dangling_row_and_persists_the_prune() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -2471,14 +2487,14 @@ mod tests {
         // first cache before reopening the same store.
         drop(cache);
 
-        let reopened = MediaTaggerHttpCache::new(
+        let reopened = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,
         )
         .await
         .expect("cache");
-        let key = MediaTaggerHttpCache::cache_key("caa-entries", endpoint);
+        let key = MediaTaggerNetworkCache::cache_key("caa-entries", endpoint);
         assert!(
             !reopened.index.lock().expect("index lock").entries.contains_key(&key),
             "the prune must persist so a fresh cache does not resurrect the row"
@@ -2489,7 +2505,7 @@ mod tests {
     #[tokio::test]
     async fn eviction_keeps_every_row_under_a_never_expire_base() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(-1),
             true,
@@ -2516,7 +2532,7 @@ mod tests {
         assert_eq!(dropped, 0, "a never-expire base retires no rows");
         let index = cache.index.lock().expect("index lock");
         for (namespace, key) in rows {
-            let logical_key = MediaTaggerHttpCache::cache_key(namespace, key);
+            let logical_key = MediaTaggerNetworkCache::cache_key(namespace, key);
             assert!(
                 index.entries.contains_key(&logical_key),
                 "{namespace}: a never-expire row must survive eviction"
@@ -2527,7 +2543,7 @@ mod tests {
     /// A disabled cache retires nothing and touches no disk.
     #[tokio::test]
     async fn eviction_is_a_no_op_on_a_disabled_cache() {
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(1), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(1), false)
             .await
             .expect("cache");
         let dropped = cache.evict_expired().await.expect("eviction on a disabled cache");
@@ -2582,7 +2598,7 @@ mod tests {
         }
 
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
             true,
@@ -2626,7 +2642,7 @@ mod tests {
     #[tokio::test]
     async fn eviction_returns_the_number_of_rows_dropped() {
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
             true,
@@ -2751,13 +2767,13 @@ mod tests {
         let custom_schema = root
             .path()
             .join("custom-schema-dir")
-            .join("cache-media-tagger-index")
+            .join("cache-media-tagger-network-index")
             .join("v1.schema.json");
         std::fs::create_dir_all(custom_schema.parent().expect("schema parent"))
             .expect("create custom schema dir");
         std::fs::write(&custom_schema, b"{}\n").expect("write custom schema");
 
-        let cache = MediaTaggerHttpCache::new_with_schema_file(
+        let cache = MediaTaggerNetworkCache::new_with_schema_file(
             Some(cache_root.clone()),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -2766,11 +2782,11 @@ mod tests {
         .await
         .expect("open cache with custom schema");
 
-        let key = MediaTaggerHttpCache::cache_key("caa-images", "https://example.test/art.jpg");
+        let key = MediaTaggerNetworkCache::cache_key("caa-images", "https://example.test/art.jpg");
         let hash = Hash::from_bytes([7u8; 32]);
         cache.upsert_index_entry(key.clone(), hash).expect("write cache index");
 
-        let index_path = cache_root.join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME);
+        let index_path = cache_root.join(MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME);
         let raw = std::fs::read_to_string(&index_path).expect("read index");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("parse index json");
         let schema_ref = value["$schema"].as_str().expect("$schema string");
@@ -2794,8 +2810,8 @@ mod tests {
             serde_json::to_string_pretty(&mutated).expect("encode mutated index") + "\n",
         )
         .expect("write mutated index");
-        let loaded = load_media_tagger_cache_index(&index_path);
-        assert_eq!(loaded.version, MEDIA_TAGGER_CACHE_INDEX_VERSION);
+        let loaded = load_media_tagger_network_cache_index(&index_path);
+        assert_eq!(loaded.version, MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION);
         assert!(
             loaded.entries.contains_key(&key),
             "unknown $schema must not prevent index entry from loading"

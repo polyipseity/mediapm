@@ -46,7 +46,7 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
     seed_ffprobe_cache(root.path(), &payload);
 
     let storage = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         ..MediaRuntimeStorage::default()
     };
     let mut service =
@@ -155,7 +155,7 @@ async fn a_reopened_workspace_resolves_the_staged_hash() {
     seed_ffprobe_cache(root.path(), &payload);
 
     let storage = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         ..MediaRuntimeStorage::default()
     };
 

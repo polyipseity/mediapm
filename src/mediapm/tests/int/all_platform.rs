@@ -192,7 +192,7 @@ async fn self_binary_override_provisions_without_the_env_hook() -> Result<(), me
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let mut storage = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         self_binary_dir_override: Some(write_self_binary_fixtures(root.path())),
         ..MediaRuntimeStorage::default()
     };

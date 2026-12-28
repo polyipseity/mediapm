@@ -28,7 +28,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
-use super::cover_art::MediaTaggerHttpCache;
+use super::cover_art::MediaTaggerNetworkCache;
 use super::tags::{TagKey, WriteTags};
 use super::util::{
     artist_credit_text, flatten_entity_json, join_unique, resolve_recording_medium_positions,
@@ -960,7 +960,7 @@ pub(super) async fn fetch_musicbrainz_payloads(
     recording_mbid: &str,
     release_mbid: Option<&str>,
     deadline: Duration,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     bearer_token: Option<&str>,
 ) -> anyhow::Result<MusicBrainzPayload> {
     let client = shared_http_client()
@@ -985,7 +985,7 @@ pub(super) async fn fetch_musicbrainz_payloads_on(
     recording_mbid: &str,
     release_mbid: Option<&str>,
     deadline: Duration,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     bearer_token: Option<&str>,
 ) -> anyhow::Result<MusicBrainzPayload> {
     fetch_musicbrainz_payloads_on_with_policy(
@@ -1017,7 +1017,7 @@ pub(super) async fn fetch_musicbrainz_payloads_on_with_policy(
     recording_mbid: &str,
     release_mbid: Option<&str>,
     deadline: Duration,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
     policy: MusicBrainzRetryPolicy,
     bearer_token: Option<&str>,
 ) -> anyhow::Result<MusicBrainzPayload> {
@@ -2200,16 +2200,16 @@ pub(super) fn insert_tag_if_absent(tags: &mut BTreeMap<String, String>, key: &st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builtins::media_tagger::cover_art::{CacheExpiryPolicy, MediaTaggerHttpCache};
+    use crate::builtins::media_tagger::cover_art::{CacheExpiryPolicy, MediaTaggerNetworkCache};
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    async fn temp_cache() -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerHttpCache) {
+    async fn temp_cache() -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerNetworkCache) {
         let dir = mediapm_utils::temp::cache_dir().expect("temp cache dir");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(dir.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
             true,

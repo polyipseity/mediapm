@@ -436,7 +436,8 @@ async fn main_cli() -> anyhow::Result<()> {
             ..Default::default()
         },
         materialization: RuntimeMaterializationConfig::default(),
-        cache_root_override: cli_user_cache_dir.clone(),
+        user_cache_dir_override: cli_user_cache_dir.clone(),
+        user_config_dir_override: cli.user_config_dir.clone(),
         provisioned_tool_ttl_override: cli.provisioned_tool_ttl_seconds,
         ..MediaRuntimeStorage::default()
     };
@@ -821,6 +822,7 @@ async fn main_cli() -> anyhow::Result<()> {
                         mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
                     let status = global_tool_cache_status(
                         cli_user_cache_dir.as_deref(),
+                        cli.user_config_dir.as_deref(),
                         resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
                         &runtime,
                     )
@@ -852,6 +854,7 @@ async fn main_cli() -> anyhow::Result<()> {
                         mediapm::resolve_effective_runtime_storage_for_root(&cli.root, &rt)?;
                     let summary = global_tool_cache_prune_expired(
                         cli_user_cache_dir.as_deref(),
+                        cli.user_config_dir.as_deref(),
                         resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
                         &runtime,
                     )
@@ -868,7 +871,10 @@ async fn main_cli() -> anyhow::Result<()> {
                     Ok(())
                 }
                 GlobalToolCacheCommand::Clear => {
-                    global_tool_cache_clear(cli_user_cache_dir.as_deref())?;
+                    global_tool_cache_clear(
+                        cli_user_cache_dir.as_deref(),
+                        cli.user_config_dir.as_deref(),
+                    )?;
                     print_result(StatusIcon::Success, "tool cache cleared", &[], None);
                     Ok(())
                 }
@@ -940,13 +946,13 @@ async fn main_cli() -> anyhow::Result<()> {
 /// failure message. The reported user config dir is derived from the resolved
 /// config file path (override wins over the platform default).
 fn resolve_global_paths(
-    cache_root_override: Option<&std::path::Path>,
+    user_cache_dir_override: Option<&std::path::Path>,
     user_config_dir_override: Option<&std::path::Path>,
 ) -> anyhow::Result<MediaPmGlobalPaths> {
-    MediaPmGlobalPaths::resolve_with_overrides(cache_root_override, user_config_dir_override)
+    MediaPmGlobalPaths::resolve_with_overrides(user_cache_dir_override, user_config_dir_override)
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "could not resolve global user cache or config directory for this environment"
+                "could not resolve global user cache or user config directory for this environment"
             )
         })
 }
@@ -993,9 +999,9 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 /// decoded, or generated.
 fn resolve_cache_ttls(
     overrides: UserCacheOverrides,
-    user_config_file: Option<&std::path::Path>,
+    user_config_dir_override: Option<&std::path::Path>,
 ) -> anyhow::Result<mediapm::CacheTtls> {
-    let document = user_config::load_user_config_with(user_config_file)?;
+    let document = user_config::load_user_config_with(user_config_dir_override)?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
 
@@ -1207,7 +1213,7 @@ fn media_tool_media_tagger_options(
         caa_endpoint: args.caa_endpoint,
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
         cache_index_schema_file: paths.schema_export_dir.as_ref().map(|schema_dir| {
-            schema_dir.join("cache-media-tagger-http-index").join("v1.schema.json")
+            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
         }),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
         use_cache: args.use_cache,
@@ -2676,7 +2682,7 @@ mod tests {
     /// subcommand and reaches the resolved runtime storage unchanged.
     ///
     /// A test-only hook was rejected: the value the CLI parses here is the
-    /// same `MediaRuntimeStorage.cache_root_override` every resolution site
+    /// same `MediaRuntimeStorage.user_cache_dir_override` every resolution site
     /// already honors, so the flag closes a real CLI/API parity gap instead of
     /// adding a second isolation mechanism.
     #[test]

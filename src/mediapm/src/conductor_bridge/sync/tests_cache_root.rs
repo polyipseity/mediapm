@@ -1,4 +1,4 @@
-//! Behaviour of the cache root override and the user-level cache it bypasses.
+//! Behaviour of the user cache dir override and the user-level cache it bypasses.
 
 use crate::output::ProgressScreen;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
@@ -54,7 +54,7 @@ async fn reconcile_desired_tools_with_override_does_not_touch_real_cache() {
         .and_then(|m| m.modified().ok());
     assert_eq!(
         real_cache_mtime, real_cache_mtime_after,
-        "real cache directory must not be modified when cache_root_override is set",
+        "real cache directory must not be modified when user_cache_dir_override is set",
     );
 }
 

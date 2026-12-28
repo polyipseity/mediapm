@@ -534,7 +534,8 @@ struct DemoManifest {
 /// Runtime storage for demo runs, using the resolved user-level cache root.
 fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        cache_root_override: Some(roots.cache_root.clone()),
+        user_cache_dir_override: Some(roots.cache_root.clone()),
+        user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
         ..MediaRuntimeStorage::default()
     }
 }
@@ -2364,12 +2365,15 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     Ok((workflow_id, workflow.steps.len()))
 }
 
-/// Asserts the generated conductor document carries the offline tagger pins.
+/// Asserts the generated conductor document carries the offline tagger pins and the
+/// media-block identifier inputs.
 ///
 /// `write_images="none"` keeps the demo text-only on both routes, and the
 /// offline route forces `save_images_to_tags="false"` because there is no mock
 /// Cover Art Archive. A pin that stopped at `mediapm.ncl` would leave the
-/// document the conductor actually runs unpinned.
+/// document the conductor actually runs unpinned. The media-block recording and
+/// release MBIDs must be supplied through generated inputs (inherited from the
+/// media block, not duplicated as step options).
 #[cfg(test)]
 fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> ExampleResult<()> {
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
@@ -2392,6 +2396,59 @@ fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> Exam
                 )
                 .into());
             }
+        }
+    }
+
+    // Media identifiers are supplied from the media block (source identifiers), not duplicated
+    // as step options. The generated inputs must carry the two media-block MBIDs and no other
+    // identifier key (defaults remain absent).
+    let identifier_keys = [
+        "musicbrainz_recording_id",
+        "musicbrainz_release_id",
+        "musicbrainz_release_group_id",
+        "musicbrainz_track_id",
+        "isrc",
+        "discid",
+        "iswc",
+    ];
+    let expected_identifiers = [
+        ("musicbrainz_recording_id", DEMO_MEDIA_TAGGER_RECORDING_MBID),
+        ("musicbrainz_release_id", DEMO_MEDIA_TAGGER_RELEASE_MBID),
+    ];
+    for (name, expected) in expected_identifiers {
+        match step.inputs.get(name) {
+            Some(mediapm_conductor::InputBinding::String(value)) if value == expected => {}
+            other => {
+                return Err(format!(
+                    "generated media-tagger input '{name}' must be inherited from the media block as '{expected}' but observed {other:?}"
+                )
+                .into());
+            }
+        }
+    }
+    for key in identifier_keys {
+        if !matches!(key, "musicbrainz_recording_id" | "musicbrainz_release_id") {
+            if let Some(value) = step.inputs.get(key) {
+                return Err(format!(
+                    "generated media-tagger input '{key}' must remain absent (default) but observed {value:?}"
+                )
+                .into());
+            }
+        }
+    }
+    let mut seen_identifier_values = BTreeMap::<String, usize>::new();
+    for key in identifier_keys {
+        if let Some(mediapm_conductor::InputBinding::String(value)) = step.inputs.get(key) {
+            *seen_identifier_values.entry(value.clone()).or_insert(0) += 1;
+        }
+    }
+    for mbid in [DEMO_MEDIA_TAGGER_RECORDING_MBID, DEMO_MEDIA_TAGGER_RELEASE_MBID] {
+        let count = seen_identifier_values.get(mbid).copied().unwrap_or(0);
+        if count != 1 {
+            return Err(format!(
+                "media-block MBID '{mbid}' must appear exactly once across generated media-tagger identifier inputs, found {count}"
+            )
+            .into());
         }
     }
     Ok(())

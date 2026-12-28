@@ -11,10 +11,11 @@ use crate::error::ConductorError;
 
 /// Exports the conductor schema/contract tree into `output`.
 ///
-/// Writes embedded Nickel contract sources (`config/mod.ncl` and
-/// `config/v1.ncl` ... `config/vN.ncl`) and JSON Schemas (2020-12, via
-/// schemars) for conductor-owned and CAS-owned data files:
-/// - `state` (conductor orchestration state)
+/// Writes embedded Nickel contract sources (internal keys `config/mod.ncl` and
+/// `config/v1.ncl` ... `config/vN.ncl`, exported as `conductor-config/mod.ncl` and
+/// `conductor-config/vN.ncl`) and JSON Schemas (2020-12, via schemars) for
+/// conductor-owned and CAS-owned data files:
+/// - `conductor-state` (conductor orchestration state)
 /// - `cas-metadata`, `cas-maintenance` (semantic owner: mediapm-cas)
 /// - `conductor-maintenance` (conductor maintenance cursor)
 /// - `provisioned-tool-metadata` (provisioned tool metadata)
@@ -46,12 +47,15 @@ pub fn export_config_contracts(output: &Path) -> Result<(), ConductorError> {
 fn write_contract_schema_tree(output: &Path) -> Result<(), ConductorError> {
     let mut written: BTreeSet<PathBuf> = BTreeSet::new();
     for (filename, source) in crate::config::versions::contract_sources() {
-        let dest = output.join(filename);
+        let dest_name = filename.replacen("config/", "conductor-config/", 1);
+        let dest = output.join(&dest_name);
         write_contract_file(&dest, source)?;
         written.insert(dest);
     }
     prune_stale_top_level_schema_files(output, &written)?;
     prune_stale_generated_schema_dirs(output)?;
+    // Old `config/` dir held contract NCL files before the conductor-config/ rename.
+    prune_stale_generated_schema_dir(&output.join("config"))?;
     Ok(())
 }
 
@@ -215,7 +219,8 @@ fn prune_stale_generated_schema_dirs(output: &Path) -> Result<(), ConductorError
 fn export_json_schemas(output: &Path) -> Result<(), ConductorError> {
     let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
     for (version, schema) in crate::state::versions::json_schema_values() {
-        files.push((output.join("state").join(format!("v{version}.schema.json")), schema));
+        files
+            .push((output.join("conductor-state").join(format!("v{version}.schema.json")), schema));
     }
     for (version, schema) in
         mediapm_cas::storage::metadata_store::metadata_snapshot_json_schema_values()
@@ -344,14 +349,19 @@ fn remove_stale_json_schema_paths(
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     prune_empty_schema_dir(&dir.join("cas"))?;
     // Obsolete/stale conductor-owned generated schema dirs.
-    for type_dir in
-        ["maintenance-cursor", "maintenance", "step-outputs", "tools-index", "tool-metadata-index"]
-    {
+    for type_dir in [
+        "maintenance-cursor",
+        "maintenance",
+        "step-outputs",
+        "tools-index",
+        "tool-metadata-index",
+        "state",
+    ] {
         remove_stale_generated_json_schema_files_in_dir(&dir.join(type_dir), &written)?;
         prune_empty_schema_dir(&dir.join(type_dir))?;
     }
     for type_dir in [
-        "state",
+        "conductor-state",
         "cas-metadata",
         "cas-maintenance",
         "conductor-maintenance",

@@ -582,16 +582,16 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v15_migration.validate_document_v15"),
+        mod_source.contains("validate_document = v16_migration.validate_document_v16"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v15_migration.envelope_contract_v15"),
+        mod_source.contains("envelope_contract = v16_migration.envelope_contract_v16"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
         mod_source.contains(
-            "supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]"
+            "supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]"
         ),
         "mod.ncl must name every version the build carries a contract for"
     );
@@ -1870,7 +1870,7 @@ fn strict_v12_runtime_groups_carry_their_values() {
     assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 20);
     assert_eq!(runtime.cas.reconstructed_cache_ttl_seconds, 21);
     assert!(runtime.to_verify_strategies().is_empty(), "false disables every verify strategy");
-    assert!(!runtime.conductor.step_outputs.save, "the renamed policy keeps its fields");
+    assert!(!runtime.conductor.step_outputs.enabled, "the renamed policy keeps its fields");
     assert_eq!(runtime.conductor.step_outputs.retention_seconds, None);
     assert!(!runtime.conductor.instance_key_secret.use_secret, "the secret policy is unchanged");
 }

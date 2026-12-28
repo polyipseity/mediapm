@@ -298,7 +298,10 @@ impl OutputCache {
     pub(super) fn open(paths: &MediaPmPaths) -> Self {
         let file = cache_file_path(paths);
         let schema_ref = paths.schema_export_dir.as_ref().map(|dir| {
-            relative_json_ref(&file, &dir.join("cache-materialization").join("v2.schema.json"))
+            relative_json_ref(
+                &file,
+                &dir.join("cache-workspace-materialization").join("v2.schema.json"),
+            )
         });
         let remembered = Self::read_file(&file);
         Self { file, schema_ref, remembered, confirmed: Mutex::new(BTreeMap::new()) }
@@ -718,7 +721,9 @@ mod tests {
         );
         assert_eq!(
             parsed["$schema"],
-            serde_json::json!("../../config/mediapm/cache-materialization/v2.schema.json"),
+            serde_json::json!(
+                "../../config/mediapm/cache-workspace-materialization/v2.schema.json"
+            ),
             "the cache emits a relative schema ref: {text}"
         );
         assert_eq!(

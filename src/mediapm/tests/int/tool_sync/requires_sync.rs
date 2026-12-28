@@ -41,7 +41,7 @@ async fn sync_tool_requires_sync_false_when_present() -> Result<(), mediapm::Med
     // the download cache when the tool is present in state; without this
     // override it would open the real user-level cache.
     let mut overrides = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(
@@ -87,7 +87,7 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let mut overrides = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(

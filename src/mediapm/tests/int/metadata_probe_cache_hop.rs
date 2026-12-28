@@ -77,7 +77,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
     .expect("write seeded metadata cache");
 
     let runtime = MediaRuntimeStorage {
-        cache_root_override: Some(cache_root.path().to_path_buf()),
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         ..Default::default()
     };
     let mut service =

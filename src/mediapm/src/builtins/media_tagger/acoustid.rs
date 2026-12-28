@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use mediapm_conductor::http::client::{send_gated, shared_http_client};
 
-use super::cover_art::MediaTaggerHttpCache;
+use super::cover_art::MediaTaggerNetworkCache;
 use super::util::resolve_ffmpeg_executable;
 use super::{FINGERPRINT_CHANNELS, FINGERPRINT_SAMPLE_RATE};
 
@@ -247,7 +247,7 @@ pub(super) async fn lookup_acoustid_match(
     user_key: &str,
     fingerprint: &str,
     duration_seconds: u32,
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
 ) -> anyhow::Result<AcoustIdMatch> {
     let cache_key = acoustid_lookup_cache_key(fingerprint, endpoint);
     if let Some(cached) = cache.read_acoustid_lookup(&cache_key).await
@@ -296,7 +296,7 @@ pub(super) async fn lookup_acoustid_match(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builtins::media_tagger::cover_art::{CacheExpiryPolicy, MediaTaggerHttpCache};
+    use crate::builtins::media_tagger::cover_art::{CacheExpiryPolicy, MediaTaggerNetworkCache};
 
     /// One cache, its owning temp root, and a wiremock server.
     ///
@@ -307,10 +307,10 @@ mod tests {
     /// store beneath it.
     async fn lookup_harness(
         expiry: CacheExpiryPolicy,
-    ) -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerHttpCache, wiremock::MockServer) {
+    ) -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerNetworkCache, wiremock::MockServer) {
         let server = wiremock::MockServer::start().await;
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(Some(root.path().to_path_buf()), expiry, true)
+        let cache = MediaTaggerNetworkCache::new(Some(root.path().to_path_buf()), expiry, true)
             .await
             .expect("cache");
         (root, cache, server)

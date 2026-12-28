@@ -11,9 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
-use mediapm_conductor::cache_user_level::{
-    TOOL_METADATA_DOMAIN, default_mediapm_user_download_cache_root,
-};
+use mediapm_conductor::cache_user_level::TOOL_METADATA_DOMAIN;
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 use mediapm_conductor::keyed_hash::KeyedHash;
@@ -242,7 +240,7 @@ async fn persist_boot_verifier<C: CasApi>(
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("config")
         .join("conductor")
-        .join("state")
+        .join("conductor-state")
         .join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
@@ -267,10 +265,9 @@ fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError
             path: effective_paths.auth_file.clone(),
             source,
         })?;
-    let cache_index_schema_file = effective_paths
-        .schema_export_dir
-        .as_ref()
-        .map(|schema_dir| schema_dir.join("cache-media-tagger-http-index").join("v1.schema.json"));
+    let cache_index_schema_file = effective_paths.schema_export_dir.as_ref().map(|schema_dir| {
+        schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+    });
     // SAFETY: single deterministic process-global values; callers needing
     // isolation hold the process-env lock.
     unsafe {
@@ -479,7 +476,7 @@ fn metadata_cache_schema_ref(paths: &MediaPmPaths) -> Option<String> {
     paths.schema_export_dir.as_ref().map(|d| {
         mediapm_utils::path::relative_json_ref(
             &paths.workspace_mediapm_cache_dir().join("metadata.json"),
-            &d.join("cache-metadata").join("v2.schema.json"),
+            &d.join("cache-workspace-metadata").join("v2.schema.json"),
         )
     })
 }
@@ -781,14 +778,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             // cache root the sync path uses so the resolved canonical_version
             // matches what was recorded during sync (a divergent default
             // cache would produce a spurious mismatch warning).
-            let cache_root = match effective.cache_root_override.as_deref() {
-                Some(root) => root.to_path_buf(),
-                None => default_mediapm_user_download_cache_root().ok_or_else(|| {
-                    MediaPmError::Workflow(
-                        "could not determine default tool cache root".to_string(),
-                    )
-                })?,
-            };
+            let global_paths = crate::global::ensure_global_directory_layout_with_overrides(
+                effective.user_cache_dir_override.as_deref(),
+                effective.user_config_dir_override.as_deref(),
+            )
+            .map_err(|e| MediaPmError::Workflow(e.to_string()))?;
+            let cache_root = global_paths.user_cache_dir;
             // A warning check is a point-in-time read: it resolves metadata and
             // returns, so the 24-hour background prune loop a normal open
             // starts would only hold the store's lock past this call. Opening
@@ -1718,7 +1713,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &desired_tools,
             recheck_override,
             &state,
-            runtime_storage.cache_root_override.as_deref(),
+            runtime_storage.user_cache_dir_override.as_deref(),
             runtime_storage.self_binary_dir_override.as_deref(),
             &tool_screen,
             Some(Arc::clone(&tool_overall)),
@@ -1754,7 +1749,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
             crate::materializer::outputs::relative_json_ref(
                 &effective_paths.mediapm_state_json,
-                &d.join("state").join("v5.schema.json"),
+                &d.join("mediapm-state").join("v5.schema.json"),
             )
         });
         save_mediapm_state_document(&effective_paths.mediapm_state_json, &state, state_schema_ref)?;
@@ -2532,7 +2527,7 @@ impl MediaPmService<FileSystemCas> {
             let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
                 crate::materializer::outputs::relative_json_ref(
                     &effective_paths.mediapm_state_json,
-                    &d.join("state").join("v5.schema.json"),
+                    &d.join("mediapm-state").join("v5.schema.json"),
                 )
             });
             let save_result = save_mediapm_state_document(
@@ -2691,7 +2686,7 @@ impl MediaPmService<FileSystemCas> {
             let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
                 crate::materializer::outputs::relative_json_ref(
                     &effective_paths.mediapm_state_json,
-                    &d.join("state").join("v5.schema.json"),
+                    &d.join("mediapm-state").join("v5.schema.json"),
                 )
             });
             save_mediapm_state_document(
@@ -2937,7 +2932,7 @@ mod tests {
         // Only the cache root is an override; the TTL has to travel from the
         // document through the merge.
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             ..MediaRuntimeStorage::default()
         };
         let service =
@@ -3027,7 +3022,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
@@ -3107,7 +3102,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
@@ -3411,7 +3406,7 @@ mod tests {
 
         let builtin_id = crate::tools::workflows::media_tagger::MEDIA_TAGGER_TOOL_ID;
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([
                 (builtin_id.to_string(), ToolRequirement::default()),
                 ("yt-dlp".to_string(), ToolRequirement::default()),
@@ -3456,7 +3451,7 @@ mod tests {
         seed_yt_dlp_latest_metadata(cache_root.path()).await;
 
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([("yt-dlp".to_string(), ToolRequirement::default())]),
             cas: mediapm_conductor::config::RuntimeCasConfig {
                 verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
@@ -3846,7 +3841,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
-            cache_root_override: Some(cache_root.path().to_path_buf()),
+            user_cache_dir_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {

@@ -45,14 +45,14 @@ Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir,
 `MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and is never cleaned.
 
 - `IsolatedExampleRoots::with_cache()`/`output_only()` hold process env lock for guard lifetime (`parking_lot::ReentrantMutex`, nested on one thread ok). Guards drop in reverse order, never across threads. Direct env mutation needs `lock_process_env()`; so do tests assuming default env.
-- Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS/canonical output roots. Spawned binary: `--user-tool-cache-dir <cache_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
+- Integration: `output_dir() + cache_dir() + user_cache_dir_override` (+ `user_config_dir_override` when isolating user config); no real OS/canonical output roots. Spawned binary: `--user-cache-dir <cache_dir> --user-config-dir <config_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
 - Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots`.
 
 ## Paths layout
 
 `MediaPmPaths` (`src/mediapm/src/paths.rs`) has exactly 15 fields: `root_dir`; `runtime_root` `{root_dir}/.mediapm/`; docs `mediapm_ncl`, `conductor_user_ncl`, `conductor_generated_ncl` (`{root_dir}/...`), `mediapm_state_json`, `conductor_state_config`, `env_file`, `env_generated_file`, `auth_file` (`{runtime_root}/...`, auth file is `auth.json`); dirs `conductor_tmp_dir` `$TMPDIR/mediapm-runtime-{16hex}/`, `conductor_schema_dir` `{runtime_root}/config/conductor/`, `schema_export_dir` `Some({runtime_root}/config/mediapm/)`, `tools_dir` `{runtime_root}/tools/`; `hierarchy_root_dir` `{root_dir}`.
 
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived from `runtime_root` with no overrides. Step outputs are conductor-owned under `paths.step_outputs`; each run announces `→ step outputs: <dir>` before start. `runtime.step_outputs` (`save`, `retention_seconds`; null = never expire) controls writing/pruning.
+Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived from `runtime_root` with no overrides. Step outputs are conductor-owned under `paths.step_outputs`; each run announces `→ step outputs: <dir>` before start. `runtime.step_outputs` (`enabled`, `retention_seconds`; null = never expire) controls writing/pruning.
 
 Every explicit relative path resolves against the outermost Nickel config file's directory; omitted defaults are computed from the resolved layout. `MediaPmPathOverrides::mediapm_schema_dir` (`Option<Option<PathBuf>>`): unset exports to `{runtime_root}/config/mediapm/`, `Some(None)` disables, `Some(Some(path))` overrides. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`) against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 
