@@ -80,7 +80,7 @@ pub enum SyncOutcome {
 pub fn sync_outcome(summary: &SyncSummary) -> SyncOutcome {
     if summary.materialize.missing > 0 || summary.workflow.failed > 0 {
         SyncOutcome::Error
-    } else if !summary.warnings.is_empty() {
+    } else if !summary.warnings.is_empty() || !summary.conductor_warnings.is_empty() {
         SyncOutcome::Warning
     } else {
         SyncOutcome::Clean
@@ -313,12 +313,21 @@ pub fn render_summary_diagnostics(warnings: &[String], errors: &[String]) -> Str
     mediapm_utils::report::render_diagnostics(warnings, errors)
 }
 
-/// Prints summary diagnostics on stderr, with errors after warnings.
-pub fn print_summary_diagnostics(warnings: &[String], errors: &[String]) {
-    eprint!("{}", render_summary_diagnostics(warnings, errors));
+/// Emits summary diagnostics through a diagnostic sink.
+pub fn emit_summary_diagnostics(
+    warnings: &[String],
+    errors: &[String],
+    sink: &dyn mediapm_utils::report::DiagnosticSink,
+) {
+    for warning in warnings {
+        sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(warning));
+    }
+    for error in errors {
+        sink.emit_error(&mediapm_utils::report::format_diagnostic_error_block(error, &[]));
+    }
 }
 
-/// Renders the diagnostics carried by a whole-run sync summary.
+/// Renders the mediapm-owned diagnostics carried by a whole-run sync summary.
 #[must_use]
 pub fn render_sync_summary(summary: &SyncSummary) -> String {
     render_summary_diagnostics(&summary.warnings, &[])
@@ -594,14 +603,16 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
     rendered
 }
 
-/// Prints the sync report and then its diagnostics.
+/// Prints the sync report and then its mediapm-owned diagnostics.
 ///
-/// The three step lines go to stdout; the `Δ` and `✗` lines go to stderr
-/// through [`print_summary_diagnostics`], so a caller redirecting the report
-/// still sees its notices.
-pub fn print_sync_summary(summary: &SyncSummary) {
+/// The three step lines go to stdout; mediapm-owned `Δ` and `✗` lines are
+/// emitted through the supplied diagnostic sink.
+pub fn print_sync_summary(
+    summary: &SyncSummary,
+    diagnostic_sink: &dyn mediapm_utils::report::DiagnosticSink,
+) {
     print!("{}", render_sync_report(summary));
-    print_summary_diagnostics(&summary.warnings, &[]);
+    emit_summary_diagnostics(&summary.warnings, &[], diagnostic_sink);
 }
 
 #[cfg(test)]
@@ -1358,5 +1369,124 @@ mod tests {
         let failed = ToolsSyncSummary { failed_tools: 1, ..unchanged };
         assert_eq!(tool_sync_outcome(&failed), ToolSyncOutcome::Error);
         assert_eq!(tool_sync_icon(&failed), StatusIcon::Error);
+    }
+
+    /// The whole-run outcome keeps mediapm and conductor warning ownership
+    /// separate in data while still treating either owner as a warning.
+    #[test]
+    fn sync_outcome_warns_for_either_warning_owner_and_errors_win() {
+        use crate::output::{SyncOutcome, sync_outcome};
+
+        let clean = SyncSummary { version: crate::SYNC_REPORT_VERSION, ..SyncSummary::default() };
+        assert_eq!(sync_outcome(&clean), SyncOutcome::Clean);
+
+        let mediapm_warned =
+            SyncSummary { warnings: vec!["mediapm tool sync notice".to_string()], ..clean.clone() };
+        assert_eq!(sync_outcome(&mediapm_warned), SyncOutcome::Warning);
+
+        let conductor_warned = SyncSummary {
+            conductor_warnings: vec!["conductor step output warning".to_string()],
+            ..clean.clone()
+        };
+        assert_eq!(sync_outcome(&conductor_warned), SyncOutcome::Warning);
+
+        let both = SyncSummary {
+            warnings: vec!["mediapm tool sync notice".to_string()],
+            conductor_warnings: vec!["conductor step output warning".to_string()],
+            ..clean.clone()
+        };
+        assert_eq!(sync_outcome(&both), SyncOutcome::Warning);
+
+        let failed = SyncSummary {
+            warnings: vec!["mediapm tool sync notice".to_string()],
+            conductor_warnings: vec!["conductor step output warning".to_string()],
+            workflow: WorkflowStep { failed: 1, ..WorkflowStep::default() },
+            ..clean
+        };
+        assert_eq!(
+            sync_outcome(&failed),
+            SyncOutcome::Error,
+            "workflow/materialization failure outranks warning ownership"
+        );
+    }
+
+    /// Mediapm renders its own warnings once; conductor-owned warnings are kept
+    /// in the summary for library/JSON consumers but not rendered by mediapm.
+    #[test]
+    fn render_sync_summary_renders_only_mediapm_owned_warnings_once() {
+        use crate::output::render_sync_summary;
+
+        let summary = SyncSummary {
+            version: crate::SYNC_REPORT_VERSION,
+            warnings: vec![
+                "mediapm tool sync notice".to_string(),
+                "mediapm materialization notice".to_string(),
+            ],
+            conductor_warnings: vec!["conductor step output warning".to_string()],
+            ..SyncSummary::default()
+        };
+
+        let rendered = render_sync_summary(&summary);
+        assert_eq!(
+            rendered.matches("mediapm tool sync notice").count(),
+            1,
+            "mediapm warning rendered once: {rendered}"
+        );
+        assert_eq!(
+            rendered.matches("mediapm materialization notice").count(),
+            1,
+            "mediapm warning rendered once: {rendered}"
+        );
+        assert!(
+            !rendered.contains("conductor step output warning"),
+            "conductor warning must not be rendered by mediapm: {rendered}"
+        );
+        assert!(
+            rendered.contains("Δ mediapm tool sync notice"),
+            "mediapm warning uses warning line shape: {rendered}"
+        );
+    }
+
+    /// `print_sync_summary` emits mediapm-owned warnings through the sink once
+    /// and never emits conductor-owned warnings.
+    #[test]
+    fn print_sync_summary_emits_only_mediapm_owned_warnings_once() {
+        use crate::output::print_sync_summary;
+        use mediapm_utils::report::DiagnosticSink;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct RecordingSink {
+            warnings: Mutex<Vec<String>>,
+            errors: Mutex<Vec<String>>,
+        }
+
+        impl DiagnosticSink for RecordingSink {
+            fn emit_warning(&self, line: &str) {
+                self.warnings.lock().unwrap().push(line.to_owned());
+            }
+
+            fn emit_error(&self, block: &str) {
+                self.errors.lock().unwrap().push(block.to_owned());
+            }
+        }
+
+        let summary = SyncSummary {
+            version: crate::SYNC_REPORT_VERSION,
+            warnings: vec!["mediapm tool sync notice".to_string()],
+            conductor_warnings: vec!["conductor step output warning".to_string()],
+            ..SyncSummary::default()
+        };
+        let sink = RecordingSink::default();
+        print_sync_summary(&summary, &sink);
+
+        let warnings = sink.warnings.lock().unwrap().clone();
+        let errors = sink.errors.lock().unwrap().clone();
+        assert_eq!(warnings, vec!["Δ mediapm tool sync notice".to_string()]);
+        assert!(errors.is_empty(), "no mediapm errors expected: {errors:?}");
+        assert!(
+            !warnings.iter().any(|line| line.contains("conductor step output warning")),
+            "conductor warning must not be emitted by mediapm sink: {warnings:?}"
+        );
     }
 }

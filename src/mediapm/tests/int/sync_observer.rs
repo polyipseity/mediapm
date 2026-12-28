@@ -64,16 +64,20 @@ mod tests {
         }
     }
 
-    /// Observer that records the warnings delivered outside a phase report.
-    struct WarningObserver {
-        warnings: Arc<Mutex<Vec<String>>>,
+    /// Sink that records rendered diagnostics.
+    #[derive(Default)]
+    struct CapturingSink {
+        warnings: Mutex<Vec<String>>,
+        errors: Mutex<Vec<String>>,
     }
 
-    impl SyncPhaseObserver for WarningObserver {
-        fn on_phase(&self, _report: SyncPhaseReport) {}
+    impl mediapm_utils::report::DiagnosticSink for CapturingSink {
+        fn emit_warning(&self, line: &str) {
+            self.warnings.lock().unwrap().push(line.to_owned());
+        }
 
-        fn on_warning(&self, warning: &str) {
-            self.warnings.lock().unwrap().push(warning.to_owned());
+        fn emit_error(&self, block: &str) {
+            self.errors.lock().unwrap().push(block.to_owned());
         }
     }
 
@@ -164,14 +168,15 @@ mod tests {
         service.shutdown().await.expect("service shutdown");
     }
 
-    /// A failed run still delivers the caller's step-outputs failure.
+    /// A failed run still delivers the caller's step-outputs failure through
+    /// the diagnostic sink.
     ///
     /// A successful run renders that warning from its summary; a failed one
-    /// returns no summary, so the observer is the only channel left. The
-    /// blocked outputs root makes the service's own allocation fail, and the
+    /// returns no summary. Conductor emits the allocation warning through the
+    /// diagnostic sink, so the sink is the channel that must still receive it.
+    /// The blocked outputs root makes the service's own allocation fail, and the
     /// zero workflow budget makes the run fail after it: exactly the pairing
-    /// that used to drop the message. The timeout stays typed, because the
-    /// warning rides beside it instead of replacing it.
+    /// that used to drop the message. The timeout stays typed.
     #[tokio::test]
     async fn a_failed_run_still_delivers_the_caller_step_outputs_warning() {
         let (mut service, _root, _cache) =
@@ -183,11 +188,11 @@ mod tests {
             .expect("block the outputs root");
         let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
         seed_probe_workspace(&mut service, &uri).await.expect("seed probe workspace");
-        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::new(CapturingSink::default());
 
         let error = Box::pin(service.sync_library_with_progress_overrides(
             SyncLibraryOptions {
-                observer: Some(Arc::new(WarningObserver { warnings: Arc::clone(&warnings) })),
+                diagnostic_sink: Some(sink.clone()),
                 phase_timeouts: SyncPhaseTimeouts {
                     workflow: Some(std::time::Duration::ZERO),
                     ..SyncPhaseTimeouts::default()
@@ -207,10 +212,10 @@ mod tests {
             ),
             "the run timeout keeps its own variant: {error:?}"
         );
-        let warnings = warnings.lock().unwrap().clone();
+        let warnings = sink.warnings.lock().unwrap().clone();
         assert_eq!(warnings.len(), 1, "exactly one warning is owed: {warnings:?}");
         assert!(
-            warnings[0].starts_with("step outputs: "),
+            warnings[0].contains("step outputs:"),
             "the warning keeps the summary's wording: {warnings:?}"
         );
 
@@ -412,6 +417,7 @@ mod tests {
             },
             step_outputs_dirs: vec![],
             warnings: vec![],
+            conductor_warnings: vec![],
         }
     }
 

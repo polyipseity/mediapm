@@ -22,10 +22,7 @@ use mediapm::ToolRecheck;
 use mediapm::config::user_config::UserCacheOverrides;
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
-use mediapm::output::{
-    StatusIcon, format_report_block, print_error, print_hint, print_result,
-    print_summary_diagnostics, print_warning,
-};
+use mediapm::output::{StatusIcon, format_report_block, print_hint, print_result, print_warning};
 #[cfg(feature = "cli")]
 use mediapm::{
     MediaMetadataValue, MediaPmGlobalPaths, MediaPmPaths, MediaRuntimeStorage, MediaSourceSpec,
@@ -134,16 +131,52 @@ fn render_tool_sync_result_line(summary: &mediapm::ToolsSyncSummary) -> String {
 /// notice has one line shape across every command.
 fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
     println!("{}", render_tool_sync_result_line(summary));
-    print_summary_diagnostics(&summary.warnings, &[]);
+    let sink = mediapm_utils::report::StderrDiagnosticSink;
+    mediapm::output::emit_summary_diagnostics(&summary.warnings, &[], &sink);
+}
+
+fn print_anyhow_error(err: &anyhow::Error) {
+    use mediapm_utils::report::{
+        DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+    };
+    let sink = StderrDiagnosticSink;
+    if let Some(mpm) = err.downcast_ref::<mediapm::MediaPmError>() {
+        match mpm {
+            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
+                // Conductor already emitted the workflow failure block.
+                for diagnostic in diagnostics {
+                    match diagnostic.severity {
+                        mediapm_utils::report::DiagnosticSeverity::Warning => {
+                            sink.emit_warning(&diagnostic.render_warning_line());
+                        }
+                        mediapm_utils::report::DiagnosticSeverity::Error => {
+                            sink.emit_error(&diagnostic.render_error_block());
+                        }
+                    }
+                }
+            }
+            _ => {
+                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+            }
+        }
+        return;
+    }
+    // Non-mediapm error: render as a flattened block, no raw `Error:` debug output.
+    sink.emit_error(&format_diagnostic_error_block(format!("{err:#}"), &[]));
 }
 
 fn main() {
     let worker = match std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(run) {
         Ok(worker) => worker,
         Err(err) => {
-            // A spawn failure is a process failure like any other: one shared
-            // error line, then exit 1, so the status agrees with the glyph.
-            print_error(format!("failed to spawn the mediapm worker thread: {err}"));
+            use mediapm_utils::report::{
+                DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+            };
+            let sink = StderrDiagnosticSink;
+            sink.emit_error(&format_diagnostic_error_block(
+                format!("failed to spawn the mediapm worker thread: {err}"),
+                &[],
+            ));
             std::process::exit(1);
         }
     };
@@ -160,7 +193,13 @@ fn run() {
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            print_error(format!("failed to build the mediapm tokio runtime: {err}"));
+            use mediapm_utils::report::{
+                DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+            };
+            StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(
+                format!("failed to build the mediapm tokio runtime: {err}"),
+                &[],
+            ));
             std::process::exit(1);
         }
     };
@@ -173,16 +212,20 @@ async fn async_main() {
         // The CLI body owns several service lifecycles, so its future is
         // deliberately heap-pinned rather than grown on this stack frame.
         if let Err(err) = Box::pin(main_cli()).await {
-            // One shared error line for every binary, then exit 1. Nothing is
-            // alive to drop by now, so skipping destructors loses no state.
-            print_error(format!("{err:#}"));
+            print_anyhow_error(&err);
             std::process::exit(1);
         }
     }
 
     #[cfg(not(feature = "cli"))]
     {
-        print_error("the mediapm binary requires the 'cli' feature");
+        use mediapm_utils::report::{
+            DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+        };
+        StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(
+            "the mediapm binary requires the 'cli' feature",
+            &[],
+        ));
         std::process::exit(1);
     }
 }
@@ -465,19 +508,25 @@ async fn main_cli() -> anyhow::Result<()> {
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
+                let diagnostic_sink = mediapm_utils::report::StderrDiagnosticSink;
                 let summary = service.sync_library_with_options(options).await?;
-                mediapm::output::print_sync_summary(&summary);
+                mediapm::output::print_sync_summary(&summary, &diagnostic_sink);
                 let status = match sync_exit_status(&summary) {
                     None => None,
                     // The `Δ` lines above are the warning, so only the status is
                     // left to add.
                     Some(EXIT_WARNING) => Some(EXIT_WARNING),
                     Some(status) => {
-                        print_error(format!(
-                            "sync did not produce everything the config asked for: \
-                             missing={} failed_steps={}",
-                            summary.materialize.missing, summary.workflow.failed
-                        ));
+                        mediapm_utils::report::DiagnosticSink::emit_error(
+                            &diagnostic_sink,
+                            &mediapm_utils::report::format_diagnostic_error_block(
+                                format!(
+                                    "sync did not produce everything the config asked for: missing={} failed_steps={}",
+                                    summary.materialize.missing, summary.workflow.failed
+                                ),
+                                &[],
+                            ),
+                        );
                         Some(status)
                     }
                 };
@@ -944,7 +993,10 @@ async fn main_cli() -> anyhow::Result<()> {
                     Ok(())
                 }
                 Err(error) => {
-                    print_error(error);
+                    use mediapm_utils::report::{
+                        DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+                    };
+                    StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(error, &[]));
                     // No service is alive in this arm, so exiting skips no required drop.
                     std::process::exit(1);
                 }
@@ -1059,6 +1111,7 @@ fn sync_library_options(
         repin_tools: args.repin_tools,
         steps: sync_steps(&args.only),
         phase_timeouts: mediapm::SyncPhaseTimeouts::default(),
+        diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
     }
 }
 
@@ -2539,6 +2592,7 @@ mod tests {
             steps: vec![],
             step_outputs_dirs: vec![],
             warnings: vec![],
+            conductor_warnings: vec![],
         }
     }
 
@@ -2661,8 +2715,8 @@ mod tests {
         let helper_end = source[helper_start..].find("\n}\n").expect("the helper's end");
         let helper = &source[helper_start..helper_start + helper_end + 2];
         assert!(
-            helper.contains("print_summary_diagnostics(&summary.warnings, &[])"),
-            "the printer must use the shared renderer: {helper}"
+            helper.contains("emit_summary_diagnostics(&summary.warnings, &[], &sink)"),
+            "the printer must use the shared sink renderer: {helper}"
         );
     }
 

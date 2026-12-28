@@ -817,20 +817,18 @@ fn demo_sync_options(timeouts: DemoTimeouts, no_progress: bool) -> mediapm::Sync
             materialize: Some(timeouts.materialize),
         },
         observer: Some(demo_observer()),
+        diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
         ..Default::default()
     }
 }
 
-/// Boxes a sync failure under `context`, keeping a phase timeout typed.
+/// Boxes a sync failure, keeping typed mediapm errors for structured rendering.
 ///
 /// A [`mediapm::MediaPmError::PhaseTimeout`] is returned unchanged so the caller
-/// can still match on it; that caller must downcast the box to reach the variant.
-/// Every other failure is a string with the demo's context.
-fn demo_sync_error(context: &str, error: mediapm::MediaPmError) -> Box<dyn Error> {
-    match error {
-        timeout @ mediapm::MediaPmError::PhaseTimeout { .. } => Box::new(timeout),
-        other => format!("{context}: {other}").into(),
-    }
+/// can still match on it. Workflow-failure-reported and other mediapm errors are
+/// preserved as typed errors so main/error handling can render them structurally.
+fn demo_sync_error(_context: &str, error: mediapm::MediaPmError) -> Box<dyn Error> {
+    Box::new(error)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4541,7 +4539,7 @@ async fn run_online_demo(
             .await
             .map_err(|error| demo_sync_error("online demo sync failed", error))?;
 
-        mediapm::output::print_sync_summary(&summary);
+        mediapm::output::print_sync_summary(&summary, &mediapm_utils::report::StderrDiagnosticSink);
 
         let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
         let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
@@ -4612,7 +4610,7 @@ async fn run_online_demo(
             &materialized_before,
             &materialized_after,
         )?;
-        mediapm::output::print_sync_summary(&second);
+        mediapm::output::print_sync_summary(&second, &mediapm_utils::report::StderrDiagnosticSink);
 
         let store_size_bytes =
             summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;
@@ -4982,15 +4980,74 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
 ///
 /// Returns whatever the run reports; a phase that outlives its budget fails with
 /// [`mediapm::MediaPmError::PhaseTimeout`] and a nonzero exit.
+fn emit_demo_error(
+    err: &(dyn std::error::Error + 'static),
+    sink: &dyn mediapm_utils::report::DiagnosticSink,
+) {
+    use mediapm_utils::report::format_diagnostic_error_block;
+    if let Some(mpm) = err.downcast_ref::<mediapm::MediaPmError>() {
+        match mpm {
+            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
+                // Conductor already emitted the workflow failure block.
+                for diagnostic in diagnostics {
+                    match diagnostic.severity {
+                        mediapm_utils::report::DiagnosticSeverity::Warning => {
+                            sink.emit_warning(&diagnostic.render_warning_line());
+                        }
+                        mediapm_utils::report::DiagnosticSeverity::Error => {
+                            sink.emit_error(&diagnostic.render_error_block());
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {
+                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+                return;
+            }
+        }
+    }
+    if let Some(mpm) = err.source().and_then(|e| e.downcast_ref::<mediapm::MediaPmError>()) {
+        match mpm {
+            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
+                // Conductor already emitted the workflow failure block.
+                for diagnostic in diagnostics {
+                    match diagnostic.severity {
+                        mediapm_utils::report::DiagnosticSeverity::Warning => {
+                            sink.emit_warning(&diagnostic.render_warning_line());
+                        }
+                        mediapm_utils::report::DiagnosticSeverity::Error => {
+                            sink.emit_error(&diagnostic.render_error_block());
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {
+                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+                return;
+            }
+        }
+    }
+    sink.emit_error(&format_diagnostic_error_block(format!("{err}"), &[]));
+}
+
+fn print_demo_error(err: &(dyn std::error::Error + 'static)) {
+    emit_demo_error(err, &mediapm_utils::report::StderrDiagnosticSink);
+}
+
 #[tokio::main]
-async fn main() -> ExampleResult<()> {
+async fn main() {
     // Under `cargo test` the harness owns argv and the embedded test calls
     // this function, so neither parser may read the harness's own flags. Both
     // parsers are unit-tested directly, and a test's `main` gets the default
     // (offline) route.
     let tokens: Vec<std::ffi::OsString> =
         if cfg!(test) { Vec::new() } else { std::env::args_os().skip(1).collect() };
-    Box::pin(run_demo(tokens)).await
+    if let Err(err) = Box::pin(run_demo(tokens)).await {
+        print_demo_error(err.as_ref());
+        std::process::exit(1);
+    }
 }
 
 /// Runs the demo with an explicit argv, so tests can select a route without
@@ -7500,7 +7557,14 @@ mod tests {
 
         super::OBSERVED_PHASES.with(|reports| reports.borrow_mut().clear());
         super::FRAMING_LINES.with(|buf| buf.borrow_mut().clear());
-        super::main().expect("example main should run to completion");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(32 * 1024 * 1024)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        runtime
+            .block_on(Box::pin(super::run_demo(Vec::new())))
+            .expect("example main should run to completion");
 
         // The whole framing sequence, both phase rules included, in order:
         // removing any `print_lines` call in `run_online_demo` fails here.

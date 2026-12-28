@@ -2069,6 +2069,7 @@ impl MediaPmService<FileSystemCas> {
                 steps: Vec::new(),
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
+                diagnostic_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2096,6 +2097,7 @@ impl MediaPmService<FileSystemCas> {
                 steps: Vec::new(),
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
+                diagnostic_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2140,8 +2142,9 @@ impl MediaPmService<FileSystemCas> {
     /// [`SyncPhaseObserver`](crate::SyncPhaseObserver) the caller supplies:
     /// a library caller that passes no observer gets the summaries but no
     /// rendered line, and nothing is written to stdout unconditionally. A
-    /// failed run has no summary to render, so a caller's failed step-outputs
-    /// allocation is delivered through the observer's `on_warning` instead.
+    /// failed run has no summary to render, so the caller's failed
+    /// step-outputs allocation is emitted by conductor through the diagnostic
+    /// sink when one is configured.
     ///
     /// # Errors
     ///
@@ -2165,6 +2168,7 @@ impl MediaPmService<FileSystemCas> {
             steps,
             phase_timeouts,
             cache_ttls,
+            diagnostic_sink,
         } = options;
         let crate::SyncPhaseTimeouts {
             tools: tools_timeout,
@@ -2298,6 +2302,7 @@ impl MediaPmService<FileSystemCas> {
         // the end of the summary; the list stays for JSON and library
         // consumers.
         let mut step_outputs_dirs: Vec<PathBuf> = Vec::new();
+        let mut conductor_warnings: Vec<String> = Vec::new();
         // Loaded *after* tool sync because that phase rewrites the managed-tool
         // registry and saves it. Loading earlier would leave this handle with a
         // `managed_tools` list that predates the run, and a later save would
@@ -2390,7 +2395,7 @@ impl MediaPmService<FileSystemCas> {
                     }
                     Err(error) => mediapm_conductor::StepOutputsRequest::Failed(error.to_string()),
                 };
-                let step_outputs_warning = step_outputs_request.failure_warning();
+                let _step_outputs_warning = step_outputs_request.failure_warning();
                 let workflow_screen = WorkflowScreen::open(&terminal);
                 // The generated document is handed to the run decoded: it is
                 // exactly the file content the tool phase saved, so the run
@@ -2405,6 +2410,8 @@ impl MediaPmService<FileSystemCas> {
                         document: generated_doc.clone(),
                     })),
                     resolved_workflow_config.clone().map(Box::new),
+                    diagnostic_sink.clone(),
+                    Some(mediapm_conductor::diagnostics::WorkflowFailureContext::BeforeMaterialization),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;
@@ -2415,13 +2422,8 @@ impl MediaPmService<FileSystemCas> {
                 let summary = match run_result {
                     Ok(summary) => summary,
                     Err(error) => {
-                        // A failed run returns no summary, and the summary is
-                        // the only renderer of its warnings: hand the caller's
-                        // failed step-outputs allocation to the observer so it
-                        // does not vanish with the error.
-                        if let (Some(observer), Some(warning)) = (&observer, step_outputs_warning) {
-                            observer.on_warning(&warning);
-                        }
+                        // Conductor emits step-output allocation warnings via the
+                        // diagnostic sink when configured; no observer warning path.
                         return Err(match (error, workflow_deadline) {
                             (
                                 mediapm_conductor::ConductorError::RunDeadlineExceeded,
@@ -2443,9 +2445,10 @@ impl MediaPmService<FileSystemCas> {
                     step_outputs_dirs.push(directory.clone());
                 }
                 // The conductor reports output-write and retention failures as
-                // warnings, never as run failures; surface them as Δ lines.
+                // warnings and emits them through the diagnostic sink. Retain them
+                // for library/JSON consumers without rendering them as mediapm-owned.
                 for warning in &summary.warnings {
-                    warnings.push(warning.clone());
+                    conductor_warnings.push(warning.clone());
                     workflow_warnings.push(warning.clone());
                 }
                 executed_steps += summary.executed_steps;
@@ -2461,13 +2464,12 @@ impl MediaPmService<FileSystemCas> {
                             "workflow '{workflow_name}' had {} failed step(s)",
                             summary.failed_steps
                         );
-                        warnings.push(warning.clone());
-                        workflow_warnings.push(warning);
+                        conductor_warnings.push(warning.clone());
+                        workflow_warnings.push(warning.clone());
+                        workflow_errors.push(warning);
                     } else {
                         for detail in &summary.failed_step_details {
-                            let detail = detail.to_string();
-                            warnings.push(detail.clone());
-                            workflow_errors.push(detail);
+                            workflow_errors.push(detail.to_string());
                         }
                     }
                 }
@@ -2495,9 +2497,9 @@ impl MediaPmService<FileSystemCas> {
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
         // any materialization load. The hint and state save must still happen on
         // the abort path (R53 / plan Task 7), but neither may mask the workflow
-        // failure; secondary errors are appended to the workflow error instead.
-        // Materialization-only loads stay after the abort so they cannot hide the
-        // root cause.
+        // failure. Secondary mediapm-owned diagnostics are collected and returned
+        // as WorkflowFailureReported. Materialization-only loads stay after the
+        // abort so they cannot hide the root cause.
         // The hint is about the tool phase's outcome, so a run that did not
         // sync tools does not ask it. It is judged against the resolution that
         // phase ran with, not a fresh read: a workflow step that changed
@@ -2509,10 +2511,11 @@ impl MediaPmService<FileSystemCas> {
         // reconciled every declared tool against this same storage and cache
         // root, so re-resolving each tool serially would reopen the download
         // cache only to re-derive its recorded composite.
+        let mut hint_warnings: Vec<String> = Vec::new();
         let tool_sync_hint_result = match &tools_report {
             Some(report) if Self::tool_phase_leaves_sync_hint_work(report) => {
                 self.append_tool_sync_hint_warning_with(
-                    &mut warnings,
+                    &mut hint_warnings,
                     &state,
                     &merged,
                     &effective_paths.auth_file,
@@ -2535,6 +2538,61 @@ impl MediaPmService<FileSystemCas> {
                 &state,
                 state_schema_ref,
             );
+
+            let mut secondary_diagnostics: Vec<crate::diagnostics::MediaPmDiagnostic> = Vec::new();
+            // `warnings` contains only mediapm-owned tool-sync warnings here:
+            // tool-sync hint warnings are carried separately, and materialization
+            // has not run on this abort-before-materialization path.
+            for warning in &warnings {
+                secondary_diagnostics.push(
+                    crate::diagnostics::MediaPmDiagnostic::warning(
+                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSync,
+                        warning.clone(),
+                        Vec::new(),
+                    )
+                    .with_context(
+                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
+                    ),
+                );
+            }
+            for warning in &hint_warnings {
+                secondary_diagnostics.push(
+                    crate::diagnostics::MediaPmDiagnostic::warning(
+                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSyncHint,
+                        warning.clone(),
+                        Vec::new(),
+                    )
+                    .with_context(
+                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
+                    ),
+                );
+            }
+            if let Err(err) = &tool_sync_hint_result {
+                secondary_diagnostics.push(
+                    crate::diagnostics::MediaPmDiagnostic::error(
+                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSyncHint,
+                        format!("tool-sync hint failed after workflow failure: {err}"),
+                        Vec::new(),
+                    )
+                    .with_context(
+                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
+                    ),
+                );
+            }
+            if let Err(err) = save_result {
+                secondary_diagnostics.push(
+                    crate::diagnostics::MediaPmDiagnostic::error(
+                        crate::diagnostics::MediaPmDiagnosticSubject::StateSave,
+                        format!("failed to save mediapm state after workflow failure: {err}"),
+                        Vec::new(),
+                    )
+                    .with_context(
+                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
+                    ),
+                );
+            }
+
+            // Library-facing chain preserves failed/blocked detail.
             let mut message = format!(
                 "workflow failed before materialization: {workflow_failed_steps} failed step(s), {workflow_blocked_steps} blocked step(s)"
             );
@@ -2551,28 +2609,15 @@ impl MediaPmService<FileSystemCas> {
             for detail in &workflow_blocked_step_details {
                 let _ = write!(message, "\n- {detail}");
             }
-            if let Err(err) = &tool_sync_hint_result {
-                let _ = write!(message, "\n- tool-sync hint failed after workflow failure: {err}");
+            for diagnostic in &secondary_diagnostics {
+                let _ = write!(message, "\n- {}", diagnostic.headline);
             }
-            if let Err(err) = save_result {
-                let _ = write!(
-                    message,
-                    "\n- failed to save mediapm state after workflow failure: {err}"
-                );
-            }
-            // The summary is the Ok path's only renderer, and this path returns
-            // before it. Without carrying the notices into the error, a
-            // tool-phase warning vanishes exactly when a later step fails. The
-            // failed-step details were written above and are also in the notice
-            // list, so their copies are skipped and each line appears once.
-            for warning in &warnings {
-                if message.contains(warning.as_str()) {
-                    continue;
-                }
-                let _ = write!(message, "\n- {warning}");
-            }
-            return Err(MediaPmError::Workflow(message));
+            return Err(MediaPmError::WorkflowFailureReported {
+                message,
+                diagnostics: secondary_diagnostics,
+            });
         }
+        warnings.extend(hint_warnings);
         tool_sync_hint_result?;
 
         let mut materialize_step = MaterializeStep::default();
@@ -2732,6 +2777,7 @@ impl MediaPmService<FileSystemCas> {
             materialize: materialize_step,
             step_outputs_dirs,
             warnings,
+            conductor_warnings,
         })
     }
 }
