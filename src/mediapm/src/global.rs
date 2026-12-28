@@ -209,6 +209,7 @@ pub fn ensure_global_directory_layout_with_overrides(
             paths.tool_cache_store_dir().display()
         )
     })?;
+    ensure_user_cache_index_schemas(&paths.user_cache_dir)?;
     crate::config::user_config::load_user_config_at(&paths.user_config_file()).map_err(
         |error| {
             anyhow::anyhow!(
@@ -254,6 +255,64 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
         let _ = std::fs::remove_dir_all(&legacy_store);
     }
     let _ = std::fs::remove_dir(&legacy);
+    Ok(())
+}
+
+fn ensure_user_cache_index_schemas(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
+    for (domain, index_file) in [
+        (
+            crate::user_cache_schema::UserCacheDomain::Tools,
+            mediapm_conductor::cache_user_level::TOOL_CONTENT_INDEX_FILE_NAME,
+        ),
+        (
+            crate::user_cache_schema::UserCacheDomain::ToolMetadata,
+            mediapm_conductor::cache_user_level::TOOL_METADATA_INDEX_FILE_NAME,
+        ),
+    ] {
+        let index_path = user_cache_dir.join(index_file);
+        let stem = index_path.file_stem().and_then(|s| s.to_str()).unwrap_or("index");
+        // Write all readable schema versions next to data file.
+        let mut current_schema_name = None;
+        for (version, schema) in crate::user_cache_schema::json_schema_values(domain) {
+            let name = format!("{stem}.v{version}.schema.json");
+            let schema_path = user_cache_dir.join(&name);
+            let mut bytes = serde_json::to_vec_pretty(&schema).map_err(|e| {
+                anyhow::anyhow!("encoding user cache schema '{}': {e}", schema_path.display())
+            })?;
+            bytes.push(b'\n');
+            if !std::fs::read(&schema_path).is_ok_and(|existing| existing == bytes) {
+                mediapm_utils::fs::write_bytes_atomically(&schema_path, &bytes).map_err(|e| {
+                    anyhow::anyhow!("writing user cache schema '{}': {e}", schema_path.display())
+                })?;
+            }
+            current_schema_name = Some(name);
+        }
+        let Some(current_schema_name) = current_schema_name else {
+            continue;
+        };
+        // If index exists, ensure it has $schema pointing to current schema.
+        if index_path.is_file() {
+            let raw = std::fs::read(&index_path).map_err(|e| {
+                anyhow::anyhow!("reading user cache index '{}': {e}", index_path.display())
+            })?;
+            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw)
+                && value.get("$schema").is_none()
+                && let Some(obj) = value.as_object_mut()
+            {
+                obj.insert(
+                    "$schema".to_string(),
+                    serde_json::Value::String(current_schema_name.clone()),
+                );
+                let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
+                    anyhow::anyhow!("encoding user cache index '{}': {e}", index_path.display())
+                })?;
+                bytes.push(b'\n');
+                mediapm_utils::fs::write_bytes_atomically(&index_path, &bytes).map_err(|e| {
+                    anyhow::anyhow!("writing user cache index '{}': {e}", index_path.display())
+                })?;
+            }
+        }
+    }
     Ok(())
 }
 
