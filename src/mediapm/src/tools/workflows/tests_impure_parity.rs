@@ -68,8 +68,8 @@ fn impure_classification_matches_every_tool_builder() {
 
     for (tool, runtime) in cases {
         assert_eq!(
-            runtime.impure,
-            Some(tool.is_impure()),
+            runtime.pure,
+            Some(!tool.is_impure()),
             "the {} builder and the classifier disagree about purity",
             tool.as_str()
         );
@@ -88,10 +88,7 @@ fn impure_classification_matches_every_tool_builder() {
         .tools
         .get(registration.builtin_id)
         .expect("registering the builtins inserts every production entry");
-    assert_eq!(
-        spec.runtime.impure, None,
-        "generated doc must not restate builtin impurity (D17/D18)"
-    );
+    assert_eq!(spec.runtime.pure, None, "generated doc must not restate builtin purity (D17/D18)");
     assert_eq!(
         spec.effective_impure(),
         MediaStepTool::Import.is_impure(),

@@ -1244,7 +1244,8 @@ fn cache_index_v2_json_schema_value() -> serde_json::Value {
 }
 
 /// Returns JSON Schemas for every readable cache index version.
-pub(crate) fn cache_index_json_schema_values() -> Vec<(u32, serde_json::Value)> {
+#[must_use]
+pub fn cache_index_json_schema_values() -> Vec<(u32, serde_json::Value)> {
     vec![(1, cache_index_v1_json_schema_value()), (2, cache_index_v2_json_schema_value())]
 }
 

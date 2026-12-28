@@ -267,6 +267,10 @@ fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError
             path: effective_paths.auth_file.clone(),
             source,
         })?;
+    let cache_index_schema_file = effective_paths
+        .schema_export_dir
+        .as_ref()
+        .map(|schema_dir| schema_dir.join("cache-media-tagger-index").join("v1.schema.json"));
     // SAFETY: single deterministic process-global values; callers needing
     // isolation hold the process-env lock.
     unsafe {
@@ -275,6 +279,11 @@ fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError
             effective_paths.workspace_media_tagger_cache_dir(),
         );
         std::env::set_var("MEDIAPM_AUTH_FILE", auth_file);
+        if let Some(cache_index_schema_file) = cache_index_schema_file {
+            std::env::set_var("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE", cache_index_schema_file);
+        } else {
+            std::env::remove_var("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE");
+        }
     }
     Ok(())
 }
@@ -1966,7 +1975,10 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let cas_options = merged_runtime.cas_open_options();
+        let mut cas_options = merged_runtime.cas_open_options();
+        cas_options.maintenance_cursor_schema_file = Some(
+            effective_paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+        );
         // CAS metadata snapshots omit `$schema` by design (conductor exports the
         // CAS-owned schema; CAS remains the semantic owner of the format).
         let cas = FileSystemCas::open_with_options(&conductor_cas_root, &cas_options)

@@ -92,7 +92,7 @@ pub fn apply(
         default_inputs,
         outputs,
         runtime: ToolRuntime {
-            impure: Some(false),
+            pure: Some(true),
             content_map: content_map.clone(),
             max_retries: 0,
             max_concurrent_calls: None,

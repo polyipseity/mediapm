@@ -482,7 +482,7 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
     }
 }
 
-/// Writes a one-workflow document with one `fs@v1` tool, marked `impure` or
+/// Writes a one-workflow document with one `fs@v1` tool, marked impure or
 /// pure, and one file-capturing step.
 ///
 /// The step's inputs never change between runs here, so its instance key and
@@ -490,7 +490,7 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
 /// comes from the recorded state, not from the step having changed.
 fn write_fs_doc(tc: &TestConductor, impure: bool) {
     let mut tool = fs_tool("fs@v1");
-    tool.runtime.impure = Some(impure);
+    tool.runtime.pure = Some(!impure);
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("fs@v1".to_string(), tool)]),
         vec![workflow_with_steps("default", vec![fs_step("payload")])],

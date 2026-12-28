@@ -378,51 +378,45 @@ fn build_media_tagger_metadata_inputs(
     // Step overrides beat source identifiers, per key (D6). Step option
     // identifier keys were filtered out of step_option_input_bindings, so
     // insert overrides first, then fill from source identifiers.
-    for key in [
-        "musicbrainz_recording_id",
-        "musicbrainz_release_id",
-        "musicbrainz_release_group_id",
-        "musicbrainz_track_id",
-        "isrc",
-        "discid",
-        "iswc",
-    ] {
+    for key in super::MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS {
         if let Some(value) = step_option_scalar(step, key) {
-            inputs.insert(key.to_string(), InputBinding::String(value.to_string()));
+            inputs.insert((*key).to_string(), InputBinding::String(value.to_string()));
         }
     }
-    let source_id_pairs: [(&str, Option<String>); 7] = [
+    // Inherit source identifier intents when they differ from the tagger
+    // default. The tagger default is `MediaIdentifiers::default()`
+    // (recording_id required, all others infer), which is also what the
+    // sandbox applies when an input is absent — so only non-default source
+    // intents need to be emitted.
+    let defaults = crate::config::MediaIdentifiers::default();
+    let source_id_pairs: [(&str, String, String); 7] = [
         (
             "musicbrainz_recording_id",
-            source_identifiers
-                .musicbrainz_recording_id
-                .as_explicit()
-                .map(|v| v.as_str().to_string()),
+            source_identifiers.musicbrainz_recording_id.as_str(),
+            defaults.musicbrainz_recording_id.as_str(),
         ),
         (
             "musicbrainz_release_id",
-            source_identifiers.musicbrainz_release_id.as_explicit().map(|v| v.as_str().to_string()),
+            source_identifiers.musicbrainz_release_id.as_str(),
+            defaults.musicbrainz_release_id.as_str(),
         ),
         (
             "musicbrainz_release_group_id",
-            source_identifiers
-                .musicbrainz_release_group_id
-                .as_explicit()
-                .map(|v| v.as_str().to_string()),
+            source_identifiers.musicbrainz_release_group_id.as_str(),
+            defaults.musicbrainz_release_group_id.as_str(),
         ),
         (
             "musicbrainz_track_id",
-            source_identifiers.musicbrainz_track_id.as_explicit().map(|v| v.as_str().to_string()),
+            source_identifiers.musicbrainz_track_id.as_str(),
+            defaults.musicbrainz_track_id.as_str(),
         ),
-        ("isrc", source_identifiers.isrc.as_explicit().map(|v| v.as_str().to_string())),
-        ("discid", source_identifiers.discid.as_explicit().map(|v| v.as_str().to_string())),
-        ("iswc", source_identifiers.iswc.as_explicit().map(|v| v.as_str().to_string())),
+        ("isrc", source_identifiers.isrc.as_str(), defaults.isrc.as_str()),
+        ("discid", source_identifiers.discid.as_str(), defaults.discid.as_str()),
+        ("iswc", source_identifiers.iswc.as_str(), defaults.iswc.as_str()),
     ];
-    for (key, value) in source_id_pairs {
-        if !inputs.contains_key(key)
-            && let Some(value) = value
-        {
-            inputs.insert(key.to_string(), InputBinding::String(value));
+    for (key, source_value, default_value) in source_id_pairs {
+        if !inputs.contains_key(key) && source_value != default_value {
+            inputs.insert(key.to_string(), InputBinding::String(source_value));
         }
     }
     // R48/R51: cache_dir and auth_file travel as inherited env refs (never
@@ -691,7 +685,7 @@ pub(crate) fn build_media_tagger_spec(
         default_inputs: build_media_tagger_default_inputs(),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
-            impure: Some(true),
+            pure: Some(false),
             max_concurrent_calls: Some(1),
             content_map,
             inherited_env_vars: vec![
@@ -778,11 +772,7 @@ mod tests {
         );
         assert_eq!(spec.name, MEDIA_TAGGER_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
-        assert_eq!(
-            runtime.impure,
-            Some(true),
-            "tagging reaches the network, so the step is impure"
-        );
+        assert_eq!(runtime.pure, Some(false), "tagging reaches the network, so the step is impure");
         assert_eq!(
             runtime.max_concurrent_calls,
             Some(1),
@@ -960,6 +950,291 @@ mod tests {
             }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must remain the inherited env ref even when user sets option (R48)"
+        );
+    }
+
+    /// Default source identifier intents must not add noise to generated metadata inputs.
+    #[test]
+    fn build_media_tagger_metadata_inputs_omits_default_source_identifiers() {
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "/workspace/cache/media-tagger",
+            &MediaIdentifiers::default(),
+        );
+        for key in [
+            "musicbrainz_recording_id",
+            "musicbrainz_release_id",
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ] {
+            assert!(
+                !inputs.contains_key(key),
+                "default source identifier '{key}' must not add noise to metadata inputs"
+            );
+        }
+    }
+
+    /// Each source identifier intent form is inherited when it differs from the tagger default.
+    #[test]
+    fn build_media_tagger_metadata_inputs_inherits_each_identifier_intent_form() {
+        use crate::config::{IdentifierIntent, Iswc, Mbid};
+
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+
+        // recording_id default is `required`; `infer` is a non-default intent.
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Infer,
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("infer".to_string()))
+        );
+        for key in [
+            "musicbrainz_release_id",
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ] {
+            assert!(!inputs.contains_key(key), "default '{key}' must be omitted");
+        }
+
+        // recording_id default is `required`; `none` is a non-default intent.
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::None,
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("none".to_string()))
+        );
+
+        // recording_id default is `required`; explicit is non-default.
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(
+                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            ),
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String(
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string()
+            ))
+        );
+
+        // Non-recording defaults are `infer`; `required` is non-default.
+        let source =
+            MediaIdentifiers { isrc: IdentifierIntent::Required, ..MediaIdentifiers::default() };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("isrc"),
+            Some(&mediapm_conductor::InputBinding::String("required".to_string()))
+        );
+
+        // Non-recording defaults are `infer`; `none` is non-default.
+        let source =
+            MediaIdentifiers { discid: IdentifierIntent::None, ..MediaIdentifiers::default() };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("discid"),
+            Some(&mediapm_conductor::InputBinding::String("none".to_string()))
+        );
+
+        // Explicit non-recording identifier is inherited.
+        let source = MediaIdentifiers {
+            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        assert_eq!(
+            inputs.get("iswc"),
+            Some(&mediapm_conductor::InputBinding::String("T-345.246.800-1".to_string()))
+        );
+    }
+
+    /// All seven identifier keys are inherited when source values differ from tagger defaults.
+    #[test]
+    fn build_media_tagger_metadata_inputs_inherits_all_seven_identifier_keys() {
+        use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
+
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(
+                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            ),
+            musicbrainz_release_id: IdentifierIntent::Explicit(
+                Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
+            ),
+            musicbrainz_release_group_id: IdentifierIntent::Explicit(
+                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            ),
+            musicbrainz_track_id: IdentifierIntent::Explicit(
+                Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
+            ),
+            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
+            discid: IdentifierIntent::Explicit(
+                DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            ),
+            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+
+        let string_input = |key: &str| -> String {
+            match inputs.get(key).expect(key) {
+                mediapm_conductor::InputBinding::String(s) => s.clone(),
+                mediapm_conductor::InputBinding::Vec(_) => panic!("expected string for {key}"),
+            }
+        };
+
+        assert_eq!(
+            string_input("musicbrainz_recording_id"),
+            "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"
+        );
+        assert_eq!(string_input("musicbrainz_release_id"), "11111111-2222-3333-4444-555555555555");
+        assert_eq!(
+            string_input("musicbrainz_release_group_id"),
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        );
+        assert_eq!(string_input("musicbrainz_track_id"), "12345678-1234-1234-1234-1234567890ab");
+        assert_eq!(string_input("isrc"), "USRC17607839");
+        assert_eq!(string_input("discid"), "XzPS7vW.HPHsYemQh0HBUGr8vuU-");
+        assert_eq!(string_input("iswc"), "T-345.246.800-1");
+    }
+
+    /// Step identifier options override source identifiers per key.
+    #[test]
+    fn build_media_tagger_metadata_inputs_step_identifier_overrides_source() {
+        use crate::config::{IdentifierIntent, Mbid};
+
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::from([
+                (
+                    "musicbrainz_recording_id".to_string(),
+                    TransformInputValue::String("none".to_string()),
+                ),
+                ("isrc".to_string(), TransformInputValue::String("GBAYE0000351".to_string())),
+            ]),
+        };
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(
+                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            ),
+            isrc: IdentifierIntent::Required,
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("none".to_string())),
+            "step override must win over a source explicit identifier"
+        );
+        assert_eq!(
+            inputs.get("isrc"),
+            Some(&mediapm_conductor::InputBinding::String("GBAYE0000351".to_string())),
+            "step override must win over a source non-default intent"
+        );
+    }
+
+    /// Mixed step and source identifier keys are merged independently per key.
+    #[test]
+    fn build_media_tagger_metadata_inputs_mixes_step_and_source_identifier_keys() {
+        use crate::config::{IdentifierIntent, Isrc, Mbid};
+
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::from([(
+                "musicbrainz_release_id".to_string(),
+                TransformInputValue::String("11111111-2222-3333-4444-555555555555".to_string()),
+            )]),
+        };
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::None,
+            musicbrainz_release_id: IdentifierIntent::Explicit(
+                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            ),
+            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
+            ..MediaIdentifiers::default()
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("none".to_string())),
+            "source non-default intent must be inherited when step does not override the key"
+        );
+        assert_eq!(
+            inputs.get("musicbrainz_release_id"),
+            Some(&mediapm_conductor::InputBinding::String(
+                "11111111-2222-3333-4444-555555555555".to_string()
+            )),
+            "step override must win for the same key"
+        );
+        assert_eq!(
+            inputs.get("isrc"),
+            Some(&mediapm_conductor::InputBinding::String("USRC17607839".to_string())),
+            "source explicit identifier must be inherited independently"
+        );
+        assert!(
+            !inputs.contains_key("musicbrainz_release_group_id"),
+            "default source intent must remain omitted"
+        );
+    }
+
+    /// Synthesis passes invalid explicit step identifier strings through; sandbox parsing validates them.
+    #[test]
+    fn build_media_tagger_metadata_inputs_passes_invalid_explicit_step_identifier_through() {
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::from([(
+                "musicbrainz_recording_id".to_string(),
+                TransformInputValue::String("not-a-mbid".to_string()),
+            )]),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "/cache",
+            &MediaIdentifiers::default(),
+        );
+
+        assert_eq!(
+            inputs.get("musicbrainz_recording_id"),
+            Some(&mediapm_conductor::InputBinding::String("not-a-mbid".to_string())),
+            "synthesis must not swallow invalid step option values; sandbox parsing validates them"
         );
     }
 

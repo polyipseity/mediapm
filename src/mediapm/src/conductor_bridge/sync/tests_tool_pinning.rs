@@ -110,7 +110,7 @@ fn stamp_preset_policy_does_not_rekey_a_legacy_tool_when_inputs_unchanged() {
         &crate::config::ToolRequirement::default(),
     );
     assert!(doc.tools.contains_key("ffmpeg@oldhash"));
-    // The entry is still present and was stamped (impure/max_retries come from preset).
+    // The entry is still present and was stamped (pure/max_retries come from preset).
     let entry = &doc.tools["ffmpeg@oldhash"];
     assert_eq!(entry.name, "ffmpeg");
 }
@@ -147,7 +147,7 @@ fn stamp_preset_policy_stamps_prefixed_key() {
         limits,
     )
     .runtime();
-    assert_eq!(entry.runtime.impure, expected.impure);
+    assert_eq!(entry.runtime.pure, expected.pure);
     assert_eq!(entry.runtime.max_retries, expected.max_retries);
     assert_eq!(entry.runtime.max_concurrent_calls, expected.max_concurrent_calls);
 }

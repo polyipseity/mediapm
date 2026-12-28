@@ -144,6 +144,7 @@ pub(crate) fn extract_sync(
     paths: &ExtractPaths,
     content_map: &BTreeMap<String, Hash>,
     entries_with_bytes: &[(String, ContentMapKeyKind, Vec<u8>)],
+    metadata_schema_file: Option<&Path>,
 ) -> Result<ProvisionedTool, ConductorError> {
     // Ensure the entry directory exists before opening the lock file.
     fs::create_dir_all(&paths.entry_dir).map_err(|source| ConductorError::Io {
@@ -179,6 +180,7 @@ pub(crate) fn extract_sync(
         &paths.lock_path,
         &excl_file,
         content_map,
+        metadata_schema_file,
     )? {
         drop(excl_file);
         return Ok(guard);
@@ -208,10 +210,13 @@ pub(crate) fn extract_sync(
     // its header, then persist metadata atomically.
     write_lock_header(&paths.lock_path)?;
 
+    let schema = metadata_schema_file.map(|schema_file| {
+        mediapm_utils::path::relative_json_ref(&paths.metadata_path, schema_file)
+    });
     persist_cache_metadata(
         &paths.metadata_path,
         &Metadata {
-            schema: None,
+            schema,
             version: VERSION,
             content_map: content_map.clone(),
             // Read where the entry is published: an extraction that waited on
@@ -284,6 +289,7 @@ fn double_check_hit(
     lock_path: &Path,
     excl_file: &std::fs::File,
     content_map: &BTreeMap<String, Hash>,
+    metadata_schema_file: Option<&Path>,
 ) -> Result<Option<ProvisionedTool>, ConductorError> {
     if !payload_dir.is_dir() {
         return Ok(None);
@@ -299,7 +305,7 @@ fn double_check_hit(
     }
 
     // Double-check hit — another worker finished extraction while we waited.
-    record_cache_hit(metadata_path, content_map);
+    record_cache_hit(metadata_path, content_map, metadata_schema_file);
     // Clone fd and downgrade to shared.
     let shared_file = excl_file.try_clone().map_err(|source| ConductorError::Io {
         operation: "duplicating lock fd for shared downgrade".to_string(),
@@ -344,7 +350,7 @@ mod tests {
             b"payload bytes".to_vec(),
         )];
 
-        let first = extract_sync(&paths, &content_map, &entries).expect("first extraction");
+        let first = extract_sync(&paths, &content_map, &entries, None).expect("first extraction");
         let payload_dir = first.payload_dir.clone();
         assert!(payload_dir.join("tool").is_file(), "the first call writes the payload");
         // The guard holds a shared lock on the entry, and the second call asks for
@@ -354,7 +360,7 @@ mod tests {
         let sentinel = payload_dir.join("sentinel");
         fs::write(&sentinel, b"still here").expect("plant the sentinel");
 
-        let second = extract_sync(&paths, &content_map, &entries).expect("second extraction");
+        let second = extract_sync(&paths, &content_map, &entries, None).expect("second extraction");
 
         assert!(
             sentinel.is_file(),
@@ -365,5 +371,64 @@ mod tests {
         let metadata = fs::read_to_string(&paths.metadata_path).expect("read metadata");
         let decoded: Metadata = serde_json::from_str(&metadata).expect("parse metadata");
         assert_eq!(decoded.content_map, content_map, "the hit records the content map it served");
+    }
+
+    #[test]
+    fn extraction_writes_relative_metadata_schema_ref_and_read_ignores_unknown_schema() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let entry_dir = root.path().join("entry");
+        let schema_file = root
+            .path()
+            .join("schemas")
+            .join("custom")
+            .join("provisioned-tool-metadata")
+            .join("v2.schema.json");
+        fs::create_dir_all(schema_file.parent().expect("schema parent"))
+            .expect("create schema dir");
+        fs::write(&schema_file, b"{}\n").expect("write schema");
+
+        let paths = ExtractPaths {
+            entry_dir: entry_dir.clone(),
+            lock_path: entry_dir.join("lock"),
+            payload_dir: entry_dir.join("payload"),
+            metadata_path: entry_dir.join("metadata.json"),
+        };
+        let content_map =
+            BTreeMap::from([("payload/tool".to_string(), Hash::from_content(b"payload bytes"))]);
+        let entries = vec![(
+            "payload/tool".to_string(),
+            ContentMapKeyKind::File { relative_path: PathBuf::from("tool") },
+            b"payload bytes".to_vec(),
+        )];
+
+        let _guard = extract_sync(&paths, &content_map, &entries, Some(schema_file.as_path()))
+            .expect("extraction with schema");
+
+        let metadata = fs::read_to_string(&paths.metadata_path).expect("read metadata");
+        let value: serde_json::Value =
+            serde_json::from_str(&metadata).expect("parse metadata json");
+        let schema_ref = value["$schema"].as_str().expect("$schema string");
+        assert!(
+            !std::path::Path::new(schema_ref).is_absolute(),
+            "schema ref must be relative: {schema_ref}"
+        );
+        let resolved = paths.metadata_path.parent().expect("metadata parent").join(schema_ref);
+        assert_eq!(
+            fs::canonicalize(&resolved).expect("canonical resolved"),
+            fs::canonicalize(&schema_file).expect("canonical schema"),
+            "schema ref must resolve to the provided schema file"
+        );
+
+        // Unknown $schema values are accepted and payload fields remain strict.
+        let mut mutated = value.clone();
+        mutated["$schema"] = serde_json::Value::String("unknown/location.json".to_owned());
+        let decoded: Metadata = serde_json::from_value(mutated).expect("unknown $schema accepted");
+        assert_eq!(decoded.content_map, content_map);
+
+        let mut bad = value;
+        bad["unexpected"] = serde_json::Value::Bool(true);
+        // Metadata has no deny_unknown_fields today; payload fields are still strict by type.
+        let decoded: Metadata = serde_json::from_value(bad).expect("unknown extra field tolerated");
+        assert_eq!(decoded.content_map, content_map);
     }
 }

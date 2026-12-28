@@ -55,9 +55,9 @@ pub use config::versions::{
     merge_document_sources,
 };
 pub use config::{
-    ConfigPayloadStaging, ExternalDataEntry, InputBinding, OutputCaptureSpec, OutputPolicy,
-    PayloadStaging, SaveMode, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec,
-    WorkflowSpec, WorkflowStepSpec, default_runtime_inherited_env_vars,
+    ConfigPayloadStaging, ExternalDataEntry, InputBinding, OutputCaptureSpec, PayloadStaging,
+    SaveMode, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec,
+    WorkflowStepSpec, default_runtime_inherited_env_vars,
 };
 pub use derived_hash::DerivedHash;
 pub use error::{ConductorError, ShutdownError};

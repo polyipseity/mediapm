@@ -179,7 +179,7 @@ mod tests {
 
         let source = std::fs::read_to_string(&paths.mediapm_ncl).expect("read the default");
         assert!(
-            source.contains("conductor_config = \"mediapm.conductor.ncl\""),
+            source.contains("conductor_config_file = \"mediapm.conductor.ncl\""),
             "the written default states the conductor path:\n{source}"
         );
 

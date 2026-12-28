@@ -70,6 +70,7 @@ pub(crate) async fn run_sandbox_media_tagger(
 /// runner has no field for because the retired command mapping used to consume
 /// it ([`RETIRED_COMMAND_OPTIONS`]), when a boolean is neither `true` nor
 /// `false`, or when a number does not parse.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn options_from_args(
     args: &BTreeMap<String, String>,
     input_path: Option<PathBuf>,
@@ -92,6 +93,14 @@ pub(crate) fn options_from_args(
         cache_dir: optional_text(args, "cache_dir")
             .or_else(|| {
                 std::env::var("MEDIAPM_TAGGER_CACHE_DIR").ok().and_then(|value| {
+                    let trimmed = value.trim().to_owned();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                })
+            })
+            .map(PathBuf::from),
+        cache_index_schema_file: optional_text(args, "cache_index_schema_file")
+            .or_else(|| {
+                std::env::var("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE").ok().and_then(|value| {
                     let trimmed = value.trim().to_owned();
                     (!trimmed.is_empty()).then_some(trimmed)
                 })

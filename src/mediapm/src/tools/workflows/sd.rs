@@ -144,7 +144,7 @@ pub(crate) fn build_sd_spec(
         build_sd_inputs(),
         build_sd_outputs(),
         build_sd_default_input_defaults(),
-        false, // impure
+        true, // pure
     );
     // The hermetic stub chain publishes these names in the host environment.
     // Declaring them lets whitelisted sd steps receive the invocation log when
@@ -230,7 +230,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "sd".into())]);
         let runtime = build_sd_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.impure, Some(false));
+        assert_eq!(runtime.pure, Some(true));
     }
 
     #[test]

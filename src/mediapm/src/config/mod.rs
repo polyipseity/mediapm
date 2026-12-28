@@ -78,7 +78,7 @@ pub use mediapm_conductor::ConfigPayloadStaging;
 /// Payload staging strategy a choice resolves to.
 ///
 /// Re-exported beside [`ConfigPayloadStaging`]: both appear on the document
-/// surface ([`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`]
+/// surface ([`mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`]
 /// and [`ToolRequirement::payload_staging`]).
 pub use mediapm_conductor::PayloadStaging;
 
@@ -353,6 +353,7 @@ impl MediaRuntimeStorage {
             maintenance_interval: std::time::Duration::from_secs(
                 self.cas.maintenance_interval_seconds,
             ),
+            maintenance_cursor_schema_file: None,
         }
     }
 
@@ -417,9 +418,9 @@ impl<'de> serde::Deserialize<'de> for ToolRecheck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRuntimeOverride {
-    /// Explicit impurity override. Absent means inherit preset/registry default.
-    #[serde(default, skip_serializing_if = "ImpureOverride::is_inherit")]
-    pub impure: ImpureOverride,
+    /// Explicit purity override. Absent means inherit preset/registry default.
+    #[serde(default, skip_serializing_if = "PureOverride::is_inherit")]
+    pub pure: PureOverride,
     /// Extra inherited env var names to union with preset/registry names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherited_env_vars: Vec<String>,
@@ -436,31 +437,31 @@ impl ToolRuntimeOverride {
     /// Returns `true` when no field overrides anything.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.impure.is_inherit()
+        self.pure.is_inherit()
             && self.inherited_env_vars.is_empty()
             && self.max_concurrent_calls.is_inherit()
             && self.max_retries.is_inherit()
     }
 }
 
-/// Tri-state impurity override for a tool runtime.
+/// Tri-state purity override for a tool runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ImpureOverride {
+pub enum PureOverride {
     /// Keep the preset/registry value.
     #[default]
     Inherit,
-    /// Force an explicit value.
+    /// Force an explicit purity value (`true` = pure, `false` = impure).
     Set(bool),
 }
 
-impl ImpureOverride {
+impl PureOverride {
     #[must_use]
     pub const fn is_inherit(&self) -> bool {
         matches!(self, Self::Inherit)
     }
 }
 
-impl Serialize for ImpureOverride {
+impl Serialize for PureOverride {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -472,7 +473,7 @@ impl Serialize for ImpureOverride {
     }
 }
 
-impl<'de> Deserialize<'de> for ImpureOverride {
+impl<'de> Deserialize<'de> for PureOverride {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -637,7 +638,7 @@ pub struct ToolRequirement {
     pub max_output_slots: u32,
     /// How this tool's payload is staged, or `Inherit` for the library-wide
     /// default in
-    /// [`mediapm_conductor::config::RuntimeConductorConfig::provisioned_tool_payload_staging`].
+    /// [`mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`].
     ///
     /// Omitted from serialization when inherited, so a document states only the
     /// tools that chose differently.

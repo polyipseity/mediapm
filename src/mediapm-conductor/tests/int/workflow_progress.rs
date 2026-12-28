@@ -598,7 +598,6 @@ async fn two_step_same_level_success_progress_ops() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "echo@v1", "a"), step("s2", "echo@v1", "b")],
         }],
     ));
@@ -693,7 +692,6 @@ async fn three_step_same_level_progress_ops() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 step("s1", "echo@v1", "a"),
                 step("s2", "echo@v1", "b"),
@@ -774,7 +772,6 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             // Two retries, so the slot passes through PendingRetry before it
             // fails for good and all three non-active states are recorded.
             steps: vec![WorkflowStepSpec {
@@ -857,7 +854,6 @@ async fn two_step_sequential_levels_progress_ops() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 step("s1", "echo@v1", "first"),
                 step_depends("s2", "echo@v1", "second", &["s1"]),
@@ -938,7 +934,6 @@ async fn regression_no_per_step_flicker() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 step("s1", "echo@v1", "a"),
                 step("s2", "echo@v1", "b"),
@@ -982,7 +977,6 @@ async fn regression_worker_invariant_holds() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
                 ..step("s1", "broken", "")
@@ -1035,7 +1029,6 @@ async fn regression_overall_advances_only_on_final_terminal() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "overall_terminal")],
         }],
     ));
@@ -1074,7 +1067,6 @@ async fn regression_pending_retry_trends_to_zero() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "pending_zero")],
         }],
     ));
@@ -1112,7 +1104,6 @@ async fn retry_then_succeed_progress_ops() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "retry_ok")],
         }],
     ));
@@ -1151,7 +1142,6 @@ async fn retry_exhausted_progress_ops() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
                 ..step("s1", "broken", "")
@@ -1202,7 +1192,6 @@ async fn no_retry_when_max_retries_zero() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "broken", "")],
         }],
     ));
@@ -1253,7 +1242,6 @@ async fn failed_step_details_name_workflow_step_and_error() {
             name: "diagnostics".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("step-2-ffmpeg", "broken", "")],
         }],
     ));
@@ -1281,7 +1269,7 @@ async fn impure_retries_like_any_other_tool() {
     let tc = TestConductor::new();
     let impure_broken = {
         let mut t = broken_tool("broken");
-        t.runtime = ToolRuntime { impure: Some(true), max_retries: 2, ..Default::default() };
+        t.runtime = ToolRuntime { pure: Some(false), max_retries: 2, ..Default::default() };
         t
     };
     tc.write_config(doc_with_workflows(
@@ -1290,7 +1278,6 @@ async fn impure_retries_like_any_other_tool() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: true,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
                 ..step("s1", "broken", "")
@@ -1319,7 +1306,6 @@ async fn overall_bar_suffix_status_list() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "broken", "")],
         }],
     ));
@@ -1395,7 +1381,6 @@ async fn overall_bar_shows_only_cached_failed_and_to_retry() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "echo@v1", "hello"), flaky_step("s2", "flaky@v1", 1, 1, "seed")],
         }],
     ));
@@ -1411,7 +1396,6 @@ async fn overall_bar_shows_only_cached_failed_and_to_retry() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 step("s1", "echo@v1", "hello"),
                 step("s2", "broken", ""),
@@ -1448,7 +1432,6 @@ async fn overall_row_marks_a_failed_run_and_leaves_a_clean_run_unmarked() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "broken", "")],
         }],
     ));
@@ -1498,7 +1481,6 @@ async fn overall_bar_finishes_error_when_a_step_failed() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
                 ..step("s1", "broken", "")
@@ -1562,7 +1544,6 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "tally_retry")],
         }],
     ));
@@ -1640,7 +1621,6 @@ async fn terminal_failure_finishes_error_with_a_red_marker() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![step("s1", "broken", "")],
         }],
     ));
@@ -1673,7 +1653,6 @@ async fn pending_retry_finishes_warning_with_a_yellow_marker() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "yellow_retry")],
         }],
     ));
@@ -1721,7 +1700,6 @@ async fn worker_bar_counts_a_retry_and_a_terminal_failure() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
                 ..step("s1", "broken", "")
@@ -1751,7 +1729,6 @@ async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "live_retry")],
         }],
     ));
@@ -1780,7 +1757,6 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
                 ..step("s1", "broken", "")
@@ -1862,7 +1838,6 @@ async fn worker_elapsed_accumulates_across_short_tasks() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 step("s1", "echo@v1", "a"),
                 step_depends("s2", "echo@v1", "b", &["s1"]),
@@ -1940,7 +1915,6 @@ async fn a_failed_state_save_finishes_the_overall_row_red() {
                 name: "default".into(),
                 display_name: None,
                 description: None,
-                impure: false,
                 steps: vec![step("s1", "echo@v1", "save")],
             }],
         ),
@@ -2004,7 +1978,6 @@ async fn a_failed_state_load_finishes_the_overall_row_red() {
                 name: "default".into(),
                 display_name: None,
                 description: None,
-                impure: false,
                 steps: vec![step("s1", "echo@v1", "load")],
             }],
         ),

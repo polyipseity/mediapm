@@ -237,13 +237,19 @@ pub(crate) fn persist_cache_metadata(
 /// the payload is served and the loss of the use-time refresh goes unrecorded.
 /// Reading this function's name as a guarantee of output would be wrong in that
 /// case.
-pub(crate) fn record_cache_hit(metadata_path: &Path, content_map: &BTreeMap<String, Hash>) {
+pub(crate) fn record_cache_hit(
+    metadata_path: &Path,
+    content_map: &BTreeMap<String, Hash>,
+    metadata_schema_file: Option<&Path>,
+) {
     // The clock is read here rather than taken from the caller. A caller reads it
     // before it may wait on the entry lock, and the wait is unbounded: a use time
     // taken then can be minutes old by the time the entry is refreshed, which
     // shortens the life of the payload the hit just proved is current.
+    let schema = metadata_schema_file
+        .map(|schema_file| mediapm_utils::path::relative_json_ref(metadata_path, schema_file));
     let metadata = Metadata {
-        schema: None,
+        schema,
         version: crate::provision::VERSION,
         content_map: content_map.clone(),
         last_used_unix_seconds: now_unix_seconds(),

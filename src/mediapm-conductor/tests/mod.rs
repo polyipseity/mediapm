@@ -132,7 +132,7 @@ fn bare_step(id: &str, tool: &str, depends_on: &[&str]) -> WorkflowStepSpec {
 
 /// Creates a `WorkflowSpec` from raw steps.
 fn workflow_with_steps(name: &str, steps: Vec<WorkflowStepSpec>) -> WorkflowSpec {
-    WorkflowSpec { name: name.into(), display_name: None, description: None, impure: false, steps }
+    WorkflowSpec { name: name.into(), display_name: None, description: None, steps }
 }
 
 /// Creates a single-step echo `WorkflowSpec`.

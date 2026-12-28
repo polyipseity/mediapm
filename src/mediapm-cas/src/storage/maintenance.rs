@@ -65,7 +65,19 @@ const SAVE_EVERY_UNITS: u64 = 32;
 ///
 /// The order is the pass order, so a resumed pass skips every phase before the
 /// recorded one. `Ord` is derived from the declaration order on purpose.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MaintenancePhase {
     /// Replay committed WAL entries and materialize their objects.
@@ -102,24 +114,76 @@ pub(crate) struct MaintenanceProgress {
 /// hex spelling of a hash. Unknown fields are ignored so a newer writer's
 /// cursor still reads here, and any field this reader cannot make sense of
 /// downgrades the whole cursor to absent.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(
+    title = "mediapm CAS maintenance cursor v1",
+    description = "CAS maintenance cursor (version 1). Generated schema; this file is machine-managed."
+)]
 struct CursorDocument {
+    /// JSON Schema reference (relative path). Accepted and ignored on read.
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[schemars(rename = "$schema")]
+    schema: Option<String>,
+    /// On-disk schema version; always 1 for this record.
     version: u32,
+    /// Phase the interrupted pass should continue with.
     phase: MaintenancePhase,
+    /// Last completed hash in that phase, as canonical hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after: Option<String>,
+}
+
+/// Returns JSON Schemas for every readable CAS maintenance cursor version.
+///
+/// Each entry is `(version, schema)` for a version this build can read.
+#[must_use]
+pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
+    vec![(1, json_schema_value())]
+}
+
+fn json_schema_value() -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(schemars::schema_for!(CursorDocument)).expect("schema serializes");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "title".to_owned(),
+            serde_json::Value::String("mediapm CAS maintenance cursor v1".to_owned()),
+        );
+        object.insert(
+            "description".to_owned(),
+            serde_json::Value::String(
+                "CAS maintenance cursor (version 1). Generated schema; this file is machine-managed."
+                    .to_owned(),
+            ),
+        );
+        if let Some(properties) = object.get_mut("properties").and_then(|v| v.as_object_mut()) {
+            properties.insert(
+                "version".to_owned(),
+                serde_json::json!({
+                    "type": "integer",
+                    "const": 1,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "description": "On-disk schema version; always 1 for this record."
+                }),
+            );
+        }
+    }
+    value
 }
 
 /// File-backed maintenance cursor at `<store root>/maintenance.json`.
 #[derive(Debug, Clone)]
 pub(crate) struct MaintenanceCursor {
     path: PathBuf,
+    schema_file: Option<PathBuf>,
 }
 
 impl MaintenanceCursor {
-    /// Cursor for the store rooted at `store_root`.
-    pub(crate) fn new(store_root: &Path) -> Self {
-        Self { path: store_root.join(MAINTENANCE_CURSOR_FILE) }
+    /// Cursor for the store rooted at `store_root`, writing `$schema` relative
+    /// to the cursor file when `schema_file` is provided.
+    pub(crate) fn with_schema_file(store_root: &Path, schema_file: Option<PathBuf>) -> Self {
+        Self { path: store_root.join(MAINTENANCE_CURSOR_FILE), schema_file }
     }
 
     /// Path of the cursor file.
@@ -190,7 +254,12 @@ impl MaintenanceCursor {
     /// Returns an I/O error when the temporary cannot be written or renamed.
     /// Callers treat it as non-critical and keep running.
     pub(crate) async fn save(&self, progress: MaintenanceProgress) -> Result<(), CasError> {
+        let schema = self
+            .schema_file
+            .as_deref()
+            .map(|schema_file| mediapm_utils::path::relative_json_ref(&self.path, schema_file));
         let document = CursorDocument {
+            schema,
             version: MAINTENANCE_CURSOR_VERSION,
             phase: progress.phase,
             after: progress.after.map(|hash| hash.to_hex()),
@@ -479,7 +548,7 @@ mod tests {
     use crate::hash::Hash;
 
     fn cursor_in(root: &Path) -> MaintenanceCursor {
-        MaintenanceCursor::new(root)
+        MaintenanceCursor::with_schema_file(root, None)
     }
 
     #[tokio::test]
@@ -505,6 +574,44 @@ mod tests {
                 assert_eq!(cursor.load().await, Some(progress));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cursor_writes_relative_schema_ref_and_ignores_unknown_schema_on_read() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let schema_file = dir
+            .path()
+            .join("schemas")
+            .join("custom")
+            .join("cas-maintenance")
+            .join("v1.schema.json");
+        std::fs::create_dir_all(schema_file.parent().unwrap()).unwrap();
+        std::fs::write(&schema_file, b"{}\n").unwrap();
+
+        let cursor = MaintenanceCursor::with_schema_file(dir.path(), Some(schema_file.clone()));
+        let progress = MaintenanceProgress { phase: MaintenancePhase::Prune, after: None };
+        cursor.save(progress).await.unwrap();
+
+        let bytes = std::fs::read(cursor.path()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let schema_ref = value["$schema"].as_str().expect("$schema string");
+        let resolved = cursor.path().parent().unwrap().join(schema_ref);
+        // The reference is relative (not absolute, not hard-coded to a default dir).
+        assert!(
+            !std::path::Path::new(schema_ref).is_absolute(),
+            "schema ref must be relative: {schema_ref}"
+        );
+        assert_eq!(
+            std::fs::canonicalize(&resolved).unwrap(),
+            std::fs::canonicalize(&schema_file).unwrap(),
+            "schema ref must resolve to the provided schema file"
+        );
+
+        // Unknown $schema values are accepted and ignored on read.
+        let mut mutated = value.clone();
+        mutated["$schema"] = serde_json::Value::String("unknown/location.json".to_owned());
+        std::fs::write(cursor.path(), serde_json::to_vec_pretty(&mutated).unwrap()).unwrap();
+        assert_eq!(cursor.load().await, Some(progress));
     }
 
     #[tokio::test]
@@ -597,5 +704,24 @@ mod tests {
             !dir.path().join(MAINTENANCE_CURSOR_FILE).exists(),
             "a transient pass must not write a cursor into an unrelated directory"
         );
+    }
+
+    /// Every readable cursor version has a schema and the current schema
+    /// describes the current wire record.
+    #[test]
+    fn json_schema_values_cover_every_readable_cursor_version() {
+        let values = json_schema_values();
+        let versions: Vec<u32> = values.iter().map(|(version, _)| *version).collect();
+        assert_eq!(versions, vec![1]);
+
+        let schema = &values[0].1;
+        assert_eq!(schema["title"], "mediapm CAS maintenance cursor v1");
+        assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
+        assert_eq!(schema["properties"]["version"]["const"], 1);
+        assert!(schema["properties"]["phase"].is_object(), "phase schema present");
+        assert!(schema["properties"]["after"].is_object(), "after schema present");
+        let required = schema["required"].as_array().expect("required is array");
+        assert!(required.iter().any(|v| v == "version"));
+        assert!(required.iter().any(|v| v == "phase"));
     }
 }

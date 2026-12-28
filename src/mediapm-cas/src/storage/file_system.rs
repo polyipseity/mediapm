@@ -197,7 +197,10 @@ impl FileSystemCas {
         // state.
         let cancelled = Arc::new(AtomicBool::new(false));
         let maintenance = MaintenanceHandle::default();
-        let cursor = MaintenanceCursor::new(dir);
+        let cursor = MaintenanceCursor::with_schema_file(
+            dir,
+            options.maintenance_cursor_schema_file.clone(),
+        );
         let interval = options.maintenance_interval;
         let store_clone = store.clone();
         let cancelled_clone = Arc::clone(&cancelled);
@@ -547,12 +550,12 @@ mod tests {
 
     /// The persisted cursor, if there is one.
     async fn cursor_of(dir: &Path) -> Option<MaintenanceProgress> {
-        MaintenanceCursor::new(dir).load().await
+        MaintenanceCursor::with_schema_file(dir, None).load().await
     }
 
     /// Path of the persisted cursor.
     fn cursor_path(dir: &Path) -> std::path::PathBuf {
-        MaintenanceCursor::new(dir).path().to_path_buf()
+        MaintenanceCursor::with_schema_file(dir, None).path().to_path_buf()
     }
 
     /// Yield enough times for the loop task to reach its next await point.

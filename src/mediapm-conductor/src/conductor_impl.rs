@@ -391,6 +391,11 @@ where
                         .ttl_seconds
                     }
                 };
+                let provisioned_tool_metadata_schema = self
+                    .storage_paths
+                    .conductor_schema_dir
+                    .join("provisioned-tool-metadata")
+                    .join(format!("v{}.schema.json", crate::provision::VERSION));
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
@@ -398,6 +403,7 @@ where
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
                     ttl_seconds,
+                    Some(provisioned_tool_metadata_schema),
                 )
                 .await
             })
@@ -1719,7 +1725,7 @@ where
         crate::gc::StateGcOutcome::Paused { cursor } => {
             let schema_ref = Some(mediapm_utils::path::relative_json_ref(
                 cursor_path,
-                &paths.conductor_schema_dir.join("maintenance-cursor").join("v1.schema.json"),
+                &paths.conductor_schema_dir.join("maintenance").join("v1.schema.json"),
             ));
             if let Err(error) =
                 crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)

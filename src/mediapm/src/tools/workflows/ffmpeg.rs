@@ -725,7 +725,7 @@ pub(crate) fn build_ffmpeg_spec(
             slot_limits.max_input_slots,
             slot_limits.max_output_slots,
         ),
-        false, // impure
+        true, // pure
     );
     // The hermetic stub chain publishes these names in the host environment.
     // Declaring them lets whitelisted ffmpeg steps receive the invocation log

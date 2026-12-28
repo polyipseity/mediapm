@@ -441,7 +441,8 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// export that target without creating or mutating the other directory.
 ///
 /// Also exports JSON Schemas (2020-12, via schemars) for non-Nickel JSON data
-/// files into the same roots. Mediapm exports only mediapm-owned schemas;
+/// files into the same roots. Mediapm exports mediapm-owned schemas plus the
+/// reused user-cache index schemas (`tools-index`, `tool-metadata-index`);
 /// conductor-owned and CAS-owned schemas are exported by the conductor exporter
 /// (the closest config-bearing layer; CAS remains the semantic owner of its
 /// metadata format).
@@ -482,7 +483,23 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
         files.push((dir.join("cache-metadata").join(format!("v{version}.schema.json")), schema));
     }
     for (version, schema) in crate::config::user_config::json_schema_values() {
-        files.push((dir.join("user-config").join(format!("v{version}.schema.json")), schema));
+        files.push((dir.join("config").join(format!("v{version}.schema.json")), schema));
+    }
+    for (version, schema) in mediapm_conductor::cache::cache_index_json_schema_values() {
+        files.push((
+            dir.join("tools-index").join(format!("v{version}.schema.json")),
+            schema.clone(),
+        ));
+        files.push((
+            dir.join("tool-metadata-index").join(format!("v{version}.schema.json")),
+            schema,
+        ));
+    }
+    for (version, schema) in crate::builtins::media_tagger::cover_art::json_schema_values() {
+        files.push((
+            dir.join("cache-media-tagger-index").join(format!("v{version}.schema.json")),
+            schema,
+        ));
     }
     for (path, value) in &files {
         write_json_schema_file(path, value)?;
@@ -574,8 +591,20 @@ fn remove_stale_mediapm_json_schema_paths(
     remove_empty_dir_if_present(&dir.join("cache"))?;
     cleanup_nested_schema_dir(&dir.join("cas"), "metadata", &written)?;
     remove_empty_dir_if_present(&dir.join("cas"))?;
+    // Old directory name before `user-config` was renamed to `config`.
+    remove_stale_generated_schema_files_in_dir(&dir.join("user-config"), &written)?;
+    remove_empty_dir_if_present(&dir.join("user-config"))?;
     // Remove stale generated version files in current flat type dirs (keep unknown files).
-    for type_dir in ["state", "auth", "cache-materialization", "cache-metadata", "user-config"] {
+    for type_dir in [
+        "state",
+        "auth",
+        "cache-materialization",
+        "cache-metadata",
+        "config",
+        "tools-index",
+        "tool-metadata-index",
+        "cache-media-tagger-index",
+    ] {
         remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
     }
     // CAS metadata schemas are exported by conductor (closest config-bearing
@@ -1505,7 +1534,8 @@ mod tests {
     }
 
     fn assert_schema_provenance_and_shape(files: &[std::path::PathBuf], root_name: &str) {
-        let mut titles = std::collections::BTreeSet::new();
+        let mut titles: std::collections::BTreeMap<String, (serde_json::Value, String)> =
+            std::collections::BTreeMap::new();
         for path in files {
             let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let value: serde_json::Value =
@@ -1516,15 +1546,34 @@ mod tests {
                 "meta-schema: {}",
                 path.display()
             );
+            let type_dir = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
             let title = value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             let description =
                 value.get("description").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             assert!(!title.is_empty(), "missing title {}", path.display());
             assert!(!description.is_empty(), "missing description {}", path.display());
-            assert!(
-                titles.insert(title.clone()),
-                "duplicate schema title in {root_name} root: {title}"
-            );
+            if let Some((previous, previous_type_dir)) = titles.get(&title) {
+                assert_eq!(
+                    previous, &value,
+                    "duplicate schema title in {root_name} root with different content: {title}"
+                );
+                let is_shared_cache_index_pair = matches!(
+                    (previous_type_dir.as_str(), type_dir.as_str()),
+                    ("tools-index", "tool-metadata-index") | ("tool-metadata-index", "tools-index")
+                );
+                assert!(
+                    is_shared_cache_index_pair,
+                    "duplicate schema title in {root_name} root is only allowed for the shared \
+                     tools-index/tool-metadata-index cache-index pair: {title} ({previous_type_dir} vs {type_dir})"
+                );
+            } else {
+                titles.insert(title.clone(), (value.clone(), type_dir));
+            }
             assert_eq!(
                 value.get("type").and_then(|v| v.as_str()),
                 Some("object"),
@@ -1607,6 +1656,22 @@ mod tests {
         let stale_cas = mediapm_dir.join("cas/metadata/v3.schema.json");
         std::fs::create_dir_all(stale_cas.parent().unwrap()).unwrap();
         std::fs::write(&stale_cas, "{}\n").unwrap();
+
+        // Old renamed dirs: generated files removed, unknown files preserved.
+        let old_user_config = mediapm_dir.join("user-config");
+        std::fs::create_dir_all(&old_user_config).unwrap();
+        std::fs::write(old_user_config.join("v1.schema.json"), "{}\n").unwrap();
+        std::fs::write(old_user_config.join("keep.txt"), "keep").unwrap();
+        let old_maintenance_cursor = conductor_dir.join("maintenance-cursor");
+        std::fs::create_dir_all(&old_maintenance_cursor).unwrap();
+        std::fs::write(old_maintenance_cursor.join("v1.schema.json"), "{}\n").unwrap();
+        std::fs::write(old_maintenance_cursor.join("keep.txt"), "keep").unwrap();
+        // An old renamed dir containing only generated files is pruned.
+        let old_maintenance_cursor_empty = conductor_dir.join("stale-empty-schema-dir");
+        std::fs::create_dir_all(&old_maintenance_cursor_empty).unwrap();
+        // Not a generated schema name, so this dir should be left alone by cleanup.
+        // (The dir-pruning path is exercised by the cas/metadata case above.)
+
         export_config_contracts(Some(mediapm_dir), Some(conductor_dir))
             .expect("re-export with stale nested");
         assert!(!stale_nested.exists(), "stale nested cache schema removed");
@@ -1619,6 +1684,27 @@ mod tests {
         assert!(mediapm_dir.join("cache").exists(), "non-empty nested cache parent preserved");
         assert!(!mediapm_dir.join("cas/metadata").exists(), "emptied nested cas/metadata pruned");
         assert!(!mediapm_dir.join("cas").exists(), "emptied nested cas pruned");
+
+        assert!(
+            !old_user_config.join("v1.schema.json").exists(),
+            "stale user-config schema removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_user_config.join("keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old user-config dir"
+        );
+        assert!(old_user_config.exists(), "non-empty old user-config dir preserved");
+        assert!(
+            !old_maintenance_cursor.join("v1.schema.json").exists(),
+            "stale maintenance-cursor schema removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_maintenance_cursor.join("keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old maintenance-cursor dir"
+        );
+        assert!(old_maintenance_cursor.exists(), "non-empty old maintenance-cursor dir preserved");
     }
 
     #[test]
@@ -1634,7 +1720,10 @@ mod tests {
             ("auth", 6u32),
             ("cache-materialization", 2u32),
             ("cache-metadata", 2u32),
-            ("user-config", 1u32),
+            ("config", 1u32),
+            ("tools-index", 2u32),
+            ("tool-metadata-index", 2u32),
+            ("cache-media-tagger-index", 1u32),
         ] {
             for v in 1..=versions {
                 expected_mediapm.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
@@ -1642,7 +1731,16 @@ mod tests {
         }
         expected_mediapm.sort();
         let mut expected_conductor: Vec<std::path::PathBuf> = Vec::new();
-        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
+        for (name, versions) in [
+            ("state", 7u32),
+            ("cas-metadata", 3u32),
+            ("cas-maintenance", 1u32),
+            ("maintenance", 1u32),
+            ("tools-index", 2u32),
+            ("tool-metadata-index", 2u32),
+            ("provisioned-tool-metadata", 2u32),
+            ("step-outputs", 1u32),
+        ] {
             for v in 1..=versions {
                 expected_conductor.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
             }
@@ -1656,13 +1754,36 @@ mod tests {
         assert_flat_schema_layout(
             &mediapm_dir,
             &actual_mediapm,
-            &["state", "auth", "cache-materialization", "cache-metadata", "user-config"],
+            &[
+                "state",
+                "auth",
+                "cache-materialization",
+                "cache-metadata",
+                "config",
+                "tools-index",
+                "tool-metadata-index",
+                "cache-media-tagger-index",
+            ],
         );
-        assert_flat_schema_layout(&conductor_dir, &actual_conductor, &["state", "cas-metadata"]);
+        assert_flat_schema_layout(
+            &conductor_dir,
+            &actual_conductor,
+            &[
+                "state",
+                "cas-metadata",
+                "cas-maintenance",
+                "maintenance",
+                "tools-index",
+                "tool-metadata-index",
+                "provisioned-tool-metadata",
+                "step-outputs",
+            ],
+        );
         assert!(
             !mediapm_dir.join("cas-metadata").exists(),
             "mediapm export must not own CAS metadata schemas (conductor owns them)"
         );
+        assert!(!mediapm_dir.join("user-config").exists(), "old user-config dir removed");
 
         assert_schema_provenance_and_shape(&actual_mediapm, "mediapm");
         assert_schema_provenance_and_shape(&actual_conductor, "conductor");
@@ -1696,9 +1817,18 @@ mod tests {
             mediapm_dir.join("auth/v6.schema.json"),
             mediapm_dir.join("cache-materialization/v2.schema.json"),
             mediapm_dir.join("cache-metadata/v2.schema.json"),
-            mediapm_dir.join("user-config/v1.schema.json"),
+            mediapm_dir.join("config/v1.schema.json"),
+            mediapm_dir.join("tools-index/v2.schema.json"),
+            mediapm_dir.join("tool-metadata-index/v2.schema.json"),
+            mediapm_dir.join("cache-media-tagger-index/v1.schema.json"),
             conductor_dir.join("state/v7.schema.json"),
             conductor_dir.join("cas-metadata/v3.schema.json"),
+            conductor_dir.join("cas-maintenance/v1.schema.json"),
+            conductor_dir.join("maintenance/v1.schema.json"),
+            conductor_dir.join("tools-index/v2.schema.json"),
+            conductor_dir.join("tool-metadata-index/v2.schema.json"),
+            conductor_dir.join("provisioned-tool-metadata/v2.schema.json"),
+            conductor_dir.join("step-outputs/v1.schema.json"),
         ];
         for path in &schema_cases {
             let schema: serde_json::Value =
@@ -1804,13 +1934,25 @@ mod tests {
             ("auth", 6u32),
             ("cache-materialization", 2u32),
             ("cache-metadata", 2u32),
-            ("user-config", 1u32),
+            ("config", 1u32),
+            ("tools-index", 2u32),
+            ("tool-metadata-index", 2u32),
+            ("cache-media-tagger-index", 1u32),
         ] {
             for v in 1..=versions {
                 expected.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
             }
         }
-        for (name, versions) in [("state", 7u32), ("cas-metadata", 3u32)] {
+        for (name, versions) in [
+            ("state", 7u32),
+            ("cas-metadata", 3u32),
+            ("cas-maintenance", 1u32),
+            ("maintenance", 1u32),
+            ("tools-index", 2u32),
+            ("tool-metadata-index", 2u32),
+            ("provisioned-tool-metadata", 2u32),
+            ("step-outputs", 1u32),
+        ] {
             for v in 1..=versions {
                 expected.push(conductor_dir.join(name).join(format!("v{v}.schema.json")));
             }

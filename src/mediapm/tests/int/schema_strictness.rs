@@ -376,14 +376,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (18 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 18"
+        mod_source.contains("current_version = (19 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 19"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"
         ),
-        "mod.ncl must export supported_versions through 18"
+        "mod.ncl must export supported_versions through 19"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,19 +391,19 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v18_migration.validate_document_v18"),
+        mod_source.contains("validate_document = v19_migration.validate_document_v19"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v18_migration.envelope_contract_v18"),
+        mod_source.contains("envelope_contract = v19_migration.envelope_contract_v19"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("import \"v17.ncl\""),
-        "mod.ncl must import the v17 version file by relative name"
+        mod_source.contains("import \"v18.ncl\""),
+        "mod.ncl must import the v18 version file by relative name"
     );
     assert!(
-        mod_source.contains("import \"v18.ncl\""),
+        mod_source.contains("import \"v19.ncl\""),
         "mod.ncl must import the active version file by relative name"
     );
     assert!(
@@ -2672,4 +2672,108 @@ fn v18_to_v17_migration_is_lossy_only_for_new_path_fields() {
         }))"#,
     )
     .expect("down-migrated v17 document must satisfy v17 contract");
+}
+
+/// v19 contract: minimal document validates and defaults fill.
+#[test]
+fn v19_contract_minimal_defaults_fill() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"let v19 = (import "config/v19.ncl") in v19.validate_document_v19 ({ version = 19 })"#,
+    )
+    .expect("minimal v19 document must validate");
+    assert_eq!(migrated["version"].as_u64(), Some(19));
+}
+
+/// v19 contract accepts `runtime.pure` and rejects legacy `runtime.impure`.
+#[test]
+fn v19_contract_rejects_legacy_tool_runtime_impure() {
+    let ok = evaluate_mod_ncl_expression(
+        r#"let v19 = (import "config/v19.ncl") in v19.validate_document_v19 ({
+          version = 19,
+          tools = { "t" = { runtime = { pure = true } } },
+        })"#,
+    )
+    .expect("v19 must accept runtime.pure");
+    assert_eq!(ok["tools"]["t"]["runtime"]["pure"].as_bool(), Some(true));
+
+    let err = evaluate_mod_ncl_expression(
+        r#"let v19 = (import "config/v19.ncl") in v19.validate_document_v19 ({
+          version = 19,
+          tools = { "t" = { runtime = { impure = true } } },
+        })"#,
+    )
+    .expect_err("v19 must reject legacy runtime.impure");
+    assert!(!err.to_string().is_empty(), "error must not be empty");
+}
+
+/// v18 -> v19 migration inverts `impure` to `pure` and preserves absence.
+#[test]
+fn v18_to_v19_migration_inverts_tool_runtime_impure() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"let shared = (import "config/mod.ncl") in shared.migrate_to 19 ({
+          version = 18,
+          tools = {
+            "impure_tool" = { runtime = { impure = true } },
+            "pure_tool" = { runtime = { impure = false } },
+            "inherited" = { runtime = { max_retries = 2 } },
+          },
+        })"#,
+    )
+    .expect("v18->v19 migration must evaluate");
+    assert_eq!(migrated["version"].as_u64(), Some(19));
+    assert_eq!(migrated["tools"]["impure_tool"]["runtime"]["pure"].as_bool(), Some(false));
+    assert_eq!(migrated["tools"]["pure_tool"]["runtime"]["pure"].as_bool(), Some(true));
+    assert!(migrated["tools"]["impure_tool"]["runtime"].get("impure").is_none());
+    assert!(migrated["tools"]["pure_tool"]["runtime"].get("impure").is_none());
+    assert!(migrated["tools"]["inherited"]["runtime"].get("pure").is_none());
+    assert_eq!(migrated["tools"]["inherited"]["runtime"]["max_retries"].as_u64(), Some(2));
+}
+
+/// v19 -> v18 down-migration inverts `pure` to `impure` and preserves absence.
+#[test]
+fn v19_to_v18_migration_inverts_tool_runtime_pure() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"let shared = (import "config/mod.ncl") in shared.migrate_to 18 ({
+          version = 19,
+          tools = {
+            "forced_pure" = { runtime = { pure = true } },
+            "forced_impure" = { runtime = { pure = false } },
+            "inherited" = { runtime = { max_retries = 2 } },
+          },
+        })"#,
+    )
+    .expect("v19->v18 migration must evaluate");
+    assert_eq!(migrated["version"].as_u64(), Some(18));
+    assert_eq!(migrated["tools"]["forced_pure"]["runtime"]["impure"].as_bool(), Some(false));
+    assert_eq!(migrated["tools"]["forced_impure"]["runtime"]["impure"].as_bool(), Some(true));
+    assert!(migrated["tools"]["forced_pure"]["runtime"].get("pure").is_none());
+    assert!(migrated["tools"]["forced_impure"]["runtime"].get("pure").is_none());
+    assert!(migrated["tools"]["inherited"]["runtime"].get("impure").is_none());
+    assert_eq!(migrated["tools"]["inherited"]["runtime"]["max_retries"].as_u64(), Some(2));
+}
+
+/// v18 -> v19 -> v18 round-trip preserves tool runtime purity losslessly.
+#[test]
+fn v18_to_v19_to_v18_migration_roundtrip_preserves_tool_runtime_purity() {
+    let migrated = evaluate_mod_ncl_expression(
+        r#"
+          let shared = (import "config/mod.ncl") in
+          let up = shared.migrate_to 19 ({
+            version = 18,
+            tools = {
+              "a" = { runtime = { impure = true, max_retries = 1 } },
+              "b" = { runtime = { impure = false } },
+              "c" = { runtime = { max_retries = 3 } },
+            },
+          }) in
+          shared.migrate_to 18 up
+        "#,
+    )
+    .expect("v18->v19->v18 migration must evaluate");
+    assert_eq!(migrated["version"].as_u64(), Some(18));
+    assert_eq!(migrated["tools"]["a"]["runtime"]["impure"].as_bool(), Some(true));
+    assert_eq!(migrated["tools"]["a"]["runtime"]["max_retries"].as_u64(), Some(1));
+    assert_eq!(migrated["tools"]["b"]["runtime"]["impure"].as_bool(), Some(false));
+    assert!(migrated["tools"]["c"]["runtime"].get("impure").is_none());
+    assert_eq!(migrated["tools"]["c"]["runtime"]["max_retries"].as_u64(), Some(3));
 }

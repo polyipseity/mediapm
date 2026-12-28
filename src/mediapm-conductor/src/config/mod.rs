@@ -31,83 +31,8 @@ pub(crate) mod nickel_io;
 pub mod source;
 pub mod versions;
 
-/// Optional per-output persistence override.
-///
-/// Controls whether a workflow step output is saved to CAS, and with what
-/// level of detail.  `Bool(true)` saves normally, `Bool(false)` marks the
-/// output as unsaved (volatile only), and `Full` requests full-data preference
-/// hints during persistence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputPolicy {
-    /// Boolean save mode (`false` = unsaved, `true` = saved).
-    Bool(bool),
-    /// Full-data-preferred save mode.
-    Full,
-}
-
-impl Serialize for OutputPolicy {
-    /// Writes a boolean or `"full"`; a unit variant inside an untagged enum
-    /// would serialize as `null`, which no document contract accepts.
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Bool(flag) => serializer.serialize_bool(*flag),
-            Self::Full => serializer.serialize_str("full"),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for OutputPolicy {
-    /// Decodes a boolean or `"full"`; any other value is an error rather than
-    /// a fallback, so a misspelt policy fails where it is written.
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use std::fmt;
-
-        use serde::de::{self, Unexpected, Visitor};
-
-        /// Visitor accepting the two wire shapes of one output policy.
-        struct OutputPolicyVisitor;
-
-        impl Visitor<'_> for OutputPolicyVisitor {
-            type Value = OutputPolicy;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a boolean or \"full\"")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(OutputPolicy::Bool(value))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value == "full" {
-                    Ok(OutputPolicy::Full)
-                } else {
-                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
-                }
-            }
-        }
-
-        deserializer.deserialize_any(OutputPolicyVisitor)
-    }
-}
-
-impl Default for OutputPolicy {
-    fn default() -> Self {
-        Self::Bool(true)
-    }
-}
+// `OutputPolicy` was removed as a duplicate of `SaveMode`; `SaveMode` is the
+// shared domain save-mode contract (`true | false | "full"`).
 
 /// Tool content map entry: relative path → CAS hash or inline content
 /// description string.
@@ -584,7 +509,7 @@ impl PayloadStaging {
 ///
 /// This is the *choice* a document states; [`PayloadStaging`] is the *resolved*
 /// strategy a step executes. [`Self::Inherit`] means the tool takes the
-/// document's default — [`RuntimeConductorConfig::provisioned_tool_payload_staging`] — and the
+/// document's default — [`RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`] — and the
 /// other three state a strategy outright. The distinction cannot outlive the
 /// document boundary: [`Self::resolve`] turns a choice into a concrete
 /// [`PayloadStaging`] while the document is read, so nothing downstream of the
@@ -653,15 +578,16 @@ pub struct ToolRuntime {
     /// conflicts where two entries would write the same file path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub content_map: ToolContentMap,
-    /// Whether this tool performs impure (side-effecting) operations.
+    /// Explicit purity override for this tool.
     ///
     /// `None` means "use the kind default": builtin tools resolve to the
-    /// registry's declared impurity, executable tools resolve to `false`. An
-    /// explicit value wins. Resolution happens before identity derivation so
+    /// registry's declared purity/impurity, executable tools resolve to pure.
+    /// An explicit value wins. `Some(true)` forces pure, `Some(false)` forces
+    /// impure. Resolution happens before identity derivation so
     /// retries/provenance see the resolved value; keeping `None` distinct from
     /// `Some(false)` preserves "absent" in serialized documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub impure: Option<bool>,
+    pub pure: Option<bool>,
     /// Environment variable names to inherit from the host process.
     ///
     /// These are resolved at `to_unified()` time against the current host
@@ -683,7 +609,7 @@ pub struct ToolRuntime {
     /// How this tool asks for its payload to be staged.
     ///
     /// The default is [`ConfigPayloadStaging::Inherit`], which takes
-    /// [`RuntimeConductorConfig::provisioned_tool_payload_staging`]; a document that states no
+    /// [`RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`]; a document that states no
     /// default there stages in place. `in_place` and `hard_link` both read the
     /// provisioned payload directory, which is derived from the tools root and
     /// the conductor tool id at use time; a document that carries a content map
@@ -701,7 +627,7 @@ impl Default for ToolRuntime {
     fn default() -> Self {
         Self {
             content_map: BTreeMap::new(),
-            impure: None,
+            pure: None,
             inherited_env_vars: Vec::new(),
             max_concurrent_calls: None,
             // Three retries is the documented default and the only reason this is
@@ -1442,7 +1368,7 @@ pub struct ToolSpec {
     /// Declared output specifications for this tool keyed by output name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, OutputCaptureSpec>,
-    /// Runtime configuration (`content_map`, impure, concurrency, retry, etc.).
+    /// Runtime configuration (`content_map`, pure override, concurrency, retry, etc.).
     #[serde(default)]
     pub runtime: ToolRuntime,
 }
@@ -1450,12 +1376,13 @@ pub struct ToolSpec {
 impl ToolSpec {
     /// Returns the effective impurity for this tool.
     ///
-    /// An explicit `runtime.impure` wins. Otherwise builtins use the
-    /// registry's declared impurity and executable tools default to pure.
+    /// An explicit `runtime.pure` override wins (`true` => pure, `false` =>
+    /// impure). Otherwise builtins use the registry's declared impurity and
+    /// executable tools default to pure.
     #[must_use]
     pub fn effective_impure(&self) -> bool {
-        if let Some(explicit) = self.runtime.impure {
-            return explicit;
+        if let Some(pure) = self.runtime.pure {
+            return !pure;
         }
         match &self.kind {
             ToolKindSpec::Builtin { builtin_id } => {
@@ -1492,9 +1419,6 @@ pub struct WorkflowSpec {
     /// preserved per name at save time from the file being overwritten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Whether this workflow contains impure (side-effecting) steps.
-    #[serde(default)]
-    pub impure: bool,
     /// Ordered list of workflow steps before topological sorting.
     #[serde(default)]
     pub steps: Vec<WorkflowStepSpec>,
@@ -1757,38 +1681,11 @@ pub fn default_runtime_inherited_env_vars() -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
-    /// Verifies default `OutputPolicy` is `Bool(true)`.
-    #[test]
-    fn output_policy_default_is_saved() {
-        let policy = OutputPolicy::default();
-        assert_eq!(policy, OutputPolicy::Bool(true));
-    }
-
-    /// `OutputPolicy` round-trips through the boundary shapes instead of
-    /// matching no string and encoding as `null`.
-    #[test]
-    fn output_policy_round_trips_bool_and_full() {
-        for (policy, wire) in [
-            (OutputPolicy::Bool(false), serde_json::json!(false)),
-            (OutputPolicy::Bool(true), serde_json::json!(true)),
-            (OutputPolicy::Full, serde_json::json!("full")),
-        ] {
-            assert_eq!(serde_json::to_value(policy).expect("serialize"), wire);
-            assert_eq!(serde_json::from_value::<OutputPolicy>(wire).expect("deserialize"), policy);
-        }
-        for rejected in
-            [serde_json::json!("false"), serde_json::json!("true"), serde_json::json!("auto")]
-        {
-            serde_json::from_value::<OutputPolicy>(rejected)
-                .expect_err("only a boolean or full is an output policy");
-        }
-    }
-
     /// Verifies default `ToolRuntime` leaves impurity unset and uses three retries.
     #[test]
     fn tool_runtime_defaults() {
         let rt = ToolRuntime::default();
-        assert_eq!(rt.impure, None);
+        assert_eq!(rt.pure, None);
         assert_eq!(rt.max_retries, DEFAULT_TOOL_MAX_RETRIES);
         assert_eq!(rt.max_concurrent_calls, None);
         assert!(rt.content_map.is_empty());
@@ -2112,13 +2009,13 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
-        /// `OutputPolicy` round-trips through serde_json without data loss.
+        /// `SaveMode` round-trips through serde_json without data loss.
         #[test]
-        fn output_policy_serde_roundtrip(policy: OutputPolicy) {
-            let json = serde_json::to_string(&policy).expect("serialize");
-            let back: OutputPolicy = serde_json::from_str(&json).expect("deserialize");
-            prop_assert_eq!(policy, back,
-                "OutputPolicy serde roundtrip failed: {:?} -> {:?} -> {:?}", policy, json, back);
+        fn save_mode_serde_roundtrip(mode: SaveMode) {
+            let json = serde_json::to_string(&mode).expect("serialize");
+            let back: SaveMode = serde_json::from_str(&json).expect("deserialize");
+            prop_assert_eq!(mode, back,
+                "SaveMode serde roundtrip failed: {:?} -> {:?} -> {:?}", mode, json, back);
         }
 
         /// `OutputCaptureSpec` round-trips through serde_json without data loss.
@@ -2130,17 +2027,6 @@ mod tests {
             let back_debug = format!("{back:?}");
             prop_assert_eq!(spec, back,
                 "OutputCaptureSpec serde roundtrip failed: {} -> {} -> {}", spec_debug, json, back_debug);
-        }
-    }
-
-    impl proptest::arbitrary::Arbitrary for OutputPolicy {
-        type Parameters = ();
-        type Strategy = proptest::strategy::BoxedStrategy<Self>;
-
-        fn arbitrary_with((): ()) -> Self::Strategy {
-            use proptest::strategy::Strategy;
-            prop_oneof![any::<bool>().prop_map(OutputPolicy::Bool), Just(OutputPolicy::Full),]
-                .boxed()
         }
     }
 

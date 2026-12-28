@@ -294,7 +294,6 @@ mod tests {
                     name: (*name).to_string(),
                     display_name: None,
                     description: None,
-                    impure: false,
                     steps: vec![],
                 })
                 .collect(),

@@ -148,9 +148,10 @@ fn fetched_none_registers_a_spec_without_a_version() {
 /// The runtime the no-payload arm records is the one its entry declares.
 ///
 /// `media-tagger` reaches the network, so the definition mediapm supplies for it
-/// says `impure`, and the entry a run loads is what a step's retry policy reads.
-/// A hardcoded `false` here would let the sync record a classification its own
-/// document contradicts, which is the state this arm used to write.
+/// marks the tool impure, and the entry a run loads is what a step's retry
+/// policy reads. A hardcoded pure value here would let the sync record a
+/// classification its own document contradicts, which is the state this arm used
+/// to write.
 #[cfg(feature = "media-tagger")]
 #[test]
 fn fetched_none_stamps_the_runtime_its_entry_declares() {
@@ -187,8 +188,8 @@ fn fetched_none_stamps_the_runtime_its_entry_declares() {
     let spec =
         generated_doc.tools.get("mediapm.tools.media-tagger").expect("the arm writes the entry");
     assert_eq!(
-        spec.runtime.impure,
-        Some(true),
+        spec.runtime.pure,
+        Some(false),
         "the tagger reaches the network, so the definition it is written from is impure",
     );
 }
@@ -511,61 +512,68 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
     let text = String::from_utf8(encoded).expect("the document is UTF-8");
 
-    let expected_runtime = concat!(
-        "  runtime = {\n",
-        "    cas = {\n",
-        "      verify_on_read = {\n",
-        "        always = true,\n",
-        "        modified = false,\n",
-        "        sample = {\n",
-        "          denominator = 7,\n",
-        "        },\n",
-        "        stale = false,\n",
-        "      },\n",
-        "    },\n",
-        "    conductor = {\n",
-        "      provisioned_tool_payload_staging = \"hard_link\",\n",
-        "    },\n",
-        "    environment = {\n",
-        "      platform_inherited_env_vars = {\n",
-        "        linux = [\n",
-        "          \"LINUX_VAR\",\n",
-        "        ],\n",
-        "        macos = [\n",
-        "          \"MACOS_VAR\",\n",
-        "        ],\n",
-        "        windows = [\n",
-        "          \"WINDOWS_VAR\",\n",
-        "        ],\n",
-        "      },\n",
-        "    },\n",
-        "    instance_key_secret = {\n",
-        "      require_generated_format = false,\n",
-        "      use_secret = false,\n",
-        "    },\n",
-        "    lifecycle = {\n",
-        "      cas_maintenance_interval_seconds = 86400,\n",
-        "      cas_reconstructed_cache_ttl_seconds = 3600,\n",
-        "      conductor_maintenance_interval_seconds = 86400,\n",
-        "      instance_ttl_seconds = 111,\n",
-        "      provisioned_tool_ttl_seconds = 86400,\n",
-        "    },\n",
-        "    paths = {\n",
-        "      conductor_config = \"mediapm.conductor.ncl\",\n",
-        "      conductor_generated_config = \"mediapm.conductor.generated.ncl\",\n",
-        "      conductor_schema_dir = \".mediapm/config/conductor\",\n",
-        "      conductor_state_config = \".mediapm/state.conductor.json\",\n",
-        "      env_file = \".mediapm/.env\",\n",
-        "      env_generated_file = \".mediapm/.env.generated\",\n",
-        "      step_outputs = \".mediapm/outputs\",\n",
-        "    },\n",
-        "    step_outputs = {\n",
-        "      retention_seconds = null,\n",
-        "      save = false,\n",
-        "    },\n",
-        "  },\n",
+    let expected_runtime = format!(
+        concat!(
+            "  runtime = {{\n",
+            "    cas = {{\n",
+            "      maintenance_interval_seconds = 86400,\n",
+            "      reconstructed_cache_ttl_seconds = 3600,\n",
+            "      verify_on_read = {{\n",
+            "        always = true,\n",
+            "        modified = false,\n",
+            "        sample = {{\n",
+            "          denominator = 7,\n",
+            "        }},\n",
+            "        stale = false,\n",
+            "      }},\n",
+            "    }},\n",
+            "    conductor = {{\n",
+            "      environment = {{\n",
+            "        platform_inherited_env_vars = {{\n",
+            "          linux = [\n",
+            "            \"LINUX_VAR\",\n",
+            "          ],\n",
+            "          macos = [\n",
+            "            \"MACOS_VAR\",\n",
+            "          ],\n",
+            "          windows = [\n",
+            "            \"WINDOWS_VAR\",\n",
+            "          ],\n",
+            "        }},\n",
+            "      }},\n",
+            "      instance_key_secret = {{\n",
+            "        require_generated_format = false,\n",
+            "        use_secret = false,\n",
+            "      }},\n",
+            "      instance_ttl_seconds = 111,\n",
+            "      maintenance_interval_seconds = 86400,\n",
+            "      provisioned_tools = {{\n",
+            "        payload_staging_strategy = \"hard_link\",\n",
+            "        ttl_seconds = 86400,\n",
+            "      }},\n",
+            "      step_outputs = {{\n",
+            "        retention_seconds = null,\n",
+            "        save = false,\n",
+            "      }},\n",
+            "    }},\n",
+            "    paths = {{\n",
+            "      cas_store_dir = \".mediapm/store\",\n",
+            "      conductor_cache_dir = \".mediapm/cache\",\n",
+            "      conductor_config_file = \"mediapm.conductor.ncl\",\n",
+            "      conductor_dir = \"{}\",\n",
+            "      conductor_env_example_file = \".mediapm/.env.example\",\n",
+            "      conductor_env_file = \".mediapm/.env\",\n",
+            "      conductor_gitignore_file = \".mediapm/.gitignore\",\n",
+            "      conductor_provisioned_tools_dir = \".mediapm/tools\",\n",
+            "      conductor_schema_dir = \".mediapm/config/conductor\",\n",
+            "      conductor_state_config_file = \".mediapm/state.conductor.json\",\n",
+            "      conductor_step_outputs_dir = \".mediapm/outputs\",\n",
+            "    }},\n",
+            "  }},\n",
+        ),
+        paths.runtime_root.to_string_lossy(),
     );
-    assert!(text.contains(expected_runtime), "runtime block mismatch:\n{text}");
+    assert!(text.contains(&expected_runtime), "runtime block mismatch:\n{text}");
 
     // Mediapm-only settings never enter the conductor document, whatever the
     // mediapm document states for them.
@@ -633,21 +641,20 @@ fn generated_runtime_states_defaults_explicitly() {
     let text = String::from_utf8(encoded).expect("the document is UTF-8");
 
     for line in [
-        "      cas_maintenance_interval_seconds = 86400,",
-        "      cas_reconstructed_cache_ttl_seconds = 3600,",
-        "      conductor_maintenance_interval_seconds = 86400,",
-        "      instance_ttl_seconds = 259200,",
-        "      provisioned_tool_ttl_seconds = 86400,",
+        "    cas = {\n      maintenance_interval_seconds = 86400,",
+        "      reconstructed_cache_ttl_seconds = 3600,",
         "        always = false,",
         "        modified = {},",
         "          denominator = 1024,",
         "          timeout_seconds = 2592000,",
-        "      provisioned_tool_payload_staging = \"in_place\",",
-        "      step_outputs = \".mediapm/outputs\",",
-        "      retention_seconds = 604800,",
-        "      save = true,",
-        "      require_generated_format = true,",
-        "      use_secret = true,",
+        "      instance_ttl_seconds = 86400,\n      maintenance_interval_seconds = 86400,",
+        "      provisioned_tools = {\n        payload_staging_strategy = \"in_place\",",
+        "        ttl_seconds = 86400,",
+        "      step_outputs = {\n        retention_seconds = 604800,",
+        "        save = true,",
+        "        require_generated_format = true,",
+        "        use_secret = true,",
+        "      conductor_step_outputs_dir = \".mediapm/outputs\",",
     ] {
         assert!(
             text.contains(line),
@@ -1191,7 +1198,7 @@ async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
     let expected =
         build_tool_spec("media-tag-edit", BTreeMap::new(), &BTreeMap::new(), limits).runtime();
     let synced_runtime = &synced.tools[key].runtime;
-    assert_eq!(synced_runtime.impure, expected.impure, "media-tag-edit impure after sync");
+    assert_eq!(synced_runtime.pure, expected.pure, "media-tag-edit pure after sync");
     assert_eq!(
         synced_runtime.max_concurrent_calls, expected.max_concurrent_calls,
         "media-tag-edit max_concurrent_calls after sync"
@@ -1248,7 +1255,7 @@ async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
         let expected =
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
         let actual = &synced.tools[key].runtime;
-        assert_eq!(actual.impure, expected.impure, "{tool_id} impure after sync");
+        assert_eq!(actual.pure, expected.pure, "{tool_id} pure after sync");
         assert_eq!(
             actual.max_concurrent_calls, expected.max_concurrent_calls,
             "{tool_id} max_concurrent_calls after sync"
@@ -1274,7 +1281,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).into_spec();
         spec.name.clone_from(&key);
         // Simulate stale policy left behind by an older build.
-        spec.runtime.impure = Some(false);
+        spec.runtime.pure = Some(true);
         spec.runtime.max_concurrent_calls = Some(99);
         spec.runtime.max_retries = 99;
         doc.tools.insert(key.clone(), spec);
@@ -1291,7 +1298,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
         let stamped = &doc.tools[&key];
         let expected =
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
-        assert_eq!(stamped.runtime.impure, expected.impure, "{tool_id} impure");
+        assert_eq!(stamped.runtime.pure, expected.pure, "{tool_id} pure");
         assert_eq!(
             stamped.runtime.max_concurrent_calls, expected.max_concurrent_calls,
             "{tool_id} max_concurrent_calls"
@@ -1555,7 +1562,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         "sd".to_owned(),
         serde_json::json!({
             "runtime": {
-                "impure": true,
+                "pure": false,
                 "inherited_env_vars": ["EXTRA_VAR"],
                 "max_concurrent_calls": 2,
                 "max_retries": 7
@@ -1587,7 +1594,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         .find(|key| managed_tool_logical_id(key) == "sd")
         .expect("sd entry exists");
     let runtime = &synced.tools[key].runtime;
-    assert_eq!(runtime.impure, Some(true), "impure override should win");
+    assert_eq!(runtime.pure, Some(false), "pure override should win (forced impure)");
     assert!(
         runtime.inherited_env_vars.contains(&"EXTRA_VAR".to_string()),
         "env union keeps user var"
@@ -1711,23 +1718,23 @@ async fn user_runtime_override_reaches_builtin_spec() {
     let spec = synced.tools.get("import@v1").expect("import builtin spec exists");
     assert_eq!(spec.runtime.max_retries, 9, "override should apply to builtin");
     assert!(spec.runtime.inherited_env_vars.contains(&"IMPORT_EXTRA".to_string()));
-    // D17: generated doc carries no impure unless overridden.
+    // D17: generated doc carries no pure override unless overridden.
     assert_eq!(
-        spec.runtime.impure, None,
-        "builtin impure should not be restated unless overridden"
+        spec.runtime.pure, None,
+        "builtin pure override should not be restated unless overridden"
     );
 }
 
-/// Generated doc for a builtin carries no `impure` unless overridden.
+/// Generated doc for a builtin carries no `pure` override unless overridden.
 #[test]
-fn generated_doc_builtin_has_no_impure_unless_overridden() {
+fn generated_doc_builtin_has_no_pure_unless_overridden() {
     let mut generated_doc = NickelDocument::default();
     crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
     for builtin in mediapm_conductor::tools::production_builtins() {
         let spec = generated_doc.tools.get(builtin.builtin_id).expect("builtin registered");
         assert_eq!(
-            spec.runtime.impure, None,
-            "builtin {} should not carry impure unless overridden",
+            spec.runtime.pure, None,
+            "builtin {} should not carry pure override unless overridden",
             builtin.builtin_id
         );
     }
@@ -1758,9 +1765,9 @@ fn tool_runtime_override_rejects_mediapm_owned_fields() {
     assert!(err.contains("unknown field"), "payload_staging must be rejected: {err}");
 }
 
-/// A mediapm runtime override can set `impure=false` for an impure builtin.
+/// A mediapm runtime override can set `pure=true` for an impure builtin.
 #[test]
-fn runtime_override_can_set_impure_false_for_impure_builtin() {
+fn runtime_override_can_set_pure_true_for_impure_builtin() {
     let mut generated_doc = NickelDocument::default();
     crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
 
@@ -1771,7 +1778,7 @@ fn runtime_override_can_set_impure_false_for_impure_builtin() {
     assert!(export.is_impure, "test requires export builtin to be impure");
 
     let tool_req: crate::config::ToolRequirement = serde_json::from_value(serde_json::json!({
-        "runtime": { "impure": false }
+        "runtime": { "pure": true }
     }))
     .expect("parse tool requirement");
 
@@ -1784,8 +1791,8 @@ fn runtime_override_can_set_impure_false_for_impure_builtin() {
 
     let spec = generated_doc.tools.get(export_id).expect("export spec exists");
     assert_eq!(
-        spec.runtime.impure,
-        Some(false),
-        "override must set impure=false on impure builtin and carry it in generated spec"
+        spec.runtime.pure,
+        Some(true),
+        "override must set pure=true on impure builtin and carry it in generated spec"
     );
 }

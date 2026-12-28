@@ -717,9 +717,6 @@ fn configure_document_for_local_tool_chain(
         // Spelled out as explicitly unset so the written document demonstrates
         // the unset state rather than silently receiving the default.
         mediapm_state_config: Some(None),
-        // Optional default runtime GC TTL in seconds.
-        // Default: 259200 (3 days).
-        instance_ttl_seconds: Some(3600),
         // Write every platform so the document can be synced from any host.
         platform_inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
         ..RuntimeBoundaryDeviations::default()

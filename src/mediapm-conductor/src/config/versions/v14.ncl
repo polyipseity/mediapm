@@ -408,8 +408,9 @@ let ConfigPayloadStagingV6 =
   ]
 in
 
-# ||| Save mode (v11): a boolean, or `"full"` to force full persistence.
+# ||| Shared save-mode contract (v11): a boolean, or `"full"`.
 # |||
+# ||| Used by output-capture save, output policy, and external-data save.
 # ||| A boolean is the ordinary persistence decision (`false` keeps the bytes
 # ||| only while their producer is reachable, `true` retains them); `"full"`
 # ||| additionally forbids storing the object as a delta. The legacy
@@ -827,12 +828,7 @@ in
 let ExternalContentRefV6 = {
   hash | NonEmptyStringV6 | optional,
   description | String | optional,
-  save
-    | std.contract.any_of [
-      std.contract.from_predicate (fun value => value == "full"),
-      Bool,
-    ]
-    | optional,
+  save | SaveModeV11 | optional,
 }
 in
 

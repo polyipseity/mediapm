@@ -742,7 +742,7 @@ pub(crate) fn build_rsgain_spec(
         build_rsgain_inputs(),
         build_rsgain_outputs(),
         build_rsgain_default_input_defaults(),
-        false, // impure
+        true, // pure
     );
     // The hermetic stub chain publishes these names in the host environment.
     // Declaring them lets whitelisted rsgain steps receive the invocation log
@@ -811,7 +811,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "rsgain".into())]);
         let runtime = build_rsgain_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.impure, Some(false));
+        assert_eq!(runtime.pure, Some(true));
     }
 
     #[test]

@@ -1430,7 +1430,6 @@ mod tests {
                     name: name.to_string(),
                     display_name: None,
                     description: None,
-                    impure: false,
                     steps: step_ids
                         .iter()
                         .map(|id| WorkflowStepSpec {

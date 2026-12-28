@@ -34,6 +34,9 @@ pub struct CasOpenOptions {
     /// [`request_maintenance`](crate::storage::file_system::FileSystemCas::request_maintenance)
     /// still runs one.
     pub maintenance_interval: std::time::Duration,
+    /// Exported CAS maintenance cursor schema file used to compute the cursor
+    /// document's relative `$schema` reference. `None` omits `$schema`.
+    pub maintenance_cursor_schema_file: Option<PathBuf>,
 }
 
 impl Default for CasOpenOptions {
@@ -42,6 +45,7 @@ impl Default for CasOpenOptions {
             verify_strategies: Vec::new(),
             cache_ttl: crate::defaults::CACHE_TTL,
             maintenance_interval: crate::defaults::MAINTENANCE_INTERVAL,
+            maintenance_cursor_schema_file: None,
         }
     }
 }
@@ -175,6 +179,7 @@ impl CasConfig {
                         verify_strategies: self.integrity.verify_on_read.clone(),
                         cache_ttl: self.cache_ttl,
                         maintenance_interval: self.maintenance_interval,
+                        maintenance_cursor_schema_file: None,
                     },
                 )
                 .await?,

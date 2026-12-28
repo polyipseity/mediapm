@@ -2732,7 +2732,7 @@ mod tests {
         phase: MaintenancePhase,
         after: Option<Hash>,
     ) -> MaintenanceControl {
-        let cursor = crate::storage::maintenance::MaintenanceCursor::new(dir);
+        let cursor = crate::storage::maintenance::MaintenanceCursor::with_schema_file(dir, None);
         let progress = MaintenanceProgress { phase, after };
         cursor.save(progress).await.unwrap();
         MaintenanceControl::new(

@@ -260,7 +260,6 @@ async fn ready_queue_dispatches_a_step_before_an_unrelated_branch_finishes() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", None, &["a"]),
@@ -314,7 +313,6 @@ async fn free_pool_dispatches_a_dependent_while_another_branch_holds_a_worker() 
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step("s1", &log, "s1", Some("finish s3"), &[]),
                 slow_step("s2", &log, "s2", None, &[]),
@@ -361,7 +359,6 @@ async fn ready_queue_releases_a_diamond_join_only_after_both_branches_finish() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", None, &["a"]),
@@ -420,7 +417,6 @@ async fn fast_branch_completes_while_an_unrelated_held_step_is_in_flight() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", Some("start c"), &["a"]),
@@ -473,7 +469,6 @@ async fn retry_releases_the_worker_for_the_re_dispatched_attempt() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 flaky_step("s1", 1, 1, "scheduler_retry_releases_s1"),
                 flaky_step("s2", 1, 1, "scheduler_retry_releases_s2"),
@@ -531,8 +526,8 @@ impl FailAlwaysHarness {
             outputs: BTreeMap::new(),
             runtime: ToolRuntime { max_retries: tool_retries, ..Default::default() },
         };
-        // `impure: false` so retries are permitted by policy.
-        broken.runtime.impure = Some(false);
+        // `pure: true` so retries are permitted by policy.
+        broken.runtime.pure = Some(true);
         let step = WorkflowStepSpec {
             id: "s1".into(),
             tool: "broken".into(),
@@ -549,7 +544,6 @@ impl FailAlwaysHarness {
                 name: "default".into(),
                 display_name: None,
                 description: None,
-                impure: false,
                 steps: vec![step],
             }],
         ));
@@ -630,7 +624,6 @@ async fn dependency_scoped_outputs_isolate_sibling_branches() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 echo_producer_step("a", "from-a", &[]),
                 echo_producer_step("c", "from-c", &[]),
@@ -699,7 +692,6 @@ async fn dependency_scoped_outputs_cover_the_whole_diamond_closure() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 echo_producer_step("a", "from-a", &[]),
                 echo_producer_step("x", "from-x", &[]),
@@ -771,7 +763,6 @@ async fn dependency_scoped_outputs_exclude_an_unsettled_step() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 echo_producer_step("b", "from-b", &[]),
                 slow_step("d", &log, "d", None, &["b"]),
@@ -842,7 +833,6 @@ async fn dependency_scoped_outputs_exclude_a_step_that_already_settled() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step("c", &log, "c", None, &[]),
                 slow_step("b", &log, "b", None, &[]),
@@ -909,7 +899,6 @@ async fn dependency_scoped_state_exposes_only_ancestor_instances() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 echo_producer_step("a", "shared", &[]),
                 echo_producer_step("x", "other", &[]),
@@ -960,7 +949,6 @@ async fn tool_cap_serializes_a_single_tool() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
@@ -1003,7 +991,6 @@ async fn tool_cap_does_not_block_other_tools() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step_for_tool("x1", "slow-x@v1", &log, "x1", Some("finish y")),
                 slow_step_for_tool("x2", "slow-x@v1", &log, "x2", None),
@@ -1051,7 +1038,6 @@ async fn tool_cap_none_runs_all_steps() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step_for_tool("a", "slow-cap0@v1", &log, "a", Some("start b")),
                 slow_step_for_tool("b", "slow-cap0@v1", &log, "b", None),
@@ -1087,7 +1073,6 @@ async fn tool_cap_settle_releases_a_parked_step() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
@@ -1122,7 +1107,6 @@ async fn tool_cap_park_does_not_livelock() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
@@ -1165,7 +1149,6 @@ async fn regression_failed_step_blocks_transitive_dependents() {
             name: "default".into(),
             display_name: None,
             description: None,
-            impure: false,
             steps: vec![
                 // a fails terminally (1 failure, 0 retries).
                 WorkflowStepSpec {
