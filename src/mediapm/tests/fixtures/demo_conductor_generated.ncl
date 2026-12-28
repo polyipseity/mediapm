@@ -1785,7 +1785,6 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           id = "4.1/media-tagger/audio/metadata",
           inputs = {
             input_content = "${step_output[\"3.1/rsgain/audio/loudness\"][\"output_content\"]}",
-            musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
           },
           runtime = {
             max_retries = 0,
