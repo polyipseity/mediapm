@@ -228,31 +228,30 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
     for name in ["tools.json", "tool_metadata.json"] {
         let from = legacy.join(name);
         let to = user_cache_dir.join(name);
-        if from.is_file() && !to.exists() {
-            if let Err(_) = std::fs::rename(&from, &to) {
-                std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)).map_err(
-                    |source| {
-                        anyhow::anyhow!(
-                            "migrating legacy cache file '{}' failed: {source}",
-                            from.display()
-                        )
-                    },
-                )?;
-            }
+        if from.is_file() && !to.exists() && std::fs::rename(&from, &to).is_err() {
+            std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)).map_err(
+                |source| {
+                    anyhow::anyhow!(
+                        "migrating legacy cache file '{}' failed: {source}",
+                        from.display()
+                    )
+                },
+            )?;
         }
     }
     let legacy_store = legacy.join("store");
     let new_store = user_cache_dir.join("store");
-    if legacy_store.is_dir() && !new_store.exists() {
-        if let Err(_) = std::fs::rename(&legacy_store, &new_store) {
-            copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
-                anyhow::anyhow!(
-                    "migrating legacy cache store '{}' failed: {source}",
-                    legacy_store.display()
-                )
-            })?;
-            let _ = std::fs::remove_dir_all(&legacy_store);
-        }
+    if legacy_store.is_dir()
+        && !new_store.exists()
+        && std::fs::rename(&legacy_store, &new_store).is_err()
+    {
+        copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
+            anyhow::anyhow!(
+                "migrating legacy cache store '{}' failed: {source}",
+                legacy_store.display()
+            )
+        })?;
+        let _ = std::fs::remove_dir_all(&legacy_store);
     }
     let _ = std::fs::remove_dir(&legacy);
     Ok(())
