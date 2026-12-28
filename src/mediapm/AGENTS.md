@@ -32,7 +32,7 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
 | `state.json` | Machine | Files/tool deployments |
 
-Top-level `version` on all; mediapm v20 via Nickel migrations (`config/versions/`). Runtime splits into `runtime.mediapm` (auth/materialization/metadata cache TTL), `runtime.cas`, `runtime.conductor`; no `runtime.tools`. Auth: `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`), file at `paths.mediapm_auth_file`. Paths use `mediapm_*` + shared `conductor_cache_dir`; reject `conductor_dir`. `save` default `"auto"` (`config/output_types.rs`); see `state-and-versioning.instructions.md`.
+Top-level `version` on all; mediapm v20 via Nickel migrations (`config/versions/`). Runtime splits `runtime.mediapm` (auth/materialization/metadata cache TTL), `runtime.cas`, `runtime.conductor`; no `runtime.tools`. Auth: `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`), file at `paths.mediapm_auth_file`. Paths use `mediapm_*` + shared `conductor_cache_dir`; reject `conductor_dir`. `save` default `"auto"` (`config/output_types.rs`).
 
 Only workspace-scope settings enter workspace documents. User-scope settings use `dirs::config_dir()/mediapm/config.json` (generated when missing, integer `version`), `MEDIAPM_USER_*`, or `--user-*`; names carry `user_`, precedence CLI > env > JSON (`config/user_config.rs`).
 
@@ -43,7 +43,7 @@ Only workspace-scope settings enter workspace documents. User-scope settings use
 ## Conductor integration
 
 - Composes CAS+Conductor (root `AGENTS.md`); bridge owns generated doc/state writes under `<mediapm_dir>`; exports Nickel contracts and JSON schemas.
-- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (`<N.M>/<tool>/<sorted variants>/<description>` via `StepIdAllocator`), shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
+- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (`<N.M>/<tool>/<sorted variants>/<description>` via `StepIdAllocator`), shared instances affect same-work media.
 
 ## Output retention and rerun
 
@@ -51,20 +51,19 @@ Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step ide
 
 ## Managed tool provisioning
 
-- Tool set and identity: `tool-provisioning.instructions.md`. Conductor id, not the tool id, keys the cache.
-- Companion deps carry the OS: `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
+- Tool set/identity: `tool-provisioning.instructions.md`. Conductor id, not tool id, keys the cache.
+- Companion deps carry OS: `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
 
 ## Mediapm builtin: media-tagger
 
-`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and run as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). The tagger resolves track/disc positions from the release payload alone, never from a file's existing tags; `media-tag-edit` canonicalizes tag names per container.
+`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and run as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Network/cache bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). Tagger resolves track/disc positions from release payload alone, never from file's existing tags; `media-tag-edit` canonicalizes tag names per container.
 
 ## Cache, materialization, CAS integrity
 
 - Local caches: ffprobe `mediapm/metadata.json` (`mediapm_metadata_cache_ttl_seconds`, 1-day default), tagger `media-tagger/index.json`; `mediapm global tool-cache status|prune`.
-- User cache timings (`config/user_config.rs`): entry 604800 is the fallback for every domain, tool content 604800, tool metadata 86400, prune interval 86400 (background only); a new cache type takes the fallback unless a dedicated field is justified.
-- Materialization: CAS -> target directly, no staging; remove read-only targets first; skip by recorded bytes and `zip_member` hash/length; fallback order is a notice (`mediapm-architecture.instructions.md`).
-- CAS verify triggers and corruption fallback: `mediapm-cas/AGENTS.md`; hash mismatch has no fallback.
+- User cache timings (`config/user_config.rs`): entry 604800 fallback for every domain, tool content 604800, tool metadata 86400, prune interval 86400 (background only); new cache type takes fallback unless dedicated field justified.
+- Materialization: CAS -> target directly, no staging; remove read-only targets first; skip by recorded bytes and `zip_member` hash/length; fallback order is a notice (`mediapm-architecture.instructions.md`). CAS verify triggers/corruption fallback: `mediapm-cas/AGENTS.md`; hash mismatch has no fallback.
 
 ## Testing and validation
 
-Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual. Features `cli,media-tagger` by default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
+Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual. Features `cli,media-tagger` default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
