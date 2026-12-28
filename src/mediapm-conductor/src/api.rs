@@ -127,6 +127,33 @@ pub struct PathOverrides {
     pub state_file: Option<PathBuf>,
 }
 
+/// Structured detail of why a step failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepFailureDetail {
+    /// An executable process exited with a non-accepted exit code.
+    ProcessExited {
+        /// Command that was executed.
+        command: String,
+        /// Exit code reported by the process.
+        exit_code: i32,
+        /// Captured stderr (lossily decoded at capture time).
+        stderr: String,
+    },
+    /// A non-process failure message.
+    Message(String),
+}
+
+impl std::fmt::Display for StepFailureDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProcessExited { command, exit_code, stderr } => {
+                write!(f, "executable process '{command}' exited with code {exit_code}: {stderr}")
+            }
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
 /// One step that failed after its last allowed attempt.
 ///
 /// The coordinator keeps a record per terminal failure, including failures
@@ -138,8 +165,8 @@ pub struct FailedStepDetail {
     pub workflow_name: String,
     /// Id of the step that failed.
     pub step_id: String,
-    /// Error from the final attempt.
-    pub error: String,
+    /// Structured failure detail from the final attempt.
+    pub failure: StepFailureDetail,
 }
 
 impl std::fmt::Display for FailedStepDetail {
@@ -147,7 +174,7 @@ impl std::fmt::Display for FailedStepDetail {
         write!(
             f,
             "workflow '{}' step '{}' failed: {}",
-            self.workflow_name, self.step_id, self.error
+            self.workflow_name, self.step_id, self.failure
         )
     }
 }
@@ -416,6 +443,10 @@ pub struct RunWorkflowOptions {
     /// When `None`, the conductor does not display a workflow progress screen.
     #[cfg(feature = "progress")]
     pub overall_bar: Option<Arc<dyn ProgressBarApi>>,
+    /// Optional sink receiving rendered diagnostics owned by the conductor.
+    pub diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
+    /// Optional workflow-failure context rendered into diagnostics.
+    pub failure_context: Option<crate::diagnostics::WorkflowFailureContext>,
 }
 
 impl std::fmt::Debug for RunWorkflowOptions {
@@ -438,6 +469,8 @@ impl std::fmt::Debug for RunWorkflowOptions {
             dbg.field("progress_group", &self.progress_group.as_ref().map(|_| "…"));
             dbg.field("overall_bar", &self.overall_bar.as_ref().map(|_| "…"));
         }
+        dbg.field("diagnostic_sink", &self.diagnostic_sink.as_ref().map(|_| "…"))
+            .field("failure_context", &self.failure_context);
         dbg.finish()
     }
 }
@@ -721,5 +754,28 @@ mod tests {
         ]);
         let resolved = find_executable_in_payload(root.path()).expect("host executable");
         assert_eq!(resolved, root.path().join(host_platform_dir_name()).join("tool"));
+    }
+
+    #[test]
+    fn failed_step_detail_display_preserves_workflow_and_step() {
+        let detail = FailedStepDetail {
+            workflow_name: "wf".to_owned(),
+            step_id: "s1".to_owned(),
+            failure: StepFailureDetail::ProcessExited {
+                command: "tool".to_owned(),
+                exit_code: 2,
+                stderr: "bad".to_owned(),
+            },
+        };
+        assert_eq!(
+            detail.to_string(),
+            "workflow 'wf' step 's1' failed: executable process 'tool' exited with code 2: bad"
+        );
+    }
+
+    #[test]
+    fn step_failure_detail_message_display_is_the_message() {
+        let detail = StepFailureDetail::Message("boom".to_owned());
+        assert_eq!(detail.to_string(), "boom");
     }
 }

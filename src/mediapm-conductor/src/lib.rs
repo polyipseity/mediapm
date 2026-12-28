@@ -15,6 +15,7 @@ pub mod conductor_impl;
 pub mod config;
 pub mod defaults;
 pub mod derived_hash;
+pub mod diagnostics;
 pub mod env_registry;
 pub mod error;
 pub mod gc;

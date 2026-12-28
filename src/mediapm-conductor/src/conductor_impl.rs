@@ -688,6 +688,8 @@ where
         #[cfg(not(feature = "progress"))]
         let finish_overall = |_failed: bool| {};
         let mut options = options;
+        let diagnostic_sink = options.diagnostic_sink.clone();
+        let failure_context = options.failure_context;
         let pre_resolved = options.resolved_config.take();
 
         // Resolve config once. A pre-resolved config reuses the caller's merged
@@ -810,6 +812,9 @@ where
             Ok(value) => value,
             Err(error) => {
                 finish_overall(true);
+                if let Some(warning) = allocation_warning.as_deref() {
+                    crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
+                }
                 return Err(error);
             }
         };
@@ -826,6 +831,9 @@ where
             save_state_file_gated(self.storage_paths(), &updated_state, &self.runtime_gate).await
         {
             finish_overall(true);
+            if let Some(warning) = allocation_warning.as_deref() {
+                crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
+            }
             return Err(error);
         }
         // Step outputs are conductor-owned: written here, after the run's
@@ -847,6 +855,17 @@ where
         summary.warnings.extend(outcome.warnings);
         summary.warnings.extend(allocation_warning);
         finish_overall(summary.failed_steps > 0);
+        for warning in &summary.warnings {
+            crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
+        }
+        if summary.failed_steps + summary.blocked_steps > 0 {
+            crate::diagnostics::emit_workflow_failure(
+                diagnostic_sink.as_ref(),
+                workflow_name,
+                &summary,
+                failure_context,
+            );
+        }
         Ok(summary)
     }
 
@@ -2695,6 +2714,176 @@ mod tests {
             .await
             .expect("pre-resolved run must not re-read config");
         assert_eq!(summary.failed_steps, 0);
+    }
+
+    /// A pre-run step-output allocation warning is emitted once on a gated Err path.
+    #[tokio::test]
+    async fn pre_run_allocation_warning_emitted_once_on_run_error() {
+        struct CapturingSink(std::sync::Mutex<(Vec<String>, Vec<String>)>);
+        impl mediapm_utils::report::DiagnosticSink for CapturingSink {
+            fn emit_warning(&self, line: &str) {
+                self.0.lock().expect("lock").0.push(line.to_owned());
+            }
+
+            fn emit_error(&self, block: &str) {
+                self.0.lock().expect("lock").1.push(block.to_owned());
+            }
+        }
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let sink =
+            std::sync::Arc::new(CapturingSink(std::sync::Mutex::new((Vec::new(), Vec::new()))));
+        let sink_dyn: std::sync::Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync> =
+            sink.clone();
+        let err = conductor
+            .run_workflow(
+                "missing",
+                RunWorkflowOptions {
+                    diagnostic_sink: Some(sink_dyn),
+                    step_outputs_request: StepOutputsRequest::Failed("disk full".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("unknown workflow must fail");
+        let _ = err;
+
+        let (warnings, errors) = sink.0.lock().expect("lock").clone();
+        assert_eq!(warnings.len(), 1, "pre-run allocation warning emitted once: {warnings:?}");
+        assert_eq!(
+            console::strip_ansi_codes(&warnings[0]).into_owned(),
+            "Δ step outputs: disk full"
+        );
+        assert!(
+            errors.is_empty(),
+            "transport/setup error must not fabricate a failure block: {errors:?}"
+        );
+    }
+
+    /// A failed Ok(summary) emits the failure block once and keeps summary warnings.
+    #[tokio::test]
+    async fn failed_run_emits_failure_block_once_with_process_stderr() {
+        use crate::config::{ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec, WorkflowStepSpec};
+
+        struct CapturingSink(std::sync::Mutex<(Vec<String>, Vec<String>)>);
+        impl mediapm_utils::report::DiagnosticSink for CapturingSink {
+            fn emit_warning(&self, line: &str) {
+                self.0.lock().expect("lock").0.push(line.to_owned());
+            }
+
+            fn emit_error(&self, block: &str) {
+                self.0.lock().expect("lock").1.push(block.to_owned());
+            }
+        }
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let document = NickelDocument {
+            tools: BTreeMap::from([(
+                "fail@v1".to_string(),
+                ToolSpec {
+                    kind: ToolKindSpec::Executable {
+                        command: vec![
+                            "sh".to_string(),
+                            "-c".to_string(),
+                            "printf 'error: bad-stderr\\nUsage: nope\\nFor more information try --help\\ntip: keep me\\n' 1>&2; exit 7".to_string(),
+                        ],
+                        env_vars: BTreeMap::new(),
+                        success_codes: vec![0],
+                    },
+                    name: "fail".to_string(),
+                    runtime: ToolRuntime::default(),
+                    ..ToolSpec::default()
+                },
+            )]),
+            workflows: vec![WorkflowSpec {
+                name: "default".to_string(),
+                steps: vec![
+                    WorkflowStepSpec {
+                        id: "step-a".to_string(),
+                        tool: "fail@v1".to_string(),
+                        inputs: BTreeMap::new(),
+                        outputs: BTreeMap::new(),
+                        runtime: None,
+                        depends_on: Vec::new(),
+                    },
+                    WorkflowStepSpec {
+                        id: "step-b".to_string(),
+                        tool: "fail@v1".to_string(),
+                        inputs: BTreeMap::new(),
+                        outputs: BTreeMap::new(),
+                        runtime: None,
+                        depends_on: vec!["step-a".to_string()],
+                    },
+                ],
+                ..WorkflowSpec::default()
+            }],
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            dir.path().join("conductor.ncl"),
+            versions::encode_document(document).expect("encode config"),
+        )
+        .expect("write config");
+
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let sink =
+            std::sync::Arc::new(CapturingSink(std::sync::Mutex::new((Vec::new(), Vec::new()))));
+        let sink_dyn: std::sync::Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync> =
+            sink.clone();
+
+        let summary = conductor
+            .run_workflow(
+                "default",
+                RunWorkflowOptions {
+                    diagnostic_sink: Some(sink_dyn),
+                    step_outputs_request: StepOutputsRequest::Failed("disk full".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("workflow returns summary even on step failure");
+
+        assert_eq!(summary.failed_steps, 1);
+        assert_eq!(summary.blocked_steps, 1);
+        assert_eq!(summary.failed_step_details.len(), 1);
+        assert_eq!(
+            summary.failed_step_details[0].failure,
+            crate::api::StepFailureDetail::ProcessExited {
+                command: "sh".to_owned(),
+                exit_code: 7,
+                stderr: "error: bad-stderr\nUsage: nope\nFor more information try --help\ntip: keep me\n".to_owned(),
+            }
+        );
+
+        let (warnings, errors) = sink.0.lock().expect("lock").clone();
+        assert_eq!(warnings.len(), 1, "allocation warning emitted once: {warnings:?}");
+        assert_eq!(
+            console::strip_ansi_codes(&warnings[0]).into_owned(),
+            "Δ step outputs: disk full"
+        );
+        assert_eq!(errors.len(), 1, "failure block emitted once: {errors:?}");
+        let plain = console::strip_ansi_codes(&errors[0]).into_owned();
+        let expected = concat!(
+            "✗ workflow 'default' failed\n",
+            "  step 'step-a' failed\n",
+            "    command 'sh' exited with code 7\n",
+            "    bad-stderr\n",
+            "    tip: keep me\n",
+            "  step 'step-b' blocked: ancestor 'step-a' failed",
+        );
+        assert_eq!(plain, expected);
     }
 
     /// A keyed boot must record its verifier in the state file after a run.

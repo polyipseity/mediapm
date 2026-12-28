@@ -24,7 +24,7 @@ fn run() {
 /// Delegates to the conductor CLI implementation.
 async fn async_main() {
     if let Err(err) = mediapm_conductor::cli::run_from_env().await {
-        mediapm_utils::report::print_error(format!("{err:#}"));
+        eprintln!("{}", mediapm_conductor::diagnostics::render_error_diagnostic_block(&err, None));
         std::process::exit(1);
     }
 }

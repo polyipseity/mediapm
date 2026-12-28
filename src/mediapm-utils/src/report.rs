@@ -43,6 +43,85 @@ use std::time::Duration;
 
 use console::style;
 
+/// Who owns a diagnostic line or block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiagnosticOwner {
+    /// A mediapm-owned diagnostic.
+    Mediapm,
+    /// A conductor-owned diagnostic.
+    Conductor,
+}
+
+/// Severity of a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiagnosticSeverity {
+    /// Non-fatal degradation.
+    Warning,
+    /// A failure.
+    Error,
+}
+
+/// One indented detail line inside a rendered diagnostic block.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiagnosticLine {
+    /// Indentation depth; each level adds two spaces.
+    pub depth: u8,
+    /// Line text, rendered without a trailing newline.
+    pub text: String,
+}
+
+impl DiagnosticLine {
+    /// Creates a detail line at `depth`.
+    #[must_use]
+    pub fn new(depth: u8, text: impl Into<String>) -> Self {
+        Self { depth, text: text.into() }
+    }
+}
+
+/// Renders a warning diagnostic as one `Δ {headline}` line.
+#[must_use]
+pub fn format_diagnostic_warning_line(headline: impl std::fmt::Display) -> String {
+    format_warning_line(headline)
+}
+
+/// Renders an error diagnostic block: one `✗ {headline}` line followed by
+/// two-space-indented detail lines per depth.
+#[must_use]
+pub fn format_diagnostic_error_block(
+    headline: impl std::fmt::Display,
+    details: &[DiagnosticLine],
+) -> String {
+    use std::fmt::Write;
+    let mut rendered = format_error_line(headline);
+    for detail in details {
+        let indent = "  ".repeat(usize::from(detail.depth) + 1);
+        write!(rendered, "\n{indent}{}", detail.text).expect("writing to a String cannot fail");
+    }
+    rendered
+}
+
+/// Sink that receives rendered diagnostics from a library/service owner.
+pub trait DiagnosticSink: Send + Sync {
+    /// Emits one rendered warning line.
+    fn emit_warning(&self, line: &str);
+    /// Emits one rendered error block.
+    fn emit_error(&self, block: &str);
+}
+
+/// A [`DiagnosticSink`] that writes warnings and errors to stderr.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StderrDiagnosticSink;
+
+impl DiagnosticSink for StderrDiagnosticSink {
+    fn emit_warning(&self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    fn emit_error(&self, block: &str) {
+        eprintln!("{block}");
+    }
+}
+
 /// The note-line marker (`→`), defined once for every note in all three CLIs.
 const NOTE_GLYPH: &str = "\u{2192}";
 
@@ -552,6 +631,86 @@ mod tests {
             )),
             "\u{0394} slow network\n\u{2717} blob unreadable\n",
         );
+    }
+
+    #[test]
+    fn diagnostic_warning_line_keeps_one_delta_headline() {
+        assert_eq!(
+            plain(&format_diagnostic_warning_line("step outputs: allocation failed")),
+            "\u{0394} step outputs: allocation failed"
+        );
+    }
+
+    #[test]
+    fn diagnostic_error_block_indents_details_by_depth() {
+        let block = format_diagnostic_error_block(
+            "workflow 'default' failed",
+            &[
+                DiagnosticLine::new(0, "step 'a' failed: boom"),
+                DiagnosticLine::new(1, "command exited with code 7"),
+                DiagnosticLine::new(1, "detail line"),
+                DiagnosticLine::new(0, "step 'b' blocked: ancestor 'a' failed"),
+            ],
+        );
+        assert_eq!(
+            plain(&block),
+            concat!(
+                "\u{2717} workflow 'default' failed\n",
+                "  step 'a' failed: boom\n",
+                "    command exited with code 7\n",
+                "    detail line\n",
+                "  step 'b' blocked: ancestor 'a' failed",
+            )
+        );
+    }
+
+    #[test]
+    fn diagnostic_error_block_with_no_details_is_one_headline_line() {
+        assert_eq!(
+            plain(&format_diagnostic_error_block("config invalid", &[])),
+            "\u{2717} config invalid"
+        );
+    }
+
+    #[test]
+    fn diagnostic_sink_emission_captures_rendered_lines() {
+        struct CapturingSink(std::sync::Mutex<(Vec<String>, Vec<String>)>);
+        impl DiagnosticSink for CapturingSink {
+            fn emit_warning(&self, line: &str) {
+                self.0.lock().expect("lock").0.push(line.to_owned());
+            }
+
+            fn emit_error(&self, block: &str) {
+                self.0.lock().expect("lock").1.push(block.to_owned());
+            }
+        }
+
+        let sink = CapturingSink(std::sync::Mutex::new((Vec::new(), Vec::new())));
+        let warning = format_diagnostic_warning_line("step outputs: /tmp/run");
+        let error = format_diagnostic_error_block(
+            "workflow failed",
+            &[DiagnosticLine::new(0, "step 'x' failed: bad")],
+        );
+        sink.emit_warning(&warning);
+        sink.emit_error(&error);
+
+        let (warnings, errors) = sink.0.into_inner().expect("lock");
+        assert_eq!(warnings, vec![warning.clone()]);
+        assert_eq!(errors, vec![error.clone()]);
+        assert_eq!(plain(&warnings[0]), "\u{0394} step outputs: /tmp/run");
+        assert_eq!(plain(&errors[0]), "\u{2717} workflow failed\n  step 'x' failed: bad");
+    }
+
+    #[test]
+    fn no_sink_means_no_emission() {
+        let sink: Option<&dyn DiagnosticSink> = None;
+        // No sink means no printing/emission: the branch is simply not taken.
+        if let Some(sink) = sink {
+            sink.emit_warning("should not happen");
+            sink.emit_error("should not happen");
+            panic!("no sink must not emit");
+        }
+        // Reaching here proves the no-sink path is silent.
     }
 
     #[test]

@@ -15,7 +15,9 @@ use futures_util::StreamExt;
 use mediapm_cas::Hash;
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi};
 
-use crate::api::{FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
+use crate::api::{
+    FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagnostics, StepFailureDetail,
+};
 use mediapm_utils::Timestamp;
 use mediapm_utils::dir_gate::DirGate;
 
@@ -1420,10 +1422,20 @@ where
                             StepFailureKind::Step => "failed",
                             StepFailureKind::Rpc => "RPC failed",
                         };
+                        let failure = match &e {
+                            ConductorError::ProcessExited { command, exit_code, stderr } => {
+                                StepFailureDetail::ProcessExited {
+                                    command: command.clone(),
+                                    exit_code: *exit_code,
+                                    stderr: stderr.clone(),
+                                }
+                            }
+                            other => StepFailureDetail::Message(other.to_string()),
+                        };
                         let detail = FailedStepDetail {
                             workflow_name: workflow_name.to_owned(),
                             step_id: step_id.clone(),
-                            error: e.to_string(),
+                            failure,
                         };
                         if may_retry {
                             settled = false;

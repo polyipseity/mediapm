@@ -48,6 +48,17 @@ pub enum ConductorError {
     #[error("internal conductor error: {0}")]
     Internal(String),
 
+    /// An executable process exited with a non-accepted exit code.
+    #[error("executable process '{command}' exited with code {exit_code}: {stderr}")]
+    ProcessExited {
+        /// Command that was executed.
+        command: String,
+        /// Exit code reported by the process.
+        exit_code: i32,
+        /// Captured stderr (lossily decoded at capture time).
+        stderr: String,
+    },
+
     /// A workflow run outlived the `deadline` its caller passed in
     /// [`crate::RunWorkflowOptions`].
     ///

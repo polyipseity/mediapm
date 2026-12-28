@@ -346,9 +346,11 @@ fn check_exit_code(
         return Ok(());
     }
     let stderr_str = String::from_utf8_lossy(stderr);
-    Err(ConductorError::Workflow(format!(
-        "executable process '{command}' exited with code {exit_code}: {stderr_str}",
-    )))
+    Err(ConductorError::ProcessExited {
+        command: command.to_owned(),
+        exit_code,
+        stderr: stderr_str.into_owned(),
+    })
 }
 
 /// Why waiting for a step child ended, before cleanup and diagnostics.
