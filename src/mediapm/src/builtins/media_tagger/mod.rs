@@ -51,7 +51,7 @@ mod tests {
     use crate::builtins::media_tag_edit::ffmetadata;
     use crate::builtins::media_tagger::cover_art::{
         COVER_ART_PHASE_BUDGET, CacheExpiryPolicy, CoverArtArchiveImage, CoverArtArchiveResponse,
-        MediaTaggerHttpCache, SelectedCoverArt, insert_musicbrainz_image_tags,
+        MediaTaggerNetworkCache, SelectedCoverArt, insert_musicbrainz_image_tags,
         normalized_cover_art_types, persist_cover_art_slot_artifacts,
         select_cover_art_for_tag_embedding, select_highest_quality_cover_url,
     };
@@ -666,7 +666,7 @@ mod tests {
     async fn persist_cover_art_slot_artifacts_writes_empty_members_for_unused_slots() {
         let root = mediapm_utils::temp::output_dir().expect("tempdir");
         let output_path = root.path().join("metadata").join("output.ffmeta");
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
 
@@ -735,7 +735,7 @@ mod tests {
     /// AcoustID gate, so a non-AcoustID rung can still resolve a Required field.
     #[tokio::test]
     async fn prepare_acoustid_lookup_defers_gate_until_lookup_runs() {
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(60), false)
+        let cache = MediaTaggerNetworkCache::new(None, CacheExpiryPolicy::from_seconds(60), false)
             .await
             .expect("cache");
         let identifiers = crate::config::MediaIdentifiers {
@@ -770,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn media_tagger_http_cache_round_trips_cover_entries() {
         let root = mediapm_utils::temp::output_dir().expect("tempdir");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().join("media-tagger")),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -804,7 +804,7 @@ mod tests {
     #[tokio::test]
     async fn media_tagger_http_cache_round_trips_musicbrainz_metadata_rows() {
         let root = mediapm_utils::temp::output_dir().expect("tempdir");
-        let cache = MediaTaggerHttpCache::new(
+        let cache = MediaTaggerNetworkCache::new(
             Some(root.path().join("cache-store")),
             CacheExpiryPolicy::from_seconds(60),
             true,
@@ -968,8 +968,8 @@ mod tests {
 
 use self::acoustid::{decode_and_fingerprint_audio, lookup_acoustid_match};
 use self::cover_art::{
-    COVER_ART_PHASE_BUDGET, CacheExpiryPolicy, MediaTaggerHttpCache, collect_musicbrainz_cover_art,
-    insert_musicbrainz_image_tags, persist_cover_art_slot_artifacts,
+    COVER_ART_PHASE_BUDGET, CacheExpiryPolicy, MediaTaggerNetworkCache,
+    collect_musicbrainz_cover_art, insert_musicbrainz_image_tags, persist_cover_art_slot_artifacts,
     select_cover_art_for_tag_embedding,
 };
 use self::gate::{AuthState, GateLabels, GateOutcome, Need, resolve_gate};
@@ -1133,9 +1133,9 @@ pub const DEFAULT_GENRES_FILTER: &str = "-seen live\n-favorites\n-fixme\n-owned"
 /// Picard default is an empty string, producing multi-value genre tags.
 pub const DEFAULT_JOIN_GENRES: &str = "";
 /// Cache-index format marker for media-tagger JSON metadata rows.
-const MEDIA_TAGGER_CACHE_INDEX_VERSION: u32 = 1;
+const MEDIA_TAGGER_NETWORK_CACHE_INDEX_VERSION: u32 = 1;
 /// Default media-tagger metadata index file name under cache root.
-const MEDIA_TAGGER_CACHE_INDEX_FILE_NAME: &str = "index.json";
+const MEDIA_TAGGER_NETWORK_CACHE_INDEX_FILE_NAME: &str = "index.json";
 /// Retry count for transient media-tagger HTTP request failures.
 const MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS: usize = 3;
 /// Initial retry backoff for transient media-tagger HTTP request failures.
@@ -1370,7 +1370,7 @@ async fn run_internal_media_tagger_impl(
         .input_path
         .as_ref()
         .map(|input_path| input_path.canonicalize().unwrap_or_else(|_| input_path.clone()));
-    let media_tagger_cache = MediaTaggerHttpCache::new_with_schema_file(
+    let media_tagger_cache = MediaTaggerNetworkCache::new_with_schema_file(
         options.cache_dir.clone(),
         CacheExpiryPolicy::from_seconds(options.cache_expiry_seconds),
         options.use_cache,
@@ -1747,7 +1747,7 @@ struct RuntimeResolutionFetch {
 
 struct AcoustIdLazyLookup {
     endpoint: String,
-    cache: MediaTaggerHttpCache,
+    cache: MediaTaggerNetworkCache,
     resolved_input: Option<PathBuf>,
     env_pairs: Vec<(String, String)>,
     enable_logged_in_features: bool,
@@ -1912,7 +1912,7 @@ fn prepare_acoustid_lookup(
     auth_file: Option<&Path>,
     resolved_input: Option<&Path>,
     env_pairs: &[(String, String)],
-    cache: &MediaTaggerHttpCache,
+    cache: &MediaTaggerNetworkCache,
 ) -> Option<AcoustIdLazyLookup> {
     // D14: AcoustID runs only when at least one Required field remains
     // unresolved after non-AcoustID rungs. Infer never calls AcoustID.

@@ -429,9 +429,11 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// Writes the Nickel contract sources each document is validated against into
 /// the directories a reader opens.
 ///
-/// Each root exports a flat `config/` tree: `config/mod.ncl` and self-contained
-/// `config/v1.ncl` ... `config/vN.ncl` version files. `mod.ncl` is the only
-/// composer and imports version files by relative name.
+/// Each root exports a flat config contract tree: internal source keys
+/// `config/mod.ncl` and self-contained `config/v1.ncl` ... `config/vN.ncl`
+/// are exported as `mediapm-config/` (mediapm root) or `conductor-config/`
+/// (conductor root). `mod.ncl` is the only composer and imports version files
+/// by relative name.
 ///
 /// The bytes written are the ones the runtime evaluates, embedded at compile
 /// time, so an exported contract cannot describe a rule the process does not
@@ -469,7 +471,7 @@ pub fn export_config_contracts(
 fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
     let mut files: Vec<(PathBuf, serde_json::Value)> = Vec::new();
     for (version, schema) in crate::state::ser::json_schema_values() {
-        files.push((dir.join("state").join(format!("v{version}.schema.json")), schema));
+        files.push((dir.join("mediapm-state").join(format!("v{version}.schema.json")), schema));
     }
     for (version, schema) in crate::auth::json_schema_values() {
         files.push((dir.join("auth").join(format!("v{version}.schema.json")), schema));
@@ -504,7 +506,7 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
     }
     for (version, schema) in crate::builtins::media_tagger::cover_art::json_schema_values() {
         files.push((
-            dir.join("cache-media-tagger-http-index").join(format!("v{version}.schema.json")),
+            dir.join("cache-media-tagger-network-index").join(format!("v{version}.schema.json")),
             schema,
         ));
     }
@@ -604,9 +606,11 @@ fn remove_stale_mediapm_json_schema_paths(
         "cache-materialization",
         "cache-metadata",
         "cache-media-tagger-index",
+        "cache-media-tagger-http-index",
         "tools-index",
         "tool-metadata-index",
         "cas-metadata",
+        "state",
     ] {
         remove_stale_generated_schema_files_in_dir(&dir.join(type_dir), &written)?;
         remove_empty_dir_if_present(&dir.join(type_dir))?;
@@ -614,17 +618,20 @@ fn remove_stale_mediapm_json_schema_paths(
 
     // User config JSON schema moved from config/v*.schema.json to
     // user-config/v*.schema.json. Only remove generated JSON schema files from
-    // config/ (never the Nickel contract .ncl files).
+    // config/ (never the Nickel contract .ncl files). The old `config/` dir
+    // also held contract NCL exports before the mediapm-config/ rename; NCL
+    // cleanup is handled by write_contract_schema_tree, then prune if empty.
     remove_stale_generated_schema_files_in_dir(&dir.join("config"), &written)?;
+    remove_empty_dir_if_present(&dir.join("config"))?;
 
     // Remove stale generated version files in current flat type dirs (keep unknown files).
     for type_dir in [
-        "state",
+        "mediapm-state",
         "auth",
         "user-config",
         "cache-workspace-materialization",
         "cache-workspace-metadata",
-        "cache-media-tagger-http-index",
+        "cache-media-tagger-network-index",
         "user-cache-tools",
         "user-cache-tool-metadata",
     ] {
@@ -655,10 +662,11 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
     })
 }
 
-/// Writes one contract-source set as a flat `config/` schema tree.
+/// Writes one contract-source set as a flat `mediapm-config/` schema tree.
 ///
-/// The tree layout is encoded in the source names: `config/mod.ncl` and
-/// `config/vN.ncl` version files. Every file is stamped with the shared
+/// The tree layout is encoded in the source names: internal keys `config/mod.ncl`
+/// and `config/vN.ncl` are mapped to `mediapm-config/mod.ncl` and
+/// `mediapm-config/vN.ncl` at export time. Every file is stamped with the shared
 /// generated banner and is written atomically; a file whose bytes are already
 /// identical is left untouched.
 ///
@@ -677,13 +685,17 @@ fn write_contract_schema_tree(
     let mut written: std::collections::BTreeSet<std::path::PathBuf> =
         std::collections::BTreeSet::new();
     for (name, source) in sources {
-        let path = dir.join(name);
+        let dest_name = name.replacen("config/", "mediapm-config/", 1);
+        let path = dir.join(&dest_name);
         write_contract_file(&path, source)?;
         written.insert(path);
     }
 
     remove_stale_root_contract_files(dir, &written)?;
-    remove_stale_contract_subdirs(dir)
+    remove_stale_contract_subdirs(dir)?;
+    // Old `config/` dir held contract NCL files before the mediapm-config/ rename.
+    remove_stale_generated_ncl_files_in_dir(&dir.join("config"))?;
+    Ok(())
 }
 
 fn is_generated_contract_ncl_name(name: &str) -> bool {
@@ -813,6 +825,45 @@ fn remove_stale_contract_subdirs(dir: &Path) -> Result<(), MediaPmError> {
                     source: source_err,
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_generated_ncl_files_in_dir(dir: &Path) -> Result<(), MediaPmError> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| MediaPmError::Io {
+                    operation: "read stale contract export dir entry".to_string(),
+                    path: dir.to_path_buf(),
+                    source: error,
+                })?;
+                let path = entry.path();
+                let file_type = entry.file_type().map_err(|error| MediaPmError::Io {
+                    operation: "read stale contract export dir entry type".to_string(),
+                    path: path.clone(),
+                    source: error,
+                })?;
+                if !file_type.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if is_generated_contract_ncl_name(name) {
+                    remove_stale_contract_file(&path)?;
+                }
+            }
+            prune_empty_contract_dir(dir)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source_err) => {
+            return Err(MediaPmError::Io {
+                operation: "read stale contract export dir".to_string(),
+                path: dir.to_path_buf(),
+                source: source_err,
+            });
         }
     }
     Ok(())
@@ -1283,7 +1334,7 @@ mod tests {
         write_contract_schema_tree(dir.path(), sources).expect("first export");
 
         #[cfg(unix)]
-        let expected_files = ["config/mod.ncl", "config/v1.ncl"];
+        let expected_files = ["mediapm-config/mod.ncl", "mediapm-config/v1.ncl"];
         #[cfg(unix)]
         let inodes: Vec<u64> = expected_files
             .iter()
@@ -1296,7 +1347,8 @@ mod tests {
         write_contract_schema_tree(dir.path(), sources).expect("second export");
 
         for (name, source) in sources {
-            let bytes = std::fs::read(dir.path().join(name)).expect("read contract");
+            let dest = dir.path().join(name.replacen("config/", "mediapm-config/", 1));
+            let bytes = std::fs::read(&dest).expect("read contract");
             let text = std::str::from_utf8(&bytes).expect("utf8 contract");
             assert!(
                 text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER),
@@ -1331,8 +1383,8 @@ mod tests {
             mediapm_sources.keys().map(|n| (*n).to_string()).collect();
         mediapm_expected.sort();
         for name in &mediapm_expected {
-            let bytes = std::fs::read(mediapm_dir.join(name))
-                .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
+            let dest = mediapm_dir.join(name.replacen("config/", "mediapm-config/", 1));
+            let bytes = std::fs::read(&dest).unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
             assert!(text.starts_with(mediapm_utils::generated::GENERATED_FILE_BANNER));
             let body =
@@ -1342,7 +1394,8 @@ mod tests {
                 assert!(!body.contains("import \""), "{name} must be self-contained: {body}");
             }
         }
-        let mod_body = std::fs::read_to_string(mediapm_dir.join("config/mod.ncl")).expect("mod");
+        let mod_body =
+            std::fs::read_to_string(mediapm_dir.join("mediapm-config/mod.ncl")).expect("mod");
         let mod_body =
             mod_body.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
         for version in 1..=16 {
@@ -1362,8 +1415,8 @@ mod tests {
             conductor_sources.keys().map(|n| (*n).to_string()).collect();
         conductor_expected.sort();
         for name in &conductor_expected {
-            let bytes = std::fs::read(conductor_dir.join(name))
-                .unwrap_or_else(|e| panic!("conductor {name}: {e}"));
+            let dest = conductor_dir.join(name.replacen("config/", "conductor-config/", 1));
+            let bytes = std::fs::read(&dest).unwrap_or_else(|e| panic!("conductor {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
             let body =
                 text.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
@@ -1372,7 +1425,8 @@ mod tests {
                 assert!(!body.contains("import \""), "{name} must be self-contained");
             }
         }
-        let cmod = std::fs::read_to_string(conductor_dir.join("config/mod.ncl")).expect("mod");
+        let cmod =
+            std::fs::read_to_string(conductor_dir.join("conductor-config/mod.ncl")).expect("mod");
         let cmod =
             cmod.strip_prefix(mediapm_utils::generated::GENERATED_FILE_BANNER).expect("banner");
         for version in 1..=13 {
@@ -1420,7 +1474,7 @@ mod tests {
 
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
 
-        for name in ["config/mod.ncl", "config/v1.ncl", "config/v16.ncl"] {
+        for name in ["mediapm-config/mod.ncl", "mediapm-config/v1.ncl", "mediapm-config/v16.ncl"] {
             let bytes = std::fs::read(mediapm_dir.join(name))
                 .unwrap_or_else(|e| panic!("mediapm {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
@@ -1429,7 +1483,9 @@ mod tests {
                 "mediapm {name} missing banner"
             );
         }
-        for name in ["config/mod.ncl", "config/v1.ncl", "config/v13.ncl"] {
+        for name in
+            ["conductor-config/mod.ncl", "conductor-config/v1.ncl", "conductor-config/v13.ncl"]
+        {
             let bytes = std::fs::read(conductor_dir.join(name))
                 .unwrap_or_else(|e| panic!("conductor {name}: {e}"));
             let text = std::str::from_utf8(&bytes).expect("utf8");
@@ -1478,13 +1534,14 @@ mod tests {
         #[cfg(unix)]
         let inode = {
             use std::os::unix::fs::MetadataExt as _;
-            std::fs::metadata(mediapm_dir.join("config/v16.ncl")).expect("meta").ino()
+            std::fs::metadata(mediapm_dir.join("mediapm-config/v16.ncl")).expect("meta").ino()
         };
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let inode2 = std::fs::metadata(mediapm_dir.join("config/v16.ncl")).expect("meta").ino();
+            let inode2 =
+                std::fs::metadata(mediapm_dir.join("mediapm-config/v16.ncl")).expect("meta").ino();
             assert_eq!(inode2, inode, "unchanged export must not rewrite");
         }
     }
@@ -1632,7 +1689,7 @@ mod tests {
         );
         assert!(v2_rec.contains_key("zip_member_source"), "cache v2 must have zip_member_source");
 
-        let state_v1 = read(&mediapm_dir.join("state/v1.schema.json"));
+        let state_v1 = read(&mediapm_dir.join("mediapm-state/v1.schema.json"));
         let any_of = state_v1.get("anyOf").and_then(|v| v.as_array()).expect("state v1 anyOf");
         assert!(
             any_of.iter().any(|v| v.pointer("/properties/state").is_some()),
@@ -1668,12 +1725,35 @@ mod tests {
         std::fs::write(&stale_cas, "{}\n").unwrap();
 
         // Old renamed dirs: generated files removed, unknown files preserved.
+        std::fs::create_dir_all(mediapm_dir.join("config")).unwrap();
         let old_config_schema = mediapm_dir.join("config/v1.schema.json");
         std::fs::write(&old_config_schema, "{}\n").unwrap();
+        let old_config_ncl = mediapm_dir.join("config/mod.ncl");
+        std::fs::write(&old_config_ncl, "# old\n").unwrap();
+        let old_config_v_ncl = mediapm_dir.join("config/v1.ncl");
+        std::fs::write(&old_config_v_ncl, "# old\n").unwrap();
+        std::fs::write(mediapm_dir.join("config/keep.txt"), "keep").unwrap();
+        let old_state_dir = mediapm_dir.join("state");
+        std::fs::create_dir_all(&old_state_dir).unwrap();
+        std::fs::write(old_state_dir.join("v5.schema.json"), "{}\n").unwrap();
+        std::fs::write(old_state_dir.join("keep.txt"), "keep").unwrap();
+        let old_http_index = mediapm_dir.join("cache-media-tagger-http-index");
+        std::fs::create_dir_all(&old_http_index).unwrap();
+        std::fs::write(old_http_index.join("v1.schema.json"), "{}\n").unwrap();
+        std::fs::write(old_http_index.join("keep.txt"), "keep").unwrap();
         let old_tools_index = mediapm_dir.join("tools-index");
         std::fs::create_dir_all(&old_tools_index).unwrap();
         std::fs::write(old_tools_index.join("v1.schema.json"), "{}\n").unwrap();
         std::fs::write(old_tools_index.join("keep.txt"), "keep").unwrap();
+        let old_conductor_config_ncl = conductor_dir.join("config/mod.ncl");
+        std::fs::create_dir_all(conductor_dir.join("config")).unwrap();
+        std::fs::write(&old_conductor_config_ncl, "# old\n").unwrap();
+        std::fs::write(conductor_dir.join("config/v1.ncl"), "# old\n").unwrap();
+        std::fs::write(conductor_dir.join("config/keep.txt"), "keep").unwrap();
+        let old_conductor_state = conductor_dir.join("state");
+        std::fs::create_dir_all(&old_conductor_state).unwrap();
+        std::fs::write(old_conductor_state.join("v7.schema.json"), "{}\n").unwrap();
+        std::fs::write(old_conductor_state.join("keep.txt"), "keep").unwrap();
         let old_conductor_maintenance = conductor_dir.join("maintenance");
         std::fs::create_dir_all(&old_conductor_maintenance).unwrap();
         std::fs::write(old_conductor_maintenance.join("v1.schema.json"), "{}\n").unwrap();
@@ -1697,6 +1777,31 @@ mod tests {
         assert!(!mediapm_dir.join("cas").exists(), "emptied nested cas pruned");
 
         assert!(!old_config_schema.exists(), "stale config/v1.schema.json removed");
+        assert!(!old_config_ncl.exists(), "stale config/mod.ncl removed");
+        assert!(!old_config_v_ncl.exists(), "stale config/v1.ncl removed");
+        assert_eq!(
+            std::fs::read_to_string(mediapm_dir.join("config/keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old config dir"
+        );
+        assert!(
+            !old_state_dir.join("v5.schema.json").exists(),
+            "stale mediapm state schema removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_state_dir.join("keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old mediapm state dir"
+        );
+        assert!(
+            !old_http_index.join("v1.schema.json").exists(),
+            "stale media-tagger http-index schema removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_http_index.join("keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old media-tagger http-index dir"
+        );
         assert!(
             !old_tools_index.join("v1.schema.json").exists(),
             "stale tools-index schema removed"
@@ -1705,6 +1810,25 @@ mod tests {
             std::fs::read_to_string(old_tools_index.join("keep.txt")).unwrap(),
             "keep",
             "unknown file preserved in old tools-index dir"
+        );
+        assert!(!old_conductor_config_ncl.exists(), "stale conductor config/mod.ncl removed");
+        assert!(
+            !conductor_dir.join("config/v1.ncl").exists(),
+            "stale conductor config/v1.ncl removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(conductor_dir.join("config/keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old conductor config dir"
+        );
+        assert!(
+            !old_conductor_state.join("v7.schema.json").exists(),
+            "stale conductor state schema removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_conductor_state.join("keep.txt")).unwrap(),
+            "keep",
+            "unknown file preserved in old conductor state dir"
         );
         assert!(
             !old_conductor_maintenance.join("v1.schema.json").exists(),
@@ -1735,14 +1859,14 @@ mod tests {
 
         let mut expected_mediapm: Vec<std::path::PathBuf> = Vec::new();
         for (name, versions) in [
-            ("state", 5u32),
+            ("mediapm-state", 5u32),
             ("auth", 6u32),
             ("cache-workspace-materialization", 2u32),
             ("cache-workspace-metadata", 2u32),
             ("user-config", 1u32),
             ("user-cache-tools", 2u32),
             ("user-cache-tool-metadata", 2u32),
-            ("cache-media-tagger-http-index", 1u32),
+            ("cache-media-tagger-network-index", 1u32),
         ] {
             for v in 1..=versions {
                 expected_mediapm.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
@@ -1751,7 +1875,7 @@ mod tests {
         expected_mediapm.sort();
         let mut expected_conductor: Vec<std::path::PathBuf> = Vec::new();
         for (name, versions) in [
-            ("state", 7u32),
+            ("conductor-state", 7u32),
             ("cas-metadata", 3u32),
             ("cas-maintenance", 1u32),
             ("conductor-maintenance", 1u32),
@@ -1772,21 +1896,21 @@ mod tests {
             &mediapm_dir,
             &actual_mediapm,
             &[
-                "state",
+                "mediapm-state",
                 "auth",
                 "cache-workspace-materialization",
                 "cache-workspace-metadata",
                 "user-config",
                 "user-cache-tools",
                 "user-cache-tool-metadata",
-                "cache-media-tagger-http-index",
+                "cache-media-tagger-network-index",
             ],
         );
         assert_flat_schema_layout(
             &conductor_dir,
             &actual_conductor,
             &[
-                "state",
+                "conductor-state",
                 "cas-metadata",
                 "cas-maintenance",
                 "conductor-maintenance",
@@ -1800,9 +1924,11 @@ mod tests {
         );
         for stale in [
             "config/v1.schema.json",
+            "state",
             "cache-materialization",
             "cache-metadata",
             "cache-media-tagger-index",
+            "cache-media-tagger-http-index",
             "tools-index",
             "tool-metadata-index",
         ] {
@@ -1832,14 +1958,15 @@ mod tests {
         #[cfg(unix)]
         let inode = {
             use std::os::unix::fs::MetadataExt as _;
-            std::fs::metadata(mediapm_dir.join("state/v5.schema.json")).expect("meta").ino()
+            std::fs::metadata(mediapm_dir.join("mediapm-state/v5.schema.json")).expect("meta").ino()
         };
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("second export");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let inode2 =
-                std::fs::metadata(mediapm_dir.join("state/v5.schema.json")).expect("meta").ino();
+            let inode2 = std::fs::metadata(mediapm_dir.join("mediapm-state/v5.schema.json"))
+                .expect("meta")
+                .ino();
             assert_eq!(inode2, inode, "unchanged json schema export must not rewrite");
         }
     }
@@ -1852,15 +1979,15 @@ mod tests {
         export_config_contracts(Some(&mediapm_dir), Some(&conductor_dir)).expect("export");
 
         let schema_cases = [
-            mediapm_dir.join("state/v5.schema.json"),
+            mediapm_dir.join("mediapm-state/v5.schema.json"),
             mediapm_dir.join("auth/v6.schema.json"),
             mediapm_dir.join("cache-workspace-materialization/v2.schema.json"),
             mediapm_dir.join("cache-workspace-metadata/v2.schema.json"),
             mediapm_dir.join("user-config/v1.schema.json"),
             mediapm_dir.join("user-cache-tools/v2.schema.json"),
             mediapm_dir.join("user-cache-tool-metadata/v2.schema.json"),
-            mediapm_dir.join("cache-media-tagger-http-index/v1.schema.json"),
-            conductor_dir.join("state/v7.schema.json"),
+            mediapm_dir.join("cache-media-tagger-network-index/v1.schema.json"),
+            conductor_dir.join("conductor-state/v7.schema.json"),
             conductor_dir.join("cas-metadata/v3.schema.json"),
             conductor_dir.join("cas-maintenance/v1.schema.json"),
             conductor_dir.join("conductor-maintenance/v1.schema.json"),
@@ -1895,10 +2022,10 @@ mod tests {
         };
         let value = crate::state::ser::to_json_value_with_schema(
             &state,
-            Some("config/mediapm/state/v5.schema.json".to_owned()),
+            Some("config/mediapm/mediapm-state/v5.schema.json".to_owned()),
         )
         .expect("state to json");
-        assert_eq!(value["$schema"], "config/mediapm/state/v5.schema.json");
+        assert_eq!(value["$schema"], "config/mediapm/mediapm-state/v5.schema.json");
         let decoded = crate::state::ser::from_json_value(value).expect("state round trip");
         assert_eq!(decoded.version, crate::config::defaults::MEDIAPM_STATE_VERSION);
 
@@ -1919,11 +2046,11 @@ mod tests {
         let cstate = mediapm_conductor::state::ConductorState::new_empty();
         let bytes = mediapm_conductor::state::versions::encode_state_json(
             &cstate,
-            Some("config/conductor/state/v7.schema.json".to_owned()),
+            Some("config/conductor/conductor-state/v7.schema.json".to_owned()),
         )
         .expect("encode conductor state");
         let cjson: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(cjson["$schema"], "config/conductor/state/v7.schema.json");
+        assert_eq!(cjson["$schema"], "config/conductor/conductor-state/v7.schema.json");
         let decoded = mediapm_conductor::state::versions::decode_state_json(&bytes)
             .expect("decode conductor state");
         assert_eq!(decoded.version, cstate.version);
@@ -1967,21 +2094,21 @@ mod tests {
 
         let mut expected = Vec::new();
         for (name, versions) in [
-            ("state", 5u32),
+            ("mediapm-state", 5u32),
             ("auth", 6u32),
             ("cache-workspace-materialization", 2u32),
             ("cache-workspace-metadata", 2u32),
             ("user-config", 1u32),
             ("user-cache-tools", 2u32),
             ("user-cache-tool-metadata", 2u32),
-            ("cache-media-tagger-http-index", 1u32),
+            ("cache-media-tagger-network-index", 1u32),
         ] {
             for v in 1..=versions {
                 expected.push(mediapm_dir.join(name).join(format!("v{v}.schema.json")));
             }
         }
         for (name, versions) in [
-            ("state", 7u32),
+            ("conductor-state", 7u32),
             ("cas-metadata", 3u32),
             ("cas-maintenance", 1u32),
             ("conductor-maintenance", 1u32),

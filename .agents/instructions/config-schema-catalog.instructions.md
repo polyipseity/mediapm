@@ -13,14 +13,15 @@ This repository has several config/schema layers. Names, titles, descriptions, a
 - **mediapm document config**: the workspace mediapm document (`mediapm.ncl` / `config/mod.ncl` + `config/v*.ncl`) and its runtime/runtime-merge contract. Owner: `mediapm` config versions.
 - **conductor document config**: the conductor document (`mediapm.conductor.ncl` / conductor `config/mod.ncl` + `config/v*.ncl`) and conductor-owned runtime/state contract. Owner: `mediapm-conductor` config versions.
 - **user config**: user-scope JSON config (`config.json`) under the user config dir. Owner: mediapm user-config module. It is not a mediapm document config and not a conductor document config.
-- **workspace cache**: workspace `.mediapm/cache/...` data owned by mediapm (materialization, metadata, media-tagger HTTP index). Distinct from user cache.
+- **workspace cache**: workspace `.mediapm/cache/...` data owned by mediapm (materialization, metadata, media-tagger network index). Distinct from user cache.
 - **user cache**: user-scope tool cache (`tools.json`, `tool_metadata.json`, CAS store) under the user cache dir. Structure comes from conductor cache engine; schema names/titles/descriptions and export ownership are mediapm-owned.
 
 ## Export ownership and layout
 
 - `mediapm::export_config_contracts` exports mediapm-owned contract tree and JSON schemas. `mediapm-conductor::schema_export::export_config_contracts` exports conductor-owned/CAS-owned contract tree and JSON schemas. CAS stays the semantic owner of CAS metadata/maintenance formats.
-- Mediapm JSON schema root: `config/` (Nickel contracts), `user-config/`, `state/`, `auth/`, `cache-workspace-metadata/`, `cache-workspace-materialization/`, `cache-media-tagger-http-index/`, `user-cache-tools/`, `user-cache-tool-metadata/`.
-- Conductor JSON schema root: `config/` (Nickel contracts), `state/`, `conductor-maintenance/`, `cas-maintenance/`, `cas-metadata/`, `provisioned-tool-metadata/`, `step-output-manifest/`.
+- Contract source keys stay `config/mod.ncl` and `config/vN.ncl` internally; exporters map destination paths to `mediapm-config/` (mediapm root) and `conductor-config/` (conductor root).
+- Mediapm JSON schema root: `mediapm-config/` (Nickel contracts), `user-config/`, `mediapm-state/`, `auth/`, `cache-workspace-metadata/`, `cache-workspace-materialization/`, `cache-media-tagger-network-index/`, `user-cache-tools/`, `user-cache-tool-metadata/`.
+- Conductor JSON schema root: `conductor-config/` (Nickel contracts), `conductor-state/`, `conductor-maintenance/`, `cas-maintenance/`, `cas-metadata/`, `provisioned-tool-metadata/`, `step-output-manifest/`.
 - Do not export `tools-index` / `tool-metadata-index`. Use `user-cache-tools` / `user-cache-tool-metadata`.
 - Do not export user config schema as `config/v*.schema.json`; use `user-config/`.
 

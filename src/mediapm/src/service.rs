@@ -242,7 +242,7 @@ async fn persist_boot_verifier<C: CasApi>(
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("config")
         .join("conductor")
-        .join("state")
+        .join("conductor-state")
         .join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
@@ -267,10 +267,9 @@ fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError
             path: effective_paths.auth_file.clone(),
             source,
         })?;
-    let cache_index_schema_file = effective_paths
-        .schema_export_dir
-        .as_ref()
-        .map(|schema_dir| schema_dir.join("cache-media-tagger-http-index").join("v1.schema.json"));
+    let cache_index_schema_file = effective_paths.schema_export_dir.as_ref().map(|schema_dir| {
+        schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+    });
     // SAFETY: single deterministic process-global values; callers needing
     // isolation hold the process-env lock.
     unsafe {
@@ -1754,7 +1753,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
             crate::materializer::outputs::relative_json_ref(
                 &effective_paths.mediapm_state_json,
-                &d.join("state").join("v5.schema.json"),
+                &d.join("mediapm-state").join("v5.schema.json"),
             )
         });
         save_mediapm_state_document(&effective_paths.mediapm_state_json, &state, state_schema_ref)?;
@@ -2532,7 +2531,7 @@ impl MediaPmService<FileSystemCas> {
             let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
                 crate::materializer::outputs::relative_json_ref(
                     &effective_paths.mediapm_state_json,
-                    &d.join("state").join("v5.schema.json"),
+                    &d.join("mediapm-state").join("v5.schema.json"),
                 )
             });
             let save_result = save_mediapm_state_document(
@@ -2691,7 +2690,7 @@ impl MediaPmService<FileSystemCas> {
             let state_schema_ref = effective_paths.schema_export_dir.as_ref().map(|d| {
                 crate::materializer::outputs::relative_json_ref(
                     &effective_paths.mediapm_state_json,
-                    &d.join("state").join("v5.schema.json"),
+                    &d.join("mediapm-state").join("v5.schema.json"),
                 )
             });
             save_mediapm_state_document(

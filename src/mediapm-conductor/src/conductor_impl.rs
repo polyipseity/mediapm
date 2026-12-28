@@ -1969,7 +1969,8 @@ fn save_state_file(
     storage_paths: &RuntimeStoragePaths,
     state: &ConductorState,
 ) -> Result<(), ConductorError> {
-    let schema_file = storage_paths.conductor_schema_dir.join("state").join("v7.schema.json");
+    let schema_file =
+        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
@@ -1991,7 +1992,8 @@ async fn save_state_file_gated(
     state: &ConductorState,
     gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
-    let schema_file = storage_paths.conductor_schema_dir.join("state").join("v7.schema.json");
+    let schema_file =
+        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
