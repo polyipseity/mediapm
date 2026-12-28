@@ -57,7 +57,7 @@ One unversioned source of truth per surface; each version in its own `versions/`
 - `vN.ncl` exports `validate_document_vN`, `envelope_contract_vN`, migration; `mod.ncl` registry only (`current_version`, `supported_versions`, `migrate_to`, `SupportedVersion`, unversioned aliases). Config NCL is self-contained per version: `config/mod.ncl` + `config/vN.ncl` (no `versions/`/fragment dirs); each `vN.ncl` owns its full contract and `mod.ncl` is the sole multi-version importer.
 - Migration into a version lives there (`v2.ncl` -> `migrate_v1_to_v2`, `v1.ncl` -> `migrate_v2_to_v1`); fresh records via `std.record.remove "version"` + `& { version = N }`.
 - Contracts: `std.contract.from_predicate`, `std.contract.any_of`, `{ _ : Type }`, `{ .. }` only with `# |||` why-comment, `{ field | Contract | optional }`, `| default = value`, `Dyn` only where no closed set exists.
-- Schema export is flat one level under the owner root: every readable version as `config/vN.ncl` or `<type>/vN.schema.json`; compound type folders hyphenated (`cas-metadata/`, `cache-materialization/`); never `versions/`/`contracts/` nesting.
+- Schema export is flat one level under the owner root: every readable version as `config/vN.ncl` or `<type>/vN.schema.json`; compound type folders hyphenated (`cas-metadata/`, `cache-workspace-materialization/`); never `versions/`/`contracts/` nesting.
 
 ## Nickel strictness S1-S13
 

@@ -32,7 +32,7 @@ fn write_retention_doc(path: &Path, retention_seconds: u64) {
         runtime: ConductorRuntimeConfig {
             conductor: RuntimeConductorConfig {
                 step_outputs: StepOutputPolicy {
-                    save: true,
+                    enabled: true,
                     retention_seconds: Some(retention_seconds),
                 },
                 ..RuntimeConductorConfig::default()
