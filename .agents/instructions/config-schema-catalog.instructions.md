@@ -1,38 +1,41 @@
 ---
-description: "Use when adding, renaming, or auditing config/schema contracts, schema exports, $schema refs, or user/workspace config and cache files."
-name: "Config and schema catalog"
-applyTo: "src/**/*.rs,src/**/*.ncl,.agents/instructions/*.md,AGENTS.md,src/**/AGENTS.md"
+description: "Use when adding, renaming, exporting, or documenting config schemas, $schema refs, or user/workspace config scopes."
+name: "Config Schema Catalog"
+applyTo: "src/**/config/**,src/**/schema_export.rs,src/**/user_cache_schema.rs,src/**/global.rs,src/**/materializer/**,src/**/conductor_bridge/**,src/mediapm-conductor/src/{cache.rs,cache_user_level.rs,config/**,maintenance.rs,step_outputs.rs},src/mediapm/examples/**,src/mediapm/tests/fixtures/**,.agents/coverage-matrix.md"
 ---
 
-# Config and schema catalog
+# Config schema catalog
 
-Names, titles, descriptions, and docs must state owner and scope. A name that could mean two things is wrong.
+Central policy for config/schema contracts. Keep names/descriptions precise and non-ambiguous.
 
-## Scopes (never collapse)
+## Scopes (distinct)
 
-- **mediapm document config**: workspace `mediapm.ncl` / `config/mod.ncl` + `config/v*.ncl` and runtime/merge contract. Owner/version ladder: mediapm config versions. Not user config.
-- **conductor document config**: `mediapm.conductor.ncl` / conductor `config/mod.ncl` + `config/v*.ncl` and conductor-owned runtime/state contract. Owner/version ladder: mediapm-conductor config versions. Not mediapm document config.
-- **user config**: user-scope `config.json` under user config dir. Owner: `src/mediapm/src/config/user_config/`. Not a mediapm/conductor document config; schema layer is mediapm-owned `user-config`.
-- **workspace cache**: workspace `.mediapm/cache/...` owned by mediapm (materialization, metadata, media-tagger network index). Distinct from user cache.
-- **user cache**: user-scope tool cache indexes (`tools.json`, `tool_metadata.json`, CAS store) under user cache dir. Envelope structure comes from conductor cache engine; schema ids/titles/descriptions, refs, and export ownership are mediapm-owned (`user-cache-tools`, `user-cache-tool-metadata`).
+- **Mediapm document config**: project `mediapm.ncl` (`mediapm` / `mediapm-config`), versioned by `src/mediapm/src/config/versions/`; runtime/materialized example copy `.mediapm/config/mediapm/mediapm.ncl`.
+- **Conductor document config**: generated `mediapm.conductor.generated.ncl` + user `conductor.ncl` (`conductor` / `conductor-config`), versioned by `src/mediapm-conductor/src/config/versions/`; runtime `.mediapm/config/conductor/conductor.ncl`.
+- **User config**: machine-local `<user config dir>/config.json` (`user-config`, v1), versioned by `src/mediapm/src/config/user_config/versions/`; defaults/override sources are separate from document config.
+- **Workspace cache/state artifacts**: `.mediapm/` state/outputs/locks/indexes (`mediapm-state`, `conductor-state`, `cache-workspace-*`, `conductor-maintenance`, `step-output-manifest`, etc.).
+- **User cache**: machine-local cache root (default `<OS cache dir>/mediapm`) index/metadata files (`user-cache-tools`, `user-cache-tool-metadata`, `cache-media-tagger-network-index`).
 
-## Export ownership and layout
+## Schema IDs and export layout
 
-- `mediapm::export_config_contracts` exports mediapm-owned contract tree + JSON schemas. `mediapm-conductor::schema_export::export_config_contracts` exports conductor-owned/CAS-owned contract tree + JSON schemas. CAS stays semantic owner of CAS metadata/maintenance formats.
-- Contract source keys stay `config/mod.ncl` and `config/vN.ncl`; exporters map destinations to `mediapm-config/` (mediapm root) and `conductor-config/` (conductor root).
-- Workspace export roots (independent, always exported by owner): mediapm root = `mediapm-config/`, `user-config/`, `mediapm-state/`, `auth/`, `cache-workspace-metadata/`, `cache-workspace-materialization/`, `cache-media-tagger-network-index/`, `user-cache-tools/`, `user-cache-tool-metadata/`. Conductor root = `conductor-config/`, `conductor-state/`, `conductor-maintenance/`, `cas-maintenance/`, `cas-metadata/`, `provisioned-tool-metadata/`, `step-output-manifest/`. Never export `tools-index`/`tool-metadata-index` or user config schema as `config/v*.schema.json`.
-- User-dir schema layout (separate from workspace export roots): `<user_config_dir>/schemas/user-config/vN.schema.json` (`config.json`); `<user_cache_dir>/schemas/user-cache-tools/vN.schema.json` and `<user_cache_dir>/schemas/user-cache-tool-metadata/vN.schema.json` (`tools.json`/`tool_metadata.json`). Every readable version is exported (current readable: user-config v1, user-cache indexes v1+v2). Workspace export-root schemas and user-dir `schemas/<schema-id>/` layouts are independent (both exist, both correct, neither substitutes).
+- Workspace export root `<config_export_dir>/` (default `.mediapm/config/`) keeps schema-id subdirs: `mediapm-config/`, `conductor-config/`, `mediapm-state/`, `conductor-state/`, `cache-workspace-materialization/`, `cache-workspace-metadata/`, `conductor-maintenance/`, `step-output-manifest/`, `cache-media-tagger-network-index/`. Export all readable versions (`vN.schema.json`) per schema; do not prune history. Same bytes => do not rewrite.
+- User-dir schemas (independent export): `<user config dir>/schemas/user-config/vN.schema.json`; `<user cache dir>/schemas/user-cache-tools/vN.schema.json`; `<user cache dir>/schemas/user-cache-tool-metadata/vN.schema.json`. Export all readable versions; keep stale-file cleanup inside `schemas/<schema-id>/` only.
+- Relative `$schema` refs (from data file): user config `schemas/user-config/v1.schema.json`; tool index `schemas/user-cache-tools/v2.schema.json`; tool metadata `schemas/user-cache-tool-metadata/v2.schema.json`. Workspace/runtime files use relative refs to workspace schema files (e.g. `config/mediapm/mediapm-state/v5.schema.json`, `config/conductor/conductor-state/v7.schema.json`).
+- CAS metadata snapshots keep no `$schema` (content-addressed bytes); this exception is explicit.
 
-## Naming, `$schema`, and lifecycle
+## User-scope lifecycle
 
-- Titles/descriptions name the exact data file/scope and owner intent (e.g. "Mediapm-owned user-cache tools index (`tools.json`)...", not "cache index"). Schema ids/refs name owning scope (`user-config`, `user-cache-tools`, `user-cache-tool-metadata`). Keep historical versioned schema shapes truthful; new persisted/wire contract behavior needs a new version.
-- Distinguish `step_outputs.enabled` (retention on/off, boolean) from `SaveMode` (`true|false|"full"` for output capture / `external_data.<key>.save`).
-- Mediapm-owned persisted JSON files carry a resolving relative `$schema` when a schema exists. Exemptions: CAS metadata snapshots (`metadata-v3.json`) omit `$schema` by CAS semantic ownership; tool-produced outputs (`report.json`, yt-dlp `info.json`, etc.) are not mediapm-owned contracts unless explicitly wired.
-- Exact relative refs: `<user config dir>/config.json` -> `schemas/user-config/v1.schema.json`; `<user cache dir>/tools.json` -> `schemas/user-cache-tools/v2.schema.json`; `<user cache dir>/tool_metadata.json` -> `schemas/user-cache-tool-metadata/v2.schema.json`.
-- Lifecycle (strict): validate/decode existing user config before any mutation (unsupported/malformed fails fast with zero mutations). Then per domain migrate data and persist only when changed; write all readable schema versions under `schemas/<schema-id>/` (skip byte-identical files); remove stale generated `v<digits>.schema.json` files only inside that schema-id dir. `save_user_config_at` follows same data -> schemas -> stale-schema-dir cleanup order for fresh, migrated, and unchanged configs. Malformed cache indexes remain preserved while schemas are normalized.
-- No adjacent schema placement/pruning. Migration-only ensure cleanup removes legacy adjacent `config.v<digits>.schema.json` in user config dir and `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` in user cache dir and legacy `<user_cache_dir>/cache/` (remove legacy `cache/` only when empty), preserving unknown files. Cleanup is non-recursive, exact-pattern, runs after legacy data migration/schema writes, runs even without data migration, and is idempotent. Never leave stale generated schema files after successful migration/save/ensure inside `schemas/<schema-id>/`; unknown files in those dirs are preserved.
-- User config/cache files and schemas are created/migrated on use (ensure). `global path` is side-effect free. Demos use isolated roots.
+- Ensure/save: validate/decode first (malformed/unsupported => fail fast, zero mutations); migrate data and persist only on byte change; write all readable schema versions to `schemas/<schema-id>/` (skip byte-identical); remove stale generated `v<digits>.schema.json` only inside that schema-id dir; keep unknown files.
+- Migration-only legacy adjacent cleanup (non-recursive exact `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json`) runs in user config dir, user cache dir, legacy `<user_cache_dir>/cache/` after legacy data migration/schema writes; preserve unknown files; remove legacy `cache/` only when empty. No adjacent placement/pruning code.
+- Entry points that read/write user dirs run ensure before use; `global path` reports only. Never weaken validation before migration.
+
+## Naming and docs
+
+- Schema titles/descriptions: state owner + purpose + scope; avoid collisions (`mediapm` vs `mediapm-conductor`, document config vs user config vs cache).
+- `$schema` const names include owner + domain + artifact; filenames/schema IDs stay explicit kebab-case.
+- Versioned contract docs are short, factual, field-level where useful; no internal phase numbers/implementation IDs. Stale cleanup removes only owned generated/stale schema files; preserve Nickel sources and unknown user files.
 
 ## Verification
 
-- Demo-online checked-in output (`src/mediapm/examples/outputs/demo-online`) is owner-accepted evidence: verify `$schema` refs/read-only expectations with isolated runs/tests; do not overwrite it. Diagnostic ownership: `.agents/instructions/cli-output.instructions.md`.
+- Keep code/tests/docs/fixtures coherent (schema IDs, `$schema` refs, file names). Checked-in generated outputs with schema refs must resolve. `examples/outputs/demo-online` is read-only unless regenerated explicitly; if stale, record/residualize, do not overwrite silently.
+- Diagnostic ownership/lifecycle: `.agents/instructions/cli-output.instructions.md`.

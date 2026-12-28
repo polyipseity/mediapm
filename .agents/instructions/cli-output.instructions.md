@@ -1,36 +1,34 @@
 ---
-description: "Use when formatting CLI output in mediapm crates."
-name: "CLI output"
-applyTo: "src/**/*.rs, src/**/AGENTS.md"
+description: "Use when changing CLI or example console output, progress rendering, or workflow warning text."
+name: "CLI Output"
+applyTo: "src/**/main.rs,src/**/args.rs,src/mediapm-conductor/src/cli.rs,src/**/output/**/*.rs,src/**/progress.rs,src/mediapm-utils/src/report.rs,src/mediapm/examples/**/*.rs,tests/scripts/output_vocabulary.rs"
 ---
 
 # CLI output
 
-`mediapm_utils::report` owns every human glyph, prefix, spacing, style, stream, and block shape in the three CLIs and example framing, including shared diagnostic primitives. Never hand-write `→`, `Δ`, `✓`, `✗`, `–`, `─`, `Example:`, `warning:`, `error:`, indent, or ANSI escapes.
+## Vocabulary
 
-- Result (stdout): `{icon} {op}    {k}={v}` (`✓` did work, `–` no-op, `Δ` warnings, `✗` shortfall).
-- State (stdout): icon + `<Subject>: <state>`; service lists sort by label unless documented.
-- Note: `→ {message}` at column 0 (stdout in report, stderr as guidance). Labels lowercase except proper nouns/identifiers/paths/quoted data.
-- Warning (stderr): one `Δ {message}` (`format_diagnostic_warning_line`).
-- Error (stderr): one `✗ {headline}` + two-space-indented detail lines per depth (`format_diagnostic_error_block`); top-level failures render as block and exit 1.
-- Report block (stdout): `<subject>:` then `<key>: <value>`, nested deeper.
+- Success: `✓ ...` / `ok ...` (`ok ...` for low-level status only). Failure: `✗ ...` / `error: ...`. Warning: `Δ ...` / `warning: ...`. Progress: `· ...`. Also allowed: `Error:`, `Warning:`, `Usage:`.
+- No emoji/unicode pictographs. Keep low-level phase/transport labels unchanged unless the contract requires.
 
-## Diagnostic ownership and sinks
+## Shared rendering
 
-- Shared primitives and `DiagnosticSink`/`StderrDiagnosticSink` live in `mediapm-utils::report`. Owners render typed diagnostics through an injected sink; library code never writes stderr directly.
-- Conductor owns workflow diagnostics (step failures/blocked steps, step-output warnings, workflow failure blocks). Mediapm owns tool-sync/materialization/state-save/tool-hint/config/service diagnostics.
-- CLI/demo entry points inject `StderrDiagnosticSink`; library callers may pass `None`. Emit each diagnostic once by its owner.
+- `mediapm-utils::report` owns plain rendering primitives and `DiagnosticSink` (injected `warning`/`error` blocks). No direct `eprintln!` in library code; CLI/demo entrypoints render.
+- Warnings: one line `Δ {headline}`. Errors: `✗ {headline}` + indented detail lines (two spaces per depth). Preserve actionable context (step/phase/tool/ids/paths/stderr excerpts) in details.
 
-## Sync warnings and status
+## Ownership
 
-- `SyncSummary` (report version 10, `SYNC_REPORT_VERSION`) separates ownership: `warnings` are mediapm-owned; `conductor_warnings` are conductor-owned, retained for library/JSON consumers, not rendered by mediapm summary rendering.
-- `sync_outcome`: Error for missing/failed work; Warning when either warning list is non-empty; else Clean. Exit mapping preserves this (`sync` warnings 3, incomplete library 4).
+- Conductor owns workflow/step diagnostics (step-output allocation warnings, step process failure/blocking chains) and renders them through injected sink.
+- Mediapm owns tool-sync/materialization/config/service diagnostics and renders them.
+- Shared utility is formatting/sink/types only; ownership stays separate.
+- `SyncSummary.warnings` = mediapm-owned; `SyncSummary.conductor_warnings` = conductor-owned (retained, rendered by conductor). Sync report `version` is 10.
 
-## Other rules
+## Emission rules
 
-- Reports stdout, diagnostics stderr. Machine output is raw: CAS `put`/`get`, `tool list` TSV, `--json`, `state compile`, completions, passthrough.
-- Counters: one shape, no derived/always-zero counters, past-tense outcomes. Tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints `→ step outputs: <dir>` before each run; export failure is a `Δ` warning.
-- Fetch progress: provider-reported measured total is authoritative; opening hint is a seed. Final row reconciles `actual/actual` (never hint-clamped denominator); clamp only fill within current total.
-- Truncation keeps variant prefix (`video_untagg`) and media id/name tail; bracketed labels stay balanced.
+- Emit one primary diagnostic block for one failure. Conductor step failure is rendered once; mediapm must not duplicate the same block (for `WorkflowFailureReported`, keep library error chain + mediapm-owned secondary diagnostics only).
+- Process-exit failures keep headline + preserved stderr/details (trimmed; no fake chain). Warning/failure channel follows severity (not stream origin).
 
-`tests/scripts/output_vocabulary.rs` enforces it.
+## Exit/status
+
+- Keep exit codes stable: sync warnings => exit 3; unresolved library failure => exit 4; workflow/tooling/preflight failure => exit 1.
+- Top-level CLI errors print block before exit. Do not regress warning-vs-error precedence.
