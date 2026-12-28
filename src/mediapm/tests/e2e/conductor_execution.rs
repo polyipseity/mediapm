@@ -896,10 +896,10 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let paths = MediaPmPaths::from_root(root.path());
     let uri = Url::parse("local:keyed-cache-miss").expect("url must parse");
-    let runtime = MediaRuntimeStorage {
+    let runtime = mediapm::MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         user_config_dir_override: Some(cache_root.path().join("user-config")),
-        ..MediaRuntimeStorage::default()
+        ..mediapm::MediaRuntimeStorage::default()
     };
 
     let mut unkeyed = MediaPmService::new_fs_at_with_runtime_storage_overrides_and_policy(
