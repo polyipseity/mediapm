@@ -2769,6 +2769,10 @@ mod tests {
 
     /// A failed Ok(summary) emits the failure block once and keeps summary warnings.
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "integration-style test covers warning + process failure + blocked-step rendering"
+    )]
     async fn failed_run_emits_failure_block_once_with_process_stderr() {
         use crate::config::{ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec, WorkflowStepSpec};
 

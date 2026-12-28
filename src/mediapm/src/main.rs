@@ -2409,7 +2409,7 @@ mod tests {
     }
 
     /// Direct route precedence: explicit --cache-index-schema-file flag wins over
-    /// MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE env and over the default exported
+    /// `MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE` env and over the default exported
     /// schema path.
     #[cfg(feature = "media-tagger")]
     #[test]
@@ -2426,7 +2426,7 @@ mod tests {
         });
 
         // Env wins over default when flag is absent.
-        let _env = unsafe {
+        let env_guard = unsafe {
             SecretEnvGuard::set(
                 "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
                 "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
@@ -2462,7 +2462,7 @@ mod tests {
             )),
             "explicit --cache-index-schema-file flag must win over env"
         );
-        drop(_env);
+        drop(env_guard);
 
         // Default exported schema path when flag and env are absent.
         let _unset = unsafe { SecretEnvGuard::removed("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE") };

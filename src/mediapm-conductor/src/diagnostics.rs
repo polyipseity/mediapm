@@ -186,7 +186,7 @@ impl WorkflowFailureDiagnostic {
     ) -> Self {
         let headline = match context {
             Some(context) => format!("workflow '{}' failed {}", workflow_name, context.label()),
-            None => format!("workflow '{}' failed", workflow_name),
+            None => format!("workflow '{workflow_name}' failed"),
         };
         let mut details = Vec::new();
         for failed in &summary.failed_step_details {
@@ -384,7 +384,7 @@ fn is_suppressed_stderr_line(line: &str) -> bool {
 }
 
 fn strip_leading_error_prefix(line: &str) -> &str {
-    line.strip_prefix("error:").map(str::trim_start).unwrap_or(line)
+    line.strip_prefix("error:").map_or(line, str::trim_start)
 }
 
 #[cfg(test)]
@@ -519,7 +519,7 @@ mod tests {
         let (warnings, errors) = sink.0.lock().expect("lock").clone();
         assert_eq!(warnings.len(), 1);
         assert_eq!(console::strip_ansi_codes(&warnings[0]).into_owned(), "Δ step outputs: x");
-        assert!(errors.is_empty());
+        assert_eq!(errors, Vec::<String>::new());
     }
 
     #[test]

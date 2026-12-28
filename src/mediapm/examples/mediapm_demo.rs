@@ -1165,49 +1165,41 @@ fn emit_demo_error(
 ) {
     use mediapm_utils::report::format_diagnostic_error_block;
     if let Some(mpm) = err.downcast_ref::<mediapm::MediaPmError>() {
-        match mpm {
-            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
-                // Conductor already emitted the workflow failure block.
-                for diagnostic in diagnostics {
-                    match diagnostic.severity {
-                        mediapm_utils::report::DiagnosticSeverity::Warning => {
-                            sink.emit_warning(&diagnostic.render_warning_line());
-                        }
-                        mediapm_utils::report::DiagnosticSeverity::Error => {
-                            sink.emit_error(&diagnostic.render_error_block());
-                        }
+        if let mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } = mpm {
+            // Conductor already emitted the workflow failure block.
+            for diagnostic in diagnostics {
+                match diagnostic.severity {
+                    mediapm_utils::report::DiagnosticSeverity::Warning => {
+                        sink.emit_warning(&diagnostic.render_warning_line());
+                    }
+                    mediapm_utils::report::DiagnosticSeverity::Error => {
+                        sink.emit_error(&diagnostic.render_error_block());
                     }
                 }
-                return;
             }
-            _ => {
-                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
-                return;
-            }
+            return;
         }
+        sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+        return;
     }
     // Some demo errors are wrapped as strings/Box<dyn Error>.
     if let Some(mpm) = err.source().and_then(|e| e.downcast_ref::<mediapm::MediaPmError>()) {
-        match mpm {
-            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
-                // Conductor already emitted the workflow failure block.
-                for diagnostic in diagnostics {
-                    match diagnostic.severity {
-                        mediapm_utils::report::DiagnosticSeverity::Warning => {
-                            sink.emit_warning(&diagnostic.render_warning_line());
-                        }
-                        mediapm_utils::report::DiagnosticSeverity::Error => {
-                            sink.emit_error(&diagnostic.render_error_block());
-                        }
+        if let mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } = mpm {
+            // Conductor already emitted the workflow failure block.
+            for diagnostic in diagnostics {
+                match diagnostic.severity {
+                    mediapm_utils::report::DiagnosticSeverity::Warning => {
+                        sink.emit_warning(&diagnostic.render_warning_line());
+                    }
+                    mediapm_utils::report::DiagnosticSeverity::Error => {
+                        sink.emit_error(&diagnostic.render_error_block());
                     }
                 }
-                return;
             }
-            _ => {
-                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
-                return;
-            }
+            return;
         }
+        sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+        return;
     }
     sink.emit_error(&format_diagnostic_error_block(format!("{err}"), &[]));
 }

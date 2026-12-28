@@ -1251,6 +1251,10 @@ pub fn merge_platform_inherited_env_vars(
 /// caller already merged the generated document: the conductor enforces the
 /// deadline, fills a prepared folder instead of allocating a second one, and
 /// reuses the resolved config instead of re-reading it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards distinct optional runtime wiring channels into RunWorkflowOptions"
+)]
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,

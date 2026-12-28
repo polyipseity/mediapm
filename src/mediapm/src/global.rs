@@ -296,7 +296,7 @@ fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), an
             })?;
             if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw) {
                 let version = value.get("version").and_then(serde_json::Value::as_u64);
-                let version_is_readable = matches!(version, Some(1) | Some(2));
+                let version_is_readable = matches!(version, Some(1 | 2));
                 if version_is_readable {
                     let mut changed = false;
                     if let Some(obj) = value.as_object_mut() {
@@ -1446,7 +1446,7 @@ mod tests {
         );
     }
 
-    /// Workspace export_config_contracts keeps independent root schema layout while
+    /// Workspace `export_config_contracts` keeps independent root schema layout while
     /// user-dir schemas coexist in the user config/cache dirs.
     #[test]
     fn workspace_export_coexists_with_user_dir_schemas() {
