@@ -598,6 +598,10 @@ pub struct InternalMediaTaggerArgs {
     /// cache directory path.
     #[arg(long)]
     pub cache_dir: Option<String>,
+    /// path to the exported `cache-media-tagger-network-index/v1.schema.json`
+    /// file used to compute the cache index `$schema` reference.
+    #[arg(long)]
+    pub cache_index_schema_file: Option<String>,
     /// path to the auth.json credential store.
     #[arg(long)]
     pub auth_file: Option<String>,
@@ -1504,5 +1508,86 @@ mod ttl_flag_tests {
                 "{flag} must read {variable}"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "media-tagger"))]
+mod media_tagger_arg_tests {
+    use clap::{CommandFactory, Parser};
+
+    use crate::{Cli, Command, ToolCommand};
+
+    /// The sandbox/step cache-index schema path is a first-class CLI option so the
+    /// workflow's `--cache-index-schema-file` binding parses (regression: exit 2
+    /// "unexpected argument '--cache-index-schema-file'").
+    #[test]
+    fn media_tagger_accepts_cache_index_schema_file_flag() {
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "tool",
+            "media-tagger",
+            "--input",
+            "in.mkv",
+            "--output",
+            "out.ffmeta",
+            "--cache-index-schema-file",
+            "/tmp/cache-media-tagger-network-index/v1.schema.json",
+        ])
+        .expect("media-tagger must accept --cache-index-schema-file");
+        let Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(
+            args.cache_index_schema_file.as_deref(),
+            Some("/tmp/cache-media-tagger-network-index/v1.schema.json")
+        );
+    }
+
+    /// The absent flag stays unset so env/default precedence is applied by the
+    /// runtime, not by clap.
+    #[test]
+    fn media_tagger_cache_index_schema_file_defaults_to_unset() {
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "tool",
+            "media-tagger",
+            "--input",
+            "in.mkv",
+            "--output",
+            "out.ffmeta",
+        ])
+        .expect("baseline media-tagger args must parse");
+        let Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(args.cache_index_schema_file, None);
+    }
+
+    /// The rendered help names the flag and its schema purpose.
+    #[test]
+    fn media_tagger_help_mentions_cache_index_schema_file() {
+        let mut command = Cli::command();
+        let tool = command
+            .find_subcommand_mut("tool")
+            .expect("tool subcommand")
+            .find_subcommand_mut("media-tagger")
+            .expect("media-tagger subcommand");
+        let mut help = Vec::new();
+        tool.write_long_help(&mut help).expect("render help");
+        let help = String::from_utf8(help).expect("utf8 help");
+        assert!(
+            help.contains("--cache-index-schema-file"),
+            "help must mention --cache-index-schema-file: {help}"
+        );
+        assert!(
+            help.contains("cache-media-tagger-network-index"),
+            "help must describe the cache index schema file: {help}"
+        );
     }
 }

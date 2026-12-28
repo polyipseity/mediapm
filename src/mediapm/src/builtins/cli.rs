@@ -331,24 +331,19 @@ async fn prepare_output(input: &Path, output: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs the `media-tagger` payload-tool sandbox command.
+/// Builds the sandbox option map from parsed `media-tagger` CLI arguments.
 ///
-/// # Errors
-///
-/// Returns an error when sandbox argument decoding fails or the underlying
-/// media-tagger run fails.
+/// This is the single mapping from clap-parsed args to the sandbox key/value map
+/// consumed by [`crate::builtins::media_tagger::sandbox::options_from_args`].
 #[cfg(feature = "media-tagger")]
 #[expect(
     clippy::too_many_lines,
     reason = "linear argument-to-string-map plumbing; each option is one mapping"
 )]
-pub async fn run_media_tagger_sandbox(
+pub(crate) fn media_tagger_sandbox_map(
     args: &mediapm_cli::InternalMediaTaggerArgs,
-    paths: &crate::MediaPmPaths,
-) -> anyhow::Result<()> {
+) -> std::collections::BTreeMap<String, String> {
     use std::collections::BTreeMap;
-    let sandbox = args.sandbox.as_deref().unwrap_or(".");
-    let sandbox_dir = std::path::Path::new(sandbox);
     let mut map = BTreeMap::new();
     let set = |m: &mut BTreeMap<String, String>, k: &str, v: String| {
         if !v.is_empty() {
@@ -366,6 +361,9 @@ pub async fn run_media_tagger_sandbox(
     set(&mut map, "caa_endpoint", args.caa_endpoint.clone());
     if let Some(v) = &args.cache_dir {
         set(&mut map, "cache_dir", v.clone());
+    }
+    if let Some(v) = &args.cache_index_schema_file {
+        set(&mut map, "cache_index_schema_file", v.clone());
     }
     set_u64(&mut map, "cache_expiry_seconds", args.cache_expiry_seconds);
     set_bool(&mut map, "use_cache", args.use_cache);
@@ -438,6 +436,50 @@ pub async fn run_media_tagger_sandbox(
     if !args.output.is_empty() {
         set(&mut map, "output", args.output.clone());
     }
+    map
+}
+
+/// Runs the `media-tagger` payload-tool sandbox command.
+///
+/// # Errors
+///
+/// Returns an error when sandbox argument decoding fails or the underlying
+/// media-tagger run fails.
+/// Returns the exported-schema default for the media-tagger cache index schema
+/// only when both the explicit flag and `MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE`
+/// are absent/empty. This preserves precedence: flag > env > default.
+#[cfg(feature = "media-tagger")]
+fn default_media_tagger_sandbox_cache_index_schema_file(
+    args: &mediapm_cli::InternalMediaTaggerArgs,
+    paths: &crate::MediaPmPaths,
+) -> Option<std::path::PathBuf> {
+    let flag_absent = args
+        .cache_index_schema_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none();
+    if !flag_absent {
+        return None;
+    }
+    let env_absent = std::env::var_os("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE")
+        .is_none_or(|value| value.to_string_lossy().trim().is_empty());
+    if !env_absent {
+        return None;
+    }
+    paths.schema_export_dir.as_ref().map(|schema_dir| {
+        schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+    })
+}
+
+#[cfg(feature = "media-tagger")]
+pub async fn run_media_tagger_sandbox(
+    args: &mediapm_cli::InternalMediaTaggerArgs,
+    paths: &crate::MediaPmPaths,
+) -> anyhow::Result<()> {
+    let sandbox = args.sandbox.as_deref().unwrap_or(".");
+    let sandbox_dir = std::path::Path::new(sandbox);
+    let mut map = media_tagger_sandbox_map(args);
     let env_pairs = crate::child_env::default_host_inherited_env_pairs();
     // R51: the host credential path comes from the step input / exported env,
     // or the top-level-resolved host path main passes through `paths.auth_file`.
@@ -460,6 +502,13 @@ pub async fn run_media_tagger_sandbox(
             let text = value.to_string_lossy();
             (!text.trim().is_empty()).then(|| value.to_path_buf())
         });
+    if let Some(default_schema) = default_media_tagger_sandbox_cache_index_schema_file(args, paths)
+    {
+        map.insert(
+            "cache_index_schema_file".to_owned(),
+            default_schema.to_string_lossy().into_owned(),
+        );
+    }
     crate::builtins::media_tagger::sandbox::run_sandbox_media_tagger(
         &map,
         sandbox_dir,
@@ -487,5 +536,178 @@ mod tests {
                 "media-tagger sandbox must not reference {needle}"
             );
         }
+    }
+
+    /// The sandbox argv map must carry the parsed cache-index schema file so the
+    /// sandbox runner sees the explicit flag (regression: missing mapping).
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_sandbox_map_carries_cache_index_schema_file() {
+        use clap::Parser;
+
+        let cli = mediapm_cli::Cli::try_parse_from([
+            "mediapm",
+            "tool",
+            "media-tagger",
+            "--cache-index-schema-file",
+            "/tmp/cache-media-tagger-network-index/v1.schema.json",
+        ])
+        .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        let map = super::media_tagger_sandbox_map(&args);
+        assert_eq!(
+            map.get("cache_index_schema_file").map(String::as_str),
+            Some("/tmp/cache-media-tagger-network-index/v1.schema.json")
+        );
+    }
+
+    /// When the flag is absent, the sandbox map must not invent a
+    /// cache_index_schema_file entry (env/default precedence is runtime-owned).
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_sandbox_map_omits_cache_index_schema_file_when_unset() {
+        use clap::Parser;
+
+        let cli = mediapm_cli::Cli::try_parse_from(["mediapm", "tool", "media-tagger"])
+            .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        let map = super::media_tagger_sandbox_map(&args);
+        assert!(
+            !map.contains_key("cache_index_schema_file"),
+            "unset flag must not be mapped: {map:?}"
+        );
+    }
+
+    /// Sandbox route must default cache_index_schema_file from the exported schema dir
+    /// when flag and MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE env are both absent/empty,
+    /// and must not override a real env value with that default.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_sandbox_cache_index_schema_file_defaults_only_when_flag_and_env_absent() {
+        use clap::Parser;
+
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct EnvVarGuard {
+            key: &'static str,
+            previous: Option<std::ffi::OsString>,
+        }
+        impl EnvVarGuard {
+            fn set(key: &'static str, value: &str) -> Self {
+                let previous = std::env::var_os(key);
+                // SAFETY: serialized by ENV_LOCK in this test.
+                unsafe { std::env::set_var(key, value) };
+                Self { key, previous }
+            }
+            fn unset(key: &'static str) -> Self {
+                let previous = std::env::var_os(key);
+                // SAFETY: serialized by ENV_LOCK in this test.
+                unsafe { std::env::remove_var(key) };
+                Self { key, previous }
+            }
+        }
+        impl Drop for EnvVarGuard {
+            fn drop(&mut self) {
+                // SAFETY: serialized by ENV_LOCK in this test.
+                unsafe {
+                    match self.previous.take() {
+                        Some(value) => std::env::set_var(self.key, value),
+                        None => std::env::remove_var(self.key),
+                    }
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = crate::MediaPmPaths::from_root(dir.path());
+        let expected_default = paths.schema_export_dir.as_ref().map(|schema_dir| {
+            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+        });
+
+        // Flag absent + env absent => default.
+        let _unset = EnvVarGuard::unset("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE");
+        let cli = mediapm_cli::Cli::try_parse_from(["mediapm", "tool", "media-tagger"])
+            .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(
+            super::default_media_tagger_sandbox_cache_index_schema_file(&args, &paths),
+            expected_default,
+            "default exported schema path must be used when flag and env are absent"
+        );
+        drop(_unset);
+
+        // Flag absent + env present (real value) => no default (do not override env).
+        let _env = EnvVarGuard::set(
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+            "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
+        );
+        let cli = mediapm_cli::Cli::try_parse_from(["mediapm", "tool", "media-tagger"])
+            .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(
+            super::default_media_tagger_sandbox_cache_index_schema_file(&args, &paths),
+            None,
+            "real env value must not be overridden by default"
+        );
+        drop(_env);
+
+        // Flag absent + env empty => default (empty env treated as absent).
+        let _empty = EnvVarGuard::set("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE", "");
+        let cli = mediapm_cli::Cli::try_parse_from(["mediapm", "tool", "media-tagger"])
+            .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(
+            super::default_media_tagger_sandbox_cache_index_schema_file(&args, &paths),
+            expected_default,
+            "empty env must be treated as absent so default applies"
+        );
+        drop(_empty);
+
+        // Flag present => no default (flag wins).
+        let _unset2 = EnvVarGuard::unset("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE");
+        let cli = mediapm_cli::Cli::try_parse_from([
+            "mediapm",
+            "tool",
+            "media-tagger",
+            "--cache-index-schema-file",
+            "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json",
+        ])
+        .expect("args parse");
+        let mediapm_cli::Command::Tool { command } = cli.command else {
+            panic!("expected tool command");
+        };
+        let mediapm_cli::ToolCommand::MediaTagger(args) = command else {
+            panic!("expected media-tagger command");
+        };
+        assert_eq!(
+            super::default_media_tagger_sandbox_cache_index_schema_file(&args, &paths),
+            None,
+            "explicit flag must win; no default injection"
+        );
     }
 }

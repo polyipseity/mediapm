@@ -451,6 +451,51 @@ mod tests {
     }
 
     #[test]
+    fn cache_index_schema_file_falls_back_to_env_when_binding_absent() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::set(
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+            "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
+        );
+        let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert_eq!(
+            opts.cache_index_schema_file.as_deref(),
+            Some(Path::new("/tmp/from-env/cache-media-tagger-network-index/v1.schema.json"))
+        );
+    }
+
+    #[test]
+    fn cache_index_schema_file_binding_takes_precedence_over_env() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::set(
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+            "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
+        );
+        let mut args = BTreeMap::new();
+        args.insert(
+            "cache_index_schema_file".to_string(),
+            "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json".to_string(),
+        );
+        let opts =
+            options_from_args(&args, None, PathBuf::from("out.ffmeta"), None).expect("options");
+        assert_eq!(
+            opts.cache_index_schema_file.as_deref(),
+            Some(Path::new("/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json")),
+            "explicit --cache-index-schema-file flag must win over MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE"
+        );
+    }
+
+    #[test]
+    fn cache_index_schema_file_absent_binding_and_absent_env_yields_none() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::unset("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE");
+        let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert_eq!(opts.cache_index_schema_file, None);
+    }
+
+    #[test]
     fn standalone_artist_genres_defaults_to_true() {
         let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
             .expect("options");

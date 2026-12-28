@@ -1246,9 +1246,24 @@ fn media_tool_media_tagger_options(
         musicbrainz_endpoint: args.musicbrainz_endpoint,
         caa_endpoint: args.caa_endpoint,
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
-        cache_index_schema_file: paths.schema_export_dir.as_ref().map(|schema_dir| {
-            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
-        }),
+        cache_index_schema_file: args
+            .cache_index_schema_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE").and_then(|value| {
+                    let value = std::path::PathBuf::from(value);
+                    let text = value.to_string_lossy();
+                    (!text.trim().is_empty()).then_some(value)
+                })
+            })
+            .or_else(|| {
+                paths.schema_export_dir.as_ref().map(|schema_dir| {
+                    schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+                })
+            }),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
         use_cache: args.use_cache,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::parse(&args.write_tags)
@@ -2321,6 +2336,93 @@ mod tests {
             "the auth-file path override must reach effective paths"
         );
         assert_eq!(explicit_options.auth_file.as_deref(), Some(explicit_paths.auth_file.as_path()));
+    }
+
+    /// Regression: the workflow passes `--cache-index-schema-file` to the
+    /// sandbox media-tagger binary; the CLI must accept it (previously exit 2:
+    /// "unexpected argument '--cache-index-schema-file' found").
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_accepts_cache_index_schema_file_flag() {
+        let args = parse_media_tagger_args(&[
+            "--cache-index-schema-file",
+            "/tmp/cache-media-tagger-network-index/v1.schema.json",
+        ])
+        .expect("--cache-index-schema-file must parse (regression: unexpected argument exit 2)");
+        assert_eq!(
+            args.cache_index_schema_file.as_deref(),
+            Some("/tmp/cache-media-tagger-network-index/v1.schema.json")
+        );
+    }
+
+    /// Direct route precedence: explicit --cache-index-schema-file flag wins over
+    /// MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE env and over the default exported
+    /// schema path.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn tool_media_tagger_cache_index_schema_file_precedence() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = super::resolve_effective_paths_for_root(
+            dir.path(),
+            &super::MediaRuntimeStorage::default(),
+        );
+        let default_path = paths.schema_export_dir.as_ref().map(|schema_dir| {
+            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+        });
+
+        // Env wins over default when flag is absent.
+        let _env = unsafe {
+            SecretEnvGuard::set(
+                "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+                "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
+            )
+        };
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[]).expect("baseline args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            Some(std::path::Path::new(
+                "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json"
+            )),
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE env must win over default when flag is absent"
+        );
+
+        // Explicit flag wins over env.
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[
+                "--cache-index-schema-file",
+                "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json",
+            ])
+            .expect("flag args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            Some(std::path::Path::new(
+                "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json"
+            )),
+            "explicit --cache-index-schema-file flag must win over env"
+        );
+        drop(_env);
+
+        // Default exported schema path when flag and env are absent.
+        let _unset = unsafe { SecretEnvGuard::removed("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE") };
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[]).expect("baseline args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            default_path.as_deref(),
+            "default exported cache-media-tagger-network-index/v1.schema.json path must be used when flag and env are absent"
+        );
     }
 
     /// Protects the CLI contract that a media-tagger boolean option accepts
