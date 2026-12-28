@@ -2,9 +2,9 @@
 //!
 //! [`env_registry`] is this crate's own slice: the provider seams, the
 //! provisioning and fetch concurrency knobs, the shared HTTP timeout and
-//! per-host concurrency limit, media-tagger's binary override, the user-config
-//! path seam, the progress debug sink and the test/example-only isolation
-//! roots and self-binary fixture hook, and the example preflight opt-out. [`composed_env_registry`]
+//! per-host concurrency limit, media-tagger's binary override, the user-scope
+//! config/cache dir seams, the progress debug sink, and the test/example-only
+//! isolation roots and self-binary fixture hook. [`composed_env_registry`]
 //! is what the runtime root renders:
 //! conductor's table first (design B1 ordering), this crate's beside it,
 //! and the `mediapm-cli` clap readers when the `cli` feature is on, all

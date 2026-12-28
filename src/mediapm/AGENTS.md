@@ -27,12 +27,12 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 
 | Document | Owner | Purpose |
 | --- | --- | --- |
-| `mediapm.ncl` | User | Media/hierarchy/tools/runtime (mediapm-owned v18) |
+| `mediapm.ncl` | User | Media/hierarchy/tools/runtime (mediapm-owned v20) |
 | `mediapm.conductor.ncl` | User | Intent; no reconcile save |
 | `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
 | `state.json` | Machine | Files/tool deployments |
 
-Top-level `version` on all; mediapm v18 via Nickel migrations (`config/versions/`). Runtime splits into `runtime.mediapm` (auth/materialization/metadata cache TTL), `runtime.cas`, `runtime.conductor`; no `runtime.tools`. Auth: `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`), file at `paths.mediapm_auth_file`. Paths use `mediapm_*` + shared `conductor_cache_dir`; reject `conductor_dir`. `save` default `"auto"` (`config/output_types.rs`); see `state-and-versioning.instructions.md`.
+Top-level `version` on all; mediapm v20 via Nickel migrations (`config/versions/`). Runtime splits into `runtime.mediapm` (auth/materialization/metadata cache TTL), `runtime.cas`, `runtime.conductor`; no `runtime.tools`. Auth: `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`), file at `paths.mediapm_auth_file`. Paths use `mediapm_*` + shared `conductor_cache_dir`; reject `conductor_dir`. `save` default `"auto"` (`config/output_types.rs`); see `state-and-versioning.instructions.md`.
 
 Only workspace-scope settings enter workspace documents. User-scope settings use `dirs::config_dir()/mediapm/config.json` (generated when missing, integer `version`), `MEDIAPM_USER_*`, or `--user-*`; names carry `user_`, precedence CLI > env > JSON (`config/user_config.rs`).
 

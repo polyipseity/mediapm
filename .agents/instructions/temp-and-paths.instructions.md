@@ -28,7 +28,7 @@ A `mediapm-output-*` root holding a CAS store may be removed once the last `File
 
 ## Janitor contract
 
-Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env. Sweep depth-1 `mediapm-*` only, never `<os-cache>/mediapm/cache/`.
+Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env. Sweep depth-1 `mediapm-*` only; never the legacy `<os-cache>/mediapm/cache/` user cache layout (migration-only cleanup).
 
 - `--dry-run`: `would remove:` lines + count, exit 0. Real run probes first; surviving probe -> stderr + exit 1, no removals. Else clears readonly (30 tries, 100 ms in `.ps1`; `.sh` no retry), prints `removed:` lines + count; survivor -> `failed to remove: <path>`, continue, exit 1 with count.
 - No matches: `no mediapm temp directories found`, exit 0. Unknown arg/bad root: stderr, exit 1.

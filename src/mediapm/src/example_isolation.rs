@@ -1,6 +1,11 @@
 //! Isolation helpers for `mediapm` examples and examples-as-tests.
 //!
-//! Sets `MEDIAPM_EXAMPLE_*` env overrides to [`mediapm_utils::temp`] directories.
+//! Sets `MEDIAPM_EXAMPLE_*` env overrides to [`mediapm_utils::temp`] directories
+//! and also overrides the real user-scope env vars (`MEDIAPM_USER_CACHE_DIR`,
+//! `MEDIAPM_USER_CONFIG_DIR`) so isolated runs never touch real OS user dirs.
+//! Explicit `cargo run --example` runs (no guard) resolve the real OS user cache
+//! unless `MEDIAPM_EXAMPLE_CACHE_ROOT` is set; the real user config/cache dirs
+//! are then resolved from platform dirs or the real `MEDIAPM_USER_*` env vars.
 //! See `.agents/instructions/temp-and-paths.instructions.md`.
 
 use std::ffi::OsString;

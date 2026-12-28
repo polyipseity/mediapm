@@ -376,14 +376,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (19 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 19"
+        mod_source.contains("current_version = (20 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 20"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
         ),
-        "mod.ncl must export supported_versions through 19"
+        "mod.ncl must export supported_versions through 20"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,19 +391,19 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v19_migration.validate_document_v19"),
+        mod_source.contains("validate_document = v20_migration.validate_document_v20"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v19_migration.envelope_contract_v19"),
+        mod_source.contains("envelope_contract = v20_migration.envelope_contract_v20"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("import \"v18.ncl\""),
-        "mod.ncl must import the v18 version file by relative name"
+        mod_source.contains("import \"v19.ncl\""),
+        "mod.ncl must import the v19 version file by relative name"
     );
     assert!(
-        mod_source.contains("import \"v19.ncl\""),
+        mod_source.contains("import \"v20.ncl\""),
         "mod.ncl must import the active version file by relative name"
     );
     assert!(
