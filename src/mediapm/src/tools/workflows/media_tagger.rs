@@ -1359,6 +1359,10 @@ mod tests {
     /// Absent step keys inherit media values independently. Per-key step wins even when the
     /// media value is the default or non-default.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "data-driven matrix covers 7 keys x 4 intents x source modes"
+    )]
     fn build_media_tagger_metadata_inputs_step_wins_per_key_for_all_intent_forms() {
         fn source_with(key: &str, value: &str) -> MediaIdentifiers {
             let mut source = MediaIdentifiers::default();
@@ -1383,7 +1387,7 @@ mod tests {
             }
             source
         }
-        fn source_value<'a>(source: &'a MediaIdentifiers, key: &str) -> String {
+        fn source_value(source: &MediaIdentifiers, key: &str) -> String {
             match key {
                 "musicbrainz_recording_id" => source.musicbrainz_recording_id.as_str(),
                 "musicbrainz_release_id" => source.musicbrainz_release_id.as_str(),

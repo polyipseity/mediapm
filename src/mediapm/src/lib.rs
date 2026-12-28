@@ -1712,6 +1712,10 @@ mod tests {
         );
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "stale-layout cleanup matrix is clearer as one linear fixture/assertion block"
+    )]
     fn assert_stale_nested_schema_cleanup(
         mediapm_dir: &std::path::Path,
         conductor_dir: &std::path::Path,
@@ -1852,6 +1856,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "export tree/idempotency assertions are linear and easier to audit in one place"
+    )]
     fn export_json_schemas_writes_expected_files_idempotently() {
         let dir = mediapm_utils::temp::output_dir().expect("schema dir");
         let mediapm_dir = dir.path().join("mediapm");

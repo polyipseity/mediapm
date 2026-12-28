@@ -2805,14 +2805,14 @@ mod tests {
     /// back losslessly. Absence is preserved.
     #[test]
     fn v15_v16_round_trip_preserves_step_output_enabled() {
-        let source = r#"{
+        let source = r"{
   version = 15,
   runtime = {
     conductor = {
       step_outputs = { save = false, retention_seconds = null },
     },
   },
-}"#;
+}";
         let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
             serde_json::Value,
         >(source, 16, "configuration document")
@@ -2827,14 +2827,14 @@ mod tests {
 
         let back =
             crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-                r#"{
+                r"{
   version = 16,
   runtime = {
     conductor = {
       step_outputs = { enabled = true, retention_seconds = 30 },
     },
   },
-}"#,
+}",
                 15,
                 "configuration document",
             )

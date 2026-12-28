@@ -5896,6 +5896,10 @@ mod tests {
     /// Finalizing snapshot while it is parked, and counting the source before
     /// the probe would record items (1, 1).
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "synchronization test keeps the fetch/park/observe sequence in one place"
+    )]
     async fn checksum_runs_after_the_stream_and_before_the_phase_finishes() {
         use std::sync::Mutex as StdMutex;
         use std::sync::mpsc;
