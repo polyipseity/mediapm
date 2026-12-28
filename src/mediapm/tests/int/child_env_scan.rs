@@ -192,7 +192,7 @@ fn early_env_command(root: &Path, extra_args: &[&str]) -> std::process::Command 
         "MEDIAPM_DIR",
         "MEDIAPM_ENV_FILE",
         "MEDIAPM_ENV_GENERATED_FILE",
-        "MEDIAPM_USER_CONFIG_FILE",
+        "MEDIAPM_USER_CONFIG_DIR",
         "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS",
         "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS",
         "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS",

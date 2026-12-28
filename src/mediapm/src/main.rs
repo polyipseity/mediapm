@@ -836,7 +836,7 @@ async fn main_cli() -> anyhow::Result<()> {
                             &[
                                 (
                                     "user_cache_dir",
-                                    &status.user_tool_cache_dir.display() as &dyn std::fmt::Display,
+                                    &status.user_cache_dir.display() as &dyn std::fmt::Display,
                                 ),
                                 ("store_dir", &status.store_dir.display()),
                                 ("index", &status.index.display()),
@@ -2143,7 +2143,7 @@ mod tests {
         .expect("seed config");
 
         let guards = [
-            EnvRestore("MEDIAPM_USER_CONFIG_FILE", std::env::var_os("MEDIAPM_USER_CONFIG_FILE")),
+            EnvRestore("MEDIAPM_USER_CONFIG_DIR", std::env::var_os("MEDIAPM_USER_CONFIG_DIR")),
             EnvRestore(
                 "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS",
                 std::env::var_os("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS"),
@@ -2155,7 +2155,7 @@ mod tests {
         ];
         // SAFETY: the env lock is held and every guard restores its variable.
         unsafe {
-            std::env::set_var("MEDIAPM_USER_CONFIG_FILE", &path);
+            std::env::set_var("MEDIAPM_USER_CONFIG_DIR", path.parent().expect("config dir"));
             std::env::set_var("MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS", "11");
             std::env::set_var("MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS", "21");
         }
@@ -2672,7 +2672,7 @@ mod tests {
         );
     }
 
-    /// The user tool-cache root is a run-wide option, so it is accepted before the
+    /// The user cache root is a run-wide option, so it is accepted before the
     /// subcommand and reaches the resolved runtime storage unchanged.
     ///
     /// A test-only hook was rejected: the value the CLI parses here is the
@@ -2680,14 +2680,10 @@ mod tests {
     /// already honors, so the flag closes a real CLI/API parity gap instead of
     /// adding a second isolation mechanism.
     #[test]
-    fn the_user_tool_cache_dir_option_is_accepted_before_the_subcommand() {
-        let parsed = Cli::try_parse_from([
-            "mediapm",
-            "--user-tool-cache-dir",
-            "/tmp/mediapm-tool-cache",
-            "sync",
-        ])
-        .expect("--user-tool-cache-dir must parse ahead of the subcommand");
+    fn the_user_cache_dir_option_is_accepted_before_the_subcommand() {
+        let parsed =
+            Cli::try_parse_from(["mediapm", "--user-cache-dir", "/tmp/mediapm-tool-cache", "sync"])
+                .expect("--user-cache-dir must parse ahead of the subcommand");
         assert_eq!(
             parsed.user_cache_dir.as_deref(),
             Some(std::path::Path::new("/tmp/mediapm-tool-cache")),
@@ -2989,7 +2985,7 @@ mod tests {
     /// The env form is the same lever as the flag, so a scripted run can
     /// isolate its cache without spelling the argument.
     #[test]
-    fn the_user_tool_cache_dir_env_is_the_same_lever_as_the_flag() {
+    fn the_user_cache_dir_env_is_the_same_lever_as_the_flag() {
         // `try_parse_from` reads the process environment for `env = "..."`,
         // so this asserts the arg definition carries the variable name rather
         // than mutating process state: setting a process-wide var from a unit
@@ -2997,26 +2993,26 @@ mod tests {
         let env = Cli::command()
             .get_arguments()
             .find(|arg| arg.get_id().as_str() == "user_cache_dir")
-            .expect("the definition declares a user-tool-cache-dir argument")
+            .expect("the definition declares a user-cache-dir argument")
             .get_env()
             .map(|env| env.to_string_lossy().into_owned());
         assert_eq!(
             env.as_deref(),
-            Some("MEDIAPM_USER_TOOL_CACHE_DIR"),
+            Some("MEDIAPM_USER_CACHE_DIR"),
             "the option must read the documented environment variable"
         );
     }
 
-    /// The user config file is a run-wide option accepted before the subcommand.
+    /// The user config dir is a run-wide option accepted before the subcommand.
     #[test]
-    fn the_user_config_file_option_is_accepted_before_the_subcommand() {
+    fn the_user_config_dir_option_is_accepted_before_the_subcommand() {
         let parsed =
-            Cli::try_parse_from(["mediapm", "--user-config-file", "/tmp/config.json", "sync"])
-                .expect("--user-config-file must parse ahead of the subcommand");
+            Cli::try_parse_from(["mediapm", "--user-config-dir", "/tmp/config.json", "sync"])
+                .expect("--user-config-dir must parse ahead of the subcommand");
         assert_eq!(
             parsed.user_config_dir.as_deref(),
             Some(std::path::Path::new("/tmp/config.json")),
-            "the parsed value must be the path the caller named"
+            "the parsed value must be the directory the caller named"
         );
     }
 }

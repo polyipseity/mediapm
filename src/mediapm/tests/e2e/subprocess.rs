@@ -2,10 +2,10 @@
 //!
 //! Both subprocess suites in this directory go through [`run_sync`] or
 //! [`run_tool_sync`], so the isolation a child process needs is stated once:
-//! `--user-tool-cache-dir <cache_home>` puts the tool download cache inside the
-//! test's own directory, `MEDIAPM_USER_CONFIG_FILE` puts the user-scope JSON
-//! config beside it so a run never reads or generates the real user document,
-//! and every ambient `MEDIAPM_*` variable is removed so a `MEDIAPM_ROOT` or
+//! `--user-cache-dir <cache_home>` puts the user cache inside the test's own
+//! directory, `MEDIAPM_USER_CONFIG_DIR` points the user-scope config dir at it
+//! so a run never reads or generates the real user document, and every ambient
+//! `MEDIAPM_*` variable is removed so a `MEDIAPM_ROOT` or
 //! `MEDIAPM_PROGRESS_DEBUG` in the test process cannot steer the child. `PATH`
 //! and the rest of the environment are left alone so the binary resolves the
 //! same tools it normally would.
@@ -43,7 +43,7 @@ pub(crate) fn run_conductor(workspace: &Path, cache_home: &Path, args: &[&str]) 
 fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: bool) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mediapm"));
     command.arg("--root").arg(workspace);
-    command.arg("--user-tool-cache-dir").arg(cache_home);
+    command.arg("--user-cache-dir").arg(cache_home);
     command.args(subcommand);
     if no_progress {
         command.arg("--no-progress");
@@ -54,8 +54,8 @@ fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: 
         }
     }
     // Set after the sweep: the user-scope config is a real per-user document,
-    // so the child gets a throwaway one inside the test's cache directory.
-    command.env("MEDIAPM_USER_CONFIG_FILE", cache_home.join("user-config.json"));
+    // so the child gets a throwaway config dir inside the test's cache directory.
+    command.env("MEDIAPM_USER_CONFIG_DIR", cache_home);
     command.output().expect("mediapm binary should run")
 }
 
