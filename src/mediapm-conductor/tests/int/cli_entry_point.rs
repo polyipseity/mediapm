@@ -454,9 +454,11 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
     let output_arg = output.to_str().expect("output path is utf-8");
 
     // Old-layout stale files plus unknown files that must be preserved.
+    std::fs::create_dir_all(output.join("config")).unwrap();
     std::fs::create_dir_all(output.join("versions")).unwrap();
     std::fs::create_dir_all(output.join("tools")).unwrap();
     std::fs::create_dir_all(output.join("shared")).unwrap();
+    std::fs::write(output.join("config/mod.ncl"), "old renamed config dir").unwrap();
     std::fs::write(output.join("mod.ncl"), "old root").unwrap();
     std::fs::write(output.join("v13.ncl"), "old flat").unwrap();
     std::fs::write(output.join("versions/v13.ncl"), "old fragment").unwrap();
@@ -475,19 +477,23 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
     assert!(run.success, "export-schemas failed; stderr: {}", run.stderr);
 
     // Expected files are written with the exact embedded source content (banner-stamped).
+    // Contract source keys stay as `config/mod.ncl` and `config/vN.ncl`; export
+    // renames the directory to `conductor-config/`.
     let conductor_sources: std::collections::BTreeMap<&str, &str> =
         mediapm_conductor::config::versions::contract_sources().iter().copied().collect();
-    let mut expected: Vec<String> = conductor_sources.keys().map(|n| (*n).to_string()).collect();
+    let mut expected: Vec<(String, String)> = conductor_sources
+        .iter()
+        .map(|(name, source)| {
+            (name.replacen("config/", "conductor-config/", 1), (*source).to_owned())
+        })
+        .collect();
     expected.sort();
-    for name in &expected {
+    for (name, source) in &expected {
         let bytes =
             std::fs::read(output.join(name)).unwrap_or_else(|e| panic!("conductor {name}: {e}"));
         let text = std::str::from_utf8(&bytes).expect("utf8");
-        let expected_text = format!(
-            "{}{}",
-            mediapm_utils::generated::GENERATED_FILE_BANNER,
-            conductor_sources.get(name.as_str()).expect("source")
-        );
+        let expected_text =
+            format!("{}{}", mediapm_utils::generated::GENERATED_FILE_BANNER, source);
         assert_eq!(text, expected_text, "{name}");
     }
 
@@ -497,11 +503,12 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
         assert!(output.join(&name).is_file(), "missing {name}");
     }
     for version in 1..=7 {
-        let name = format!("state/v{version}.schema.json");
+        let name = format!("conductor-state/v{version}.schema.json");
         assert!(output.join(&name).is_file(), "missing {name}");
     }
 
     // Stale old-layout NCL files removed.
+    assert!(!output.join("config").exists(), "old renamed config dir pruned");
     assert!(!output.join("mod.ncl").exists());
     assert!(!output.join("v13.ncl").exists());
     assert!(!output.join("versions/v13.ncl").exists());
@@ -521,7 +528,7 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
     #[cfg(unix)]
     let inode = {
         use std::os::unix::fs::MetadataExt as _;
-        std::fs::metadata(output.join("config/v13.ncl")).expect("meta").ino()
+        std::fs::metadata(output.join("conductor-config/v13.ncl")).expect("meta").ino()
     };
     let run2 = run_binary(&[
         "--no-use-instance-key-secret",
@@ -534,7 +541,8 @@ fn export_schemas_removes_stale_old_layout_preserves_unknown_and_is_idempotent()
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let inode2 = std::fs::metadata(output.join("config/v13.ncl")).expect("meta").ino();
+        let inode2 =
+            std::fs::metadata(output.join("conductor-config/v13.ncl")).expect("meta").ino();
         assert_eq!(inode2, inode, "unchanged export must not rewrite");
     }
 }
