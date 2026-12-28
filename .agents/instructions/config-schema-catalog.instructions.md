@@ -36,3 +36,9 @@ This repository has several config/schema layers. Names, titles, descriptions, a
 - Exemptions (explicit): CAS metadata snapshots (`metadata-v3.json`) omit `$schema` by CAS semantic ownership contract; tool-produced outputs (`report.json`, yt-dlp `info.json`, etc.) are not mediapm-owned JSON contracts unless explicitly wired.
 - User config/cache files and their adjacent schemas are created/migrated on use. `global path` is side-effect free. Demos use isolated roots.
 - Auto-migrate when possible. Order: migrate data, write new schema file/version, remove old schema file/version. Never leave stale schema files after a successful migration.
+
+## Media-tagger identifier config semantics
+
+- Seven identifier keys: `musicbrainz_recording_id`, `musicbrainz_release_id`, `musicbrainz_release_group_id`, `musicbrainz_track_id`, `isrc`, `discid`, `iswc`.
+- Effective defaults when neither media `identifiers` nor the media-tagger step option sets a key: `musicbrainz_recording_id` is `required`; the other six are `infer`. Absent inputs inject no literals; sandbox parsing applies those defaults.
+- Precedence is per key: a media-tagger step option wins over the media `identifiers` value for the same key (`none`, `infer`, `required`, or an explicit value). Each absent step key inherits the media `identifiers` value independently, even when the media value is default or non-default. Behavior unchanged.

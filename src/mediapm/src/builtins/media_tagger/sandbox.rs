@@ -652,4 +652,137 @@ mod tests {
             "message gives replacement guidance: {message}"
         );
     }
+
+    /// Neither media identifiers nor step options set a key: sandbox parsing applies
+    /// effective defaults (recording required, others infer) and absent inputs inject no literals.
+    #[test]
+    fn parse_media_identifiers_applies_effective_defaults_when_all_seven_keys_are_absent() {
+        let identifiers = parse_media_identifiers(&BTreeMap::new()).expect("defaults parse");
+        let expected = crate::config::MediaIdentifiers::default();
+        assert_eq!(
+            identifiers.musicbrainz_recording_id, expected.musicbrainz_recording_id,
+            "effective default for musicbrainz_recording_id must be required"
+        );
+        assert_eq!(
+            identifiers.musicbrainz_release_id, expected.musicbrainz_release_id,
+            "effective default for musicbrainz_release_id must be infer"
+        );
+        assert_eq!(
+            identifiers.musicbrainz_release_group_id, expected.musicbrainz_release_group_id,
+            "effective default for musicbrainz_release_group_id must be infer"
+        );
+        assert_eq!(
+            identifiers.musicbrainz_track_id, expected.musicbrainz_track_id,
+            "effective default for musicbrainz_track_id must be infer"
+        );
+        assert_eq!(identifiers.isrc, expected.isrc, "effective default for isrc must be infer");
+        assert_eq!(
+            identifiers.discid, expected.discid,
+            "effective default for discid must be infer"
+        );
+        assert_eq!(identifiers.iswc, expected.iswc, "effective default for iswc must be infer");
+        assert_eq!(identifiers.musicbrainz_recording_id.as_str().as_str(), "required");
+        assert_eq!(identifiers.musicbrainz_release_id.as_str().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_release_group_id.as_str().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_track_id.as_str().as_str(), "infer");
+        assert_eq!(identifiers.isrc.as_str().as_str(), "infer");
+        assert_eq!(identifiers.discid.as_str().as_str(), "infer");
+        assert_eq!(identifiers.iswc.as_str().as_str(), "infer");
+
+        // The full options path also applies the same defaults when absent.
+        let options = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert_eq!(options.identifiers, expected);
+    }
+
+    /// Sandbox parsing honors the resolved per-key value for all seven keys and all intent forms
+    /// (none/infer/required/explicit). Absent keys keep defaults independently, so a step-resolved
+    /// value wins for its key while other keys inherit their own values/defaults.
+    #[test]
+    fn parse_media_identifiers_parses_all_intent_forms_for_all_seven_keys_independently() {
+        let cases: [(&str, &str); 7] = [
+            ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
+            ("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555"),
+            ("musicbrainz_release_group_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            ("musicbrainz_track_id", "12345678-1234-1234-1234-1234567890ab"),
+            ("isrc", "USRC17607839"),
+            ("discid", "XzPS7vW.HPHsYemQh0HBUGr8vuU-"),
+            ("iswc", "T-345.246.800-1"),
+        ];
+        let all_keys = cases.map(|(key, _)| key);
+        let defaults = crate::config::MediaIdentifiers::default();
+
+        for (key, explicit_value) in cases {
+            for value in ["none", "infer", "required", explicit_value] {
+                let mut args = BTreeMap::new();
+                args.insert(key.to_string(), value.to_string());
+                let identifiers = parse_media_identifiers(&args)
+                    .unwrap_or_else(|error| panic!("parse '{key}'='{value}': {error}"));
+                let actual = match key {
+                    "musicbrainz_recording_id" => identifiers.musicbrainz_recording_id.as_str(),
+                    "musicbrainz_release_id" => identifiers.musicbrainz_release_id.as_str(),
+                    "musicbrainz_release_group_id" => {
+                        identifiers.musicbrainz_release_group_id.as_str()
+                    }
+                    "musicbrainz_track_id" => identifiers.musicbrainz_track_id.as_str(),
+                    "isrc" => identifiers.isrc.as_str(),
+                    "discid" => identifiers.discid.as_str(),
+                    "iswc" => identifiers.iswc.as_str(),
+                    other => panic!("unknown key {other}"),
+                };
+                assert_eq!(
+                    actual.as_str(),
+                    value,
+                    "sandbox parsing must keep the resolved value for '{key}'"
+                );
+
+                // Absent keys keep defaults independently.
+                for other_key in all_keys {
+                    if other_key == key {
+                        continue;
+                    }
+                    let (actual_other, default_other) = match other_key {
+                        "musicbrainz_recording_id" => (
+                            identifiers.musicbrainz_recording_id.as_str(),
+                            defaults.musicbrainz_recording_id.as_str(),
+                        ),
+                        "musicbrainz_release_id" => (
+                            identifiers.musicbrainz_release_id.as_str(),
+                            defaults.musicbrainz_release_id.as_str(),
+                        ),
+                        "musicbrainz_release_group_id" => (
+                            identifiers.musicbrainz_release_group_id.as_str(),
+                            defaults.musicbrainz_release_group_id.as_str(),
+                        ),
+                        "musicbrainz_track_id" => (
+                            identifiers.musicbrainz_track_id.as_str(),
+                            defaults.musicbrainz_track_id.as_str(),
+                        ),
+                        "isrc" => (identifiers.isrc.as_str(), defaults.isrc.as_str()),
+                        "discid" => (identifiers.discid.as_str(), defaults.discid.as_str()),
+                        "iswc" => (identifiers.iswc.as_str(), defaults.iswc.as_str()),
+                        other => panic!("unknown key {other}"),
+                    };
+                    assert_eq!(
+                        actual_other, default_other,
+                        "absent key '{other_key}' must keep its default when '{key}' is set"
+                    );
+                }
+            }
+        }
+
+        // Mixed: each key gets its own resolved value; absent keys are not injected.
+        let mut args = BTreeMap::new();
+        args.insert("musicbrainz_recording_id".to_string(), "none".to_string());
+        args.insert("isrc".to_string(), "GBAYE0000351".to_string());
+        args.insert("iswc".to_string(), "required".to_string());
+        let identifiers = parse_media_identifiers(&args).expect("mixed parse");
+        assert_eq!(identifiers.musicbrainz_recording_id.as_str(), "none");
+        assert_eq!(identifiers.isrc.as_str(), "GBAYE0000351");
+        assert_eq!(identifiers.iswc.as_str(), "required");
+        assert_eq!(identifiers.musicbrainz_release_id.as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_release_group_id.as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_track_id.as_str(), "infer");
+        assert_eq!(identifiers.discid.as_str(), "infer");
+    }
 }

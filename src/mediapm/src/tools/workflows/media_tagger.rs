@@ -364,6 +364,15 @@ pub(crate) fn synthesize_media_tagger_step(
 /// producer. Nothing here renders a command, because the tool spec owns the
 /// command template and the payload tool reads the rendered inputs inside the
 /// sandbox.
+///
+/// Identifier precedence is per key across all seven identifier fields. A step
+/// option wins over the media `identifiers` value for the same key (`none`,
+/// `infer`, `required`, or an explicit value). Each absent step key inherits the
+/// media `identifiers` value independently. When neither the media `identifiers`
+/// nor the step option sets a key, the effective default is
+/// `musicbrainz_recording_id=required` and the other six identifier keys
+/// `infer`; absent inputs are not injected and sandbox parsing applies those
+/// defaults.
 fn build_media_tagger_metadata_inputs(
     step: &MediaStep,
     input_binding: &str,
@@ -1236,6 +1245,255 @@ mod tests {
             Some(&mediapm_conductor::InputBinding::String("not-a-mbid".to_string())),
             "synthesis must not swallow invalid step option values; sandbox parsing validates them"
         );
+    }
+
+    /// Neither media identifiers nor step options set a key: the workflow emits no
+    /// identifier input (absent inputs do not inject literals). Effective defaults are
+    /// recording=required and the other six=infer, which sandbox parsing applies.
+    #[test]
+    fn build_media_tagger_metadata_inputs_omits_all_seven_identifier_keys_when_unset() {
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "/workspace/cache/media-tagger",
+            &MediaIdentifiers::default(),
+        );
+        let keys = [
+            "musicbrainz_recording_id",
+            "musicbrainz_release_id",
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ];
+        for key in keys {
+            assert!(
+                !inputs.contains_key(key),
+                "neither source nor step set '{key}'; workflow must not inject a literal default"
+            );
+        }
+        let defaults = MediaIdentifiers::default();
+        assert_eq!(
+            defaults.musicbrainz_recording_id.as_str().as_str(),
+            "required",
+            "effective default for musicbrainz_recording_id"
+        );
+        for (name, value) in [
+            ("musicbrainz_release_id", defaults.musicbrainz_release_id.as_str()),
+            ("musicbrainz_release_group_id", defaults.musicbrainz_release_group_id.as_str()),
+            ("musicbrainz_track_id", defaults.musicbrainz_track_id.as_str()),
+            ("isrc", defaults.isrc.as_str()),
+            ("discid", defaults.discid.as_str()),
+            ("iswc", defaults.iswc.as_str()),
+        ] {
+            assert_eq!(value.as_str(), "infer", "effective default for {name}");
+        }
+    }
+
+    /// Step option wins per key for none/infer/required/explicit values, across all seven keys.
+    /// Absent step keys inherit media values independently. Per-key step wins even when the
+    /// media value is the default or non-default.
+    #[test]
+    fn build_media_tagger_metadata_inputs_step_wins_per_key_for_all_intent_forms() {
+        fn source_with(key: &str, value: &str) -> MediaIdentifiers {
+            let mut source = MediaIdentifiers::default();
+            match key {
+                "musicbrainz_recording_id" => {
+                    source.musicbrainz_recording_id = value.parse().expect("recording id intent");
+                }
+                "musicbrainz_release_id" => {
+                    source.musicbrainz_release_id = value.parse().expect("release id intent");
+                }
+                "musicbrainz_release_group_id" => {
+                    source.musicbrainz_release_group_id =
+                        value.parse().expect("release group id intent");
+                }
+                "musicbrainz_track_id" => {
+                    source.musicbrainz_track_id = value.parse().expect("track id intent");
+                }
+                "isrc" => source.isrc = value.parse().expect("isrc intent"),
+                "discid" => source.discid = value.parse().expect("discid intent"),
+                "iswc" => source.iswc = value.parse().expect("iswc intent"),
+                other => panic!("unknown identifier key: {other}"),
+            }
+            source
+        }
+        fn source_value<'a>(source: &'a MediaIdentifiers, key: &str) -> String {
+            match key {
+                "musicbrainz_recording_id" => source.musicbrainz_recording_id.as_str(),
+                "musicbrainz_release_id" => source.musicbrainz_release_id.as_str(),
+                "musicbrainz_release_group_id" => source.musicbrainz_release_group_id.as_str(),
+                "musicbrainz_track_id" => source.musicbrainz_track_id.as_str(),
+                "isrc" => source.isrc.as_str(),
+                "discid" => source.discid.as_str(),
+                "iswc" => source.iswc.as_str(),
+                other => panic!("unknown identifier key: {other}"),
+            }
+        }
+        fn string_input(
+            inputs: &BTreeMap<String, mediapm_conductor::InputBinding>,
+            key: &str,
+        ) -> Option<String> {
+            match inputs.get(key) {
+                Some(mediapm_conductor::InputBinding::String(value)) => Some(value.clone()),
+                Some(mediapm_conductor::InputBinding::Vec(_)) => {
+                    panic!("expected string for {key}")
+                }
+                None => None,
+            }
+        }
+
+        let explicit_by_key: [(&str, &str, &str); 7] = [
+            (
+                "musicbrainz_recording_id",
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+                "11111111-2222-3333-4444-555555555555",
+            ),
+            (
+                "musicbrainz_release_id",
+                "11111111-2222-3333-4444-555555555555",
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+            (
+                "musicbrainz_release_group_id",
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+            ),
+            (
+                "musicbrainz_track_id",
+                "12345678-1234-1234-1234-1234567890ab",
+                "99999999-8888-7777-6666-555555555555",
+            ),
+            ("isrc", "USRC17607839", "GBAYE0000351"),
+            ("discid", "XzPS7vW.HPHsYemQh0HBUGr8vuU-", "Abc12345"),
+            ("iswc", "T-345.246.800-1", "T-123.456.789-0"),
+        ];
+        let all_keys = explicit_by_key.map(|(key, _, _)| key);
+
+        for (key, explicit_value, alt_explicit_value) in explicit_by_key {
+            let default_value = source_value(&MediaIdentifiers::default(), key);
+            let non_default_source_values = ["none", "infer", "required", alt_explicit_value]
+                .into_iter()
+                .filter(|value| *value != default_value)
+                .collect::<Vec<_>>();
+            let step_values = ["none", "infer", "required", explicit_value];
+
+            for step_value in step_values {
+                // Step wins when media value is the default.
+                let default_source = MediaIdentifiers::default();
+                let step = MediaStep {
+                    tool: MediaStepTool::MediaTagger,
+                    input_variants: vec![],
+                    output_variants: BTreeMap::new(),
+                    options: BTreeMap::from([(
+                        key.to_string(),
+                        TransformInputValue::String(step_value.to_string()),
+                    )]),
+                };
+                let inputs =
+                    build_media_tagger_metadata_inputs(&step, "input", "/cache", &default_source);
+                assert_eq!(
+                    string_input(&inputs, key).as_deref(),
+                    Some(step_value),
+                    "step option must win for '{key}' when media value is default ({default_value}) and step sets '{step_value}'"
+                );
+
+                // Step wins when media value is non-default.
+                for source_value in &non_default_source_values {
+                    let source = source_with(key, source_value);
+                    let inputs =
+                        build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+                    assert_eq!(
+                        string_input(&inputs, key).as_deref(),
+                        Some(step_value),
+                        "step option must win for '{key}' when media value is non-default ('{source_value}') and step sets '{step_value}'"
+                    );
+                }
+            }
+
+            // Absent step key inherits a non-default media value independently.
+            let source =
+                source_with(key, if default_value == "infer" { "required" } else { "infer" });
+            let inherited_value = source_value(&source, key);
+            let step = MediaStep {
+                tool: MediaStepTool::MediaTagger,
+                input_variants: vec![],
+                output_variants: BTreeMap::new(),
+                options: BTreeMap::new(),
+            };
+            let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+            assert_eq!(
+                string_input(&inputs, key).as_deref(),
+                Some(inherited_value.as_str()),
+                "absent step key '{key}' must inherit non-default media value"
+            );
+            for other_key in all_keys {
+                if other_key == key {
+                    continue;
+                }
+                let other_default = source_value(&MediaIdentifiers::default(), other_key);
+                if other_default == source_value(&source, other_key) {
+                    assert!(
+                        !inputs.contains_key(other_key),
+                        "unrelated default key '{other_key}' must remain absent when only '{key}' is set"
+                    );
+                }
+            }
+        }
+
+        // Mixed: each absent step key inherits its own media value, and each set step key wins.
+        let source = MediaIdentifiers {
+            musicbrainz_recording_id: "none".parse().expect("intent"),
+            musicbrainz_release_id: "11111111-2222-3333-4444-555555555555".parse().expect("intent"),
+            musicbrainz_release_group_id: "required".parse().expect("intent"),
+            musicbrainz_track_id: "12345678-1234-1234-1234-1234567890ab".parse().expect("intent"),
+            isrc: "USRC17607839".parse().expect("intent"),
+            discid: "none".parse().expect("intent"),
+            iswc: "required".parse().expect("intent"),
+        };
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::from([
+                (
+                    "musicbrainz_recording_id".to_string(),
+                    TransformInputValue::String("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string()),
+                ),
+                (
+                    "musicbrainz_release_group_id".to_string(),
+                    TransformInputValue::String("infer".to_string()),
+                ),
+                ("isrc".to_string(), TransformInputValue::String("none".to_string())),
+                ("iswc".to_string(), TransformInputValue::String("T-345.246.800-1".to_string())),
+            ]),
+        };
+        let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
+        // Step wins per key (even when media value is non-default).
+        assert_eq!(
+            string_input(&inputs, "musicbrainz_recording_id").as_deref(),
+            Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
+        );
+        assert_eq!(string_input(&inputs, "musicbrainz_release_group_id").as_deref(), Some("infer"));
+        assert_eq!(string_input(&inputs, "isrc").as_deref(), Some("none"));
+        assert_eq!(string_input(&inputs, "iswc").as_deref(), Some("T-345.246.800-1"));
+        // Absent step keys inherit media values independently.
+        assert_eq!(
+            string_input(&inputs, "musicbrainz_release_id").as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        assert_eq!(
+            string_input(&inputs, "musicbrainz_track_id").as_deref(),
+            Some("12345678-1234-1234-1234-1234567890ab")
+        );
+        assert_eq!(string_input(&inputs, "discid").as_deref(), Some("none"));
     }
 
     /// R35/R36/R48: the spec declares defaults from constants and never a

@@ -535,7 +535,16 @@ pub fn is_required_identifier_intent<T>(intent: &IdentifierIntent<T>) -> bool {
 /// Flat source-level identifier record.
 ///
 /// Each field is an intent: `none`, `infer`, `required`, or an explicit typed
-/// identifier. Defaults: recording is `required`; all other fields are `infer`.
+/// identifier. Effective defaults when neither media `identifiers` nor a
+/// media-tagger step option sets a key: `musicbrainz_recording_id` is
+/// `required`; the other six (`musicbrainz_release_id`,
+/// `musicbrainz_release_group_id`, `musicbrainz_track_id`, `isrc`, `discid`,
+/// `iswc`) are `infer`. Absent inputs inject no literals; sandbox parsing
+/// applies those defaults.
+///
+/// Precedence is per key: a media-tagger step option wins over the media value
+/// for the same key (`none`, `infer`, `required`, or an explicit value), and
+/// each absent step key inherits the media value independently.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaIdentifiers {
