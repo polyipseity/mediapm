@@ -4812,6 +4812,7 @@ mod tests {
 
     /// All seven identifier keys are inherited when each source intent differs from the tagger default.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn media_tagger_workflow_inherits_all_seven_source_identifier_keys() {
         use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
 

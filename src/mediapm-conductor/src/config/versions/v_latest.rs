@@ -1795,7 +1795,7 @@ mod tests {
         }
     }
 
-    /// A missing external_data `save` defaults to `Saved` through document decode.
+    /// A missing `external_data` `save` defaults to `Saved` through document decode.
     #[test]
     fn external_data_save_defaults_to_saved_on_decode() {
         let hash = mediapm_cas::Hash::from_content(b"external-default");

@@ -35,7 +35,6 @@ fn build_document() -> NickelDocument {
             name: "demo_workflow".into(),
             display_name: Some("Demo Workflow".into()),
             description: Some("A simple demo workflow with an echo step".into()),
-            impure: false,
             steps: vec![WorkflowStepSpec {
                 id: "greeting".into(),
                 tool: "echo@v1".into(),

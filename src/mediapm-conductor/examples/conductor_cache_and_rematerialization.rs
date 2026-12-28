@@ -39,7 +39,6 @@ fn build_document() -> NickelDocument {
                 name: "workflow_a".to_string(),
                 display_name: None,
                 description: Some("no declared outputs".to_string()),
-                impure: false,
                 steps: vec![
                     WorkflowStepSpec {
                         id: "shared_a".to_string(),
@@ -80,7 +79,6 @@ fn build_document() -> NickelDocument {
                 name: "workflow_b".to_string(),
                 display_name: None,
                 description: Some("declares the output its consumer binds".to_string()),
-                impure: false,
                 steps: vec![
                     WorkflowStepSpec {
                         id: "shared_b".to_string(),

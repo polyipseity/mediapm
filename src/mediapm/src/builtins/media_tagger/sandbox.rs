@@ -70,6 +70,7 @@ pub(crate) async fn run_sandbox_media_tagger(
 /// runner has no field for because the retired command mapping used to consume
 /// it ([`RETIRED_COMMAND_OPTIONS`]), when a boolean is neither `true` nor
 /// `false`, or when a number does not parse.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn options_from_args(
     args: &BTreeMap<String, String>,
     input_path: Option<PathBuf>,

@@ -2190,7 +2190,7 @@ mod tests {
     #[test]
     fn v18_v19_round_trip_preserves_tool_runtime_purity() {
         let up = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 19 {
+            r"shared.migrate_to 19 {
   version = 18,
   tools = {
     impure_tool = { runtime = { impure = true } },
@@ -2198,7 +2198,7 @@ mod tests {
     inherited_tool = { runtime = {} },
     no_runtime_tool = {},
   },
-}"#,
+}",
         )
         .expect("v18 tool runtime impure migrates to v19 pure");
         assert_eq!(up["version"], 19);
@@ -2217,14 +2217,14 @@ mod tests {
         assert!(up["tools"]["no_runtime_tool"].get("runtime").is_none());
 
         let down = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 18 (shared.migrate_to 19 {
+            r"shared.migrate_to 18 (shared.migrate_to 19 {
   version = 18,
   tools = {
     impure_tool = { runtime = { impure = true } },
     pure_tool = { runtime = { impure = false } },
     inherited_tool = { runtime = {} },
   },
-})"#,
+})",
         )
         .expect("v19 pure migrates back to v18 impure");
         assert_eq!(down["version"], 18);
@@ -2238,10 +2238,10 @@ mod tests {
         );
 
         let err = super::validate_v19_document(
-            r#"{
+            r"{
   version = 19,
   tools = { t = { runtime = { impure = true } } },
-}"#,
+}",
         )
         .expect_err("v19 must reject tool runtime impure");
         let msg = err.to_string();

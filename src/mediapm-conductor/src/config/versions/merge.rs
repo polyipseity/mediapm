@@ -452,8 +452,8 @@ impl MergeState {
         // than a silent union. Descriptions never merge.
         for (hash, entry) in &source.envelope.external_data {
             if let Some(existing) = self.external_data_sources.get_mut(hash) {
-                if let Some(new_save) = entry.save_mode.clone() {
-                    if let Some(current) = existing.value.clone() {
+                if let Some(new_save) = entry.save_mode {
+                    if let Some(current) = existing.value {
                         match source.rank().cmp(&existing.rank) {
                             Ordering::Less => {
                                 existing.value = Some(new_save);
@@ -492,7 +492,7 @@ impl MergeState {
                     Ranked {
                         rank: source.rank(),
                         path: source.path().to_path_buf(),
-                        value: entry.save_mode.clone(),
+                        value: entry.save_mode,
                     },
                 );
             }

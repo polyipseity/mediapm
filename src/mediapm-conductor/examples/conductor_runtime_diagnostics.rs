@@ -30,7 +30,6 @@ fn build_document() -> NickelDocument {
             name: "diagnostics_demo".into(),
             display_name: None,
             description: Some("Fan-out/fan-in workflow for diagnostics".into()),
-            impure: false,
             steps: vec![
                 WorkflowStepSpec {
                     id: "step_a".into(),
