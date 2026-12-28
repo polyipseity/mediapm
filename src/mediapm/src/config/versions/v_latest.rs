@@ -261,7 +261,8 @@ pub fn resolve_runtime_storage(
         cas: latest.cas,
         conductor: latest.conductor.clone(),
         tools: latest.tools.clone(),
-        cache_root_override: None,
+        user_cache_dir_override: None,
+        user_config_dir_override: None,
         provisioned_tool_ttl_override: None,
         self_binary_dir_override: None,
     }

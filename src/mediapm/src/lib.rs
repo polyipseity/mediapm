@@ -1157,7 +1157,8 @@ pub fn merge_runtime_storage(
             override_value.cas
         },
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
-        cache_root_override: override_value.cache_root_override.clone(),
+        user_cache_dir_override: override_value.user_cache_dir_override.clone(),
+        user_config_dir_override: override_value.user_config_dir_override.clone(),
         provisioned_tool_ttl_override: override_value
             .provisioned_tool_ttl_override
             .or(config_value.provisioned_tool_ttl_override),

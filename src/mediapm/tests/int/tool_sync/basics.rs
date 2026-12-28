@@ -256,7 +256,7 @@ async fn sync_env_paths_contain_payload_segment() -> Result<(), mediapm::MediaPm
 /// Sync registers all five built-in tools in the generated conductor
 /// document.
 ///
-/// Uses an explicit `cache_root_override` so the sync never touches the real
+/// Uses an explicit `user_cache_dir_override` so the sync never touches the real
 /// OS user cache, and asserts the real cache mtime is unchanged (hermetic
 /// isolation regression guard).
 #[tokio::test]
@@ -294,7 +294,7 @@ async fn sync_registers_builtins() -> Result<(), mediapm::MediaPmError> {
             .and_then(|m| m.modified().ok());
     assert_eq!(
         real_cache_mtime, real_cache_mtime_after,
-        "real cache directory must not be modified when cache_root_override is set",
+        "real cache directory must not be modified when user_cache_dir_override is set",
     );
     service.shutdown().await.expect("service shutdown");
     Ok(())

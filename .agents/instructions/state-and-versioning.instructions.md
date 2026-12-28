@@ -49,7 +49,7 @@ One unversioned source of truth per surface; each version in its own `versions/`
 
 ## Config document pattern
 
-- Parse `*Latest` at boundary, resolve defaults; user config plain serde-default values, not `Option<T>` (exceptions `cache_root_override` host fact, `resolved_*` provenance). Version types/`From` in version file, not `config/mod.rs`; boundaries (`from_boundary`, `into_boundary`, merge) in `versions/mod.rs`, no re-export.
+- Parse `*Latest` at boundary, resolve defaults; user config plain serde-default values, not `Option<T>` (exceptions `user_cache_dir_override`/`user_config_dir_override` host facts, `resolved_*` provenance). Version types/`From` in version file, not `config/mod.rs`; boundaries (`from_boundary`, `into_boundary`, merge) in `versions/mod.rs`, no re-export.
 
 ## Nickel conventions
 

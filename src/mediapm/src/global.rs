@@ -78,26 +78,14 @@ pub struct MediaPmGlobalPaths {
 }
 
 impl MediaPmGlobalPaths {
-    /// Builds canonical global paths from one OS cache-base directory.
-    #[must_use]
-    pub fn from_cache_base_dir(cache_base_dir: impl Into<PathBuf>) -> Self {
-        let user_cache_dir = cache_base_dir.into().join("mediapm");
-        let (user_config_dir, _config_file) = default_user_config_paths();
-        Self { user_cache_dir, user_config_dir }
-    }
-
-    /// Builds canonical global paths from one data-base directory.
-    #[must_use]
-    pub fn from_data_base_dir(data_base_dir: impl Into<PathBuf>) -> Self {
-        Self::from_cache_base_dir(data_base_dir)
-    }
-
     /// Builds canonical global paths from one resolved user cache root.
+    ///
+    /// The config dir is left unset until [`Self::resolve_with_overrides`]
+    /// supplies it or [`Self::with_user_config_dir`] is called.
     #[must_use]
     pub fn from_user_cache_dir(user_cache_dir: impl Into<PathBuf>) -> Self {
         let user_cache_dir = user_cache_dir.into();
-        let (user_config_dir, _config_file) = default_user_config_paths();
-        Self { user_cache_dir, user_config_dir }
+        Self { user_cache_dir, user_config_dir: PathBuf::new() }
     }
 
     fn with_user_config_dir(mut self, user_config_dir: PathBuf) -> Self {
@@ -129,71 +117,71 @@ impl MediaPmGlobalPaths {
         Self::resolve_with_overrides(None, None)
     }
 
-    /// Resolves global-directory paths, honoring a caller-supplied cache root.
+    /// Resolves global-directory paths, honoring a caller-supplied user cache dir.
     #[must_use]
-    pub fn resolve(cache_root_override: Option<&Path>) -> Option<Self> {
-        Self::resolve_with_overrides(cache_root_override, None)
+    pub fn resolve(user_cache_dir_override: Option<&Path>) -> Option<Self> {
+        Self::resolve_with_overrides(user_cache_dir_override, None)
     }
 
-    /// Resolves global-directory paths, honoring cache-root and config-dir overrides.
+    /// Resolves global-directory paths, honoring cache-dir and config-dir overrides.
+    ///
+    /// This is side-effect free: it computes paths only.
     #[must_use]
     pub fn resolve_with_overrides(
-        cache_root_override: Option<&Path>,
+        user_cache_dir_override: Option<&Path>,
         user_config_dir_override: Option<&Path>,
     ) -> Option<Self> {
-        let mut paths = match cache_root_override {
+        let mut paths = match user_cache_dir_override {
             Some(root) => Self::from_user_cache_dir(root),
             None => default_mediapm_user_download_cache_root().map(Self::from_user_cache_dir)?,
         };
-        if let Some(dir) = user_config_dir_override {
-            paths = paths.with_user_config_dir(dir.to_path_buf());
-        } else {
-            let (user_config_dir, _file) = default_user_config_paths();
-            paths.user_config_dir = user_config_dir;
-        }
+        let user_config_dir = match user_config_dir_override {
+            Some(dir) => dir.to_path_buf(),
+            None => default_user_config_dir().ok()?,
+        };
+        paths = paths.with_user_config_dir(user_config_dir);
         Some(paths)
     }
 }
 
-fn default_user_config_paths() -> (PathBuf, PathBuf) {
-    let dir = crate::config::user_config::user_config_dir_with(None)
-        .unwrap_or_else(|_| PathBuf::from("mediapm"));
-    let file = dir.join("config.json");
-    (dir, file)
+fn default_user_config_dir() -> Result<PathBuf, crate::config::user_config::UserConfigError> {
+    crate::config::user_config::user_config_dir_with(None)
 }
 
 /// Ensures that the global directory layout exists on disk.
 ///
 /// # Errors
 ///
-/// Returns `std::io::Error` if directory creation fails or the global cache
-/// root cannot be resolved.
+/// Returns `std::io::Error` if directory creation fails or the global user
+/// dirs cannot be resolved.
 pub fn ensure_global_directory_layout(
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
 ) -> Result<(), std::io::Error> {
-    let _ = ensure_global_directory_layout_with_overrides(cache_root_override, None)
+    let _ = ensure_global_directory_layout_with_overrides(user_cache_dir_override, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(())
 }
 
 /// Ensures the global cache layout and user config dir/file exist.
 ///
-/// Cache directories are always created. The user config file is created only
-/// when missing; an existing config is preserved.
+/// Cache directories are always created. Existing user config is preserved but
+/// migrated/re-saved to the current version and schema when present. Cache
+/// indexes are migrated to the current readable envelope immediately and their
+/// adjacent schema files are normalized.
 ///
 /// # Errors
 ///
-/// Returns an error if directory creation fails or the config cannot be
-/// resolved or written.
+/// Returns an error if directory creation fails or the config/cache cannot be
+/// resolved, migrated, or written.
 pub fn ensure_global_directory_layout_with_overrides(
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
 ) -> Result<MediaPmGlobalPaths, anyhow::Error> {
-    let paths =
-        MediaPmGlobalPaths::resolve_with_overrides(cache_root_override, user_config_dir_override)
-            .ok_or_else(|| {
-            anyhow::anyhow!("cannot resolve global cache root or user config directory")
-        })?;
+    let paths = MediaPmGlobalPaths::resolve_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+    .ok_or_else(|| anyhow::anyhow!("cannot resolve global user cache or user config directory"))?;
     migrate_legacy_cache_layout(&paths.user_cache_dir)?;
     std::fs::create_dir_all(paths.tool_cache_store_dir()).map_err(|source| {
         anyhow::anyhow!(
@@ -202,15 +190,24 @@ pub fn ensure_global_directory_layout_with_overrides(
         )
     })?;
     ensure_user_cache_index_schemas(&paths.user_cache_dir)?;
-    crate::config::user_config::load_user_config_at(&paths.user_config_file()).map_err(
-        |error| {
-            anyhow::anyhow!(
-                "initializing user config '{}' failed: {error}",
-                paths.user_config_file().display()
-            )
-        },
-    )?;
+    ensure_user_config_file(&paths.user_config_file())?;
     Ok(paths)
+}
+
+/// Ensures the user config file exists at the current version/schema.
+///
+/// Missing files are generated. Existing files are decoded (fail-fast on
+/// unsupported version/malformed content) and re-saved so the current-version
+/// schema ref and adjacent schema file are present.
+fn ensure_user_config_file(config_file: &Path) -> Result<(), anyhow::Error> {
+    let config = crate::config::user_config::load_user_config_at(config_file).map_err(|error| {
+        anyhow::anyhow!("loading user config '{}' failed: {error}", config_file.display())
+    })?;
+    // Re-save to normalize schema ref / adjacent schema for existing files.
+    crate::config::user_config::save_user_config_at(config_file, &config).map_err(|error| {
+        anyhow::anyhow!("writing user config '{}' failed: {error}", config_file.display())
+    })?;
+    Ok(())
 }
 
 fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
@@ -263,11 +260,63 @@ fn ensure_user_cache_index_schemas(user_cache_dir: &Path) -> Result<(), anyhow::
     ] {
         let index_path = user_cache_dir.join(index_file);
         let stem = index_path.file_stem().and_then(|s| s.to_str()).unwrap_or("index");
-        // Write all readable schema versions next to data file.
+        let readable = crate::user_cache_schema::json_schema_values(domain);
+        let current_version = readable.last().map(|(version, _)| *version);
+        let mut readable_schema_names = std::collections::BTreeSet::new();
         let mut current_schema_name = None;
-        for (version, schema) in crate::user_cache_schema::json_schema_values(domain) {
+        let mut readable_schema_paths: Vec<(String, PathBuf, serde_json::Value)> = Vec::new();
+        for (version, schema) in &readable {
             let name = format!("{stem}.v{version}.schema.json");
+            readable_schema_names.insert(name.clone());
             let schema_path = user_cache_dir.join(&name);
+            if Some(*version) == current_version {
+                current_schema_name = Some(name.clone());
+            }
+            readable_schema_paths.push((name, schema_path, schema.clone()));
+        }
+
+        // Migrate data first: persist cache v1->v2 immediately when encountered.
+        // Malformed index JSON is left untouched (preserved existing behavior); schema
+        // files are still normalized so the layout is repairable.
+        if index_path.is_file() {
+            let raw = std::fs::read(&index_path).map_err(|e| {
+                anyhow::anyhow!("reading user cache index '{}': {e}", index_path.display())
+            })?;
+            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                let mut changed = false;
+                if let Some(obj) = value.as_object_mut() {
+                    let version = obj.get("version").and_then(serde_json::Value::as_u64);
+                    if version == Some(1) {
+                        obj.insert("version".to_string(), serde_json::Value::from(2_u64));
+                        changed = true;
+                    }
+                    if let Some(name) = &current_schema_name {
+                        let wanted = serde_json::Value::String(name.clone());
+                        if obj.get("$schema") != Some(&wanted) {
+                            obj.insert("$schema".to_string(), wanted);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
+                        anyhow::anyhow!("encoding user cache index '{}': {e}", index_path.display())
+                    })?;
+                    bytes.push(b'\n');
+                    mediapm_utils::fs::write_bytes_atomically(&index_path, &bytes).map_err(
+                        |e| {
+                            anyhow::anyhow!(
+                                "writing migrated user cache index '{}': {e}",
+                                index_path.display()
+                            )
+                        },
+                    )?;
+                }
+            }
+        }
+
+        // Write all readable schema versions next to data file.
+        for (_name, schema_path, schema) in readable_schema_paths {
             let mut bytes = serde_json::to_vec_pretty(&schema).map_err(|e| {
                 anyhow::anyhow!("encoding user cache schema '{}': {e}", schema_path.display())
             })?;
@@ -277,33 +326,57 @@ fn ensure_user_cache_index_schemas(user_cache_dir: &Path) -> Result<(), anyhow::
                     anyhow::anyhow!("writing user cache schema '{}': {e}", schema_path.display())
                 })?;
             }
-            current_schema_name = Some(name);
         }
-        let Some(current_schema_name) = current_schema_name else {
+
+        // Remove obsolete old-version schema files for this stem.
+        remove_obsolete_schema_files(user_cache_dir, stem, &readable_schema_names)?;
+    }
+    Ok(())
+}
+
+/// Removes `*.vN.schema.json` files for `stem` that are not in the readable set.
+fn remove_obsolete_schema_files(
+    dir: &Path,
+    stem: &str,
+    readable_schema_names: &std::collections::BTreeSet<String>,
+) -> Result<(), anyhow::Error> {
+    let prefix = format!("{stem}.v");
+    let suffix = ".schema.json";
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(anyhow::anyhow!(
+                "reading user cache directory '{}' for schema cleanup: {source}",
+                dir.display()
+            ));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|source| {
+            anyhow::anyhow!(
+                "reading user cache directory entry in '{}' for schema cleanup: {source}",
+                dir.display()
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
             continue;
         };
-        // If index exists, ensure it has $schema pointing to current schema.
-        if index_path.is_file() {
-            let raw = std::fs::read(&index_path).map_err(|e| {
-                anyhow::anyhow!("reading user cache index '{}': {e}", index_path.display())
-            })?;
-            if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw)
-                && value.get("$schema").is_none()
-                && let Some(obj) = value.as_object_mut()
-            {
-                obj.insert(
-                    "$schema".to_string(),
-                    serde_json::Value::String(current_schema_name.clone()),
-                );
-                let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
-                    anyhow::anyhow!("encoding user cache index '{}': {e}", index_path.display())
-                })?;
-                bytes.push(b'\n');
-                mediapm_utils::fs::write_bytes_atomically(&index_path, &bytes).map_err(|e| {
-                    anyhow::anyhow!("writing user cache index '{}': {e}", index_path.display())
-                })?;
-            }
+        if !name.starts_with(&prefix) || !name.ends_with(suffix) {
+            continue;
         }
+        let version_part = &name[prefix.len()..name.len() - suffix.len()];
+        if version_part.is_empty() || !version_part.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if readable_schema_names.contains(name) {
+            continue;
+        }
+        let stale = entry.path();
+        std::fs::remove_file(&stale).map_err(|source| {
+            anyhow::anyhow!("removing stale user cache schema '{}': {source}", stale.display())
+        })?;
     }
     Ok(())
 }
@@ -382,26 +455,26 @@ pub(crate) mod opened_cache_policy {
 
 /// Returns the status of the global tool cache.
 ///
-/// Opens the user-level cache **without** starting the background prune loop
-/// (a short-lived CLI must not spawn a lingering thread), then reports the
-/// real entry counts from each domain index plus the cache root/store/index
-/// paths.
-///
-/// When `cache_root_override` is `Some`, the cache is opened at that root
-/// instead of the resolved default. `cache_ttls` is the run's resolved
-/// user-wide TTL policy, so the status reads the domains the run would use.
+/// Ensures the user cache/config layout exists, then opens the user-level cache
+/// **without** starting the background prune loop (a short-lived CLI must not
+/// spawn a lingering thread) and reports the real entry counts from each domain
+/// index plus the cache root/store/index paths.
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError`] if the global cache root cannot be resolved or
-/// the cache cannot be opened.
+/// Returns [`ConductorError`] if the global cache root cannot be resolved,
+/// ensured, or opened.
 pub async fn global_tool_cache_status(
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
+    user_config_dir_override: Option<&Path>,
     cache_ttls: CacheTtls,
     runtime: &MediaRuntimeStorage,
 ) -> Result<GlobalToolCacheStatus, ConductorError> {
-    let paths = MediaPmGlobalPaths::resolve(cache_root_override)
-        .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
+    let paths = ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+    .map_err(|error| ConductorError::Workflow(error.to_string()))?;
     let cache = open_user_tool_cache(&paths.user_cache_dir, cache_ttls, runtime).await?;
     let mut entry_count = 0u64;
     for domain in cache_ttls.domains() {
@@ -434,27 +507,26 @@ pub struct GlobalToolCacheStatus {
 
 /// Prunes expired entries from the global tool cache.
 ///
-/// Opens the user-level cache **without** starting the background prune loop,
-/// then prunes both cache domains and reports the removed entry and payload
-/// counts. An explicit prune always runs: only the background loop paces
-/// itself, and it does so in memory.
-///
-/// When `cache_root_override` is `Some`, the cache is opened at that root
-/// instead of the resolved default. `cache_ttls` is the run's resolved
-/// user-wide TTL policy, so the prune applies exactly the TTLs the run uses
-/// (a `0` TTL expires every entry).
+/// Ensures the user cache/config layout exists, then opens the user-level cache
+/// **without** starting the background prune loop, prunes both cache domains,
+/// and reports the removed entry and payload counts. An explicit prune always
+/// runs: only the background loop paces itself, and it does so in memory.
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError`] if the global cache root cannot be resolved or
-/// the cache cannot be opened.
+/// Returns [`ConductorError`] if the global cache root cannot be resolved,
+/// ensured, or opened.
 pub async fn global_tool_cache_prune_expired(
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
+    user_config_dir_override: Option<&Path>,
     cache_ttls: CacheTtls,
     runtime: &MediaRuntimeStorage,
 ) -> Result<GlobalToolCachePruneSummary, ConductorError> {
-    let paths = MediaPmGlobalPaths::resolve(cache_root_override)
-        .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
+    let paths = ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+    .map_err(|error| ConductorError::Workflow(error.to_string()))?;
     let cache = open_user_tool_cache(&paths.user_cache_dir, cache_ttls, runtime).await?;
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
@@ -477,21 +549,35 @@ pub struct GlobalToolCachePruneSummary {
 
 /// Clears the global tool cache entirely.
 ///
-/// `cache_root_override` names the tool-cache directory to clear when the
-/// caller named one; unset resolves the OS user cache.
+/// Clears only the user cache content, then re-runs ensure to recreate the
+/// cache directory, data indexes, schemas, and a default config when missing.
+/// The user config file is preserved.
 ///
 /// # Errors
 ///
-/// Returns `std::io::Error` if the cache cannot be cleared or the root
-/// cannot be resolved.
-pub fn global_tool_cache_clear(cache_root_override: Option<&Path>) -> Result<(), std::io::Error> {
-    let paths = MediaPmGlobalPaths::resolve(cache_root_override).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "cannot resolve global cache root")
-    })?;
+/// Returns an error if the cache cannot be cleared or the layout cannot be
+/// resolved or recreated.
+pub fn global_tool_cache_clear(
+    user_cache_dir_override: Option<&Path>,
+    user_config_dir_override: Option<&Path>,
+) -> Result<(), anyhow::Error> {
+    let paths = MediaPmGlobalPaths::resolve_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+    .ok_or_else(|| anyhow::anyhow!("cannot resolve global user cache or user config directory"))?;
     if paths.user_cache_dir.is_dir() {
-        std::fs::remove_dir_all(&paths.user_cache_dir)?;
+        std::fs::remove_dir_all(&paths.user_cache_dir).map_err(|source| {
+            anyhow::anyhow!(
+                "removing global user cache dir '{}' failed: {source}",
+                paths.user_cache_dir.display()
+            )
+        })?;
     }
-    std::fs::create_dir_all(paths.tool_cache_store_dir())?;
+    ensure_global_directory_layout_with_overrides(
+        Some(paths.user_cache_dir.as_path()),
+        Some(paths.user_config_dir.as_path()),
+    )?;
     Ok(())
 }
 
@@ -531,15 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn from_cache_base_dir_uses_mediapm_cache_root() {
-        let base = PathBuf::from("/tmp/cache-base");
-        let paths = MediaPmGlobalPaths::from_cache_base_dir(&base);
-        assert_eq!(paths.user_cache_dir, base.join("mediapm"));
-        assert_eq!(paths.tool_cache_store_dir(), base.join("mediapm").join("store"));
-        assert_eq!(paths.tool_cache_index(), base.join("mediapm").join("tools.json"));
-    }
-
-    #[test]
     fn from_user_cache_dir_uses_given_dir() {
         let user_cache_dir = PathBuf::from("/tmp/cache-base/mediapm");
         let paths = MediaPmGlobalPaths::from_user_cache_dir(&user_cache_dir);
@@ -565,9 +642,15 @@ mod tests {
         cache.store_bytes("tool_metadata", "meta-a", b"m").await;
         drop(cache);
 
-        let status = global_tool_cache_status(Some(root.path()), CacheTtls::default(), &runtime())
-            .await
-            .expect("status");
+        let config_dir = root.path().join("config");
+        let status = global_tool_cache_status(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("status");
         assert_eq!(status.entry_count, 3, "status must report the seeded entry count");
     }
 
@@ -578,8 +661,10 @@ mod tests {
     async fn global_tool_cache_status_opens_with_the_runtime_policy() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
 
+        let config_dir = root.path().join("config");
         let status = global_tool_cache_status(
             Some(root.path()),
+            Some(config_dir.as_path()),
             CacheTtls::default(),
             &runtime_with_non_default_open_policy(),
         )
@@ -598,9 +683,11 @@ mod tests {
     #[tokio::test]
     async fn global_tool_cache_prune_expired_opens_with_the_runtime_policy() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let config_dir = root.path().join("config");
         let _ = opened_cache_policy::take();
         global_tool_cache_prune_expired(
             Some(root.path()),
+            Some(config_dir.as_path()),
             CacheTtls::default(),
             &runtime_with_non_default_open_policy(),
         )
@@ -641,10 +728,15 @@ mod tests {
             &["expired-meta"],
         );
 
-        let summary =
-            global_tool_cache_prune_expired(Some(root.path()), CacheTtls::default(), &runtime())
-                .await
-                .expect("prune");
+        let config_dir = root.path().join("config");
+        let summary = global_tool_cache_prune_expired(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("prune");
         assert!(
             summary.removed_entries >= 2,
             "prune must remove the two expired entries, got {}",
@@ -657,9 +749,14 @@ mod tests {
         );
 
         // After prune, the fresh entry remains.
-        let status = global_tool_cache_status(Some(root.path()), CacheTtls::default(), &runtime())
-            .await
-            .expect("status");
+        let status = global_tool_cache_status(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("status");
         assert_eq!(status.entry_count, 1, "fresh entry must survive the prune");
     }
 
@@ -789,9 +886,15 @@ mod tests {
         cache.shutdown().await;
         drop(cache);
 
-        let summary = global_tool_cache_prune_expired(Some(root.path()), ttls, &runtime())
-            .await
-            .expect("prune");
+        let config_dir = root.path().join("config");
+        let summary = global_tool_cache_prune_expired(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            ttls,
+            &runtime(),
+        )
+        .await
+        .expect("prune");
         assert_eq!(summary.removed_entries, 2, "every entry is expired under a zero TTL");
     }
 
@@ -812,18 +915,29 @@ mod tests {
         );
 
         let long_ttls = CacheTtls { content_seconds: 365 * 24 * 60 * 60, ..CacheTtls::default() };
-        let summary = global_tool_cache_prune_expired(Some(root.path()), long_ttls, &runtime())
-            .await
-            .expect("prune");
+        let config_dir = root.path().join("config");
+        let summary = global_tool_cache_prune_expired(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            long_ttls,
+            &runtime(),
+        )
+        .await
+        .expect("prune");
         assert_eq!(
             summary.removed_entries, 0,
             "under the override the entry is younger than its domain TTL"
         );
 
-        let summary =
-            global_tool_cache_prune_expired(Some(root.path()), CacheTtls::default(), &runtime())
-                .await
-                .expect("prune");
+        let config_dir = root.path().join("config");
+        let summary = global_tool_cache_prune_expired(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("prune");
         assert_eq!(
             summary.removed_entries, 1,
             "under the default 7-day TTL the same entry is expired"
@@ -879,6 +993,158 @@ mod tests {
         .expect("resolve");
         assert_eq!(paths.user_config_dir, config_dir);
         assert_eq!(paths.user_config_file(), config_dir.join("config.json"));
+    }
+
+    /// Resolving global paths is side-effect free (used by `global path`).
+    #[test]
+    fn resolve_with_overrides_is_side_effect_free() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache");
+        let config_dir = dir.path().join("cfg");
+        let paths = super::MediaPmGlobalPaths::resolve_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("resolve");
+        assert_eq!(paths.user_cache_dir, cache_root);
+        assert_eq!(paths.user_config_dir, config_dir);
+        assert!(!dir.path().join("cache").exists(), "cache dir must not be created");
+        assert!(!dir.path().join("cfg").exists(), "config dir must not be created");
+    }
+
+    /// Ensure migrates a v1 cache index to v2 immediately and stamps schema.
+    #[test]
+    fn ensure_persists_cache_index_v1_to_v2_migration_immediately() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache dir");
+        let index_path = cache_root.join("tools.json");
+        std::fs::write(
+            &index_path,
+            r#"{
+  "version": 1,
+  "entries": {
+    "tool-a": {
+      "hash": "blake3:abc",
+      "last_access_unix_seconds": 1
+    }
+  }
+}
+"#,
+        )
+        .expect("seed v1 index");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        let migrated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&index_path).expect("read index"))
+                .expect("json");
+        assert_eq!(migrated["version"], 2, "v1 index must be migrated to v2 immediately");
+        assert_eq!(migrated["$schema"], "tools.v2.schema.json");
+        assert_eq!(migrated["entries"]["tool-a"]["hash"], "blake3:abc");
+        assert!(cache_root.join("tools.v1.schema.json").is_file());
+        assert!(cache_root.join("tools.v2.schema.json").is_file());
+        assert!(cache_root.join("tool_metadata.v1.schema.json").is_file());
+        assert!(cache_root.join("tool_metadata.v2.schema.json").is_file());
+    }
+
+    /// Ensure removes obsolete schema files but keeps readable schema versions.
+    #[test]
+    fn ensure_removes_obsolete_cache_schema_files_and_keeps_readable_versions() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache dir");
+        std::fs::write(cache_root.join("tools.v0.schema.json"), "{}\n").expect("stale");
+        std::fs::write(cache_root.join("tools.v999.schema.json"), "{}\n").expect("stale");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        assert!(!cache_root.join("tools.v0.schema.json").exists());
+        assert!(!cache_root.join("tools.v999.schema.json").exists());
+        assert!(cache_root.join("tools.v1.schema.json").is_file());
+        assert!(cache_root.join("tools.v2.schema.json").is_file());
+    }
+
+    /// Malformed cache index is preserved (not deleted/replaced) by ensure.
+    #[test]
+    fn ensure_preserves_malformed_cache_index() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache dir");
+        let broken = "{ not json";
+        std::fs::write(cache_root.join("tools.json"), broken).expect("seed broken");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        assert_eq!(
+            std::fs::read_to_string(cache_root.join("tools.json")).expect("read"),
+            broken,
+            "malformed cache index must be preserved"
+        );
+        assert!(cache_root.join("tools.v2.schema.json").is_file(), "schemas still normalized");
+    }
+
+    /// Ensure fails fast on unsupported user config version.
+    #[test]
+    fn ensure_fails_fast_on_unsupported_user_config_version() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::write(
+            config_dir.join("config.json"),
+            r#"{"version":2,"user_cache_entry_ttl_seconds":1,"user_tool_content_cache_ttl_seconds":2,"user_tool_metadata_cache_ttl_seconds":3,"user_cache_prune_interval_seconds":4}"#,
+        )
+        .expect("seed v2 config");
+
+        let error = super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect_err("unsupported config version must fail");
+        assert!(error.to_string().contains("version"), "{error}");
+    }
+
+    /// Clear removes only cache content and recreates cache+config defaults, preserving config file.
+    #[test]
+    fn clear_preserves_user_config_and_recreates_cache_layout() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+        let config_file = config_dir.join("config.json");
+        std::fs::write(&config_file, r#"{"$schema":"config.v1.schema.json","version":1,"user_cache_entry_ttl_seconds":42,"user_tool_content_cache_ttl_seconds":604800,"user_tool_metadata_cache_ttl_seconds":86400,"user_cache_prune_interval_seconds":86400}
+"#)
+            .expect("custom config");
+        std::fs::write(cache_root.join("tools.json"), "broken").expect("junk cache");
+
+        super::global_tool_cache_clear(Some(cache_root.as_path()), Some(config_dir.as_path()))
+            .expect("clear");
+
+        let preserved = std::fs::read_to_string(&config_file).expect("read config");
+        assert!(preserved.contains("\"user_cache_entry_ttl_seconds\": 42"), "config preserved");
+        assert!(cache_root.join("store").is_dir(), "cache store recreated");
+        assert!(cache_root.join("tools.v2.schema.json").is_file(), "schema recreated");
+        assert!(cache_root.join("tool_metadata.v2.schema.json").is_file(), "schema recreated");
     }
 
     /// Rewrites an index file so the named entries' `last_access_unix_seconds`

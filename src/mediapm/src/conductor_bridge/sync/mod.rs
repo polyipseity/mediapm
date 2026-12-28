@@ -27,9 +27,7 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::cache::Cache;
 #[cfg(test)]
 use mediapm_conductor::cache::CacheDomainConfig;
-use mediapm_conductor::cache_user_level::{
-    TOOL_METADATA_DOMAIN, default_mediapm_user_download_cache_root,
-};
+use mediapm_conductor::cache_user_level::TOOL_METADATA_DOMAIN;
 use mediapm_conductor::config::ExternalDataEntry;
 #[cfg(test)]
 use mediapm_conductor::config::PlatformInheritedEnvVars;
@@ -2725,7 +2723,7 @@ pub(crate) async fn reconcile_desired_tools(
     library_payload_staging: PayloadStaging,
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
     self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
@@ -2743,7 +2741,7 @@ pub(crate) async fn reconcile_desired_tools(
         desired_tools,
         recheck_override,
         state,
-        cache_root_override,
+        user_cache_dir_override,
         self_binary_dir_override,
         progress_group,
         overall_bar,
@@ -2814,7 +2812,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     desired_tools: &BTreeMap<String, serde_json::Value>,
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
-    cache_root_override: Option<&Path>,
+    user_cache_dir_override: Option<&Path>,
     self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
@@ -2910,16 +2908,13 @@ pub(crate) async fn reconcile_desired_tools_until(
     //    content maps and tool specs.
 
     // Resolve the tool download cache root and its two domain configs.
-    // Use cache_root_override when provided (for hermetic tests), otherwise
-    // fall back to the default OS-level user cache root. The open itself
-    // happens below, ahead of the progress bar, so an open failure returns
-    // before a bar exists.
-    let cache_root = match cache_root_override {
-        Some(root) => root.to_path_buf(),
-        None => default_mediapm_user_download_cache_root().ok_or_else(|| {
-            MediaPmError::Workflow("could not determine default tool cache root".to_string())
-        })?,
-    };
+    // Ensure user-scope cache/config layout and resolve the cache root.
+    let global_paths = crate::global::ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        runtime.user_config_dir_override.as_deref(),
+    )
+    .map_err(|e| MediaPmError::Workflow(e.to_string()))?;
+    let cache_root = global_paths.user_cache_dir;
     let content_domain = cache_ttls.content_domain();
     let metadata_domain = cache_ttls.metadata_domain();
 

@@ -45,7 +45,7 @@ Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir,
 `MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and is never cleaned.
 
 - `IsolatedExampleRoots::with_cache()`/`output_only()` hold process env lock for guard lifetime (`parking_lot::ReentrantMutex`, nested on one thread ok). Guards drop in reverse order, never across threads. Direct env mutation needs `lock_process_env()`; so do tests assuming default env.
-- Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS/canonical output roots. Spawned binary: `--user-tool-cache-dir <cache_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
+- Integration: `output_dir() + cache_dir() + user_cache_dir_override` (+ `user_config_dir_override` when isolating user config); no real OS/canonical output roots. Spawned binary: `--user-cache-dir <cache_dir> --user-config-dir <config_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
 - Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots`.
 
 ## Paths layout

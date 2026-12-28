@@ -319,10 +319,14 @@ pub struct MediaRuntimeStorage {
 
     #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
-    /// Host-fact override for user cache root (CLI/env/test).
+    /// Host-fact override for the user cache root directory (CLI/env/test).
     #[doc(hidden)]
     #[serde(skip)]
-    pub cache_root_override: Option<PathBuf>,
+    pub user_cache_dir_override: Option<PathBuf>,
+    /// Host-fact override for the user config root directory (CLI/env/test).
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub user_config_dir_override: Option<PathBuf>,
     /// Explicit provisioned-tool TTL override (CLI/env).
     #[doc(hidden)]
     #[serde(skip)]

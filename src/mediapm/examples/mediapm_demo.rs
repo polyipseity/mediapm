@@ -192,7 +192,8 @@ struct DemoCli {
 /// Runtime storage for demo runs, using the resolved user-level cache root.
 fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        cache_root_override: Some(roots.cache_root.clone()),
+        user_cache_dir_override: Some(roots.cache_root.clone()),
+        user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
         ..MediaRuntimeStorage::default()
     }
 }
@@ -769,6 +770,7 @@ async fn seed_tool_metadata_cache_for_demo_precheck(cache_root: &Path) -> Exampl
         domain: METADATA_DOMAIN.to_string(),
         index_file_name: "tool_metadata.json".to_string(),
         entry_ttl_seconds: 24 * 60 * 60,
+        index_schema_ref: None,
     };
     let cache = Cache::open(cache_root, &[metadata_domain])
         .await

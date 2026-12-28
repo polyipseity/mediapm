@@ -15,6 +15,12 @@ pub const OUTPUT_ROOT_ENV: &str = "MEDIAPM_EXAMPLE_OUTPUT_ROOT";
 /// Env var overriding the user-level tool download cache root for example runs.
 pub const CACHE_ROOT_ENV: &str = "MEDIAPM_EXAMPLE_CACHE_ROOT";
 
+/// Env var overriding the user-scope config root directory for example runs.
+pub const USER_CONFIG_DIR_ENV: &str = crate::config::user_config::USER_CONFIG_DIR_ENV;
+
+/// Env var overriding the user-scope cache root directory for CLI/runtime runs.
+pub const USER_CACHE_DIR_ENV: &str = "MEDIAPM_USER_CACHE_DIR";
+
 /// Process-wide lock serializing `MEDIAPM_EXAMPLE_*` env mutation.
 ///
 /// Examples-as-tests run embedded in one process and can execute in parallel
@@ -83,59 +89,81 @@ pub fn uses_isolated_cache_root() -> bool {
 pub struct IsolatedExampleRoots {
     output_dir: mediapm_utils::temp::ManagedTempDir,
     cache_dir: Option<mediapm_utils::temp::ManagedTempDir>,
+    user_config_dir: Option<mediapm_utils::temp::ManagedTempDir>,
     previous_output_root: Option<OsString>,
     previous_cache_root: Option<OsString>,
+    previous_user_cache_dir: Option<OsString>,
+    previous_user_config_dir: Option<OsString>,
     // Declared last so it drops last: env restore and tempdir cleanup in
     // `Drop` run while the process-wide env lock is still held.
     _env_lock: parking_lot::ReentrantMutexGuard<'static, ()>,
 }
 
 impl IsolatedExampleRoots {
-    /// Isolates output and user-level tool-download cache roots.
+    /// Isolates output, user-level tool-download cache, and user config roots.
     ///
     /// # Panics
     ///
-    /// Panics when the prefixed output or cache tempdir cannot be created.
+    /// Panics when a prefixed tempdir cannot be created.
     #[must_use]
     pub fn with_cache() -> Self {
         let env_lock = lock_process_env();
         let output_dir = mediapm_utils::temp::output_dir().expect("create temp output root");
         let cache_dir = mediapm_utils::temp::cache_dir().expect("create temp cache root");
+        let user_config_dir = mediapm_utils::temp::output_dir().expect("create temp config root");
         let previous_output_root = std::env::var_os(OUTPUT_ROOT_ENV);
         let previous_cache_root = std::env::var_os(CACHE_ROOT_ENV);
+        let previous_user_cache_dir = std::env::var_os(USER_CACHE_DIR_ENV);
+        let previous_user_config_dir = std::env::var_os(USER_CONFIG_DIR_ENV);
         // SAFETY: test/example guard scopes env overrides to this struct's lifetime.
         unsafe {
             std::env::set_var(OUTPUT_ROOT_ENV, output_dir.path());
             std::env::set_var(CACHE_ROOT_ENV, cache_dir.path());
+            std::env::set_var(USER_CACHE_DIR_ENV, cache_dir.path());
+            std::env::set_var(USER_CONFIG_DIR_ENV, user_config_dir.path());
         }
         Self {
             output_dir,
             cache_dir: Some(cache_dir),
+            user_config_dir: Some(user_config_dir),
             previous_output_root,
             previous_cache_root,
+            previous_user_cache_dir,
+            previous_user_config_dir,
             _env_lock: env_lock,
         }
     }
 
-    /// Isolates only the output root (no cache override).
+    /// Isolates the output root and user-scope cache/config roots.
     ///
     /// # Panics
     ///
-    /// Panics when the prefixed output tempdir cannot be created.
+    /// Panics when a prefixed tempdir cannot be created.
     #[must_use]
     pub fn output_only() -> Self {
         let env_lock = lock_process_env();
         let output_dir = mediapm_utils::temp::output_dir().expect("create temp output root");
+        let cache_dir = mediapm_utils::temp::cache_dir().expect("create temp cache root");
+        let user_config_dir = mediapm_utils::temp::output_dir().expect("create temp config root");
         let previous_output_root = std::env::var_os(OUTPUT_ROOT_ENV);
+        let previous_cache_root = std::env::var_os(CACHE_ROOT_ENV);
+        let previous_user_cache_dir = std::env::var_os(USER_CACHE_DIR_ENV);
+        let previous_user_config_dir = std::env::var_os(USER_CONFIG_DIR_ENV);
         // SAFETY: test/example guard scopes env overrides to this struct's lifetime.
         unsafe {
             std::env::set_var(OUTPUT_ROOT_ENV, output_dir.path());
+            std::env::set_var(CACHE_ROOT_ENV, cache_dir.path());
+            std::env::set_var(USER_CACHE_DIR_ENV, cache_dir.path());
+            std::env::set_var(USER_CONFIG_DIR_ENV, user_config_dir.path());
         }
         Self {
             output_dir,
-            cache_dir: None,
+            cache_dir: Some(cache_dir),
+            user_config_dir: Some(user_config_dir),
             previous_output_root,
-            previous_cache_root: std::env::var_os(CACHE_ROOT_ENV),
+            previous_cache_root,
+            previous_user_cache_dir,
+            previous_user_config_dir,
             _env_lock: env_lock,
         }
     }
@@ -146,10 +174,16 @@ impl IsolatedExampleRoots {
         self.output_dir.path()
     }
 
-    /// Isolated user-level download cache path when [`Self::with_cache`] was used.
+    /// Isolated user-level download cache path.
     #[must_use]
     pub fn cache_root_path(&self) -> Option<&Path> {
         self.cache_dir.as_ref().map(|cache_dir| cache_dir.path())
+    }
+
+    /// Isolated user-scope config directory path.
+    #[must_use]
+    pub fn user_config_dir_path(&self) -> Option<&Path> {
+        self.user_config_dir.as_ref().map(|dir| dir.path())
     }
 }
 
@@ -165,11 +199,22 @@ impl Drop for IsolatedExampleRoots {
                 Some(value) => std::env::set_var(CACHE_ROOT_ENV, value),
                 None => std::env::remove_var(CACHE_ROOT_ENV),
             }
+            match &self.previous_user_cache_dir {
+                Some(value) => std::env::set_var(USER_CACHE_DIR_ENV, value),
+                None => std::env::remove_var(USER_CACHE_DIR_ENV),
+            }
+            match &self.previous_user_config_dir {
+                Some(value) => std::env::set_var(USER_CONFIG_DIR_ENV, value),
+                None => std::env::remove_var(USER_CONFIG_DIR_ENV),
+            }
         }
 
         let _ = remove_dir_all_with_retry(self.output_dir.path());
         if let Some(cache_dir) = &self.cache_dir {
             let _ = remove_dir_all_with_retry(cache_dir.path());
+        }
+        if let Some(user_config_dir) = &self.user_config_dir {
+            let _ = remove_dir_all_with_retry(user_config_dir.path());
         }
     }
 }
@@ -217,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn user_level_cache_root_override_wins() {
+    fn user_level_cache_dir_override_wins() {
         let _lock = lock_process_env();
         let previous = std::env::var_os(CACHE_ROOT_ENV);
         // SAFETY: env mutation is serialized by the process-wide env lock.
@@ -254,14 +299,50 @@ mod tests {
 
     #[test]
     fn isolated_roots_restore_env_and_cleanup() {
-        let previous = std::env::var_os(OUTPUT_ROOT_ENV);
+        let previous_output = std::env::var_os(OUTPUT_ROOT_ENV);
+        let previous_cache = std::env::var_os(CACHE_ROOT_ENV);
+        let previous_user_cache = std::env::var_os(USER_CACHE_DIR_ENV);
+        let previous_config = std::env::var_os(USER_CONFIG_DIR_ENV);
         let guard = IsolatedExampleRoots::with_cache();
         assert!(std::env::var_os(OUTPUT_ROOT_ENV).is_some());
         assert!(std::env::var_os(CACHE_ROOT_ENV).is_some());
+        assert!(std::env::var_os(USER_CACHE_DIR_ENV).is_some());
+        assert!(std::env::var_os(USER_CONFIG_DIR_ENV).is_some());
         drop(guard);
-        match &previous {
-            Some(value) => assert_eq!(std::env::var_os(OUTPUT_ROOT_ENV), Some(value.clone())),
-            None => assert!(std::env::var_os(OUTPUT_ROOT_ENV).is_none()),
+        assert_eq!(std::env::var_os(OUTPUT_ROOT_ENV), previous_output);
+        assert_eq!(std::env::var_os(CACHE_ROOT_ENV), previous_cache);
+        assert_eq!(std::env::var_os(USER_CACHE_DIR_ENV), previous_user_cache);
+        assert_eq!(std::env::var_os(USER_CONFIG_DIR_ENV), previous_config);
+    }
+
+    #[test]
+    fn isolated_roots_override_cache_and_config_dirs_in_temp_roots() {
+        let real_cache =
+            mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root();
+        let real_config = crate::config::user_config::user_config_dir_with(None).ok();
+        let guard = IsolatedExampleRoots::with_cache();
+        let cache = guard.cache_root_path().expect("cache root");
+        let config = guard.user_config_dir_path().expect("config root");
+        assert!(cache.is_absolute());
+        assert!(config.is_absolute());
+        assert_ne!(Some(cache), real_cache.as_deref());
+        if let Some(real_config) = real_config.as_deref() {
+            assert_ne!(config, real_config);
         }
+        assert_eq!(std::env::var_os(USER_CACHE_DIR_ENV).as_deref(), Some(cache.as_os_str()));
+        assert_eq!(std::env::var_os(USER_CONFIG_DIR_ENV).as_deref(), Some(config.as_os_str()));
+        assert_ne!(cache, guard.output_root_path(), "output-root isolation stays separate");
+        assert_ne!(config, guard.output_root_path(), "output-root isolation stays separate");
+
+        // Ensure layout in isolated dirs creates files there only.
+        let paths =
+            crate::global::ensure_global_directory_layout_with_overrides(Some(cache), Some(config))
+                .expect("ensure isolated layout");
+        assert!(paths.tool_cache_store_dir().is_dir());
+        assert!(paths.user_config_file().is_file());
+        assert!(cache.join("tools.v2.schema.json").is_file());
+        assert!(cache.join("tool_metadata.v2.schema.json").is_file());
+        assert!(config.join("config.v1.schema.json").is_file());
+        assert!(config.join("config.json").is_file());
     }
 }
