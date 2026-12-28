@@ -50,10 +50,13 @@ Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir,
 
 ## Global user dirs
 
-- `mediapm global path` resolves paths only (side-effect free). `global init`, auth, cache-TTL resolution/sync startup, and `global tool-cache clear` ensure the user cache/config layout.
-- User config: `<user config dir>/config.json` with exported schemas under `schemas/user-config/vN.schema.json`. User cache: `<user cache dir>/tools.json` and `<user cache dir>/tool_metadata.json` with schemas under `schemas/user-cache-tools/vN.schema.json` and `schemas/user-cache-tool-metadata/vN.schema.json`.
-- Data files carry relative `$schema` refs into those schema dirs. Schema exports write all readable versions, skip byte-identical files, and remove stale generated `vN.schema.json` files only inside each schema-id dir.
-- No adjacent schema placement/pruning. Migration-only ensure cleanup removes legacy adjacent `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` (and legacy `<user_cache_dir>/cache/` only when empty), preserving unknown files.
+- Defaults: user config dir is the OS config dir `mediapm` profile (`<OS config dir>/mediapm/config.json` by default; override via `--user-config-dir` / `MEDIAPM_USER_CONFIG_DIR`); user cache dir is the OS cache dir `mediapm` profile (`--user-cache-dir` / `MEDIAPM_USER_CACHE_DIR` override). `mediapm global path` resolves paths only (side-effect free).
+- Ensure lifecycle (on use): `global init`, auth commands, cache-TTL resolution/sync startup, status/prune/clear/service/sync/examples ensure the user cache/config layout. `global tool-cache clear` preserves config and recreates cache schema dirs/files.
+- User config: `<user config dir>/config.json` with relative `$schema` `schemas/user-config/v1.schema.json`; schemas under `schemas/user-config/vN.schema.json` (readable v1).
+- User cache: `<user cache dir>/tools.json` and `<user cache dir>/tool_metadata.json` with relative `$schema` refs `schemas/user-cache-tools/v2.schema.json` and `schemas/user-cache-tool-metadata/v2.schema.json`; schemas under `schemas/user-cache-tools/vN.schema.json` and `schemas/user-cache-tool-metadata/vN.schema.json` (readable v1+v2).
+- Data/schema lifecycle: validate/decode existing user config before mutation (unsupported/malformed fails fast with zero mutations); migrate data and persist only when changed; write all readable schema versions (skip byte-identical files); remove stale generated `v<digits>.schema.json` files only inside each schema-id dir. No adjacent schema placement/pruning.
+- Migration-only ensure cleanup (non-recursive, exact `v<digits>` match, idempotent) removes legacy adjacent `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` in user config/cache dirs and legacy `<user_cache_dir>/cache/` (remove legacy `cache/` only when empty), preserving unknown files. Removed aliases: `ensure_global_directory_layout` wrapper and `CacheTtlsFromUserTimings`.
+- Diagnostics/error catalog pointer: workflow failure after conductor-emitted output is `MediaPmError::WorkflowFailureReported` (`MPM-E013`); sync report is version 10 (`SYNC_REPORT_VERSION`) with mediapm-owned `warnings` and conductor-owned `conductor_warnings`.
 
 ## Paths layout
 
