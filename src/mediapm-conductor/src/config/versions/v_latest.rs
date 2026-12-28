@@ -26,7 +26,7 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 15;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 16;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -447,25 +447,29 @@ impl Serialize for RetentionSecondsLatest {
 }
 
 /// Latest persisted step-output policy.
+///
+/// `enabled` controls whether a successful run's captured outputs are written.
+/// It is boolean enablement, not [`SaveModeLatest`] (`true | false | "full"`),
+/// which applies to output-capture and `external_data` save settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepOutputPolicyLatest {
     /// Whether a successful run's captured outputs are written.
-    #[serde(default = "default_step_output_save_latest")]
-    pub(crate) save: bool,
+    #[serde(default = "default_step_outputs_enabled_latest")]
+    pub(crate) enabled: bool,
     /// Retention for written run directories.
     #[serde(default, skip_serializing_if = "RetentionSecondsLatest::is_unstated")]
     pub(crate) retention_seconds: RetentionSecondsLatest,
 }
 
-const fn default_step_output_save_latest() -> bool {
-    crate::defaults::DEFAULT_STEP_OUTPUT_SAVE
+const fn default_step_outputs_enabled_latest() -> bool {
+    crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED
 }
 
 impl Default for StepOutputPolicyLatest {
     fn default() -> Self {
         Self {
-            save: crate::defaults::DEFAULT_STEP_OUTPUT_SAVE,
+            enabled: crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED,
             retention_seconds: RetentionSecondsLatest::Unstated,
         }
     }
@@ -476,11 +480,11 @@ impl StepOutputPolicyLatest {
     /// by the documented default.
     ///
     /// Two documents can state the same effective policy differently
-    /// (`{ save }` versus `{ save, retention_seconds = 604800 }`), so merge and
-    /// resolution compare this value rather than the wire shape.
+    /// (`{ enabled }` versus `{ enabled, retention_seconds = 604800 }`), so
+    /// merge and resolution compare this value rather than the wire shape.
     pub(crate) fn resolved(self) -> StepOutputPolicy {
         StepOutputPolicy {
-            save: self.save,
+            enabled: self.enabled,
             retention_seconds: match self.retention_seconds {
                 RetentionSecondsLatest::Unstated => {
                     crate::defaults::default_step_output_retention_seconds()
@@ -1208,7 +1212,7 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                 },
                 step_outputs: (rt.conductor.step_outputs != StepOutputPolicy::default()).then_some(
                     StepOutputPolicyLatest {
-                        save: rt.conductor.step_outputs.save,
+                        enabled: rt.conductor.step_outputs.enabled,
                         retention_seconds: match rt.conductor.step_outputs.retention_seconds {
                             None => RetentionSecondsLatest::Never,
                             Some(seconds)
@@ -1280,7 +1284,7 @@ impl ConductorRuntimeConfigLatest {
                     ttl_seconds: Some(rt.conductor.provisioned_tools.ttl_seconds),
                 },
                 step_outputs: Some(StepOutputPolicyLatest {
-                    save: rt.conductor.step_outputs.save,
+                    enabled: rt.conductor.step_outputs.enabled,
                     retention_seconds: match rt.conductor.step_outputs.retention_seconds {
                         None => RetentionSecondsLatest::Never,
                         Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
@@ -2133,26 +2137,34 @@ mod tests {
         };
 
         let unstated = StepOutputPolicyLatest {
-            save: true,
+            enabled: true,
             retention_seconds: RetentionSecondsLatest::Unstated,
         };
-        assert_eq!(encode(unstated), serde_json::json!({ "save": true }));
+        assert_eq!(encode(unstated), serde_json::json!({ "enabled": true }));
         assert_eq!(
             unstated.resolved().retention_seconds,
             crate::defaults::default_step_output_retention_seconds(),
             "an unstated retention resolves to the default"
         );
 
-        let never =
-            StepOutputPolicyLatest { save: true, retention_seconds: RetentionSecondsLatest::Never };
-        assert_eq!(encode(never), serde_json::json!({ "save": true, "retention_seconds": null }));
+        let never = StepOutputPolicyLatest {
+            enabled: true,
+            retention_seconds: RetentionSecondsLatest::Never,
+        };
+        assert_eq!(
+            encode(never),
+            serde_json::json!({ "enabled": true, "retention_seconds": null })
+        );
         assert_eq!(never.resolved().retention_seconds, None, "null never expires");
 
         let seconds = StepOutputPolicyLatest {
-            save: false,
+            enabled: false,
             retention_seconds: RetentionSecondsLatest::Seconds(60),
         };
-        assert_eq!(encode(seconds), serde_json::json!({ "save": false, "retention_seconds": 60 }));
+        assert_eq!(
+            encode(seconds),
+            serde_json::json!({ "enabled": false, "retention_seconds": 60 })
+        );
         assert_eq!(seconds.resolved().retention_seconds, Some(60));
 
         let decoded: StepOutputPolicyLatest =

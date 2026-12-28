@@ -68,6 +68,9 @@ pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 /// Source of the v15 Nickel contract.
 pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
 
+/// Source of the v16 Nickel contract.
+pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
+
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 
@@ -99,6 +102,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("config/v13.ncl", V13_NCL_SOURCE),
         ("config/v14.ncl", V14_NCL_SOURCE),
         ("config/v15.ncl", V15_NCL_SOURCE),
+        ("config/v16.ncl", V16_NCL_SOURCE),
     ]
 }
 
@@ -108,7 +112,8 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] =
+    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file
 /// relative path within the scratch/export layout.
@@ -132,6 +137,7 @@ pub(super) fn resolve_version_contract(
         13 => Ok("config/v13.ncl"),
         14 => Ok("config/v14.ncl"),
         15 => Ok("config/v15.ncl"),
+        16 => Ok("config/v16.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -694,12 +700,12 @@ mod tests {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
         let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
-            .chain((1..=15).map(|version| format!("config/v{version}.ncl")))
+            .chain((1..=16).map(|version| format!("config/v{version}.ncl")))
             .collect();
         expected.sort();
         let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(actual, expected, "contract sources must be flat config/ version files");
-        for version in 1..=15 {
+        for version in 1..=16 {
             let name = format!("config/v{version}.ncl");
             let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
@@ -1611,7 +1617,7 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!doc.runtime.conductor.step_outputs.save, "a stated save switch wins");
+        assert!(!doc.runtime.conductor.step_outputs.enabled, "a stated save switch wins");
         assert_eq!(
             doc.runtime.conductor.step_outputs.retention_seconds, None,
             "null retention means never expire"
@@ -1629,7 +1635,7 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!doc.runtime.conductor.step_outputs.save);
+        assert!(!doc.runtime.conductor.step_outputs.enabled);
         assert_eq!(
             doc.runtime.conductor.step_outputs.retention_seconds,
             crate::defaults::default_step_output_retention_seconds(),
@@ -2196,7 +2202,7 @@ mod tests {
             vec!["PATH".to_string()],
             "the flat env-var alias moves under conductor.environment"
         );
-        assert!(!doc.runtime.conductor.step_outputs.save, "the renamed policy keeps its fields");
+        assert!(!doc.runtime.conductor.step_outputs.enabled, "the renamed policy keeps its fields");
         assert_eq!(doc.runtime.conductor.step_outputs.retention_seconds, None);
         assert_eq!(
             doc.runtime.cas.verify_on_read,
@@ -2795,6 +2801,53 @@ mod tests {
         assert!(back["workflows"][0].get("impure").is_none(), "workflow impure is not restored");
     }
 
+    /// v15 -> v16 renames step-output policy `save` to `enabled` and migrates
+    /// back losslessly. Absence is preserved.
+    #[test]
+    fn v15_v16_round_trip_preserves_step_output_enabled() {
+        let source = r#"{
+  version = 15,
+  runtime = {
+    conductor = {
+      step_outputs = { save = false, retention_seconds = null },
+    },
+  },
+}"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(source, 16, "configuration document")
+        .expect("v15->v16 migration must evaluate");
+        assert_eq!(migrated["version"].as_f64(), Some(16.0));
+        assert_eq!(
+            migrated["runtime"]["conductor"]["step_outputs"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert!(migrated["runtime"]["conductor"]["step_outputs"]["retention_seconds"].is_null());
+        assert!(migrated["runtime"]["conductor"]["step_outputs"].get("save").is_none());
+
+        let back =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r#"{
+  version = 16,
+  runtime = {
+    conductor = {
+      step_outputs = { enabled = true, retention_seconds = 30 },
+    },
+  },
+}"#,
+                15,
+                "configuration document",
+            )
+            .expect("v16->v15 migration must evaluate");
+        assert_eq!(back["version"].as_f64(), Some(15.0));
+        assert_eq!(back["runtime"]["conductor"]["step_outputs"]["save"].as_bool(), Some(true));
+        assert_eq!(
+            back["runtime"]["conductor"]["step_outputs"]["retention_seconds"].as_f64(),
+            Some(30.0)
+        );
+        assert!(back["runtime"]["conductor"]["step_outputs"].get("enabled").is_none());
+    }
+
     #[test]
     fn v6_to_v7_migration_strips_builtin_contract_without_changing_import_step_identity() {
         let v6_source = r#"{
@@ -2911,7 +2964,7 @@ mod tests {
             runtime: crate::config::ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
                     step_outputs: crate::config::StepOutputPolicy {
-                        save: true,
+                        enabled: true,
                         retention_seconds: None,
                     },
                     ..crate::config::RuntimeConductorConfig::default()
@@ -2935,11 +2988,11 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.conductor.step_outputs.save = false;
+        changed.runtime.conductor.step_outputs.enabled = false;
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !merged.runtime.conductor.step_outputs.save,
+            !merged.runtime.conductor.step_outputs.enabled,
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -3013,7 +3066,7 @@ mod tests {
         "runtime.conductor.provisioned_tools.payload_staging_strategy",
         "runtime.conductor.provisioned_tools.ttl_seconds",
         "runtime.conductor.step_outputs",
-        "runtime.conductor.step_outputs.save",
+        "runtime.conductor.step_outputs.enabled",
         "runtime.conductor.step_outputs.retention_seconds",
         "runtime.paths",
         "runtime.paths.cas_store_dir",

@@ -22,8 +22,8 @@ pub fn default_mediapm_document_version() -> u32 {
 /// so the generated conductor document records the value a document that says
 /// nothing actually uses.
 #[must_use]
-pub const fn default_step_output_save() -> bool {
-    mediapm_conductor::defaults::default_step_output_save()
+pub const fn default_step_outputs_enabled() -> bool {
+    mediapm_conductor::defaults::default_step_outputs_enabled()
 }
 
 /// Default retention for written step-output run directories, in seconds.

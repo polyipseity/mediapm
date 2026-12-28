@@ -2662,7 +2662,7 @@ pub(crate) fn stamp_step_output_policy(
     policy: crate::config::RuntimeStepOutputConfig,
 ) {
     document.runtime.conductor.step_outputs = mediapm_conductor::config::StepOutputPolicy {
-        save: policy.save,
+        enabled: policy.enabled,
         retention_seconds: policy.retention_seconds,
     };
 }

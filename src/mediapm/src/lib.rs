@@ -1069,10 +1069,10 @@ pub fn merge_runtime_storage(
                     }),
             },
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                save: pick_unless_default(
-                    override_value.conductor.step_outputs.save,
-                    config_value.conductor.step_outputs.save,
-                    &mediapm_conductor::defaults::default_step_output_save(),
+                enabled: pick_unless_default(
+                    override_value.conductor.step_outputs.enabled,
+                    config_value.conductor.step_outputs.enabled,
+                    &mediapm_conductor::defaults::default_step_outputs_enabled(),
                 ),
                 retention_seconds: pick_unless_default(
                     override_value.conductor.step_outputs.retention_seconds,
