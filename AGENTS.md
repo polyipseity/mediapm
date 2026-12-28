@@ -18,6 +18,7 @@
 - `mediapm-conductor-builtins`: stable contract; CLI flag/option string args, API `BTreeMap<String, String>` args + optional payload bytes.
 - `mediapm` composes CAS + Conductor, no direct dependency on individual builtin crates (`src/mediapm/AGENTS.md`).
 - Instance-key identity v9: `INSTANCE_KEY_VERSION` in `src/mediapm-conductor/src/instance_key.rs`, contract in `src/mediapm-conductor/AGENTS.md`.
+- Config/schema layers are distinct (mediapm document config, conductor document config, user config, workspace cache, user cache); names/titles/exports must state owner and scope (`.agents/instructions/config-schema-catalog.instructions.md`).
 
 ## Workflow and Policy
 
