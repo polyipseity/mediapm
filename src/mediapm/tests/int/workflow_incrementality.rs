@@ -311,7 +311,7 @@ async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPm
     let fresh_cache = mediapm_utils::temp::cache_dir().expect("fresh cache dir");
     let mut runtime2 = runtime;
     runtime2.user_cache_dir_override = Some(fresh_cache.path().to_path_buf());
-    runtime2.user_config_dir_override = Some(root.path().join("user-config"));
+    runtime2.user_config_dir_override = Some(fresh_cache.path().join("user-config"));
     let mut service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime2).await?;
 

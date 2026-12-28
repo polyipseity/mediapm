@@ -42,7 +42,7 @@ async fn sync_tool_requires_sync_false_when_present() -> Result<(), mediapm::Med
     // override it would open the real user-level cache.
     let mut overrides = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
-        user_config_dir_override: Some(root.path().join("user-config")),
+        user_config_dir_override: Some(cache_root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(
@@ -89,7 +89,7 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let mut overrides = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
-        user_config_dir_override: Some(root.path().join("user-config")),
+        user_config_dir_override: Some(cache_root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(

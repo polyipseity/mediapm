@@ -121,7 +121,7 @@ pub(crate) async fn service_with_cache(
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     runtime.user_cache_dir_override = Some(cache_root.path().to_path_buf());
-    runtime.user_config_dir_override = Some(root.path().join("user-config"));
+    runtime.user_config_dir_override = Some(cache_root.path().join("user-config"));
     runtime.self_binary_dir_override = Some(write_self_binary_fixtures(root.path()));
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
@@ -161,7 +161,7 @@ pub(crate) async fn service_at(
 ) -> Result<MediaPmService<mediapm_cas::FileSystemCas>, mediapm::MediaPmError> {
     let runtime_storage = MediaRuntimeStorage {
         user_cache_dir_override: Some(root.join("tool-cache")),
-        user_config_dir_override: Some(root.join("user-config")),
+        user_config_dir_override: Some(root.join("tool-cache/user-config")),
         self_binary_dir_override: Some(write_self_binary_fixtures(root)),
         ..MediaRuntimeStorage::default()
     };

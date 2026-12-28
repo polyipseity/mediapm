@@ -698,8 +698,11 @@ mod tests {
             after.iter().filter(|entry| !before.contains(entry)).cloned().collect();
         // Sync may write/rewrite the conductor config documents before the
         // workflow-failure abort; those are not materialized target paths.
+        // Service ensure also creates the configured user-config dir.
         new_entries.retain(|name| {
-            name != "mediapm.conductor.generated.ncl" && name != "mediapm.conductor.ncl"
+            name != "mediapm.conductor.generated.ncl"
+                && name != "mediapm.conductor.ncl"
+                && name != "user-config"
         });
         assert!(
             new_entries.is_empty(),

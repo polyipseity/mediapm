@@ -2979,6 +2979,7 @@ mod tests {
         // document through the merge.
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             ..MediaRuntimeStorage::default()
         };
         let service =
@@ -3069,6 +3070,7 @@ mod tests {
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
@@ -3149,6 +3151,7 @@ mod tests {
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
@@ -3453,6 +3456,7 @@ mod tests {
         let builtin_id = crate::tools::workflows::media_tagger::MEDIA_TAGGER_TOOL_ID;
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([
                 (builtin_id.to_string(), ToolRequirement::default()),
                 ("yt-dlp".to_string(), ToolRequirement::default()),
@@ -3498,6 +3502,7 @@ mod tests {
 
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([("yt-dlp".to_string(), ToolRequirement::default())]),
             cas: mediapm_conductor::config::RuntimeCasConfig {
                 verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
@@ -3888,6 +3893,7 @@ mod tests {
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
             user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+            user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {

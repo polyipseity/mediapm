@@ -1122,84 +1122,99 @@ fn assert_exported_sources(export_dir: &std::path::Path, label: &str, expected: 
 
 fn mediapm_expected_exported_sources() -> Vec<(&'static str, String)> {
     vec![
-        ("config/mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
-        ("config/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
-        ("config/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
-        ("config/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
-        ("config/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
-        ("config/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
-        ("config/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
-        ("config/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
-        ("config/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
-        ("config/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
-        ("config/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
-        ("config/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
-        ("config/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
-        ("config/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
-        ("config/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
-        ("config/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
-        ("config/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
-        ("config/v17.ncl", ncl(include_str!("../../src/config/versions/v17.ncl"))),
+        ("mediapm-config/mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
+        ("mediapm-config/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
+        ("mediapm-config/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
+        ("mediapm-config/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
+        ("mediapm-config/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
+        ("mediapm-config/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
+        ("mediapm-config/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
+        ("mediapm-config/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
+        ("mediapm-config/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
+        ("mediapm-config/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
+        ("mediapm-config/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
+        ("mediapm-config/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
+        ("mediapm-config/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
+        ("mediapm-config/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
+        ("mediapm-config/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
+        ("mediapm-config/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
+        ("mediapm-config/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
+        ("mediapm-config/v17.ncl", ncl(include_str!("../../src/config/versions/v17.ncl"))),
+        ("mediapm-config/v18.ncl", ncl(include_str!("../../src/config/versions/v18.ncl"))),
+        ("mediapm-config/v19.ncl", ncl(include_str!("../../src/config/versions/v19.ncl"))),
+        ("mediapm-config/v20.ncl", ncl(include_str!("../../src/config/versions/v20.ncl"))),
     ]
 }
 
 fn conductor_expected_exported_sources() -> Vec<(&'static str, String)> {
     vec![
         (
-            "config/mod.ncl",
+            "conductor-config/mod.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl")),
         ),
         (
-            "config/v1.ncl",
+            "conductor-config/v1.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v1.ncl")),
         ),
         (
-            "config/v2.ncl",
+            "conductor-config/v2.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v2.ncl")),
         ),
         (
-            "config/v3.ncl",
+            "conductor-config/v3.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v3.ncl")),
         ),
         (
-            "config/v4.ncl",
+            "conductor-config/v4.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v4.ncl")),
         ),
         (
-            "config/v5.ncl",
+            "conductor-config/v5.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v5.ncl")),
         ),
         (
-            "config/v6.ncl",
+            "conductor-config/v6.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v6.ncl")),
         ),
         (
-            "config/v7.ncl",
+            "conductor-config/v7.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v7.ncl")),
         ),
         (
-            "config/v8.ncl",
+            "conductor-config/v8.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v8.ncl")),
         ),
         (
-            "config/v9.ncl",
+            "conductor-config/v9.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v9.ncl")),
         ),
         (
-            "config/v10.ncl",
+            "conductor-config/v10.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v10.ncl")),
         ),
         (
-            "config/v11.ncl",
+            "conductor-config/v11.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v11.ncl")),
         ),
         (
-            "config/v12.ncl",
+            "conductor-config/v12.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v12.ncl")),
         ),
         (
-            "config/v13.ncl",
+            "conductor-config/v13.ncl",
             ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13.ncl")),
+        ),
+        (
+            "conductor-config/v14.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v14.ncl")),
+        ),
+        (
+            "conductor-config/v15.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v15.ncl")),
+        ),
+        (
+            "conductor-config/v16.ncl",
+            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v16.ncl")),
         ),
     ]
 }
@@ -1216,8 +1231,8 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
     assert_exported_sources(&conductor_dir, "conductor", &conductor_expected_exported_sources());
 
     let mediapm_registry =
-        std::fs::read_to_string(export_dir.join("config/mod.ncl")).expect("read mod.ncl");
-    for version in 1..=16 {
+        std::fs::read_to_string(export_dir.join("mediapm-config/mod.ncl")).expect("read mod.ncl");
+    for version in 1..=20 {
         let import = format!("import \"v{version}.ncl\"");
         assert!(
             mediapm_registry.contains(&import),
@@ -1225,8 +1240,9 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
         );
     }
     let conductor_registry =
-        std::fs::read_to_string(conductor_dir.join("config/mod.ncl")).expect("read mod.ncl");
-    for version in 1..=13 {
+        std::fs::read_to_string(conductor_dir.join("conductor-config/mod.ncl"))
+            .expect("read mod.ncl");
+    for version in 1..=16 {
         let import = format!("import \"v{version}.ncl\"");
         assert!(
             conductor_registry.contains(&import),
@@ -1289,7 +1305,7 @@ fn partial_export_writes_only_the_requested_contract_set() {
     let omitted_mediapm = dir.path().join("mediapm-omitted");
     mediapm::export_config_contracts(None, Some(&conductor_only)).expect("export conductor only");
     assert!(
-        conductor_only.join("config").join("mod.ncl").is_file(),
+        conductor_only.join("conductor-config").join("mod.ncl").is_file(),
         "the requested conductor contract must be exported"
     );
     assert!(
@@ -1301,7 +1317,7 @@ fn partial_export_writes_only_the_requested_contract_set() {
     let omitted_conductor = dir.path().join("conductor-omitted");
     mediapm::export_config_contracts(Some(&mediapm_only), None).expect("export mediapm only");
     assert!(
-        mediapm_only.join("config").join("mod.ncl").is_file(),
+        mediapm_only.join("mediapm-config").join("mod.ncl").is_file(),
         "the requested mediapm contract must be exported"
     );
     assert!(
