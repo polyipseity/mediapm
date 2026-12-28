@@ -159,14 +159,14 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: names::MEDIAPM_USER_CACHE_DIR,
             default: "",
-            doc: "User-level tool download cache root. Default: the OS user cache directory (`<cache>/mediapm/cache`). Set to keep downloaded tools in an isolated directory.",
+            doc: "User-scope cache root directory. Default: the platform cache directory (`<cache dir>/mediapm`).",
             group: EnvVarGroup::CliPaths,
             scope: EnvVarScope::User,
         },
         EnvVarEntry {
             name: names::MEDIAPM_USER_CONFIG_DIR,
             default: "",
-            doc: "User-scope JSON config file path. Default: the platform config directory (`<config dir>/mediapm/config.json`).",
+            doc: "User-scope config root directory. Default: the platform config directory (`<config dir>/mediapm`).",
             group: EnvVarGroup::CliPaths,
             scope: EnvVarScope::User,
         },
