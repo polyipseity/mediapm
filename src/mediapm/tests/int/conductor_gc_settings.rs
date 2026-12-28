@@ -171,6 +171,7 @@ async fn a_stated_override_beats_the_document() {
             maintenance_interval_seconds: 88,
             ..Default::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
@@ -261,6 +262,7 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
         provisioned_tool_ttl_override: Some(
             mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
         ),
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
@@ -315,6 +317,7 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
                 mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
@@ -364,6 +367,7 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
             maintenance_interval_seconds: 88,
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(

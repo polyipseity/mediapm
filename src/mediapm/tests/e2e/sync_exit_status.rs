@@ -175,6 +175,7 @@ async fn seed_payload(workspace: &Path, payload: Bytes) -> String {
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
     let runtime = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(workspace.join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(workspace, runtime)

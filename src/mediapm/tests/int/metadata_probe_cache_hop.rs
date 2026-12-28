@@ -78,6 +78,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
 
     let runtime = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..Default::default()
     };
     let mut service =

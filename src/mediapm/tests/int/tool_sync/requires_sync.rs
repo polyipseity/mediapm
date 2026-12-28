@@ -42,6 +42,7 @@ async fn sync_tool_requires_sync_false_when_present() -> Result<(), mediapm::Med
     // override it would open the real user-level cache.
     let mut overrides = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(
@@ -88,6 +89,7 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let mut overrides = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     overrides.tools.insert(
@@ -189,7 +191,10 @@ async fn sync_no_tools_need_sync_when_none_desired() -> Result<(), mediapm::Medi
 #[tokio::test]
 async fn sync_collects_missing_tool() -> Result<(), mediapm::MediaPmError> {
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
-    let mut overrides = MediaRuntimeStorage::default();
+    let mut overrides = MediaRuntimeStorage {
+        user_config_dir_override: Some(root.path().join("user-config")),
+        ..MediaRuntimeStorage::default()
+    };
     overrides.tools.insert(
         "media-tagger".to_string(),
         ToolRequirement {

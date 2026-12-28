@@ -512,6 +512,8 @@ async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::
             },
             ..Default::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
+        user_cache_dir_override: Some(root.path().join("user-cache")),
         ..mediapm::MediaRuntimeStorage::default()
     };
 
@@ -568,6 +570,8 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
             },
             ..Default::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
+        user_cache_dir_override: Some(root.path().join("user-cache")),
         ..mediapm::MediaRuntimeStorage::default()
     };
 

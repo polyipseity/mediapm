@@ -8199,8 +8199,8 @@ mod tests {
         assert!(second.no_progress, "the idempotency re-run suppresses progress");
     }
 
-    /// A phase timeout stays typed through the demo's error boxing, while any
-    /// other failure keeps the demo's context.
+    /// A phase timeout stays typed through the demo's error boxing, while other
+    /// mediapm failures remain typed for structural rendering.
     #[test]
     fn a_phase_timeout_stays_typed_in_the_demo_error() {
         let timeout = mediapm::MediaPmError::PhaseTimeout {
@@ -8218,8 +8218,8 @@ mod tests {
             mediapm::MediaPmError::Workflow("boom".to_string()),
         );
         assert!(
-            other.to_string().contains("online demo sync failed"),
-            "a non-timeout failure keeps the demo's context: {other}"
+            other.downcast_ref::<mediapm::MediaPmError>().is_some(),
+            "a non-timeout mediapm failure stays typed for structural rendering: {other}"
         );
     }
 
