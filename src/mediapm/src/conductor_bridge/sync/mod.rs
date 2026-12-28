@@ -2728,12 +2728,17 @@ pub(crate) async fn reconcile_desired_tools(
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
-    let runtime = runtime_with(
+    let mut runtime = runtime_with(
         secret_policy,
         platform_inherited_env_vars.clone(),
         library_payload_staging,
         crate::config::RuntimeStepOutputConfig::default(),
     );
+    if runtime.user_config_dir_override.is_none() {
+        if let Some(cache_root) = user_cache_dir_override {
+            runtime.user_config_dir_override = Some(cache_root.join("user-config"));
+        }
+    }
     reconcile_desired_tools_until(
         workspace_cas,
         paths,
