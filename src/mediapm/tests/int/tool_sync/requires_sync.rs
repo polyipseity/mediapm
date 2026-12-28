@@ -116,6 +116,7 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
             domain: "tool_metadata".to_string(),
             index_file_name: "tool_metadata.json".to_string(),
             entry_ttl_seconds: 24 * 60 * 60,
+            index_schema_ref: None,
         }],
     )
     .await
@@ -349,6 +350,7 @@ async fn regression_warning_check_uses_sync_cache() -> Result<(), mediapm::Media
         domain: "tool_metadata".to_string(),
         index_file_name: "tool_metadata.json".to_string(),
         entry_ttl_seconds: 24 * 60 * 60,
+        index_schema_ref: None,
     };
     {
         let cache =

@@ -3353,6 +3353,7 @@ mod tests {
             domain: "tool_metadata".to_string(),
             index_file_name: "tool_metadata.json".to_string(),
             entry_ttl_seconds: 24 * 60 * 60,
+            index_schema_ref: None,
         };
         let cache = Cache::open(cache_root, &[domain]).await.expect("seed cache opens");
         let api_key = format!(

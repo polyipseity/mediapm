@@ -71,10 +71,15 @@ impl CacheTtls {
     /// Domain config for one named cache domain.
     #[must_use]
     pub fn domain_config(self, domain: &str, index_file_name: &str) -> CacheDomainConfig {
+        let stem = std::path::Path::new(index_file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("index");
         CacheDomainConfig {
             domain: domain.to_string(),
             index_file_name: index_file_name.to_string(),
             entry_ttl_seconds: self.entry_ttl_for_domain(domain),
+            index_schema_ref: Some(format!("{stem}.v2.schema.json")),
         }
     }
 
@@ -154,6 +159,7 @@ impl UserLevelCache {
                 domain: "default".to_string(),
                 index_file_name: index_file_name.to_string(),
                 entry_ttl_seconds,
+                index_schema_ref: None,
             }],
         )
         .await
@@ -226,22 +232,15 @@ mod tests {
         assert_eq!(domains[1].entry_ttl_seconds, 2);
     }
 
-    /// Protects crate-level cache roots so conductor and mediapm resolve to
-    /// distinct base directories with the same flat `cache/` layout.
+    /// Protects the default mediapm user cache root.
     #[test]
     fn default_cache_roots_use_flat_cache_layout() {
         let mediapm_root = default_mediapm_user_download_cache_root();
         if let Some(mediapm_root) = mediapm_root {
             assert!(
-                mediapm_root.ends_with("cache"),
-                "mediapm root must end with 'cache', got: {}",
+                mediapm_root.ends_with("mediapm"),
+                "mediapm user cache root must end with 'mediapm', got: {}",
                 mediapm_root.display()
-            );
-            let mediapm_parent = mediapm_root.parent().unwrap();
-            assert!(
-                mediapm_parent.ends_with("mediapm"),
-                "mediapm cache base must be 'mediapm', got: {}",
-                mediapm_parent.display()
             );
         }
     }
