@@ -340,9 +340,12 @@ mod tests {
                 .expect("ensure isolated layout");
         assert!(paths.tool_cache_store_dir().is_dir());
         assert!(paths.user_config_file().is_file());
-        assert!(cache.join("tools.v2.schema.json").is_file());
-        assert!(cache.join("tool_metadata.v2.schema.json").is_file());
-        assert!(config.join("config.v1.schema.json").is_file());
+        assert!(cache.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+        assert!(config.join("schemas/user-config/v1.schema.json").is_file());
         assert!(config.join("config.json").is_file());
+        assert!(!cache.join("tools.v2.schema.json").exists());
+        assert!(!cache.join("tool_metadata.v2.schema.json").exists());
+        assert!(!config.join("config.v1.schema.json").exists());
     }
 }

@@ -26,6 +26,34 @@ pub fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomically(path, |file| file.write_all(bytes))
 }
 
+/// Writes `bytes` to `path` only when the existing content differs.
+///
+/// This is the byte-identical skip used by schema/config publishers: a file
+/// whose bytes are already current keeps its inode and modification time, so a
+/// watcher or a build that keys off mtimes does no work. The comparison reads
+/// the whole file; that cost is bounded by the document sizes this module
+/// publishes.
+///
+/// When a write is needed, the parent directory is created if missing and the
+/// bytes are published atomically through [`write_bytes_atomically`], so a
+/// reader never observes a partial document. A read error is treated as "needs
+/// write" so a missing or unreadable target is replaced rather than left
+/// behind.
+///
+/// # Errors
+///
+/// Returns an I/O error when the parent directory cannot be created, or when
+/// the atomic write fails.
+pub fn write_bytes_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_bytes_atomically(path, bytes)
+}
+
 /// Runs `write` against a temporary sibling of `path` and renames it into place.
 ///
 /// A rename within one directory is the only replacement the filesystem makes

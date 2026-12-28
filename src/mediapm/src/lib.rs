@@ -102,9 +102,8 @@ pub use config::{
 };
 pub use error::MediaPmError;
 pub use global::{
-    CacheTtls, CacheTtlsFromUserTimings, GlobalToolCachePruneSummary, GlobalToolCacheStatus,
-    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout,
-    ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
+    CacheTtls, GlobalToolCachePruneSummary, GlobalToolCacheStatus, MEDIAPM_GIT_HASH,
+    MediaPmGlobalPaths, ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status,
 };
 pub use materializer::MaterializeReport;
@@ -652,10 +651,7 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
         MediaPmError::Workflow(format!("failed to encode JSON schema: {error}"))
     })?;
     bytes.push(b'\n');
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|error| MediaPmError::Io {
         operation: "write json schema".to_string(),
         path: path.to_path_buf(),
         source: error,
@@ -883,10 +879,7 @@ fn write_contract_file(path: &Path, source: &str) -> Result<(), MediaPmError> {
             source: error,
         })?;
     }
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|error| MediaPmError::Io {
         operation: "write contract source".to_string(),
         path: path.to_path_buf(),
         source: error,

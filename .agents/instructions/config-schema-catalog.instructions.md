@@ -35,8 +35,10 @@ This repository has several config/schema layers. Names, titles, descriptions, a
 
 - Mediapm-owned persisted JSON files should carry a resolving `$schema` when a schema exists (relative ref).
 - Exemptions (explicit): CAS metadata snapshots (`metadata-v3.json`) omit `$schema` by CAS semantic ownership contract; tool-produced outputs (`report.json`, yt-dlp `info.json`, etc.) are not mediapm-owned JSON contracts unless explicitly wired.
-- User config/cache files and their adjacent schemas are created/migrated on use. `global path` is side-effect free. Demos use isolated roots.
-- Auto-migrate when possible. Order: migrate data, write new schema file/version, remove old schema file/version. Never leave stale schema files after a successful migration.
+- User config/cache files and their schemas are created/migrated on use (ensure). `global path` is side-effect free. Demos use isolated roots.
+- User config: `<user config dir>/config.json` with relative `$schema` `schemas/user-config/v1.schema.json`; schemas exported under `schemas/user-config/vN.schema.json`. User cache indexes: `<user cache dir>/tools.json` / `tool_metadata.json` with relative `$schema` refs `schemas/user-cache-tools/v2.schema.json` / `schemas/user-cache-tool-metadata/v2.schema.json`; schemas exported under `schemas/<schema-id>/vN.schema.json`.
+- Order: validate/decode existing user config before mutation (unsupported/malformed config fails fast with zero mutations); migrate data and persist only when changed; write all readable schema versions under `schemas/<schema-id>/` (skip byte-identical files); remove stale generated `vN.schema.json` files only inside that schema-id dir. No adjacent schema placement/pruning.
+- Migration-only ensure cleanup removes legacy adjacent `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` in user config/cache dirs and legacy `<user_cache_dir>/cache/` (remove legacy `cache/` only when empty), preserving unknown files. Never leave stale generated schema files after a successful migration.
 
 ## Media-tagger identifier config semantics
 

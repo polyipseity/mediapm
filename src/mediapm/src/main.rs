@@ -19,7 +19,7 @@ use mediapm::MediaPmService;
 #[cfg(feature = "cli")]
 use mediapm::ToolRecheck;
 #[cfg(feature = "cli")]
-use mediapm::config::user_config::{self, UserCacheOverrides};
+use mediapm::config::user_config::UserCacheOverrides;
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
@@ -454,7 +454,11 @@ async fn main_cli() -> anyhow::Result<()> {
             // of the sync; the binary only maps the flags onto the options.
             let options = sync_library_options(
                 &args,
-                resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                resolve_cache_ttls(
+                    user_cache_overrides,
+                    cli_user_cache_dir.as_deref(),
+                    cli.user_config_dir.as_deref(),
+                )?,
             );
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
@@ -527,6 +531,7 @@ async fn main_cli() -> anyhow::Result<()> {
                             no_progress,
                             resolve_cache_ttls(
                                 user_cache_overrides,
+                                cli_user_cache_dir.as_deref(),
                                 cli.user_config_dir.as_deref(),
                             )?,
                         )
@@ -823,7 +828,11 @@ async fn main_cli() -> anyhow::Result<()> {
                     let status = global_tool_cache_status(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                        resolve_cache_ttls(
+                            user_cache_overrides,
+                            cli_user_cache_dir.as_deref(),
+                            cli.user_config_dir.as_deref(),
+                        )?,
                         &runtime,
                     )
                     .await?;
@@ -855,7 +864,11 @@ async fn main_cli() -> anyhow::Result<()> {
                     let summary = global_tool_cache_prune_expired(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                        resolve_cache_ttls(
+                            user_cache_overrides,
+                            cli_user_cache_dir.as_deref(),
+                            cli.user_config_dir.as_deref(),
+                        )?,
                         &runtime,
                     )
                     .await?;
@@ -889,6 +902,10 @@ async fn main_cli() -> anyhow::Result<()> {
             passthrough_conductor(&args.args, &effective_paths).await
         }
         Command::Auth { offline, command } => {
+            ensure_auth_global_layout(
+                cli_user_cache_dir.as_deref(),
+                cli.user_config_dir.as_deref(),
+            )?;
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -987,6 +1004,18 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
     steps
 }
 
+/// Ensures the global user-config/cache layout that the `auth` command needs
+/// before it touches auth state.
+fn ensure_auth_global_layout(
+    user_cache_dir_override: Option<&std::path::Path>,
+    user_config_dir_override: Option<&std::path::Path>,
+) -> anyhow::Result<mediapm::MediaPmGlobalPaths> {
+    mediapm::ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+}
+
 /// Resolves the user-scope cache timings and maps them onto the cache policy.
 ///
 /// `clap` has already ranked the CLI flag over the environment variable for
@@ -999,9 +1028,14 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 /// decoded, or generated.
 fn resolve_cache_ttls(
     overrides: UserCacheOverrides,
+    user_cache_dir_override: Option<&std::path::Path>,
     user_config_dir_override: Option<&std::path::Path>,
 ) -> anyhow::Result<mediapm::CacheTtls> {
-    let document = user_config::load_user_config_with(user_config_dir_override)?;
+    let paths = mediapm::ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )?;
+    let document = mediapm::config::user_config::load_user_config_at(&paths.user_config_file())?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
 
@@ -3020,5 +3054,86 @@ mod tests {
             Some(std::path::Path::new("/tmp/config.json")),
             "the parsed value must be the directory the caller named"
         );
+    }
+
+    /// Sync/startup TTL resolution ensures user config + cache schema dirs via the
+    /// real code path (not by calling ensure directly in the test).
+    #[test]
+    fn resolve_cache_ttls_ensures_user_config_and_cache_schema_dirs() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        let ttls = super::resolve_cache_ttls(
+            mediapm::config::user_config::UserCacheOverrides::default(),
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("resolve cache ttls");
+
+        assert_eq!(ttls, mediapm::CacheTtls::default());
+        assert!(config_dir.join("config.json").is_file());
+        assert!(config_dir.join("schemas/user-config/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+    }
+
+    /// CLI/env-style overrides win over values from a seeded user config file.
+    #[test]
+    fn resolve_cache_ttls_applies_overrides_over_seeded_config() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::write(
+            config_dir.join("config.json"),
+            r#"{"$schema":"schemas/user-config/v1.schema.json","version":1,"user_cache_entry_ttl_seconds":42,"user_tool_content_cache_ttl_seconds":111,"user_tool_metadata_cache_ttl_seconds":222,"user_cache_prune_interval_seconds":333}
+"#,
+        )
+        .expect("seed config");
+
+        let ttls = super::resolve_cache_ttls(
+            mediapm::config::user_config::UserCacheOverrides {
+                cache_entry_ttl_seconds: Some(7),
+                tool_content_cache_ttl_seconds: None,
+                tool_metadata_cache_ttl_seconds: Some(99),
+                cache_prune_interval_seconds: None,
+            },
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("resolve cache ttls");
+
+        assert_eq!(
+            ttls,
+            mediapm::CacheTtls::from(mediapm::config::user_config::UserCacheTimings {
+                cache_entry_ttl_seconds: 7,
+                tool_content_cache_ttl_seconds: 111,
+                tool_metadata_cache_ttl_seconds: 99,
+                cache_prune_interval_seconds: 333,
+            })
+        );
+    }
+
+    /// The auth command's global-layout ensure creates the user config and
+    /// cache schema dirs it relies on before touching auth state.
+    #[test]
+    fn auth_command_ensures_global_directory_layout() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        let paths = super::ensure_auth_global_layout(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("auth global layout ensure");
+
+        assert_eq!(paths.user_cache_dir, cache_root);
+        assert_eq!(paths.user_config_dir, config_dir);
+        assert!(config_dir.join("config.json").is_file());
+        assert!(config_dir.join("schemas/user-config/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
     }
 }

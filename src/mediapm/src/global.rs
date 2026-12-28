@@ -1,11 +1,18 @@
 //! User-scoped global directory layout for `mediapm`.
 //!
 //! This module centralizes where cross-workspace, user-owned `mediapm` cache
-//! artifacts live.
+//! and config artifacts live.
 //!
-//! Cache layout under the resolved root:
-//! - `<root>/cache/store/` — CAS payload objects
-//! - `<root>/cache/tools.json` — default managed-tool metadata index
+//! User cache layout under the resolved cache root:
+//! - `<root>/store/` — CAS payload objects
+//! - `<root>/tools.json` — managed-tool content cache index
+//! - `<root>/tool_metadata.json` — managed-tool metadata cache index
+//! - `<root>/schemas/user-cache-tools/vN.schema.json` — exported cache schemas
+//! - `<root>/schemas/user-cache-tool-metadata/vN.schema.json`
+//!
+//! User config layout under the resolved config root:
+//! - `<root>/config.json` — user-scope config
+//! - `<root>/schemas/user-config/vN.schema.json`
 //!
 //! This user-level managed-download cache is intentionally separate from the
 //! workspace conductor tool-content cache (`<mediapm_dir>/tools/` for
@@ -42,24 +49,6 @@ impl From<UserCacheTimings> for CacheTtls {
             content_seconds: timings.tool_content_cache_ttl_seconds,
             prune_interval_seconds: timings.cache_prune_interval_seconds,
         }
-    }
-}
-
-/// Compatibility forwarder for the former inherent
-/// `CacheTtls::from_user_timings`.
-///
-/// `CacheTtls` is now conductor-owned while `UserCacheTimings` stays
-/// mediapm-owned, so the constructor cannot be inherent on the foreign type.
-/// This extension trait keeps the old callable name for code that imports it.
-pub trait CacheTtlsFromUserTimings {
-    /// Maps the resolved user-scope timings onto the conductor cache policy.
-    #[must_use]
-    fn from_user_timings(timings: UserCacheTimings) -> Self;
-}
-
-impl CacheTtlsFromUserTimings for CacheTtls {
-    fn from_user_timings(timings: UserCacheTimings) -> Self {
-        Self::from(timings)
     }
 }
 
@@ -148,31 +137,31 @@ fn default_user_config_dir() -> Result<PathBuf, crate::config::user_config::User
     crate::config::user_config::user_config_dir_with(None)
 }
 
-/// Ensures that the global directory layout exists on disk.
-///
-/// # Errors
-///
-/// Returns `std::io::Error` if directory creation fails or the global user
-/// dirs cannot be resolved.
-pub fn ensure_global_directory_layout(
-    user_cache_dir_override: Option<&Path>,
-) -> Result<(), std::io::Error> {
-    let _ = ensure_global_directory_layout_with_overrides(user_cache_dir_override, None)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    Ok(())
-}
-
 /// Ensures the global cache layout and user config dir/file exist.
 ///
-/// Cache directories are always created. Existing user config is preserved but
-/// migrated/re-saved to the current version and schema when present. Cache
-/// indexes are migrated to the current readable envelope immediately and their
-/// adjacent schema files are normalized.
+/// Order and failure semantics (strict):
+/// 1. Resolve paths and read/decode any existing user config before any
+///    mutation. Unsupported or malformed config fails fast with zero
+///    directory, rename, data, schema, or cleanup mutations.
+/// 2. Migrate legacy cache data (`<user_cache_dir>/cache/` -> `<user_cache_dir>/`).
+/// 3. Per cache domain: migrate index data when possible and persist only when
+///    changed (stamping the current `$schema` ref), then write all readable
+///    schema versions under `schemas/<schema-id>/` (skipping byte-identical
+///    files) and remove stale generated `v<digits>.schema.json` files only
+///    inside that schema-id dir. Malformed cache indexes are preserved while
+///    schemas are normalized.
+/// 4. Ensure/save user config (data -> schemas -> stale-schema-dir cleanup).
+///    Missing config is generated; existing config is normalized/re-saved.
+/// 5. Migration-only non-recursive cleanup of legacy adjacent schema files in
+///    the user config dir, user cache dir, and legacy `<user_cache_dir>/cache/`
+///    dir, then remove the legacy `cache/` dir only if empty. Unknown files are
+///    preserved. This cleanup runs even when no data migration was needed and
+///    is idempotent. No ongoing adjacent schema management remains.
 ///
 /// # Errors
 ///
-/// Returns an error if directory creation fails or the config/cache cannot be
-/// resolved, migrated, or written.
+/// Returns an error if paths cannot be resolved, user config is
+/// unsupported/malformed, or any migration/write/cleanup step fails.
 pub fn ensure_global_directory_layout_with_overrides(
     user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
@@ -182,32 +171,53 @@ pub fn ensure_global_directory_layout_with_overrides(
         user_config_dir_override,
     )
     .ok_or_else(|| anyhow::anyhow!("cannot resolve global user cache or user config directory"))?;
+
+    // 1. Validate/decode existing user config before any mutation.
+    let existing_user_config = match std::fs::read(paths.user_config_file()) {
+        Ok(bytes) => Some(crate::config::user_config::decode_user_config_bytes(
+            &paths.user_config_file(),
+            &bytes,
+        )?),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(crate::config::user_config::UserConfigError::Io {
+                operation: "read user config",
+                path: paths.user_config_file(),
+                source,
+            }
+            .into());
+        }
+    };
+
+    // 2. Migrate legacy cache data.
     migrate_legacy_cache_layout(&paths.user_cache_dir)?;
+
+    // Create cache store dir (runtime layout).
     std::fs::create_dir_all(paths.tool_cache_store_dir()).map_err(|source| {
         anyhow::anyhow!(
             "creating global tool cache store '{}' failed: {source}",
             paths.tool_cache_store_dir().display()
         )
     })?;
-    ensure_user_cache_index_schemas(&paths.user_cache_dir)?;
-    ensure_user_config_file(&paths.user_config_file())?;
-    Ok(paths)
-}
 
-/// Ensures the user config file exists at the current version/schema.
-///
-/// Missing files are generated. Existing files are decoded (fail-fast on
-/// unsupported version/malformed content) and re-saved so the current-version
-/// schema ref and adjacent schema file are present.
-fn ensure_user_config_file(config_file: &Path) -> Result<(), anyhow::Error> {
-    let config = crate::config::user_config::load_user_config_at(config_file).map_err(|error| {
-        anyhow::anyhow!("loading user config '{}' failed: {error}", config_file.display())
-    })?;
-    // Re-save to normalize schema ref / adjacent schema for existing files.
-    crate::config::user_config::save_user_config_at(config_file, &config).map_err(|error| {
-        anyhow::anyhow!("writing user config '{}' failed: {error}", config_file.display())
-    })?;
-    Ok(())
+    // 3. Cache index data migration + schema export/cleanup.
+    ensure_user_cache_indexes_and_schemas(&paths.user_cache_dir)?;
+
+    // 4. Ensure/save user config (data -> schemas -> cleanup).
+    let config = existing_user_config.unwrap_or_default();
+    crate::config::user_config::save_user_config_at(&paths.user_config_file(), &config).map_err(
+        |error| {
+            anyhow::anyhow!(
+                "writing user config '{}' failed: {error}",
+                paths.user_config_file().display()
+            )
+        },
+    )?;
+
+    // 5. Migration-only legacy adjacent cleanup.
+    cleanup_legacy_adjacent_user_schemas(&paths.user_config_dir, &paths.user_cache_dir)?;
+
+    Ok(paths)
 }
 
 fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
@@ -231,23 +241,33 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
     }
     let legacy_store = legacy.join("store");
     let new_store = user_cache_dir.join("store");
-    if legacy_store.is_dir()
-        && !new_store.exists()
-        && std::fs::rename(&legacy_store, &new_store).is_err()
-    {
-        copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
-            anyhow::anyhow!(
-                "migrating legacy cache store '{}' failed: {source}",
-                legacy_store.display()
-            )
-        })?;
-        let _ = std::fs::remove_dir_all(&legacy_store);
+    if legacy_store.is_dir() {
+        if new_store.exists() {
+            // Destination already exists: the legacy store is a leftover from a
+            // previous interrupted/partial migration. Remove it so the legacy
+            // cache/ dir can become empty and be cleaned up.
+            std::fs::remove_dir_all(&legacy_store).map_err(|source| {
+                anyhow::anyhow!(
+                    "removing leftover legacy cache store '{}' failed: {source}",
+                    legacy_store.display()
+                )
+            })?;
+        } else if std::fs::rename(&legacy_store, &new_store).is_err() {
+            copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
+                anyhow::anyhow!(
+                    "migrating legacy cache store '{}' failed: {source}",
+                    legacy_store.display()
+                )
+            })?;
+            let _ = std::fs::remove_dir_all(&legacy_store);
+        }
     }
-    let _ = std::fs::remove_dir(&legacy);
+    // Legacy dir removal happens in the migration-only cleanup phase after
+    // schema writes, so known legacy schema files there can be cleaned first.
     Ok(())
 }
 
-fn ensure_user_cache_index_schemas(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
+fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
     for (domain, index_file) in [
         (
             crate::user_cache_schema::UserCacheDomain::Tools,
@@ -259,95 +279,129 @@ fn ensure_user_cache_index_schemas(user_cache_dir: &Path) -> Result<(), anyhow::
         ),
     ] {
         let index_path = user_cache_dir.join(index_file);
-        let stem = index_path.file_stem().and_then(|s| s.to_str()).unwrap_or("index");
-        let readable = crate::user_cache_schema::json_schema_values(domain);
-        let current_version = readable.last().map(|(version, _)| *version);
-        let mut readable_schema_names = std::collections::BTreeSet::new();
-        let mut current_schema_name = None;
-        let mut readable_schema_paths: Vec<(String, PathBuf, serde_json::Value)> = Vec::new();
-        for (version, schema) in &readable {
-            let name = format!("{stem}.v{version}.schema.json");
-            readable_schema_names.insert(name.clone());
-            let schema_path = user_cache_dir.join(&name);
-            if Some(*version) == current_version {
-                current_schema_name = Some(name.clone());
-            }
-            readable_schema_paths.push((name, schema_path, schema.clone()));
-        }
+        let schema_id = domain.schema_id();
+        let schema_ref = mediapm_conductor::cache_user_level::cache_index_schema_ref(
+            schema_id,
+            mediapm_conductor::cache_user_level::CACHE_INDEX_SCHEMA_VERSION,
+        );
 
         // Migrate data first: persist cache v1->v2 immediately when encountered.
-        // Malformed index JSON is left untouched (preserved existing behavior); schema
-        // files are still normalized so the layout is repairable.
+        // Only mutate when the version is readable/expected (v1 migrates to v2;
+        // current v2 may be re-stamped only when needed). Malformed JSON and
+        // unknown/unsupported versions are preserved untouched while schema
+        // files are still normalized.
         if index_path.is_file() {
             let raw = std::fs::read(&index_path).map_err(|e| {
                 anyhow::anyhow!("reading user cache index '{}': {e}", index_path.display())
             })?;
             if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                let mut changed = false;
-                if let Some(obj) = value.as_object_mut() {
-                    let version = obj.get("version").and_then(serde_json::Value::as_u64);
-                    if version == Some(1) {
-                        obj.insert("version".to_string(), serde_json::Value::from(2_u64));
-                        changed = true;
-                    }
-                    if let Some(name) = &current_schema_name {
-                        let wanted = serde_json::Value::String(name.clone());
+                let version = value.get("version").and_then(serde_json::Value::as_u64);
+                let version_is_readable = matches!(version, Some(1) | Some(2));
+                if version_is_readable {
+                    let mut changed = false;
+                    if let Some(obj) = value.as_object_mut() {
+                        if version == Some(1) {
+                            obj.insert("version".to_string(), serde_json::Value::from(2_u64));
+                            changed = true;
+                        }
+                        let wanted = serde_json::Value::String(schema_ref.clone());
                         if obj.get("$schema") != Some(&wanted) {
                             obj.insert("$schema".to_string(), wanted);
                             changed = true;
                         }
                     }
-                }
-                if changed {
-                    let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
-                        anyhow::anyhow!("encoding user cache index '{}': {e}", index_path.display())
-                    })?;
-                    bytes.push(b'\n');
-                    mediapm_utils::fs::write_bytes_atomically(&index_path, &bytes).map_err(
-                        |e| {
+                    if changed {
+                        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
                             anyhow::anyhow!(
-                                "writing migrated user cache index '{}': {e}",
+                                "encoding user cache index '{}': {e}",
                                 index_path.display()
                             )
-                        },
-                    )?;
+                        })?;
+                        bytes.push(b'\n');
+                        mediapm_utils::fs::write_bytes_if_changed(&index_path, &bytes).map_err(
+                            |e| {
+                                anyhow::anyhow!(
+                                    "writing migrated user cache index '{}': {e}",
+                                    index_path.display()
+                                )
+                            },
+                        )?;
+                    }
                 }
+                // Unknown/unsupported version (or unparseable version field):
+                // preserve the index bytes untouched while still normalizing
+                // schema dirs below.
             }
         }
 
-        // Write all readable schema versions next to data file.
-        for (_name, schema_path, schema) in readable_schema_paths {
-            let mut bytes = serde_json::to_vec_pretty(&schema).map_err(|e| {
-                anyhow::anyhow!("encoding user cache schema '{}': {e}", schema_path.display())
-            })?;
-            bytes.push(b'\n');
-            if !std::fs::read(&schema_path).is_ok_and(|existing| existing == bytes) {
-                mediapm_utils::fs::write_bytes_atomically(&schema_path, &bytes).map_err(|e| {
-                    anyhow::anyhow!("writing user cache schema '{}': {e}", schema_path.display())
-                })?;
-            }
-        }
-
-        // Remove obsolete old-version schema files for this stem.
-        remove_obsolete_schema_files(user_cache_dir, stem, &readable_schema_names)?;
+        // Write all readable schema versions under schemas/<schema-id>/ and remove
+        // stale generated schema files only inside that schema-id dir.
+        crate::user_cache_schema::write_schema_dir(
+            user_cache_dir,
+            schema_id,
+            "v",
+            &crate::user_cache_schema::json_schema_values(domain),
+        )
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "writing user cache schema dir '{}' for '{}': {e}",
+                user_cache_dir.join("schemas").join(schema_id).display(),
+                index_path.display()
+            )
+        })?;
     }
     Ok(())
 }
 
-/// Removes `*.vN.schema.json` files for `stem` that are not in the readable set.
-fn remove_obsolete_schema_files(
-    dir: &Path,
-    stem: &str,
-    readable_schema_names: &std::collections::BTreeSet<String>,
+fn cleanup_legacy_adjacent_user_schemas(
+    user_config_dir: &Path,
+    user_cache_dir: &Path,
 ) -> Result<(), anyhow::Error> {
-    let prefix = format!("{stem}.v");
-    let suffix = ".schema.json";
+    cleanup_legacy_adjacent_config_schemas_in_dir(user_config_dir)?;
+    cleanup_legacy_adjacent_cache_schemas_in_dir(user_cache_dir)?;
+
+    let legacy_cache_dir = user_cache_dir.join("cache");
+    if legacy_cache_dir.is_dir() {
+        cleanup_legacy_adjacent_cache_schemas_in_dir(&legacy_cache_dir)?;
+        match std::fs::remove_dir(&legacy_cache_dir) {
+            Ok(()) => {}
+            Err(source)
+                if source.kind() == std::io::ErrorKind::NotFound
+                    || source.kind() == std::io::ErrorKind::DirectoryNotEmpty =>
+            {
+                // Missing is benign; non-empty means unknown files remain.
+            }
+            Err(source) => {
+                return Err(anyhow::anyhow!(
+                    "removing legacy cache dir '{}' failed: {source}",
+                    legacy_cache_dir.display()
+                ));
+            }
+        }
+    } else if legacy_cache_dir.exists() {
+        // Not a directory: leave it untouched.
+    }
+    Ok(())
+}
+
+fn cleanup_legacy_adjacent_config_schemas_in_dir(dir: &Path) -> Result<(), anyhow::Error> {
+    remove_legacy_adjacent_schema_files_matching(dir, &["config.v"])
+}
+
+fn cleanup_legacy_adjacent_cache_schemas_in_dir(dir: &Path) -> Result<(), anyhow::Error> {
+    remove_legacy_adjacent_schema_files_matching(dir, &["tools.v", "tool_metadata.v"])
+}
+
+fn remove_legacy_adjacent_schema_files_matching(
+    dir: &Path,
+    prefixes: &[&str],
+) -> Result<(), anyhow::Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
             return Err(anyhow::anyhow!(
-                "reading user cache directory '{}' for schema cleanup: {source}",
+                "reading directory '{}' for legacy schema cleanup: {source}",
                 dir.display()
             ));
         }
@@ -355,30 +409,37 @@ fn remove_obsolete_schema_files(
     for entry in entries {
         let entry = entry.map_err(|source| {
             anyhow::anyhow!(
-                "reading user cache directory entry in '{}' for schema cleanup: {source}",
+                "reading directory entry in '{}' for legacy schema cleanup: {source}",
                 dir.display()
             )
         })?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !name.starts_with(&prefix) || !name.ends_with(suffix) {
+        if !is_legacy_adjacent_schema_name(name, prefixes) {
             continue;
         }
-        let version_part = &name[prefix.len()..name.len() - suffix.len()];
-        if version_part.is_empty() || !version_part.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        if readable_schema_names.contains(name) {
-            continue;
-        }
-        let stale = entry.path();
-        std::fs::remove_file(&stale).map_err(|source| {
-            anyhow::anyhow!("removing stale user cache schema '{}': {source}", stale.display())
+        std::fs::remove_file(entry.path()).map_err(|source| {
+            anyhow::anyhow!(
+                "removing legacy adjacent schema '{}' failed: {source}",
+                entry.path().display()
+            )
         })?;
     }
     Ok(())
+}
+
+fn is_legacy_adjacent_schema_name(name: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
+        let Some(rest) = name.strip_prefix(prefix) else {
+            return false;
+        };
+        let Some(digits) = rest.strip_suffix(".schema.json") else {
+            return false;
+        };
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -586,8 +647,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        CacheTtls, CacheTtlsFromUserTimings, MEDIAPM_GIT_HASH, MediaPmGlobalPaths,
-        global_tool_cache_prune_expired, global_tool_cache_status, opened_cache_policy,
+        CacheTtls, MEDIAPM_GIT_HASH, MediaPmGlobalPaths, global_tool_cache_prune_expired,
+        global_tool_cache_status, opened_cache_policy,
     };
 
     use mediapm_conductor::cache::Cache;
@@ -786,7 +847,6 @@ mod tests {
             cache_prune_interval_seconds: 4,
         };
         let resolved = CacheTtls::from(timings);
-        assert_eq!(resolved, CacheTtls::from_user_timings(timings));
         assert_eq!(
             resolved,
             CacheTtls {
@@ -945,9 +1005,9 @@ mod tests {
     }
 
     /// Global init creates the cache layout and the user config file
-    /// when missing.
+    /// when missing, including the new schema dirs.
     #[test]
-    fn global_init_creates_user_config_dir_file_and_schema_when_missing() {
+    fn global_init_creates_user_config_dir_file_and_schema_dirs_when_missing() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let cache_root = dir.path().join("cache-root");
         let config_dir = dir.path().join("custom-config");
@@ -968,6 +1028,27 @@ mod tests {
         let config_text = std::fs::read_to_string(&config_file).expect("read config");
         let config: serde_json::Value = serde_json::from_str(&config_text).expect("json");
         assert_eq!(config["version"], 1);
+        assert_eq!(config["$schema"], "schemas/user-config/v1.schema.json");
+        assert!(
+            config_dir.join("schemas/user-config/v1.schema.json").is_file(),
+            "user config schema dir created"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tools/v1.schema.json").is_file(),
+            "cache tools v1 schema created"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file(),
+            "cache tools v2 schema created"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tool-metadata/v1.schema.json").is_file(),
+            "cache tool metadata v1 schema created"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file(),
+            "cache tool metadata v2 schema created"
+        );
 
         // Re-init preserves existing config content.
         std::fs::write(&config_file, config_text.replace("604800", "42")).expect("mutate config");
@@ -1045,12 +1126,15 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&index_path).expect("read index"))
                 .expect("json");
         assert_eq!(migrated["version"], 2, "v1 index must be migrated to v2 immediately");
-        assert_eq!(migrated["$schema"], "tools.v2.schema.json");
+        assert_eq!(migrated["$schema"], "schemas/user-cache-tools/v2.schema.json");
         assert_eq!(migrated["entries"]["tool-a"]["hash"], "blake3:abc");
-        assert!(cache_root.join("tools.v1.schema.json").is_file());
-        assert!(cache_root.join("tools.v2.schema.json").is_file());
-        assert!(cache_root.join("tool_metadata.v1.schema.json").is_file());
-        assert!(cache_root.join("tool_metadata.v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+        // No adjacent schema files at root.
+        assert!(!cache_root.join("tools.v2.schema.json").exists());
+        assert!(!cache_root.join("tool_metadata.v2.schema.json").exists());
     }
 
     /// Ensure removes obsolete schema files but keeps readable schema versions.
@@ -1060,8 +1144,13 @@ mod tests {
         let cache_root = dir.path().join("cache-root");
         let config_dir = dir.path().join("config");
         std::fs::create_dir_all(&cache_root).expect("cache dir");
-        std::fs::write(cache_root.join("tools.v0.schema.json"), "{}\n").expect("stale");
-        std::fs::write(cache_root.join("tools.v999.schema.json"), "{}\n").expect("stale");
+        std::fs::create_dir_all(cache_root.join("schemas/user-cache-tools")).expect("schema dir");
+        std::fs::write(cache_root.join("schemas/user-cache-tools/v0.schema.json"), "{}\n")
+            .expect("stale");
+        std::fs::write(cache_root.join("schemas/user-cache-tools/v999.schema.json"), "{}\n")
+            .expect("stale");
+        std::fs::write(cache_root.join("schemas/user-cache-tools/README.txt"), "keep\n")
+            .expect("unknown");
 
         super::ensure_global_directory_layout_with_overrides(
             Some(cache_root.as_path()),
@@ -1069,10 +1158,16 @@ mod tests {
         )
         .expect("ensure");
 
-        assert!(!cache_root.join("tools.v0.schema.json").exists());
-        assert!(!cache_root.join("tools.v999.schema.json").exists());
-        assert!(cache_root.join("tools.v1.schema.json").is_file());
-        assert!(cache_root.join("tools.v2.schema.json").is_file());
+        assert!(!cache_root.join("schemas/user-cache-tools/v0.schema.json").exists());
+        assert!(!cache_root.join("schemas/user-cache-tools/v999.schema.json").exists());
+        assert!(cache_root.join("schemas/user-cache-tools/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(cache_root.join("schemas/user-cache-tools/README.txt"))
+                .expect("read"),
+            "keep\n",
+            "unknown files in schema dir must be preserved"
+        );
     }
 
     /// Malformed cache index is preserved (not deleted/replaced) by ensure.
@@ -1096,21 +1191,77 @@ mod tests {
             broken,
             "malformed cache index must be preserved"
         );
-        assert!(cache_root.join("tools.v2.schema.json").is_file(), "schemas still normalized");
+        assert!(
+            cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file(),
+            "schemas still normalized"
+        );
+        assert!(cache_root.join("schemas/user-cache-tools").is_dir());
     }
 
-    /// Ensure fails fast on unsupported user config version.
+    /// Unknown/unsupported cache index version is preserved untouched while schemas are normalized.
     #[test]
-    fn ensure_fails_fast_on_unsupported_user_config_version() {
+    fn ensure_preserves_unknown_version_cache_index_without_mutation() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache dir");
+
+        let version_99 = "{\n  \"version\": 99,\n  \"entries\": {\"keep\": true}\n}\n";
+        let string_version = "{\n  \"version\": \"2\",\n  \"entries\": {\"keep\": true}\n}\n";
+        std::fs::write(cache_root.join("tools.json"), version_99).expect("seed v99");
+        std::fs::write(cache_root.join("tool_metadata.json"), string_version)
+            .expect("seed string version");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        assert_eq!(
+            std::fs::read_to_string(cache_root.join("tools.json")).expect("read"),
+            version_99,
+            "unknown numeric version index must not be mutated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cache_root.join("tool_metadata.json")).expect("read"),
+            string_version,
+            "string version index must not be mutated"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file(),
+            "tools schemas still normalized"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file(),
+            "tool metadata schemas still normalized"
+        );
+    }
+
+    /// Ensure fails fast on unsupported user config version and makes zero mutations.
+    #[test]
+    fn ensure_fails_fast_on_unsupported_user_config_version_with_zero_mutations() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let cache_root = dir.path().join("cache-root");
         let config_dir = dir.path().join("config");
         std::fs::create_dir_all(&config_dir).expect("config dir");
+        let config_path = config_dir.join("config.json");
         std::fs::write(
-            config_dir.join("config.json"),
+            &config_path,
             r#"{"version":2,"user_cache_entry_ttl_seconds":1,"user_tool_content_cache_ttl_seconds":2,"user_tool_metadata_cache_ttl_seconds":3,"user_cache_prune_interval_seconds":4}"#,
         )
         .expect("seed v2 config");
+        // Legacy layout that would be migrated/cleaned if ensure mutated.
+        let legacy_cache = cache_root.join("cache");
+        std::fs::create_dir_all(legacy_cache.join("store")).expect("legacy store");
+        std::fs::write(legacy_cache.join("tools.json"), r#"{"version":1,"entries":{}}"#)
+            .expect("legacy index");
+        std::fs::write(legacy_cache.join("tools.v2.schema.json"), "old\n").expect("legacy schema");
+        std::fs::write(config_dir.join("config.v0.schema.json"), "old\n").expect("adjacent");
+        std::fs::write(cache_root.join("tools.v2.schema.json"), "old\n").expect("adjacent");
+
+        let config_meta_before = std::fs::metadata(&config_path).expect("config meta");
+        let legacy_meta_before = std::fs::metadata(&legacy_cache).expect("legacy meta");
 
         let error = super::ensure_global_directory_layout_with_overrides(
             Some(cache_root.as_path()),
@@ -1118,6 +1269,217 @@ mod tests {
         )
         .expect_err("unsupported config version must fail");
         assert!(error.to_string().contains("version"), "{error}");
+
+        // Zero mutations: no dirs created/renamed, no schemas written, no cleanup.
+        assert!(legacy_cache.join("tools.json").exists(), "legacy index untouched");
+        assert!(legacy_cache.join("store").is_dir(), "legacy store untouched");
+        assert!(legacy_cache.join("tools.v2.schema.json").exists(), "legacy schema untouched");
+        assert!(
+            config_dir.join("config.v0.schema.json").exists(),
+            "adjacent config schema untouched"
+        );
+        assert!(
+            cache_root.join("tools.v2.schema.json").exists(),
+            "adjacent cache schema untouched"
+        );
+        assert!(!cache_root.join("schemas").exists(), "no schema dirs created");
+        assert!(!cache_root.join("store").exists(), "no store dir created");
+        assert_eq!(
+            std::fs::metadata(&config_path).expect("config meta after").modified().ok(),
+            config_meta_before.modified().ok(),
+            "config file must not be rewritten"
+        );
+        assert_eq!(
+            std::fs::metadata(&legacy_cache).expect("legacy meta after").modified().ok(),
+            legacy_meta_before.modified().ok(),
+            "legacy cache dir must not be mutated"
+        );
+    }
+
+    /// Ensure fails fast on malformed user config with zero mutations.
+    #[test]
+    fn ensure_fails_fast_on_malformed_user_config_with_zero_mutations() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        let config_path = config_dir.join("config.json");
+        std::fs::write(&config_path, "{ not json").expect("seed malformed");
+        let legacy_cache = cache_root.join("cache");
+        std::fs::create_dir_all(&legacy_cache).expect("legacy cache");
+        std::fs::write(legacy_cache.join("tools.v1.schema.json"), "old\n").expect("legacy schema");
+
+        let error = super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect_err("malformed config must fail");
+        let msg = error.to_string();
+        assert!(
+            msg.contains("config")
+                || msg.contains("JSON")
+                || msg.contains("parse")
+                || msg.contains("decode"),
+            "{msg}"
+        );
+        assert_eq!(std::fs::read_to_string(&config_path).expect("read"), "{ not json");
+        assert!(legacy_cache.join("tools.v1.schema.json").exists(), "legacy schema untouched");
+        assert!(!cache_root.join("schemas").exists(), "no schema dirs created");
+    }
+
+    /// Migration-only cleanup removes exact legacy adjacent schema patterns and
+    /// removes legacy cache dir only when empty; it runs even without data migration.
+    #[test]
+    fn ensure_migration_only_legacy_adjacent_cleanup_is_exact_and_idempotent() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache root");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+
+        // Legacy adjacent files in config dir.
+        std::fs::write(config_dir.join("config.v0.schema.json"), "old\n").expect("seed");
+        std::fs::write(config_dir.join("config.v12.schema.json"), "old\n").expect("seed");
+        std::fs::write(config_dir.join("config.v1.schema.json.bak"), "keep\n").expect("seed");
+        std::fs::write(config_dir.join("config.schema.json"), "keep\n").expect("seed");
+        std::fs::write(config_dir.join("config.v.schema.json"), "keep\n").expect("seed");
+        std::fs::write(config_dir.join("notes.txt"), "keep\n").expect("seed");
+
+        // Legacy adjacent files in cache dir.
+        std::fs::write(cache_root.join("tools.v0.schema.json"), "old\n").expect("seed");
+        std::fs::write(cache_root.join("tools.v999.schema.json"), "old\n").expect("seed");
+        std::fs::write(cache_root.join("tool_metadata.v1.schema.json"), "old\n").expect("seed");
+        std::fs::write(cache_root.join("tools.v2.schema.json.bak"), "keep\n").expect("seed");
+        std::fs::write(cache_root.join("tool_metadata.schema.json"), "keep\n").expect("seed");
+        std::fs::write(cache_root.join("random.txt"), "keep\n").expect("seed");
+
+        // Legacy cache dir with only known schema patterns -> should be removed when empty.
+        let legacy = cache_root.join("cache");
+        std::fs::create_dir_all(&legacy).expect("legacy dir");
+        std::fs::write(legacy.join("tools.v1.schema.json"), "old\n").expect("seed");
+        std::fs::write(legacy.join("tool_metadata.v2.schema.json"), "old\n").expect("seed");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        // Exact matches removed.
+        assert!(!config_dir.join("config.v0.schema.json").exists());
+        assert!(!config_dir.join("config.v12.schema.json").exists());
+        assert!(!cache_root.join("tools.v0.schema.json").exists());
+        assert!(!cache_root.join("tools.v999.schema.json").exists());
+        assert!(!cache_root.join("tool_metadata.v1.schema.json").exists());
+        // Non-matching preserved.
+        assert!(config_dir.join("config.v1.schema.json.bak").exists());
+        assert!(config_dir.join("config.schema.json").exists());
+        assert!(config_dir.join("config.v.schema.json").exists());
+        assert!(config_dir.join("notes.txt").exists());
+        assert!(cache_root.join("tools.v2.schema.json.bak").exists());
+        assert!(cache_root.join("tool_metadata.schema.json").exists());
+        assert!(cache_root.join("random.txt").exists());
+        // Legacy cache dir removed because it became empty after cleaning known patterns.
+        assert!(!legacy.exists(), "legacy cache dir should be removed when empty");
+
+        // Idempotent.
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure again");
+        assert!(config_dir.join("config.v1.schema.json.bak").exists());
+    }
+
+    /// Legacy cache dir is not removed when unknown files remain.
+    #[test]
+    fn ensure_keeps_legacy_cache_dir_when_not_empty() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        let legacy = cache_root.join("cache");
+        std::fs::create_dir_all(&legacy).expect("legacy dir");
+        std::fs::write(legacy.join("tools.v1.schema.json"), "old\n").expect("seed");
+        std::fs::write(legacy.join("keep-me.txt"), "keep\n").expect("seed");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        assert!(!legacy.join("tools.v1.schema.json").exists(), "known pattern cleaned");
+        assert!(legacy.join("keep-me.txt").exists(), "unknown file preserved");
+        assert!(legacy.is_dir(), "legacy dir kept because not empty");
+    }
+
+    /// When both legacy `cache/store` and new `store` exist, the leftover legacy
+    /// store is removed so the legacy cache dir can be cleaned up (migration-only
+    /// cleanup removes the empty legacy dir).
+    #[test]
+    fn ensure_removes_leftover_legacy_store_when_new_store_exists() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        let new_store = cache_root.join("store");
+        std::fs::create_dir_all(&new_store).expect("new store");
+        std::fs::write(new_store.join("keep.bin"), b"new").expect("new payload");
+
+        let legacy = cache_root.join("cache");
+        let legacy_store = legacy.join("store");
+        std::fs::create_dir_all(&legacy_store).expect("legacy store");
+        std::fs::write(legacy_store.join("stale.bin"), b"old").expect("legacy payload");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        assert!(new_store.join("keep.bin").is_file(), "new store content must be preserved");
+        assert_eq!(std::fs::read(new_store.join("keep.bin")).expect("read new payload"), b"new");
+        assert!(!legacy_store.exists(), "leftover legacy store must be removed");
+        assert!(
+            !legacy.exists(),
+            "legacy cache dir should be removed once the leftover store is gone"
+        );
+    }
+
+    /// Workspace export_config_contracts keeps independent root schema layout while
+    /// user-dir schemas coexist in the user config/cache dirs.
+    #[test]
+    fn workspace_export_coexists_with_user_dir_schemas() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        let workspace_export = dir.path().join("workspace-export");
+        let conductor_export = dir.path().join("conductor-export");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure user dirs");
+
+        crate::export_config_contracts(Some(&workspace_export), Some(&conductor_export))
+            .expect("workspace export");
+
+        // User-dir schemas exist in the new layout.
+        assert!(config_dir.join("schemas/user-config/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+
+        // Workspace export keeps independent root schema layout (not under schemas/).
+        assert!(workspace_export.join("user-config/v1.schema.json").is_file());
+        assert!(workspace_export.join("user-cache-tools/v1.schema.json").is_file());
+        assert!(workspace_export.join("user-cache-tools/v2.schema.json").is_file());
+        assert!(workspace_export.join("user-cache-tool-metadata/v1.schema.json").is_file());
+        assert!(workspace_export.join("user-cache-tool-metadata/v2.schema.json").is_file());
+        assert!(
+            !workspace_export.join("schemas/user-config/v1.schema.json").exists(),
+            "workspace export must not use user-dir schemas/ layout"
+        );
     }
 
     /// Clear removes only cache content and recreates cache+config defaults, preserving config file.
@@ -1132,9 +1494,12 @@ mod tests {
         )
         .expect("ensure");
         let config_file = config_dir.join("config.json");
-        std::fs::write(&config_file, r#"{"$schema":"config.v1.schema.json","version":1,"user_cache_entry_ttl_seconds":42,"user_tool_content_cache_ttl_seconds":604800,"user_tool_metadata_cache_ttl_seconds":86400,"user_cache_prune_interval_seconds":86400}
-"#)
-            .expect("custom config");
+        std::fs::write(
+            &config_file,
+            r#"{"$schema":"schemas/user-config/v1.schema.json","version":1,"user_cache_entry_ttl_seconds":42,"user_tool_content_cache_ttl_seconds":604800,"user_tool_metadata_cache_ttl_seconds":86400,"user_cache_prune_interval_seconds":86400}
+"#,
+        )
+        .expect("custom config");
         std::fs::write(cache_root.join("tools.json"), "broken").expect("junk cache");
 
         super::global_tool_cache_clear(Some(cache_root.as_path()), Some(config_dir.as_path()))
@@ -1143,8 +1508,90 @@ mod tests {
         let preserved = std::fs::read_to_string(&config_file).expect("read config");
         assert!(preserved.contains("\"user_cache_entry_ttl_seconds\": 42"), "config preserved");
         assert!(cache_root.join("store").is_dir(), "cache store recreated");
-        assert!(cache_root.join("tools.v2.schema.json").is_file(), "schema recreated");
-        assert!(cache_root.join("tool_metadata.v2.schema.json").is_file(), "schema recreated");
+        assert!(
+            cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file(),
+            "schema recreated"
+        );
+        assert!(
+            cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file(),
+            "schema recreated"
+        );
+        assert!(!cache_root.join("tools.v2.schema.json").exists(), "no adjacent schema");
+    }
+    /// Already-v2 cache with stale legacy adjacent schemas is normalized and cleaned.
+    #[test]
+    fn ensure_cleans_legacy_adjacent_schemas_even_when_cache_already_v2() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&cache_root).expect("cache dir");
+        std::fs::write(
+            cache_root.join("tools.json"),
+            "{\n  \"$schema\": \"schemas/user-cache-tools/v2.schema.json\",\n  \"version\": 2,\n  \"entries\": {}\n}\n",
+        )
+        .expect("seed v2");
+        std::fs::write(cache_root.join("tools.v2.schema.json"), "old\n").expect("stale adjacent");
+        std::fs::write(cache_root.join("tool_metadata.v1.schema.json"), "old\n")
+            .expect("stale adjacent");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("ensure");
+
+        let index: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cache_root.join("tools.json")).unwrap())
+                .unwrap();
+        assert_eq!(index["$schema"], "schemas/user-cache-tools/v2.schema.json");
+        assert_eq!(index["version"], 2);
+        assert!(!cache_root.join("tools.v2.schema.json").exists());
+        assert!(!cache_root.join("tool_metadata.v1.schema.json").exists());
+    }
+
+    /// Byte-identical cache index/schema writes preserve mtimes.
+    #[test]
+    fn ensure_preserves_mtime_for_unchanged_cache_index_and_schemas() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("first ensure");
+
+        // Make a v2 index with current schema ref so it is unchanged.
+        let index_path = cache_root.join("tools.json");
+        std::fs::write(
+            &index_path,
+            "{\n  \"$schema\": \"schemas/user-cache-tools/v2.schema.json\",\n  \"version\": 2,\n  \"entries\": {}\n}\n",
+        )
+        .expect("write normalized index");
+        let schema_path = cache_root.join("schemas/user-cache-tools/v2.schema.json");
+        let index_meta_before = std::fs::metadata(&index_path).expect("index meta");
+        let schema_meta_before = std::fs::metadata(&schema_path).expect("schema meta");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::ensure_global_directory_layout_with_overrides(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("second ensure");
+
+        let index_meta_after = std::fs::metadata(&index_path).expect("index meta after");
+        let schema_meta_after = std::fs::metadata(&schema_path).expect("schema meta after");
+        assert_eq!(
+            index_meta_before.modified().ok(),
+            index_meta_after.modified().ok(),
+            "unchanged cache index must not be rewritten"
+        );
+        assert_eq!(
+            schema_meta_before.modified().ok(),
+            schema_meta_after.modified().ok(),
+            "unchanged cache schema must not be rewritten"
+        );
     }
 
     /// Rewrites an index file so the named entries' `last_access_unix_seconds`

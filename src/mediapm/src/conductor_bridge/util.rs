@@ -1,5 +1,6 @@
 //! Shared utility helpers for conductor bridge modules.
 
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -10,6 +11,7 @@ use crate::error::MediaPmError;
 /// The bytes are published through a sibling temporary and a rename, so a
 /// document this workspace later parses is either the previous one or the new
 /// one. A save that cannot finish leaves the previous document at the path.
+#[cfg(test)]
 pub(super) fn write_bytes(path: &Path, bytes: &[u8], operation: &str) -> Result<(), MediaPmError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| MediaPmError::Io {
@@ -32,13 +34,11 @@ pub(super) fn write_bytes_if_changed(
     bytes: &[u8],
     operation: &str,
 ) -> Result<(), MediaPmError> {
-    if let Ok(existing) = fs::read(path)
-        && existing == bytes
-    {
-        return Ok(());
-    }
-
-    write_bytes(path, bytes, operation)
+    mediapm_utils::fs::write_bytes_if_changed(path, bytes).map_err(|source| MediaPmError::Io {
+        operation: operation.to_string(),
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 #[cfg(test)]

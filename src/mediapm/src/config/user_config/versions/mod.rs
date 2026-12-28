@@ -24,7 +24,14 @@ use serde::Deserialize;
 use super::{UserConfig, UserConfigError};
 
 /// The single user-config schema version this build reads and writes.
-pub(super) const CURRENT_VERSION: u32 = 1;
+pub(crate) const CURRENT_VERSION: u32 = 1;
+/// Schema directory id for the user-scope config JSON schema.
+pub(crate) const USER_CONFIG_SCHEMA_ID: &str = "user-config";
+
+/// Returns the relative `$schema` ref for the current user-config version.
+pub(crate) fn schema_ref() -> String {
+    format!("schemas/{USER_CONFIG_SCHEMA_ID}/v{CURRENT_VERSION}.schema.json")
+}
 
 /// Version field read before selecting a wire schema.
 #[derive(Deserialize)]
@@ -62,32 +69,6 @@ pub(super) fn json_schema_value() -> serde_json::Value {
 /// Returns JSON Schemas for every readable user-config version.
 pub(super) fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
     vec![(1, json_schema_value())]
-}
-
-/// Encodes the current user-config JSON Schema as pretty JSON with a trailing newline.
-///
-/// # Errors
-///
-/// Returns the serde error when the schema cannot be serialized.
-pub(super) fn encode_schema_json() -> serde_json::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(&json_schema_value())?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-/// Returns the adjacent schema file name for a config JSON file at `path`.
-///
-/// For `xxx/yyy.json` this is `yyy.v1.schema.json` (current version only).
-pub(super) fn adjacent_schema_file_name(path: &Path) -> String {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("config");
-    format!("{stem}.v{CURRENT_VERSION}.schema.json")
-}
-
-/// Returns the `$schema` value emitted into a config JSON file at `path`.
-///
-/// The ref is relative and names the adjacent schema file.
-pub(super) fn schema_ref_for(path: &Path) -> String {
-    adjacent_schema_file_name(path)
 }
 
 /// Decodes user-config bytes into the unversioned model.
@@ -176,12 +157,13 @@ mod tests {
     /// The encoder writes every field, the version included.
     #[test]
     fn encode_writes_every_field_explicitly() {
-        let bytes = encode(&UserConfig::default(), Some("config.v1.schema.json".to_owned()))
-            .expect("default encodes");
+        let bytes =
+            encode(&UserConfig::default(), Some("schemas/user-config/v1.schema.json".to_owned()))
+                .expect("default encodes");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON");
         let object = value.as_object().expect("an object");
         assert_eq!(object.len(), 6, "schema + version plus four settings: {value}");
-        assert_eq!(object["$schema"], "config.v1.schema.json");
+        assert_eq!(object["$schema"], "schemas/user-config/v1.schema.json");
         assert_eq!(object["version"], 1);
     }
 }

@@ -37,7 +37,7 @@ use crate::error::ConductorError;
 /// Version 2 dropped the persisted prune timestamp: an explicit prune has no
 /// cooldown, and the background loop keeps its interval in memory, so nothing
 /// reads a stored run time any more.
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = crate::cache_user_level::CACHE_INDEX_SCHEMA_VERSION;
 /// First index format, which also persisted a prune timestamp.
 ///
 /// Read for compatibility so an upgrade keeps the entries instead of treating
@@ -3114,7 +3114,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
-                index_schema_ref: Some("tools.v2.schema.json".to_string()),
+                index_schema_ref: Some("schemas/user-cache-tools/v2.schema.json".to_string()),
             }],
             &clock,
         )
@@ -3145,7 +3145,7 @@ mod tests {
             BTreeSet::from(["$schema", "entries", "version"]),
             "the index must hold rows, version, and the relative schema ref, no prune checkpoint"
         );
-        assert_eq!(persisted["$schema"], "tools.v2.schema.json");
+        assert_eq!(persisted["$schema"], "schemas/user-cache-tools/v2.schema.json");
         assert_eq!(persisted["version"], super::INDEX_VERSION);
     }
 
@@ -3166,7 +3166,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 86_400,
-                index_schema_ref: Some("tools.v2.schema.json".to_string()),
+                index_schema_ref: Some("schemas/user-cache-tools/v2.schema.json".to_string()),
             }],
         )
         .await
@@ -3216,7 +3216,7 @@ mod tests {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 86_400,
-                index_schema_ref: Some("tools.v2.schema.json".to_string()),
+                index_schema_ref: Some("schemas/user-cache-tools/v2.schema.json".to_string()),
             }],
         )
         .await
@@ -3247,7 +3247,7 @@ mod tests {
             BTreeSet::from(["$schema", "entries", "version"]),
             "a migrated index must be rewritten without the v1 prune checkpoint field, but with the current schema ref"
         );
-        assert_eq!(persisted["$schema"], "tools.v2.schema.json");
+        assert_eq!(persisted["$schema"], "schemas/user-cache-tools/v2.schema.json");
         assert_eq!(persisted["version"], super::INDEX_VERSION);
         assert_eq!(
             persisted["entries"]["key"]["hash"].as_str(),

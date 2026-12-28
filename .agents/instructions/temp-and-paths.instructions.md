@@ -48,6 +48,13 @@ Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir,
 - Integration: `output_dir() + cache_dir() + user_cache_dir_override` (+ `user_config_dir_override` when isolating user config); no real OS/canonical output roots. Spawned binary: `--user-cache-dir <cache_dir> --user-config-dir <config_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
 - Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots`.
 
+## Global user dirs
+
+- `mediapm global path` resolves paths only (side-effect free). `global init`, auth, cache-TTL resolution/sync startup, and `global tool-cache clear` ensure the user cache/config layout.
+- User config: `<user config dir>/config.json` with exported schemas under `schemas/user-config/vN.schema.json`. User cache: `<user cache dir>/tools.json` and `<user cache dir>/tool_metadata.json` with schemas under `schemas/user-cache-tools/vN.schema.json` and `schemas/user-cache-tool-metadata/vN.schema.json`.
+- Data files carry relative `$schema` refs into those schema dirs. Schema exports write all readable versions, skip byte-identical files, and remove stale generated `vN.schema.json` files only inside each schema-id dir.
+- No adjacent schema placement/pruning. Migration-only ensure cleanup removes legacy adjacent `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` (and legacy `<user_cache_dir>/cache/` only when empty), preserving unknown files.
+
 ## Paths layout
 
 `MediaPmPaths` (`src/mediapm/src/paths.rs`) has exactly 15 fields: `root_dir`; `runtime_root` `{root_dir}/.mediapm/`; docs `mediapm_ncl`, `conductor_user_ncl`, `conductor_generated_ncl` (`{root_dir}/...`), `mediapm_state_json`, `conductor_state_config`, `env_file`, `env_generated_file`, `auth_file` (`{runtime_root}/...`, auth file is `auth.json`); dirs `conductor_tmp_dir` `$TMPDIR/mediapm-runtime-{16hex}/`, `conductor_schema_dir` `{runtime_root}/config/conductor/`, `schema_export_dir` `Some({runtime_root}/config/mediapm/)`, `tools_dir` `{runtime_root}/tools/`; `hierarchy_root_dir` `{root_dir}`.

@@ -22,7 +22,8 @@ applyTo: "src/**/*.rs, **/*.ncl"
 - `mediapm.ncl` user intent; `conductor.generated.ncl` machine runtime; legacy `state.ncl` auto-migrated on load then deleted; never write new `.ncl` state.
 - Missing, unknown, or unparseable version aborts load; never rebuild empty. Only a missing file rebuilds.
 - `state.conductor.json` has independent integer ladder loaded separately.
-- Mediapm/conductor JSON data files write a relative `$schema` (CAS metadata excepted); reads ignore unknown `$schema`. User config (`dirs::config_dir()/mediapm/config.json`) and tool-cache indexes keep adjacent `*.vN.schema.json`; `mediapm global init` creates cache dirs and missing config dir/file/schema.
+- Mediapm/conductor JSON data files write a relative `$schema` (CAS metadata excepted); reads ignore unknown `$schema`. User config (`<user config dir>/config.json`) and user-cache indexes (`tools.json`, `tool_metadata.json`) use relative refs into `schemas/<schema-id>/vN.schema.json` (`user-config`, `user-cache-tools`, `user-cache-tool-metadata`); all readable schema versions are exported there, byte-identical writes are skipped, and stale generated `vN.schema.json` files are removed only inside each schema-id dir.
+- No adjacent user schema placement/pruning. Ensure performs migration-only non-recursive cleanup of legacy adjacent `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json` (and removes legacy `<user_cache_dir>/cache/` only when empty), preserving unknown files. `mediapm global init`/auth/TTL-resolution/sync/clear ensure dirs, config, and schema dirs; `global path` is side-effect free.
 
 ## Credentials outside state
 
