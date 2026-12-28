@@ -34,10 +34,10 @@ pub mod names {
     pub const MEDIAPM_MEDIAPM_SCHEMA_DIR: &str = "MEDIAPM_MEDIAPM_SCHEMA_DIR";
     /// `MEDIAPM_MEDIA_STATE_CONFIG`.
     pub const MEDIAPM_MEDIA_STATE_CONFIG: &str = "MEDIAPM_MEDIA_STATE_CONFIG";
-    /// `MEDIAPM_USER_TOOL_CACHE_DIR`.
-    pub const MEDIAPM_USER_TOOL_CACHE_DIR: &str = "MEDIAPM_USER_TOOL_CACHE_DIR";
-    /// `MEDIAPM_USER_CONFIG_FILE`.
-    pub const MEDIAPM_USER_CONFIG_FILE: &str = "MEDIAPM_USER_CONFIG_FILE";
+    /// `MEDIAPM_USER_CACHE_DIR`.
+    pub const MEDIAPM_USER_CACHE_DIR: &str = "MEDIAPM_USER_CACHE_DIR";
+    /// `MEDIAPM_USER_CONFIG_DIR`.
+    pub const MEDIAPM_USER_CONFIG_DIR: &str = "MEDIAPM_USER_CONFIG_DIR";
     /// `MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS`.
     pub const MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS: &str = "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS";
     /// `MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS`.
@@ -157,14 +157,14 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
-            name: names::MEDIAPM_USER_TOOL_CACHE_DIR,
+            name: names::MEDIAPM_USER_CACHE_DIR,
             default: "",
             doc: "User-level tool download cache root. Default: the OS user cache directory (`<cache>/mediapm/cache`). Set to keep downloaded tools in an isolated directory.",
             group: EnvVarGroup::CliPaths,
             scope: EnvVarScope::User,
         },
         EnvVarEntry {
-            name: names::MEDIAPM_USER_CONFIG_FILE,
+            name: names::MEDIAPM_USER_CONFIG_DIR,
             default: "",
             doc: "User-scope JSON config file path. Default: the platform config directory (`<config dir>/mediapm/config.json`).",
             group: EnvVarGroup::CliPaths,
@@ -272,8 +272,8 @@ mod tests {
             "MEDIAPM_AUTH_FILE",
             "MEDIAPM_MEDIAPM_SCHEMA_DIR",
             "MEDIAPM_MEDIA_STATE_CONFIG",
-            "MEDIAPM_USER_TOOL_CACHE_DIR",
-            "MEDIAPM_USER_CONFIG_FILE",
+            "MEDIAPM_USER_CACHE_DIR",
+            "MEDIAPM_USER_CONFIG_DIR",
             "MEDIAPM_USER_CACHE_ENTRY_TTL_SECONDS",
             "MEDIAPM_USER_TOOL_CONTENT_CACHE_TTL_SECONDS",
             "MEDIAPM_USER_TOOL_METADATA_CACHE_TTL_SECONDS",

@@ -100,12 +100,12 @@ impl CacheTtls {
     }
 }
 
-/// Returns the default user-scoped cache root for `mediapm` invocations.
+/// Returns the default user-scope cache root for `mediapm` invocations.
 ///
-/// Path: `<os-cache-dir>/mediapm/cache`
+/// Path: `<os-cache-dir>/mediapm`
 #[must_use]
 pub fn default_mediapm_user_download_cache_root() -> Option<PathBuf> {
-    dirs::cache_dir().map(|root| root.join("mediapm").join("cache"))
+    dirs::cache_dir().map(|root| root.join("mediapm"))
 }
 
 /// User-level download cache wrapping the generic Cache engine.
