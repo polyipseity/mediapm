@@ -32,6 +32,7 @@ This repository has several config/schema layers. Names, titles, descriptions, a
 
 ## `$schema` and lifecycle
 
-- Mediapm-owned persisted JSON files should carry a resolving `$schema` when a schema exists (relative ref). CAS metadata snapshots intentionally omit `$schema` (CAS semantic ownership contract). Tool-produced output files (e.g. `report.json`) are exemptions unless a schema is explicitly owned and wired.
+- Mediapm-owned persisted JSON files should carry a resolving `$schema` when a schema exists (relative ref).
+- Exemptions (explicit): CAS metadata snapshots (`metadata-v3.json`) omit `$schema` by CAS semantic ownership contract; tool-produced outputs (`report.json`, yt-dlp `info.json`, etc.) are not mediapm-owned JSON contracts unless explicitly wired.
 - User config/cache files and their adjacent schemas are created/migrated on use. `global path` is side-effect free. Demos use isolated roots.
 - Auto-migrate when possible. Order: migrate data, write new schema file/version, remove old schema file/version. Never leave stale schema files after a successful migration.
