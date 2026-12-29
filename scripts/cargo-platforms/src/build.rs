@@ -79,6 +79,10 @@ impl fmt::Display for StatusRow {
 pub struct Host {
     /// Matrix entry matching this host, when the host is a supported platform.
     pub platform: Option<Platform>,
+    /// Host operating system as reported by Rust's target constants.
+    pub os: &'static str,
+    /// Host architecture as reported by Rust's target constants.
+    pub arch: &'static str,
     /// Cross-build tools resolved on `PATH`.
     pub tools: BTreeSet<Tool>,
     /// Package manager used only to phrase install hints.
@@ -95,6 +99,8 @@ impl Host {
         let path = path.as_deref().unwrap_or_default();
         Self {
             platform: mediapm_platforms::host(&mediapm_platforms::PLATFORMS).copied(),
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
             tools: tools::present_tools(path),
             manager: tools::detect_package_manager(path),
         }
@@ -128,12 +134,17 @@ pub fn cross_tool(platform: Platform, host: Option<Platform>) -> Option<CrossToo
 /// recipe. The matrix's macOS entry has no cross toolchain, so requesting it from
 /// another host can never succeed and must be refused before any build starts.
 #[must_use]
-fn unavailable_reason(platform: Platform, host: Option<Platform>) -> Option<String> {
+fn unavailable_reason(
+    platform: Platform,
+    host: Option<Platform>,
+    host_os: &str,
+    host_arch: &str,
+) -> Option<String> {
     if is_host(platform, host) || cross_tool(platform, host).is_some() {
         return None;
     }
     Some(format!(
-        "{}/{}: no cross-build recipe from this host; build it on a {}/{} host",
+        "{}/{}: no cross-build recipe from this host ({host_os}/{host_arch}); build it on a {}/{} host",
         platform.os, platform.arch, platform.os, platform.arch
     ))
 }
@@ -200,7 +211,7 @@ pub fn plan(
     profile: &str,
     host: Option<Platform>,
 ) -> BuildPlan {
-    let mut args = Vec::new();
+    let mut args = vec!["--locked".to_owned()];
     match cross_tool(platform, host) {
         Some(CrossTool::Zigbuild) => {
             args.push("zigbuild".to_owned());
@@ -313,7 +324,7 @@ pub fn select(targets: &[String], platforms: &[Platform]) -> Result<Vec<Platform
 pub fn check_tools(selected: &[Platform], host: &Host) -> Result<()> {
     let mut problems = Vec::new();
     for &platform in selected {
-        if let Some(reason) = unavailable_reason(platform, host.platform) {
+        if let Some(reason) = unavailable_reason(platform, host.platform, host.os, host.arch) {
             problems.push(reason);
             continue;
         }
@@ -404,7 +415,8 @@ pub fn status_rows(
                     reason: None,
                 };
             }
-            let (state, reason) = if let Some(reason) = unavailable_reason(platform, host.platform)
+            let (state, reason) = if let Some(reason) =
+                unavailable_reason(platform, host.platform, host.os, host.arch)
             {
                 (State::Unavailable, reason)
             } else {
@@ -461,6 +473,8 @@ mod tests {
     fn host_with(platform: mediapm_platforms::Platform, tools: &[Tool]) -> Host {
         Host {
             platform: Some(platform),
+            os: platform.os,
+            arch: platform.arch,
             tools: tools.iter().copied().collect(),
             manager: Some(PackageManager::Brew),
         }
@@ -512,16 +526,18 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_reason_names_the_arch_the_payload_requires() {
+    fn unavailable_reason_names_the_actual_host_and_the_required_target_arch() {
         // macOS has no cross recipe and its payload is aarch64-only: an Intel
         // mac told only "build it on a macos host" would build and then fail,
-        // so the reason has to name the arch too.
-        let reason = unavailable_reason(PLATFORMS[1], Some(PLATFORMS[0])).expect("no recipe");
+        // so the reason has to name the arch too. The reason also names the
+        // actual host so the operator can see which machine refused the build.
+        let reason = unavailable_reason(PLATFORMS[1], Some(PLATFORMS[0]), "linux", "x86_64")
+            .expect("no recipe");
         assert_eq!(
             reason,
-            "macos/aarch64: no cross-build recipe from this host; build it on a macos/aarch64 host"
+            "macos/aarch64: no cross-build recipe from this host (linux/x86_64); build it on a macos/aarch64 host"
         );
-        assert_eq!(unavailable_reason(PLATFORMS[0], Some(PLATFORMS[1])), None);
+        assert_eq!(unavailable_reason(PLATFORMS[0], Some(PLATFORMS[1]), "macos", "aarch64"), None);
     }
 
     // Staging uses the sibling name, so a test can look it up without
@@ -598,6 +614,8 @@ mod tests {
         let target = dir.path().join("target");
         let host = Host {
             platform: Some(PLATFORMS[0]),
+            os: "linux",
+            arch: "x86_64",
             tools: ALL_TOOLS.into_iter().collect(),
             manager: Some(PackageManager::Brew),
         };
@@ -647,7 +665,10 @@ mod tests {
         let host = host_with(PLATFORMS[1], &ALL_TOOLS);
         let macos = plan(PLATFORMS[1], target, "release", host.platform);
         assert_eq!(macos.source, target.join("release/mediapm"));
-        assert_eq!(macos.command_line(), "cargo build -p mediapm --bin mediapm --profile release");
+        assert_eq!(
+            macos.command_line(),
+            "cargo --locked build -p mediapm --bin mediapm --profile release"
+        );
         assert_eq!(macos.staged, staged_file(target, PLATFORMS[1]));
     }
 
@@ -660,13 +681,13 @@ mod tests {
         assert_eq!(linux.source, target.join("x86_64-unknown-linux-gnu/release/mediapm"));
         assert_eq!(
             linux.command_line(),
-            "cargo zigbuild --target x86_64-unknown-linux-gnu -p mediapm --bin mediapm --profile release"
+            "cargo --locked zigbuild --target x86_64-unknown-linux-gnu -p mediapm --bin mediapm --profile release"
         );
         let windows = plan(PLATFORMS[2], target, "release", host.platform);
         assert_eq!(windows.source, target.join("x86_64-pc-windows-msvc/release/mediapm.exe"));
         assert_eq!(
             windows.command_line(),
-            "cargo xwin build --target x86_64-pc-windows-msvc -p mediapm --bin mediapm --profile release"
+            "cargo --locked xwin build --target x86_64-pc-windows-msvc -p mediapm --bin mediapm --profile release"
         );
     }
 
@@ -795,6 +816,8 @@ mod tests {
         let runner = RecordingRunner::default();
         let host = Host {
             platform: Some(PLATFORMS[0]),
+            os: "linux",
+            arch: "x86_64",
             tools: ALL_TOOLS.into_iter().collect(),
             manager: Some(PackageManager::Brew),
         };

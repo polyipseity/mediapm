@@ -1,15 +1,7 @@
-# CI: Build & Test
+# CI for mediapm.
 #
-# Purpose:
-#   - Run repository checks: setup, install, test, and build.
-#   - Ensure a minimal, reproducible environment for quick CI feedback.
-#
-# Triggers:
-#   - push, pull_request, workflow_dispatch
-#
-# Security & reproducibility notes:
-#   - Use least-privilege permissions (contents: read) and pin action versions where appropriate.
-#   - Use local caches to speed builds and reduce external load.
+# Runs cheap checks first, then tests, then builds. The release job also
+# produces the platform binary bundle uploaded as a workflow artifact.
 
 name: "CI: Build & Test"
 
@@ -17,17 +9,13 @@ on:
   pull_request:
   push:
     branches:
-      - "**" # Listen to pushes on all branches
+      - "**"  # Run on pushes to every branch.
     tags-ignore:
-      - "**" # Ignore tag pushes
+      - "**"  # Tag pushes are not CI runs.
   workflow_dispatch:
 
-# Use concurrency to deduplicate runs.
-# - For pull requests: group by `pr-<number>` so multiple commits to the same PR
-#   cancel previous runs and only the latest is kept.
-# - For direct pushes: fall back to deduplicating by commit SHA so identical
-#   commits don't trigger multiple concurrent workflows.
-# - Include the `github.workflow` name in the group to avoid cross-workflow collisions.
+# Cancel older runs for the same pull request or the same pushed commit.
+# The workflow name keeps this group separate from other workflows.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
     format('pr-{0}', github.event.pull_request.number) || github.sha }}
@@ -41,8 +29,8 @@ jobs:
     name: "Build & Test (${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
     strategy:
-      # One leg's failure must not cancel the other: a Windows-only break is the
-      # whole reason this job has two legs, and cancelling hides it.
+      # Keep the other OS running so a Windows-only or Ubuntu-only failure is
+      # visible.
       fail-fast: false
       matrix:
         os:
@@ -58,62 +46,32 @@ jobs:
           cache: false
 
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-build
           cache-on-failure: true
 
-      # The Picard parity gate runs a Python 3.10+ driver in both legs. Windows
-      # runners do not reliably expose `python`, so install it before tests.
+      # The Picard parity gate runs a Python 3.10+ driver.
       - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.10'
+          python-version: "3.10"
 
-      # R3: run cheap static checks before expensive test/build steps so obvious
-      # failures stop the job early. rumdl runs before fmt-check (approved change).
-      #
-      # `shell: bash` because this step chains three commands and only the last
-      # one's status survives otherwise: GitHub's default Windows shell appends
-      # `exit $LASTEXITCODE`, and `$ErrorActionPreference = 'stop'` does not trap
-      # a native command's non-zero exit. bash's `-eo pipefail` aborts on the
-      # first failure, which is what "stop the job early" means.
-      - name: Run cheap checks
-        shell: bash
-        run: |
-          cargo --locked bin rumdl check
-          cargo --locked fmt-check
-          cargo --locked clippy-all
+      # Cheap checks run before tests and builds so formatting or lint failures
+      # stop early.
+      - name: Check Markdown
+        run: cargo --locked bin rumdl check
 
-      # R10: ffmpeg/ffprobe is kept for the build job because test-all runs demo
-      # and network-group example tests; install it after cheap checks so a
-      # lint/format/clippy failure avoids this fixed install cost. Neither
-      # runner image ships either binary, and four media-tagger tests call
-      # `ffmpeg` directly rather than skipping when it is absent.
-      - name: Install ffmpeg for the example tests (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Check formatting
+        run: cargo --locked fmt-check
 
-      - name: Install ffmpeg for the example tests (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # The Community Repository answers the optimized v2 query
-          # (`$filter=(tolower(Id) eq '...')`) with 406, and run 46457618627 at
-          # 8eb33da0 failed here for that reason. `choco#1770` names this feature
-          # switch as the supported opt-out.
-          choco feature disable --name='usePackageRepositoryOptimizations'
-          if ($LASTEXITCODE -ne 0) { throw "choco feature disable exited $LASTEXITCODE" }
-          choco install ffmpeg --version=9.1.0 -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg exited $LASTEXITCODE" }
-          foreach ($exe in 'ffmpeg','ffprobe') {
-            if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
-              throw "$exe was not installed onto PATH"
-            }
-          }
-          ffmpeg -version | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version exited $LASTEXITCODE" }
+      - name: Run clippy
+        run: cargo --locked clippy-all
+
+      # Tests use real ffmpeg binaries. Provisioning runs after cheap checks so
+      # a lint failure does not pay for the install.
+      - name: Install ffmpeg
+        run: cargo --locked run --package cargo-platforms -- provision
 
       - name: Run tests
         run: cargo --locked test-all
@@ -124,169 +82,8 @@ jobs:
       - name: Build project
         run: cargo --locked build-all
 
-  # All-platform bundle: one arm64 macOS host cross-builds all three binaries
-  # and assembles them in this job.
-  #
-  # `cargo platforms` owns the layout (src/mediapm-platforms). The host builds
-  # its macOS entry natively and cross-builds linux/gnu and windows/msvc, so one
-  # job produces the complete set: nothing is downloaded from another job, and
-  # the bundle can never be partial or wait on another job's artifact. The `build` job
-  # above is untouched: this job produces artifacts, it does not re-run the
-  # checks.
-  platform-bundle:
-    name: "Platform bundle"
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      # `macos-15` is arm64 (GitHub-hosted runner labels: `macos-latest`,
-      # `macos-15`, `macos-26` are arm64; `macos-15-intel` and `macos-26-intel`
-      # are x86_64). The macOS matrix entry is aarch64, so an Intel host would
-      # have no matching payload; fail with the required runner named instead.
-      - name: Require an arm64 macOS runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          arch="$(uname -m)"
-          if [ "$arch" != arm64 ]; then
-            echo "error: the platform bundle requires an arm64 macOS runner (macos-15); got $arch" >&2
-            exit 1
-          fi
-
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
-        with:
-          cache: false
-
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-platform-bundle
-          cache-on-failure: true
-
-      # The cross recipes need a toolchain this host does not ship: `zig` for
-      # linux/gnu (cargo-zigbuild) and `clang` plus `llvm-tools` for windows/msvc
-      # (cargo-xwin). CI installs them here; the project itself never installs
-      # them on a host.
-      - name: Install cross toolchains
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install zig llvm
-          rustup component add llvm-tools
-          cargo install --locked cargo-zigbuild cargo-xwin
-
-      # Homebrew's `llvm` is keg-only: its `clang`/`clang-cl` live in
-      # `$(brew --prefix llvm)/bin`, which is not on PATH. Xcode's clang would
-      # satisfy the preflight, so without this the Windows leg fails later
-      # inside cargo-xwin.
-      - name: Put Homebrew LLVM on PATH
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-
-      # Prints the matrix. `status` always exits 0, so this is informational;
-      # the build below is what refuses a missing toolchain.
-      - name: Preflight the platform matrix
-        run: cargo --locked run --package cargo-platforms -- status
-
-      - name: Build all three platforms in release
-        run: cargo --locked run --package cargo-platforms -- build
-
-      # The three names are exact, from `Platform::release_name()` in
-      # src/mediapm-platforms: no glob and no prefix match, so macOS is
-      # `mediapm-macos-aarch64` only. Any extra or missing file fails here,
-      # before upload, with the staging directory listed.
-      - name: Verify the three names and write checksums
-        shell: bash
-        working-directory: target/release/libexec/mediapm
-        run: |
-          set -euo pipefail
-          expected="$(printf '%s\n' mediapm-linux-x86_64 mediapm-macos-aarch64 mediapm-windows-x86_64.exe | sort)"
-          actual=""
-          for file in mediapm-*; do
-            if [ -f "$file" ]; then
-              actual="${actual}${file}"$'\n'
-            fi
-          done
-          actual="$(printf '%s' "$actual" | sort)"
-          if [ "$actual" != "$expected" ]; then
-            echo "error: expected exactly these files:" >&2
-            printf '%s\n' "$expected" >&2
-            echo "found:" >&2
-            printf '%s\n' "${actual:-none}" >&2
-            ls -la >&2
-            exit 1
-          fi
-          chmod +x mediapm-linux-x86_64 mediapm-macos-aarch64
-          shasum -a 256 mediapm-linux-x86_64 mediapm-macos-aarch64 mediapm-windows-x86_64.exe > checksums.txt
-          cat checksums.txt
-
-      - name: Upload the bundle
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mediapm-platforms
-          path: |
-            target/release/libexec/mediapm/mediapm-linux-x86_64
-            target/release/libexec/mediapm/mediapm-macos-aarch64
-            target/release/libexec/mediapm/mediapm-windows-x86_64.exe
-            target/release/libexec/mediapm/checksums.txt
-          if-no-files-found: error
-
-  # Release: the profile the shipped artifacts are built in.
-  #
-  # Why this is its own job rather than a step in `build`: the completion
-  # scripts are rendered by each package's build script, and rendering used to
-  # return early unless the profile was release. CI builds debug, so nothing in
-  # this workflow ran the generator, and a CLI whose binary entry point had been
-  # broken for three months still built and shipped here.
-  #
-  # Three packages, not the workspace: they are the ones whose build scripts
-  # render completions, and a release build of every crate would spend the job's
-  # budget on packages this gate does not cover.
-  #
-  # No skip flag is set, and that is the point. `MEDIAPM_SKIP_COMPLETION_BUILD`
-  # no longer exists; a job that skipped generation would guard nothing.
-  release:
-    name: "Release Build"
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410
-        with:
-          cache: false
-
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-release
-          cache-on-failure: true
-
-      - name: Build the completion-generating packages in release
-        run: >-
-          cargo --locked build --release --package mediapm-cas --package mediapm-conductor
-          --package mediapm
-
-  # Feature combinations: one `cargo check` per crate per combination.
-  #
-  # The combinations are derived from `cargo metadata` by the runner, not
-  # listed here: a hand-maintained list is a list that silently rots when a
-  # crate gains a feature. The three gotchas a reader of the old inline list
-  # had to be told (the meaning of `--no-default-features` for
-  # `mediapm-utils`, the `required-features = ["cli"]` bin targets, and the
-  # deliberate absence of `--all-targets`) are now properties of the
-  # derivation and are documented in `scripts/test-runner/src/matrix.rs`.
-  #
-  # Two `--locked` flags, guarding two different builds: the outer one is a
-  # cargo flag guarding the `test-runner` build, the inner one reaches the
-  # runner and is what each spawned `cargo check` carries.
+  # Check every derived feature combination. The runner reads combinations from
+  # cargo metadata so new features do not need a hand-maintained CI list.
   feature-matrix:
     name: "Feature Matrix"
     runs-on: ubuntu-latest
@@ -301,7 +98,7 @@ jobs:
           cache: false
 
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           shared-key: ci-feature-matrix
           cache-on-failure: true
@@ -309,13 +106,14 @@ jobs:
       - name: Check every feature combination
         run: cargo --locked run --package test-runner -- feature-matrix --locked
 
-  # Windows-only FFI: `cfg(windows)` code is compiled out on Linux/macOS hosts,
-  # so ordinary clippy never type-checks it. The Windows job-object crate is the
-  # narrow home for that FFI and is linted against the msvc target on every host.
-  windows-target-lint:
-    name: "Windows-target lint"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # Build and verify the release platform bundle on one macOS arm64 host.
+  # The release build of mediapm also compiles mediapm-cas and
+  # mediapm-conductor, so their release build scripts run here without a
+  # separate completion-only job.
+  release:
+    name: "Release"
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -326,10 +124,27 @@ jobs:
           cache: false
 
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
-          shared-key: ci-windows-target-lint
+          shared-key: ci-release
           cache-on-failure: true
 
-      - name: Lint the Windows job-object crate for the msvc target
-        run: cargo --locked clippy --package mediapm-winjob --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+      - name: Install cross toolchains
+        run: cargo --locked run --package cargo-platforms -- provision
+
+      - name: Build the release platform bundle
+        run: cargo --locked run --package cargo-platforms -- build
+
+      - name: Verify the release platform bundle
+        run: cargo --locked run --package cargo-platforms -- verify
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mediapm-platforms
+          path: |
+            target/release/libexec/mediapm/mediapm-linux-x86_64
+            target/release/libexec/mediapm/mediapm-macos-aarch64
+            target/release/libexec/mediapm/mediapm-windows-x86_64.exe
+            target/release/libexec/mediapm/checksums.txt
+          if-no-files-found: error
