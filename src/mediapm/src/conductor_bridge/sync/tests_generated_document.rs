@@ -369,12 +369,13 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
     let policy = crate::config::RuntimeStepOutputConfig { enabled: false, retention_seconds: None };
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
-    let runtime = runtime_with(
+    let mut runtime = runtime_with(
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         policy,
     );
+    runtime.user_config_dir_override = Some(cache_root.path().join("user-config"));
     let result = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
@@ -412,12 +413,13 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
     let paths = MediaPmPaths::from_root(tmp.path());
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
-    let runtime = runtime_with(
+    let mut runtime = runtime_with(
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         crate::config::RuntimeStepOutputConfig::default(),
     );
+    runtime.user_config_dir_override = Some(cache_root.path().join("user-config"));
     let outcome = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
