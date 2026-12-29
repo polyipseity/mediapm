@@ -26,20 +26,20 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 - Validation/migration logic is schema-contract-driven where practical (no parallel hand-maintained field lists). Every migration is declared in schema metadata graph and tested; metadata is explicit.
 - Legacy persisted validation routes through schema-version migration/validation, not ad hoc normalization. Prefer typed enums/structs/unions over permissive strings.
 - Legacy migration preserves semantic meaning; no safe mapping => fail fast with actionable error. Typed contract at edge.
-- Defaulted document-config fields use `mediapm_utils::value` carriers: `Raw<T>` (`Missing | Stated(T)`) at wire/parse and `Resolved<T>` (`Default(T) | Explicit(T)`) at runtime. Migrations preserve omission vs explicit (omitted stays omitted; explicit stays explicit, even when equal to the default). Generated/materialized documents explicitize defaults except documented exceptions. No empty-string or null sentinel for missing; explicit null is valid only for nullable schema fields (`Raw<Option<T>>` / `Resolved<Option<T>>`) and differs from absence. Reject explicit empty path strings at the typed boundary.
+- Defaulted fields: `Raw`/`Resolved`. Preserve omission/explicit in migrations+saves; generated docs explicitize defaults (exceptions documented). No empty/null sentinels.
 - Config orchestration is per family (no mixed global path): separate contract/validation/migration/typed loading. Loader order: parse -> schema-version validate/migrate -> deserialize typed config. Unsupported/future versions fail fast with actionable diagnostics (schema + path + supported range).
 
 ## Mediaconfig schema versioning (`mediapm.ncl`)
 
-- `config/versions/vN.ncl` holds the exact vN contract. `config/versions/mod.ncl` is the only authority for `current_version` + `supported_versions` and owns migration/validation dispatch.
-- Runtime loads through schema-versioned flow (no ad hoc fallback). Every supported version has a vN file, migration metadata, and migration tests.
-- Bump flow: add `v(N+1).ncl` full contract, add `vN_to_vN_plus_1`, update mod metadata/aliases, add/update tests, update `config/defaults.rs`/runtime expectations. No legacy unversioned contract file.
+- `config/versions/vN.ncl` is the exact vN contract. `mod.ncl` owns `current_version`/`supported_versions` and migration/validation dispatch.
+- Runtime loads via schema-versioned flow only. Every supported version has vN + migration metadata + tests.
+- Bump: add `v(N+1).ncl`, add `vN_to_vN_plus_1`, update mod metadata/aliases/tests, update defaults/runtime. No legacy unversioned contract file.
 
 ## State schema versioning (`state.ncl` / state JSON)
 
-- Mediastate follows same model: `state/versions/vN.ncl`, `state/versions/mod.ncl`, runtime `src/mediapm/src/state/{mod,versions}.rs`. No legacy unversioned state contract file.
-- Loader: parse -> schema validate/migrate -> typed `MediaPmState`. Unsupported/future/unknown fields/malformed fail fast with actionable diagnostics.
-- Current: mediapm document config v21 (`src/mediapm/src/config/versions/mod.ncl` current, `schemas/mediapm/mediapm-config/v21.schema.json`), mediapm state v5 (`src/mediapm/src/state/versions/mod.ncl`, JSON ref `schemas/mediapm/mediapm-state/v5.schema.json`), conductor config v17 (`src/mediapm-conductor/src/config/versions/mod.ncl`, `schemas/conductor/conductor-config/v17.schema.json`), conductor state JSON v7 (`schemas/conductor/conductor-state/v7.schema.json`). User-config v1; user-cache index v2 (readable v1+v2). Media-tagger network cache index v1 (`cache-media-tagger-network-index/v1.schema.json`). Sync report v10.
+- Mediastate same model: `state/versions/vN.ncl` + `mod.ncl`, runtime `src/mediapm/src/state/{mod,versions}.rs`. No legacy unversioned file.
+- Loader: parse -> schema validate/migrate -> typed `MediaPmState`. Unsupported/future/unknown/malformed fail fast with actionable diagnostics.
+- Current: mediapm doc v21/state v5 (`schemas/mediapm`), conductor config v17/state JSON v7 (`schemas/conductor`). User-config v1; user-cache index v2 (readable v1+v2). Media-tagger network index v1. Sync report v10.
 
 ## Domain-separated state and naming
 
@@ -51,7 +51,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 ## Safety
 
 - Prefer transactional writes for state/index/registry files.
-- Small files (configs, schemas, indexes, state/metadata records) skip write when bytes are unchanged (preserve inode/mtime); exempt CAS content-addressed blobs, large/streaming payloads, append-only logs, unique temp files, and documented intentional overwrites.
+- Small config/schema/index/state/metadata skip unchanged writes (keep inode/mtime); exempt CAS blobs, large/streaming payloads, append-only logs, unique temps, intentional overwrites.
 - Do not silently drop unknown/corrupt records unless policy explicitly allows quarantine + audit trail.
 - Corrupt state load paths must preserve prior bytes (or a backup) and require explicit recovery.
 - Out-of-support legacy upgrade recovery may discard prior user state only with an explicit operator action that names the discard (e.g. `--nuke`) and warns first; never silently.
