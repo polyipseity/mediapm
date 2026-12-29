@@ -37,13 +37,16 @@ async fn document_cas_policy_reaches_the_service_store() {
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl).expect("scaffolded document loads");
     document.runtime.cas = mediapm_conductor::config::RuntimeCasConfig {
-        verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-            always: true,
-            ..mediapm_conductor::config::VerifyOnReadConfig::default()
-        },
+        verify_on_read: mediapm_utils::value::Resolved::Explicit(
+            mediapm_conductor::config::VerifyOnReadConfig {
+                always: true,
+                ..mediapm_conductor::config::VerifyOnReadConfig::default()
+            },
+        ),
         ..mediapm_conductor::config::RuntimeCasConfig::default()
     };
-    document.runtime.cas.reconstructed_cache_ttl_seconds = 123;
+    document.runtime.cas.reconstructed_cache_ttl_seconds =
+        mediapm_utils::value::Resolved::Explicit(123);
     save_mediapm_document(&ncl, &document).expect("stated document saves");
 
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
@@ -80,7 +83,9 @@ async fn all_false_document_serves_a_tampered_payload() {
 
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    document.runtime.cas.verify_on_read = mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
+    document.runtime.cas.verify_on_read = mediapm_utils::value::Resolved::Explicit(
+        mediapm_conductor::config::VerifyOnReadConfig::DISABLED,
+    );
     save_mediapm_document(&ncl, &document).expect("stated document saves");
 
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");

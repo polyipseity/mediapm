@@ -9,11 +9,10 @@
 use serde_json::{Value, json};
 
 use mediapm::{
-    ConfigPayloadStaging, MediaPmDocument, MediaRuntimeStorage, MediaStep, OutputSaveConfig,
-    OutputVariantValue, PayloadStaging, ToolRegistryEntry, apply_v1_contract, apply_v2_contract,
-    apply_v3_contract, apply_v4_contract, apply_v6_contract, evaluate_mod_ncl_expression,
-    validate_v1_document, validate_v2_document, validate_v3_document, validate_v4_document,
-    validate_v6_document,
+    ConfigPayloadStaging, MediaPmDocument, MediaStep, OutputSaveConfig, OutputVariantValue,
+    PayloadStaging, ToolRegistryEntry, apply_v1_contract, apply_v2_contract, apply_v3_contract,
+    apply_v4_contract, apply_v6_contract, evaluate_mod_ncl_expression, validate_v1_document,
+    validate_v2_document, validate_v3_document, validate_v4_document, validate_v6_document,
 };
 
 /// Realistic v1 document exercising every closed contract surface.
@@ -1048,7 +1047,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     );
     assert_eq!(
         resolved.conductor.provisioned_tools.payload_staging_strategy,
-        PayloadStaging::HardLink
+        mediapm_utils::value::Resolved::Explicit(PayloadStaging::HardLink)
     );
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
@@ -1394,11 +1393,11 @@ fn strict_tool_registry_entry_rejects_unknown_field() {
     );
 }
 
-/// S-E1: `MediaRuntimeStorage` must reject unknown fields (was silently
-/// accepted before the strictness overhaul).
+/// S-E1: `MediaRuntimeStorageLatest` (wire runtime storage) must reject unknown fields
+/// (was silently accepted before the strictness overhaul).
 #[test]
 fn strict_media_runtime_rejects_unknown_field() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "modified": true } },
             "bogus_field": 1,
@@ -1479,7 +1478,7 @@ fn strict_output_variants_rejects_free_form_value() {
 /// unknown names were accepted.
 #[test]
 fn strict_verify_strategy_rejects_unknown_name() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "bogus": true } },
         }),
@@ -1492,7 +1491,7 @@ fn strict_verify_strategy_rejects_unknown_name() {
 /// fail fast at decode time instead of being dropped.
 #[test]
 fn regression_verify_on_read_unknown_no_longer_ignored() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "always": true, "bogus": true } },
         }),
@@ -1611,7 +1610,7 @@ fn regression_a_loaded_document_arrives_trimmed() {
 /// (serde number-from-float validation on `u64` fields).
 #[test]
 fn strict_runtime_rejects_fractional_denominator() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "sample": { "denominator": 1.5 } } },
         }),

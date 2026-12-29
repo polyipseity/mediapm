@@ -101,7 +101,8 @@ async fn mediapm_ncl_false_disables_the_service_secret() {
 
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    document.runtime.conductor.instance_key_secret.use_secret = false;
+    document.runtime.conductor.instance_key_secret.use_secret =
+        mediapm_utils::value::Resolved::Explicit(false);
     save_mediapm_document(&ncl, &document).expect("stated document saves");
 
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen with false policy");
@@ -129,8 +130,9 @@ async fn document_lifecycle_values_reach_the_conductor_facade() {
     drop(service);
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    doc.runtime.conductor.instance_ttl_seconds = 90_000;
-    doc.runtime.conductor.maintenance_interval_seconds = 42;
+    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(90_000);
+    doc.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
@@ -142,7 +144,10 @@ async fn document_lifecycle_values_reach_the_conductor_facade() {
     );
     let merged = mediapm::merge_runtime_storage(&resolved, &MediaRuntimeStorage::default());
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (90_000, 42),
         "a document-stated lifecycle group must reach the resolved runtime"
     );
@@ -162,13 +167,14 @@ async fn a_stated_override_beats_the_document() {
     drop(service);
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    doc.runtime.conductor.instance_ttl_seconds = 90_000;
-    doc.runtime.conductor.maintenance_interval_seconds = 42;
+    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(90_000);
+    doc.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
-            instance_ttl_seconds: 77,
-            maintenance_interval_seconds: 88,
+            instance_ttl_seconds: mediapm_utils::value::Resolved::Explicit(77),
+            maintenance_interval_seconds: mediapm_utils::value::Resolved::Explicit(88),
             ..Default::default()
         },
         user_config_dir_override: Some(root.path().join("user-config")),
@@ -189,7 +195,10 @@ async fn a_stated_override_beats_the_document() {
     );
     let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (77, 88),
         "a stated override must win over the document"
     );
@@ -209,7 +218,10 @@ async fn defaults_hold_when_nothing_states_a_value() {
         &MediaRuntimeStorage::default(),
     );
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (
             mediapm::config::defaults::default_instance_ttl_seconds(),
             mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
@@ -217,7 +229,7 @@ async fn defaults_hold_when_nothing_states_a_value() {
         "an unstated pair resolves to the built-in defaults"
     );
     assert_eq!(
-        merged.conductor.provisioned_tools.ttl_seconds,
+        *merged.conductor.provisioned_tools.ttl_seconds.value(),
         mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
         "an unstated provisioned-tool TTL resolves to the built-in default"
     );
@@ -239,7 +251,8 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
     drop(service);
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    doc.runtime.conductor.provisioned_tools.ttl_seconds = 3_600;
+    doc.runtime.conductor.provisioned_tools.ttl_seconds =
+        mediapm_utils::value::Resolved::Explicit(3_600);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
 
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
@@ -252,7 +265,8 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
     );
     let merged = mediapm::merge_runtime_storage(&resolved, &MediaRuntimeStorage::default());
     assert_eq!(
-        merged.conductor.provisioned_tools.ttl_seconds, 3_600,
+        *merged.conductor.provisioned_tools.ttl_seconds.value(),
+        3_600,
         "a document-stated TTL must reach the resolved runtime"
     );
     service.shutdown().await.expect("service shutdown");
@@ -273,7 +287,7 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
     .expect("reopen with overrides");
     let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        merged.conductor.provisioned_tools.ttl_seconds,
+        *merged.conductor.provisioned_tools.ttl_seconds.value(),
         mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
         "an explicit default must win over the document's 3600"
     );
@@ -285,11 +299,14 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
 #[test]
 fn merge_keeps_document_lifecycle_when_the_override_states_nothing() {
     let mut config = MediaRuntimeStorage::default();
-    config.conductor.instance_ttl_seconds = 90_000;
-    config.conductor.maintenance_interval_seconds = 42;
+    config.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(90_000);
+    config.conductor.maintenance_interval_seconds = mediapm_utils::value::Resolved::Explicit(42);
     let merged = mediapm::merge_runtime_storage(&config, &MediaRuntimeStorage::default());
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (90_000, 42),
         "the document half must survive the merge"
     );
@@ -306,15 +323,19 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
     drop(service);
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    doc.runtime.conductor.instance_ttl_seconds = 90_000;
-    doc.runtime.conductor.maintenance_interval_seconds = 42;
+    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(90_000);
+    doc.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         // Both equal to the built-in defaults: the unstated sentinel.
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
-            instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
-            maintenance_interval_seconds:
+            instance_ttl_seconds: mediapm_utils::value::Resolved::Default(
+                mediapm::config::defaults::default_instance_ttl_seconds(),
+            ),
+            maintenance_interval_seconds: mediapm_utils::value::Resolved::Default(
                 mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
+            ),
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
         user_config_dir_override: Some(root.path().join("user-config")),
@@ -335,7 +356,10 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
     );
     let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (90_000, 42),
         "an override equal to the built-in default is unstated; the document must win"
     );
@@ -356,15 +380,18 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
     drop(service);
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
-    doc.runtime.conductor.instance_ttl_seconds = 90_000;
-    doc.runtime.conductor.maintenance_interval_seconds = 42;
+    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(90_000);
+    doc.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             // Sentinel side: equal to the built-in default, so unstated.
-            instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
+            instance_ttl_seconds: mediapm_utils::value::Resolved::Default(
+                mediapm::config::defaults::default_instance_ttl_seconds(),
+            ),
             // Stated side: not the default, so it wins over the document.
-            maintenance_interval_seconds: 88,
+            maintenance_interval_seconds: mediapm_utils::value::Resolved::Explicit(88),
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
         user_config_dir_override: Some(root.path().join("user-config")),
@@ -385,7 +412,10 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
     );
     let merged = mediapm::merge_runtime_storage(&resolved, &overrides);
     assert_eq!(
-        (merged.conductor.instance_ttl_seconds, merged.conductor.maintenance_interval_seconds),
+        (
+            *merged.conductor.instance_ttl_seconds.value(),
+            *merged.conductor.maintenance_interval_seconds.value(),
+        ),
         (90_000, 88),
         "the sentinel side falls back to the document; the stated side wins"
     );
