@@ -2236,8 +2236,8 @@ mod tests {
             .instance_key_secret
             .as_stated()
             .expect("stated secret config survives decode");
-        assert!(!secret.use_secret);
-        assert!(secret.require_generated_format);
+        assert_eq!(secret.use_secret, mediapm_utils::Value::Raw::Stated(false));
+        assert!(secret.require_generated_format.is_missing());
 
         let resolved: crate::config::ConductorRuntimeConfig =
             latest.try_into().expect("runtime resolves");

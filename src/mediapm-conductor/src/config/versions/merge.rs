@@ -921,14 +921,14 @@ mod tests {
         let mut disables_use = envelope();
         disables_use.runtime.conductor.instance_key_secret =
             mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
-                use_secret: false,
-                require_generated_format: true,
+                use_secret: mediapm_utils::Value::Raw::Stated(false),
+                require_generated_format: mediapm_utils::Value::Raw::Stated(true),
             });
         let mut disables_generated = envelope();
         disables_generated.runtime.conductor.instance_key_secret =
             mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
-                use_secret: true,
-                require_generated_format: false,
+                use_secret: mediapm_utils::Value::Raw::Stated(true),
+                require_generated_format: mediapm_utils::Value::Raw::Stated(false),
             });
 
         let expected = InstanceKeySecretConfig {
