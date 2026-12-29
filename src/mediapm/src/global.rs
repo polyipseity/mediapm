@@ -70,7 +70,7 @@ impl MediaPmGlobalPaths {
     /// Builds canonical global paths from one resolved user cache root.
     ///
     /// The config dir is left unset until [`Self::resolve_with_overrides`]
-    /// supplies it or [`Self::with_user_config_dir`] is called.
+    /// supplies it or `Self::with_user_config_dir` is called.
     #[must_use]
     pub fn from_user_cache_dir(user_cache_dir: impl Into<PathBuf>) -> Self {
         let user_cache_dir = user_cache_dir.into();
