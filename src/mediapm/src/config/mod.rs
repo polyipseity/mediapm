@@ -842,7 +842,9 @@ mod tests {
     #[test]
     fn config_to_verify_strategies_disabled_policy_yields_nothing() {
         let mut storage = MediaRuntimeStorage::default();
-        storage.cas.verify_on_read = mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
+        storage.cas.verify_on_read = mediapm_utils::value::Resolved::Explicit(
+            mediapm_conductor::config::VerifyOnReadConfig::DISABLED,
+        );
 
         assert_eq!(storage.to_verify_strategies(), Vec::<VerifyTriggerStrategy>::new());
     }
@@ -919,17 +921,22 @@ mod tests {
     fn cas_open_policy_keeps_strategy_parameters_and_the_ttl() {
         let storage = MediaRuntimeStorage {
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    modified: false,
-                    sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
-                    stale: Some(mediapm_conductor::config::StaleVerifyConfig {
-                        timeout_seconds: 42,
-                    }),
-                },
-                maintenance_interval_seconds:
+                verify_on_read: mediapm_utils::value::Resolved::Explicit(
+                    mediapm_conductor::config::VerifyOnReadConfig {
+                        always: true,
+                        modified: false,
+                        sample: Some(mediapm_conductor::config::SampleVerifyConfig {
+                            denominator: 7,
+                        }),
+                        stale: Some(mediapm_conductor::config::StaleVerifyConfig {
+                            timeout_seconds: 42,
+                        }),
+                    },
+                ),
+                maintenance_interval_seconds: mediapm_utils::value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-                reconstructed_cache_ttl_seconds: 123,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::value::Resolved::Explicit(123),
             },
             ..MediaRuntimeStorage::default()
         };

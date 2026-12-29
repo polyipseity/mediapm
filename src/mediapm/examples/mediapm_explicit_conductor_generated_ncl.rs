@@ -53,7 +53,7 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
     let path = roots.workspace_root.join(DOCUMENT_NAME);
     let mut document = NickelDocument::default();
     document.runtime.paths.conductor_step_outputs_dir =
-        default_step_outputs(&roots.workspace_root)?;
+        mediapm_utils::Value::Resolved::Explicit(default_step_outputs(&roots.workspace_root)?);
     fs::write(&path, encode_document_explicit(document)?)?;
     Ok(fs::read_to_string(path)?)
 }
@@ -72,6 +72,8 @@ fn default_step_outputs(workspace_root: &Path) -> ExampleResult<PathBuf> {
         .runtime
         .paths
         .conductor_step_outputs_dir
+        .as_stated()
+        .cloned()
         .ok_or("explicit document missing conductor_step_outputs_dir")?;
     Ok(PathBuf::from(step_outputs))
 }

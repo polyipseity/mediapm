@@ -911,7 +911,7 @@ mod tests {
             require_generated_format: mediapm_utils::Value::Resolved::Explicit(false),
         };
         assert_eq!(
-            merge_secret_policy(cli, config),
+            merge_secret_policy(cli, &config),
             InstanceKeySecretPolicy {
                 use_secret: false,
                 require_generated_format: false,
@@ -926,7 +926,7 @@ mod tests {
             force_generate: false,
             force_disable: true,
         };
-        assert_eq!(merge_secret_policy(cli_off, InstanceKeySecretConfig::default()), cli_off,);
+        assert_eq!(merge_secret_policy(cli_off, &InstanceKeySecretConfig::default()), cli_off,);
     }
 
     /// A document's non-default lifecycle policy reaches both the CAS the CLI

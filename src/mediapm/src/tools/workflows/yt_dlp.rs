@@ -1266,21 +1266,23 @@ mod tests {
     fn yt_dlp_states_both_policies_explicitly() {
         let (spec, runtime) = build_yt_dlp_spec(BTreeMap::new(), &BTreeMap::new()).into_parts();
         assert_eq!(
-            runtime.max_concurrent_calls,
+            *runtime.max_concurrent_calls.value(),
             Some(1),
             "yt-dlp must cap concurrency at one, because two downloads into one sandbox collide"
         );
         assert_eq!(
-            runtime.max_retries, 0,
+            *runtime.max_retries.value(),
+            0,
             "yt-dlp must not retry by default, because a retried download repeats a network call"
         );
         assert_eq!(
-            spec.runtime.max_concurrent_calls,
+            *spec.runtime.max_concurrent_calls.value(),
             Some(1),
             "the generated spec must carry the same cap, otherwise a skipped or serialized tool reverts to unlimited"
         );
         assert_eq!(
-            spec.runtime.max_retries, 0,
+            *spec.runtime.max_retries.value(),
+            0,
             "the generated spec must carry the same retry policy, otherwise a skipped or serialized tool reverts to the default"
         );
     }

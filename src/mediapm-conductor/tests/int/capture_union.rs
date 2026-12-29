@@ -362,7 +362,7 @@ async fn a_cache_hit_neither_claims_nor_rewrites_a_siblings_entry() {
     let tc = TestConductor::new();
     let write = |beta_stream: &str| {
         let mut tool = echo_tool("echo@v1");
-        tool.runtime.max_concurrent_calls = Some(1);
+        tool.runtime.max_concurrent_calls = mediapm_utils::value::Resolved::Explicit(Some(1));
         tc.write_config(doc_with_workflows(
             BTreeMap::from([("echo@v1".to_string(), tool)]),
             vec![workflow_with_steps(

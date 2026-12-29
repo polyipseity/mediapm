@@ -200,9 +200,9 @@ mod tests {
         let os_exec_paths = BTreeMap::from([("linux".into(), "deno".into())]);
         let runtime = build_deno_spec(content_map, &os_exec_paths).runtime();
         assert_eq!(runtime.pure, Some(true));
-        assert_eq!(runtime.max_concurrent_calls, None);
+        assert_eq!(*runtime.max_concurrent_calls.value(), None);
         assert_eq!(
-            runtime.max_retries,
+            *runtime.max_retries.value(),
             mediapm_conductor::config::DEFAULT_TOOL_MAX_RETRIES,
             "deno inherits the default retry count"
         );

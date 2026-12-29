@@ -48,7 +48,7 @@ async fn reconcile_retain_active_set_uses_conductor_tool_ids() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -127,7 +127,7 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -280,7 +280,9 @@ async fn reconcile_counts_identity_not_generated_doc_presence() {
                 kind: ToolKindSpec::default(),
                 runtime: ToolRuntime {
                     content_map: stale_content_map,
-                    payload_staging: ConfigPayloadStaging::Copy,
+                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                        ConfigPayloadStaging::Copy,
+                    ),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -348,7 +350,9 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
                 kind: ToolKindSpec::default(),
                 runtime: ToolRuntime {
                     content_map: stale_content_map,
-                    payload_staging: ConfigPayloadStaging::Copy,
+                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                        ConfigPayloadStaging::Copy,
+                    ),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -447,7 +451,7 @@ async fn reconcile_drops_manual_entries_from_generated_doc() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()

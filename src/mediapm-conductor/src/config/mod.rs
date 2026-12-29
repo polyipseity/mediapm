@@ -2354,12 +2354,12 @@ mod tests {
     #[test]
     fn instance_key_secret_config_decodes_with_generated_format_default() {
         let doc = crate::config::versions::from_boundary(
-            r#"{
+            r"{
               version = 17,
               runtime = {
                 conductor = { instance_key_secret = { use_secret = false } },
               },
-            }"#,
+            }",
         )
         .expect("partial instance_key_secret decodes");
         assert!(!*doc.runtime.conductor.instance_key_secret.use_secret.value());
@@ -2373,12 +2373,12 @@ mod tests {
     #[test]
     fn instance_key_secret_config_rejects_unknown_field() {
         let error = crate::config::versions::from_boundary(
-            r#"{
+            r"{
               version = 17,
               runtime = {
                 conductor = { instance_key_secret = { use_secret = false, typo = true } },
               },
-            }"#,
+            }",
         )
         .expect_err("unknown instance_key_secret field must be rejected");
         let message = format!("{error}");

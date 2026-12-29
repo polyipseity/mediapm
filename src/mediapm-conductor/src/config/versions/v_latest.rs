@@ -1229,7 +1229,7 @@ fn path_to_raw(
 }
 
 fn secret_to_raw(
-    secret: InstanceKeySecretConfig,
+    secret: &InstanceKeySecretConfig,
 ) -> mediapm_utils::Value::Raw<InstanceKeySecretConfigLatest> {
     if secret.use_secret.is_default() && secret.require_generated_format.is_default() {
         return mediapm_utils::Value::Raw::Missing;
@@ -1241,7 +1241,7 @@ fn secret_to_raw(
 }
 
 fn secret_to_raw_explicit(
-    secret: InstanceKeySecretConfig,
+    secret: &InstanceKeySecretConfig,
 ) -> mediapm_utils::Value::Raw<InstanceKeySecretConfigLatest> {
     mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
         use_secret: mediapm_utils::Value::Raw::Stated(secret.use_secret.into_value()),
@@ -1260,8 +1260,8 @@ fn step_outputs_to_raw(
         return mediapm_utils::Value::Raw::Missing;
     }
     mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
-        enabled: mediapm_utils::Value::Raw::from(policy.enabled.clone()),
-        retention_seconds: mediapm_utils::Value::Raw::from(policy.retention_seconds.clone()),
+        enabled: mediapm_utils::Value::Raw::from(policy.enabled),
+        retention_seconds: mediapm_utils::Value::Raw::from(policy.retention_seconds),
     })
 }
 
@@ -1269,10 +1269,8 @@ fn step_outputs_to_raw_explicit(
     policy: &StepOutputPolicy,
 ) -> mediapm_utils::Value::Raw<StepOutputPolicyLatest> {
     mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
-        enabled: mediapm_utils::Value::Raw::Stated(policy.enabled.clone().into_value()),
-        retention_seconds: mediapm_utils::Value::Raw::Stated(
-            policy.retention_seconds.clone().into_value(),
-        ),
+        enabled: mediapm_utils::Value::Raw::Stated(policy.enabled.into_value()),
+        retention_seconds: mediapm_utils::Value::Raw::Stated(policy.retention_seconds.into_value()),
     })
 }
 
@@ -1294,7 +1292,7 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                         rt.conductor.environment.platform_inherited_env_vars,
                     ),
                 },
-                instance_key_secret: secret_to_raw(rt.conductor.instance_key_secret),
+                instance_key_secret: secret_to_raw(&rt.conductor.instance_key_secret),
                 instance_ttl_seconds: mediapm_utils::Value::Raw::from(
                     rt.conductor.instance_ttl_seconds,
                 ),
@@ -1375,7 +1373,7 @@ impl ConductorRuntimeConfigLatest {
                         rt.conductor.environment.platform_inherited_env_vars.into_value(),
                     ),
                 },
-                instance_key_secret: secret_to_raw_explicit(rt.conductor.instance_key_secret),
+                instance_key_secret: secret_to_raw_explicit(&rt.conductor.instance_key_secret),
                 instance_ttl_seconds: mediapm_utils::Value::Raw::Stated(
                     rt.conductor.instance_ttl_seconds.into_value(),
                 ),

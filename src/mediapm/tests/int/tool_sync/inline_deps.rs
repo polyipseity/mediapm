@@ -378,7 +378,9 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
                     ("linux/yt-dlp".to_string(), "provisioned".to_string()),
                     ("deps/deno/linux/".to_string(), "provisioned".to_string()),
                 ]),
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()

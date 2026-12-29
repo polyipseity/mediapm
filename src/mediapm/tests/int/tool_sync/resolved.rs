@@ -286,7 +286,9 @@ async fn sync_exact_version_spec_skips_when_stored_fields_match()
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -403,7 +405,9 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()

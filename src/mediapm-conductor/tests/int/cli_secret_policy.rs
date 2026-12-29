@@ -31,8 +31,10 @@ fn write_config(path: &PathBuf, use_secret: bool, require_generated_format: bool
         runtime: ConductorRuntimeConfig {
             conductor: RuntimeConductorConfig {
                 instance_key_secret: InstanceKeySecretConfig {
-                    use_secret,
-                    require_generated_format,
+                    use_secret: mediapm_utils::value::Resolved::Explicit(use_secret),
+                    require_generated_format: mediapm_utils::value::Resolved::Explicit(
+                        require_generated_format,
+                    ),
                 },
                 ..RuntimeConductorConfig::default()
             },

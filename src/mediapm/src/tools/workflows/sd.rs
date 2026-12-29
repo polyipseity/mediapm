@@ -236,9 +236,9 @@ mod tests {
     #[test]
     fn sd_states_no_policy_so_the_defaults_apply() {
         let runtime = build_sd_spec(BTreeMap::new(), &BTreeMap::new()).runtime();
-        assert_eq!(runtime.max_concurrent_calls, None, "sd leaves the cap unlimited");
+        assert_eq!(*runtime.max_concurrent_calls.value(), None, "sd leaves the cap unlimited");
         assert_eq!(
-            runtime.max_retries,
+            *runtime.max_retries.value(),
             mediapm_conductor::config::DEFAULT_TOOL_MAX_RETRIES,
             "sd inherits the default retry count"
         );

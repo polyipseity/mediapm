@@ -717,7 +717,7 @@ fn configure_document_for_local_tool_chain(
         // Default: `.mediapm/state.json` (JSON always-write).
         // Spelled out as explicitly unset so the written document demonstrates
         // the unset state rather than silently receiving the default.
-        mediapm_state_config: Some(None),
+        mediapm_state_config: None,
         // Write every platform so the document can be synced from any host.
         platform_inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
         ..RuntimeBoundaryDeviations::default()

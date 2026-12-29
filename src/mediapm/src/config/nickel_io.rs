@@ -766,14 +766,18 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
         let mut document = crate::config::MediaPmDocument::default();
-        document.runtime.conductor.instance_ttl_seconds = 17;
+        document.runtime.conductor.instance_ttl_seconds =
+            mediapm_utils::value::Resolved::Explicit(17);
         document.runtime.paths.mediapm_dir =
             mediapm_utils::Value::Raw::Stated("custom".to_string());
 
         save_mediapm_document(&path, &document).expect("save the stated document");
         let loaded = load_mediapm_document(&path).expect("reload");
 
-        assert_eq!(loaded.runtime.conductor.instance_ttl_seconds, 17);
+        assert_eq!(
+            loaded.runtime.conductor.instance_ttl_seconds,
+            mediapm_utils::value::Resolved::Explicit(17)
+        );
         assert_eq!(
             loaded.runtime.paths.mediapm_dir.as_stated().map(String::as_str),
             Some("custom")

@@ -2276,7 +2276,7 @@ mod tests {
 
         let down =
             crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-                r#"{
+                r"{
                 version = 12,
                 runtime = {
                     cas = {
@@ -2288,7 +2288,7 @@ mod tests {
                         },
                     },
                 },
-            }"#,
+            }",
                 11,
                 "configuration document",
             )
@@ -2322,7 +2322,7 @@ mod tests {
         assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["stale"], false);
         let down_knobs =
             crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-                r#"{
+                r"{
                 version = 12,
                 runtime = {
                     cas = {
@@ -2334,7 +2334,7 @@ mod tests {
                         },
                     },
                 },
-            }"#,
+            }",
                 11,
                 "configuration document",
             )

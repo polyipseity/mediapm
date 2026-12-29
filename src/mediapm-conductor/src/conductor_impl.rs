@@ -2195,7 +2195,7 @@ pub struct SecretBoot {
 #[must_use]
 pub(crate) fn merge_secret_policy(
     policy: InstanceKeySecretPolicy,
-    config: InstanceKeySecretConfig,
+    config: &InstanceKeySecretConfig,
 ) -> InstanceKeySecretPolicy {
     InstanceKeySecretPolicy {
         use_secret: policy.use_secret && *config.use_secret.value(),
@@ -2225,7 +2225,7 @@ pub async fn boot_secret_mode<C: CasApi>(
     policy: InstanceKeySecretPolicy,
 ) -> Result<SecretBoot, ConductorError> {
     let config = versions::merged_instance_key_secret_config(config_paths)?;
-    let merged_policy = merge_secret_policy(policy, config);
+    let merged_policy = merge_secret_policy(policy, &config);
     let stored_verifier = load_state_file_async(cas, storage_paths, None)
         .await?
         .and_then(|state| state.instance_key_secret_verifier);

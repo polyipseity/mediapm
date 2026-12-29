@@ -1798,7 +1798,10 @@ mod tests {
     fn reconcile_stamps_the_caller_step_output_policy() {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let paths = MediaPmPaths::from_root(tmp.path());
-        let policy = RuntimeStepOutputConfig { enabled: false, retention_seconds: None };
+        let policy = RuntimeStepOutputConfig {
+            enabled: mediapm_utils::value::Resolved::Explicit(false),
+            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+        };
 
         reconcile_media_workflows(
             &paths,
@@ -1817,7 +1820,10 @@ mod tests {
             .expect("load saved generated document");
         assert_eq!(
             saved.runtime.conductor.step_outputs,
-            mediapm_conductor::config::StepOutputPolicy { enabled: false, retention_seconds: None },
+            mediapm_conductor::config::StepOutputPolicy {
+                enabled: mediapm_utils::value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+            },
             "the reconcile save must carry the caller's policy, not the conductor defaults"
         );
     }
@@ -1835,7 +1841,10 @@ mod tests {
     fn an_unchanged_reconcile_does_not_rewrite_the_generated_document() {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let paths = MediaPmPaths::from_root(tmp.path());
-        let policy = RuntimeStepOutputConfig { enabled: true, retention_seconds: None };
+        let policy = RuntimeStepOutputConfig {
+            enabled: mediapm_utils::value::Resolved::Explicit(true),
+            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+        };
         let reconcile = |generated_doc: &mut NickelDocument| {
             reconcile_media_workflows(
                 &paths,
@@ -1846,7 +1855,7 @@ mod tests {
                 false,
                 &BTreeSet::new(),
                 &ReuseEvidence::default(),
-                policy,
+                policy.clone(),
             )
         };
         let path = &paths.conductor_generated_ncl;

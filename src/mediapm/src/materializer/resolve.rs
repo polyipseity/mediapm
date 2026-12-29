@@ -3894,7 +3894,9 @@ mod tests {
                 runtime: ToolRuntime {
                     content_map: BTreeMap::new(),
                     pure: Some(false),
-                    payload_staging: ConfigPayloadStaging::Inherit,
+                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                        ConfigPayloadStaging::Inherit,
+                    ),
                     ..ToolRuntime::default()
                 },
                 ..ToolSpec::default()
@@ -5413,7 +5415,9 @@ mod tests {
                         // The generated document this fixture stands for copies
                         // its payload, which is the strategy that needs no root
                         // and therefore survives an encode.
-                        payload_staging: ConfigPayloadStaging::Copy,
+                        payload_staging: mediapm_utils::value::Resolved::Explicit(
+                            ConfigPayloadStaging::Copy,
+                        ),
                         ..ToolRuntime::default()
                     },
                     ..ToolSpec::default()

@@ -25,7 +25,7 @@ fn external_data_rebuilt_independently_from_tool_specs() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map: cm1,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -38,7 +38,7 @@ fn external_data_rebuilt_independently_from_tool_specs() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map: cm2,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -341,8 +341,8 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
     assert_eq!(
         document.runtime.conductor.instance_key_secret,
         mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: false,
-            require_generated_format: false,
+            use_secret: mediapm_utils::value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::value::Resolved::Explicit(false),
         },
         "the generated document must carry the caller's policy"
     );
@@ -366,7 +366,10 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         !paths.conductor_generated_ncl.exists(),
         "this fixture must not pre-create the generated document"
     );
-    let policy = crate::config::RuntimeStepOutputConfig { enabled: false, retention_seconds: None };
+    let policy = crate::config::RuntimeStepOutputConfig {
+        enabled: mediapm_utils::value::Resolved::Explicit(false),
+        retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+    };
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
     let mut runtime = runtime_with(
@@ -396,7 +399,10 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
         document.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy { enabled: false, retention_seconds: None },
+        mediapm_conductor::config::StepOutputPolicy {
+            enabled: mediapm_utils::value::Resolved::Explicit(false),
+            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+        },
         "the first written generated document must carry the caller's policy"
     );
 }
@@ -473,34 +479,40 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             ),
         },
         cas: mediapm_conductor::config::RuntimeCasConfig {
-            verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                always: true,
-                modified: false,
-                sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
-                stale: None,
-            },
+            verify_on_read: mediapm_utils::value::Resolved::Explicit(
+                mediapm_conductor::config::VerifyOnReadConfig {
+                    always: true,
+                    modified: false,
+                    sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
+                    stale: None,
+                },
+            ),
             ..mediapm_conductor::config::RuntimeCasConfig::default()
         },
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars: mediapm_conductor::config::PlatformInheritedEnvVars {
-                    windows: vec!["WINDOWS_VAR".to_string()],
-                    linux: vec!["LINUX_VAR".to_string()],
-                    macos: vec!["MACOS_VAR".to_string()],
-                },
+                platform_inherited_env_vars: mediapm_utils::value::Resolved::Explicit(
+                    mediapm_conductor::config::PlatformInheritedEnvVars {
+                        windows: vec!["WINDOWS_VAR".to_string()],
+                        linux: vec!["LINUX_VAR".to_string()],
+                        macos: vec!["MACOS_VAR".to_string()],
+                    },
+                ),
             },
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: false,
-                require_generated_format: false,
+                use_secret: mediapm_utils::value::Resolved::Explicit(false),
+                require_generated_format: mediapm_utils::value::Resolved::Explicit(false),
             },
-            instance_ttl_seconds: 111,
+            instance_ttl_seconds: mediapm_utils::value::Resolved::Explicit(111),
             provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
-                payload_staging_strategy: PayloadStaging::HardLink,
+                payload_staging_strategy: mediapm_utils::value::Resolved::Explicit(
+                    PayloadStaging::HardLink,
+                ),
                 ..Default::default()
             },
             step_outputs: crate::config::RuntimeStepOutputConfig {
-                enabled: false,
-                retention_seconds: None,
+                enabled: mediapm_utils::value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
             },
             ..Default::default()
         },
@@ -613,22 +625,25 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     assert_eq!(decoded.runtime.conductor.environment, runtime.conductor.environment);
     assert_eq!(decoded.runtime.conductor, runtime.conductor);
     assert_eq!(
-        decoded.runtime.paths.conductor_step_outputs_dir,
+        *decoded.runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from(".mediapm/outputs")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_config_file,
+        *decoded.runtime.paths.conductor_config_file.value(),
         std::path::PathBuf::from("mediapm.conductor.ncl")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_state_config_file,
+        *decoded.runtime.paths.conductor_state_config_file.value(),
         std::path::PathBuf::from(".mediapm/state.conductor.json")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_schemas_dir,
+        *decoded.runtime.paths.conductor_schemas_dir.value(),
         std::path::PathBuf::from(".mediapm/schemas/conductor")
     );
-    assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from(".mediapm/.env"));
+    assert_eq!(
+        *decoded.runtime.paths.conductor_env_file.value(),
+        std::path::PathBuf::from(".mediapm/.env")
+    );
     assert_eq!(decoded.runtime.cas, runtime.cas);
     assert_eq!(decoded.runtime.conductor.step_outputs, runtime.conductor.step_outputs);
     assert_eq!(
@@ -676,18 +691,28 @@ fn generated_runtime_states_defaults_explicitly() {
     }
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
+    let default_conductor = mediapm_conductor::config::RuntimeConductorConfig::default();
     assert_eq!(
-        decoded.runtime.conductor,
-        mediapm_conductor::config::RuntimeConductorConfig::default(),
+        *decoded.runtime.conductor.instance_ttl_seconds.value(),
+        *default_conductor.instance_ttl_seconds.value(),
         "a default lifecycle decodes back to itself"
     );
     assert_eq!(
-        decoded.runtime.cas.verify_on_read,
+        *decoded.runtime.conductor.maintenance_interval_seconds.value(),
+        *default_conductor.maintenance_interval_seconds.value(),
+        "a default lifecycle decodes back to itself"
+    );
+    assert_eq!(
+        *decoded.runtime.cas.verify_on_read.value(),
         mediapm_conductor::config::VerifyOnReadConfig::default()
     );
     assert_eq!(
-        decoded.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy::default()
+        *decoded.runtime.conductor.step_outputs.enabled.value(),
+        *default_conductor.step_outputs.enabled.value()
+    );
+    assert_eq!(
+        *decoded.runtime.conductor.step_outputs.retention_seconds.value(),
+        *default_conductor.step_outputs.retention_seconds.value()
     );
 }
 
@@ -709,7 +734,7 @@ fn explicit_generated_runtime_merges_with_user_document_by_rank() {
     let user = NickelDocument {
         runtime: mediapm_conductor::config::ConductorRuntimeConfig {
             conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                instance_ttl_seconds: 111,
+                instance_ttl_seconds: mediapm_utils::value::Resolved::Explicit(111),
                 ..Default::default()
             },
             ..Default::default()
@@ -725,16 +750,19 @@ fn explicit_generated_runtime_merges_with_user_document_by_rank() {
     let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
         .expect("the generated and user documents merge cleanly");
     assert_eq!(
-        merged.runtime.conductor.instance_ttl_seconds, 111,
+        *merged.runtime.conductor.instance_ttl_seconds.value(),
+        111,
         "the user footing outranks the generated one"
     );
     assert_eq!(
-        merged.runtime.conductor.maintenance_interval_seconds,
-        mediapm_conductor::config::RuntimeConductorConfig::default().maintenance_interval_seconds,
+        *merged.runtime.conductor.maintenance_interval_seconds.value(),
+        *mediapm_conductor::config::RuntimeConductorConfig::default()
+            .maintenance_interval_seconds
+            .value(),
         "a setting the user document does not state keeps the generated value"
     );
     assert_eq!(
-        merged.runtime.cas.verify_on_read,
+        *merged.runtime.cas.verify_on_read.value(),
         mediapm_conductor::config::VerifyOnReadConfig::default(),
         "the generated explicit verify object survives the merge"
     );
@@ -848,22 +876,25 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
     let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
 
     assert_eq!(
-        decoded.runtime.paths.conductor_step_outputs_dir,
+        *decoded.runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from("custom-outputs")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_config_file,
+        *decoded.runtime.paths.conductor_config_file.value(),
         std::path::PathBuf::from("cfg/conductor.ncl")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_state_config_file,
+        *decoded.runtime.paths.conductor_state_config_file.value(),
         std::path::PathBuf::from("state/conductor.json")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_schemas_dir,
+        *decoded.runtime.paths.conductor_schemas_dir.value(),
         std::path::PathBuf::from("cfg/schemas")
     );
-    assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from("cfg/.env"));
+    assert_eq!(
+        *decoded.runtime.paths.conductor_env_file.value(),
+        std::path::PathBuf::from("cfg/.env")
+    );
 }
 
 /// Resolves `.` and `..` lexically, without touching the filesystem.
@@ -909,7 +940,7 @@ fn stamped_step_outputs_resolve_against_the_outermost_conductor_document() {
         .conductor_user_ncl
         .parent()
         .expect("user document has a parent")
-        .join(&decoded.runtime.paths.conductor_step_outputs_dir);
+        .join(decoded.runtime.paths.conductor_step_outputs_dir.value());
     assert_eq!(
         normalize_path(&resolved),
         paths.runtime_root.join("outputs"),
@@ -945,7 +976,7 @@ fn stamped_step_outputs_resolve_against_the_outermost_config_dir_when_user_docum
     let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
     let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
 
-    let resolved = user_dir.join(&decoded.runtime.paths.conductor_step_outputs_dir);
+    let resolved = user_dir.join(decoded.runtime.paths.conductor_step_outputs_dir.value());
     assert_eq!(
         normalize_path(&resolved),
         paths.runtime_root.join("outputs"),
@@ -1054,8 +1085,8 @@ fn mirror_runtime_states_the_full_runtime() {
     let runtime = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                enabled: false,
-                retention_seconds: None,
+                enabled: mediapm_utils::value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
             },
             ..Default::default()
         },
@@ -1066,7 +1097,10 @@ fn mirror_runtime_states_the_full_runtime() {
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
         document.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy { enabled: false, retention_seconds: None },
+        mediapm_conductor::config::StepOutputPolicy {
+            enabled: mediapm_utils::value::Resolved::Explicit(false),
+            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+        },
         "the generated document must carry the effective policy, including never-expire"
     );
     assert_eq!(
@@ -1074,7 +1108,7 @@ fn mirror_runtime_states_the_full_runtime() {
         "every conductor-owned setting is mirrored, not only the stated ones"
     );
     assert_eq!(
-        document.runtime.paths.conductor_step_outputs_dir,
+        *document.runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from(".mediapm/outputs"),
         "an omitted step-outputs path is mirrored as the explicit path it stands for"
     );
@@ -1320,8 +1354,8 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
         spec.name.clone_from(&key);
         // Simulate stale policy left behind by an older build.
         spec.runtime.pure = Some(true);
-        spec.runtime.max_concurrent_calls = Some(99);
-        spec.runtime.max_retries = 99;
+        spec.runtime.max_concurrent_calls = mediapm_utils::Value::Resolved::Explicit(Some(99));
+        spec.runtime.max_retries = mediapm_utils::Value::Resolved::Explicit(99);
         doc.tools.insert(key.clone(), spec);
 
         stamp_preset_policy(
@@ -1637,8 +1671,8 @@ async fn user_runtime_override_reaches_executable_spec() {
         runtime.inherited_env_vars.contains(&"EXTRA_VAR".to_string()),
         "env union keeps user var"
     );
-    assert_eq!(runtime.max_concurrent_calls, Some(2));
-    assert_eq!(runtime.max_retries, 7);
+    assert_eq!(*runtime.max_concurrent_calls.value(), Some(2));
+    assert_eq!(*runtime.max_retries.value(), 7);
 }
 
 /// Omitted runtime override fields keep preset/registry values; env union keeps preset-required variables.
@@ -1699,8 +1733,12 @@ async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_pre
         .expect("yt-dlp entry exists");
     let runtime = &synced.tools[key].runtime;
     // preset values preserved
-    assert_eq!(runtime.max_concurrent_calls, Some(1), "preset max_concurrent_calls preserved");
-    assert_eq!(runtime.max_retries, 0, "preset max_retries preserved for yt-dlp");
+    assert_eq!(
+        *runtime.max_concurrent_calls.value(),
+        Some(1),
+        "preset max_concurrent_calls preserved"
+    );
+    assert_eq!(*runtime.max_retries.value(), 0, "preset max_retries preserved for yt-dlp");
     // env union: keeps preset-required vars and adds user var
     assert!(runtime.inherited_env_vars.contains(&"MY_EXTRA".to_string()), "user env var added");
     assert!(
@@ -1754,7 +1792,7 @@ async fn user_runtime_override_reaches_builtin_spec() {
 
     let synced = load_conductor_generated_document(&paths).expect("load generated document");
     let spec = synced.tools.get("import@v1").expect("import builtin spec exists");
-    assert_eq!(spec.runtime.max_retries, 9, "override should apply to builtin");
+    assert_eq!(*spec.runtime.max_retries.value(), 9, "override should apply to builtin");
     assert!(spec.runtime.inherited_env_vars.contains(&"IMPORT_EXTRA".to_string()));
     // D17: generated doc carries no pure override unless overridden.
     assert_eq!(

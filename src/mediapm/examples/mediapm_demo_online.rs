@@ -549,7 +549,7 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
 fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> MediaRuntimeStorage {
     let mut storage = example_runtime_storage(roots);
     if let Some(path) = auth_file {
-        storage.auth.file = path.to_path_buf();
+        storage.auth.file = mediapm_utils::Value::Resolved::Explicit(path.to_path_buf());
     }
     storage
 }
@@ -2025,7 +2025,7 @@ fn configure_document_for_online_demo(
         hierarchy_root_dir: Some("media".to_string()),
         // Machine-managed mediapm state path relative to workspace root.
         // Default: `.mediapm/state.json` (JSON always-write).
-        mediapm_state_config: Some(Some(".mediapm/state.json".to_string())),
+        mediapm_state_config: Some(".mediapm/state.json".to_string()),
         // Write every platform so the document can be synced from any host; the
         // stub env names are present on all platforms for offline runs.
         platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
@@ -2150,7 +2150,7 @@ fn assert_yt_dlp_concurrency_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id).map_or(-1, |t| {
-        t.runtime.max_concurrent_calls.map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
+        t.runtime.max_concurrent_calls.value().map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
     });
 
     if observed == 1 {
@@ -2179,7 +2179,7 @@ fn assert_yt_dlp_retry_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id)
-        .map_or(-1, |t| t.runtime.max_retries as i32);
+        .map_or(-1, |t| *t.runtime.max_retries.value() as i32);
 
     if observed != 0 {
         return Err(format!(

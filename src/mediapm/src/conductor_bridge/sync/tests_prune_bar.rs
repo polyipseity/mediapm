@@ -28,7 +28,7 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -117,7 +117,7 @@ async fn prune_bar_reaches_the_display() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -274,7 +274,7 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()

@@ -123,7 +123,8 @@ fn ensure_executable(path: &Path) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        std::fs::metadata(path)
+            .with_context(|| format!("reading bundle file {}", path.display()))?;
     }
     Ok(())
 }

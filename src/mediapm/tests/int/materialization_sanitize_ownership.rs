@@ -50,7 +50,8 @@ fn single_media_document(
         hierarchy,
         ..MediaPmDocument::default()
     };
-    document.runtime.mediapm.materialization.sanitize_paths = Some(sanitize_paths);
+    document.runtime.mediapm.materialization.sanitize_paths =
+        mediapm_utils::Value::Raw::Stated(sanitize_paths);
     document
 }
 
