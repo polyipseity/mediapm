@@ -137,7 +137,7 @@ mod tests {
 
         let decoded = decode_document(text.as_bytes()).expect("the generated document decodes");
         assert_eq!(
-            decoded.runtime.paths.conductor_step_outputs_dir,
+            decoded.runtime.paths.conductor_step_outputs_dir.value().as_path(),
             Path::new(".mediapm/outputs"),
             "the omitted sentinel is resolved to the default path the first sync stamps",
         );

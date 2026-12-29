@@ -6432,6 +6432,7 @@ mod tests {
             mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {
             let names = envs
+                .value()
                 .env_names_for(platform)
                 .unwrap_or_else(|| panic!("mediapm.ncl missing platform {platform}"));
             let mut expected =
@@ -7349,7 +7350,9 @@ mod tests {
                             "./".to_string(),
                             format!("blake3:{logical_id}-payload"),
                         )]),
-                        payload_staging: ConfigPayloadStaging::Copy,
+                        payload_staging: mediapm_utils::Value::Resolved::Explicit(
+                            ConfigPayloadStaging::Copy,
+                        ),
                         ..ToolRuntime::default()
                     },
                     ..ToolSpec::default()

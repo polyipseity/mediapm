@@ -1522,6 +1522,7 @@ mod tests {
         let envs = &doc.runtime.conductor.environment.platform_inherited_env_vars;
         for platform in ["windows", "linux", "macos"] {
             let names = envs
+                .value()
                 .env_names_for(platform)
                 .unwrap_or_else(|| panic!("mediapm.ncl missing platform {platform}"));
             let mut expected =
