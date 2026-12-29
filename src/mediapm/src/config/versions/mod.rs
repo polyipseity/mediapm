@@ -174,8 +174,9 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
 /// [`MediaPmDocument::runtime`](document::MediaPmDocument::runtime), which the
 /// caller reaches as a field of a type it may name.
 ///
-/// Unset boundary paths resolve to an empty `PathBuf`, which the override
-/// machinery reads as "no override" so the `MediaPmPaths` defaults win.
+/// Unset boundary paths resolve to the effective default path and keep
+/// their default origin, so callers can tell an explicit override apart from
+/// the derived default.
 ///
 /// # Examples
 ///
@@ -189,7 +190,8 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
 /// };
 /// let resolved =
 ///     versions::resolve_runtime_storage(&document.runtime, &base);
-/// assert!(resolved.paths.mediapm_dir.as_os_str().is_empty());
+/// assert!(resolved.paths.mediapm_dir.is_default());
+/// assert_eq!(resolved.paths.mediapm_dir.value().as_path(), base.mediapm_dir.as_path());
 /// # Ok(())
 /// # }
 /// ```

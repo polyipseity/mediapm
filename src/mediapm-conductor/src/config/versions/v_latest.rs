@@ -1338,6 +1338,10 @@ impl ConductorRuntimeConfigLatest {
     /// # Errors
     ///
     /// Returns a message when a path is not valid UTF-8.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "explicit materialization enumerates every runtime field"
+    )]
     pub(crate) fn from_runtime_explicit(
         rt: super::super::ConductorRuntimeConfig,
     ) -> Result<Self, String> {
