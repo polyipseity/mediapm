@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 
+use mediapm_utils::Value;
 use serde::{Deserialize, Serialize};
 
 use mediapm_conductor::config::{RuntimeCasConfig, RuntimeConductorConfig};
@@ -34,54 +35,126 @@ use super::super::{
 #[serde(deny_unknown_fields)]
 pub struct RuntimePathsConfigLatest {
     /// CAS-owned path settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cas_store_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub cas_store_dir: Value::Raw<String>,
     /// Conductor-owned path settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_cache_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_config_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_env_example_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_env_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_gitignore_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_provisioned_tools_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_schemas_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_state_config_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_step_outputs_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_cache_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_config_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_env_example_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_env_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_gitignore_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_provisioned_tools_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_schemas_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_state_config_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub conductor_step_outputs_dir: Value::Raw<String>,
     /// Mediapm-owned path settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_auth_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_cache_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_env_generated_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_generated_conductor_config_file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_hierarchy_root_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_schemas_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_state_config_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_auth_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_cache_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_env_generated_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_generated_conductor_config_file: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_hierarchy_root_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_schemas_dir: Value::Raw<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_required_path_string"
+    )]
+    pub mediapm_state_config_file: Value::Raw<String>,
 }
 
 /// Wire shape of `runtime.mediapm.auth`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeMediapmAuthConfigLatest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_ttl_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh_expired_login: Option<bool>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub cache_ttl_seconds: Value::Raw<u64>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub refresh_expired_login: Value::Raw<bool>,
 }
 
 /// Wire shape of `runtime.mediapm.materialization`.
@@ -90,16 +163,16 @@ pub struct RuntimeMediapmAuthConfigLatest {
 pub struct RuntimeMaterializationConfigLatest {
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_strategy_order"
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_strategy_order"
     )]
-    pub strategy_order: Option<Vec<MaterializationMethod>>,
+    pub strategy_order: Value::Raw<Vec<MaterializationMethod>>,
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_sanitize_paths"
+        skip_serializing_if = "Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_sanitize_paths"
     )]
-    pub sanitize_paths: Option<SanitizePathsConfig>,
+    pub sanitize_paths: Value::Raw<SanitizePathsConfig>,
 }
 
 /// Wire shape of `runtime.mediapm`.
@@ -110,67 +183,59 @@ pub struct RuntimeMediapmConfigLatest {
     pub auth: RuntimeMediapmAuthConfigLatest,
     #[serde(default)]
     pub materialization: RuntimeMaterializationConfigLatest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata_cache_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub metadata_cache_ttl_seconds: Value::Raw<u64>,
 }
 
-fn deserialize_optional_strategy_order<'de, D>(
+fn deserialize_raw_required_path_string<'de, D>(
     deserializer: D,
-) -> Result<Option<Vec<MaterializationMethod>>, D::Error>
+) -> Result<Value::Raw<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let methods = Option::<Vec<MaterializationMethod>>::deserialize(deserializer)?;
-    if let Some(methods) = &methods {
-        super::super::validate_strategy_order(methods).map_err(serde::de::Error::custom)?;
+    let value = String::deserialize(deserializer)?;
+    if value.trim().is_empty() {
+        return Err(serde::de::Error::custom("path must not be empty"));
     }
-    Ok(methods)
+    Ok(Value::Raw::Stated(value))
 }
 
-fn deserialize_optional_sanitize_paths<'de, D>(
+fn deserialize_raw_strategy_order<'de, D>(
     deserializer: D,
-) -> Result<Option<SanitizePathsConfig>, D::Error>
+) -> Result<Value::Raw<Vec<MaterializationMethod>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    struct OptionalSanitizePathsVisitor;
-    impl<'de> serde::de::Visitor<'de> for OptionalSanitizePathsVisitor {
-        type Value = Option<SanitizePathsConfig>;
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str(
-                r#""default", false, or a replacement map (omit the field for the default; null is not allowed)"#,
-            )
-        }
-        fn visit_none<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Err(serde::de::Error::custom(
-                "sanitize_paths does not accept null; use \"default\", false, or a replacement map",
-            ))
-        }
-        fn visit_unit<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Err(serde::de::Error::custom(
-                "sanitize_paths does not accept null; use \"default\", false, or a replacement map",
-            ))
-        }
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: serde::Deserializer<'de>,
-        {
-            SanitizePathsConfig::deserialize(deserializer).map(Some)
-        }
+    let methods = Vec::<MaterializationMethod>::deserialize(deserializer)?;
+    super::super::validate_strategy_order(&methods).map_err(serde::de::Error::custom)?;
+    Ok(Value::Raw::Stated(methods))
+}
+
+fn deserialize_raw_sanitize_paths<'de, D>(
+    deserializer: D,
+) -> Result<Value::Raw<SanitizePathsConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "sanitize_paths does not accept null; use \"default\", false, or a replacement map",
+        ));
     }
-    deserializer.deserialize_option(OptionalSanitizePathsVisitor)
+    serde_json::from_value::<SanitizePathsConfig>(value)
+        .map(Value::Raw::Stated)
+        .map_err(serde::de::Error::custom)
 }
 
 pub(crate) fn resolved_strategy_order(
     materialization: &RuntimeMaterializationConfigLatest,
 ) -> Vec<MaterializationMethod> {
-    materialization.strategy_order.clone().unwrap_or_else(defaults::default_strategy_order)
+    materialization
+        .strategy_order
+        .as_stated()
+        .cloned()
+        .unwrap_or_else(defaults::default_strategy_order)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -190,74 +255,165 @@ pub struct MediaRuntimeStorageLatest {
     pub tools: BTreeMap<String, ToolRequirement>,
 }
 
+fn resolve_raw_path(
+    raw: &Value::Raw<String>,
+    effective: std::path::PathBuf,
+) -> Value::Resolved<std::path::PathBuf> {
+    match raw {
+        Value::Raw::Missing => Value::Resolved::Default(effective),
+        Value::Raw::Stated(_) => Value::Resolved::Explicit(effective),
+    }
+}
+
+fn raw_path_override(raw: &Value::Raw<String>) -> Option<std::path::PathBuf> {
+    raw.as_stated().map(std::path::PathBuf::from)
+}
+
+pub(super) fn path_overrides_from_raw(
+    p: &RuntimePathsConfigLatest,
+) -> crate::paths::MediaPmPathOverrides {
+    crate::paths::MediaPmPathOverrides {
+        mediapm_dir: raw_path_override(&p.mediapm_dir),
+        mediapm_hierarchy_root_dir: raw_path_override(&p.mediapm_hierarchy_root_dir),
+        mediapm_state_config_file: raw_path_override(&p.mediapm_state_config_file),
+        mediapm_schemas_dir: raw_path_override(&p.mediapm_schemas_dir).map_or(
+            crate::paths::MediapmSchemasDirOverride::Default,
+            crate::paths::MediapmSchemasDirOverride::Path,
+        ),
+        mediapm_env_generated_file: raw_path_override(&p.mediapm_env_generated_file),
+        mediapm_generated_conductor_config_file: raw_path_override(
+            &p.mediapm_generated_conductor_config_file,
+        ),
+        mediapm_auth_file: raw_path_override(&p.mediapm_auth_file),
+        mediapm_cache_dir: raw_path_override(&p.mediapm_cache_dir),
+        conductor_config_file: raw_path_override(&p.conductor_config_file),
+        conductor_schemas_dir: raw_path_override(&p.conductor_schemas_dir),
+        conductor_state_config_file: raw_path_override(&p.conductor_state_config_file),
+        conductor_env_file: raw_path_override(&p.conductor_env_file),
+        conductor_env_example_file: raw_path_override(&p.conductor_env_example_file),
+        conductor_gitignore_file: raw_path_override(&p.conductor_gitignore_file),
+        conductor_step_outputs_dir: raw_path_override(&p.conductor_step_outputs_dir),
+        conductor_provisioned_tools_dir: raw_path_override(&p.conductor_provisioned_tools_dir),
+        conductor_cache_dir: raw_path_override(&p.conductor_cache_dir),
+        cas_store_dir: raw_path_override(&p.cas_store_dir),
+    }
+}
+
 #[must_use]
-pub fn resolve_auth_config(latest: &MediaRuntimeStorageLatest) -> super::super::AuthConfig {
+pub fn resolve_auth_config(
+    latest: &MediaRuntimeStorageLatest,
+    auth_file: std::path::PathBuf,
+) -> super::super::AuthConfig {
     super::super::AuthConfig {
-        file: latest
-            .paths
-            .mediapm_auth_file
-            .clone()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default(),
+        file: resolve_raw_path(&latest.paths.mediapm_auth_file, auth_file),
         refresh_expired_login: latest
             .mediapm
             .auth
             .refresh_expired_login
-            .unwrap_or_else(defaults::default_auth_refresh_expired_login),
+            .resolve(defaults::default_auth_refresh_expired_login),
         cache_ttl_seconds: latest
             .mediapm
             .auth
             .cache_ttl_seconds
-            .unwrap_or_else(defaults::default_auth_cache_ttl_seconds),
+            .resolve(defaults::default_auth_cache_ttl_seconds),
     }
 }
 
 #[must_use]
 pub fn resolve_runtime_storage(
     latest: &MediaRuntimeStorageLatest,
-    _base: &RuntimeBasePaths,
+    base: &RuntimeBasePaths,
 ) -> MediaRuntimeStorage {
     let p = &latest.paths;
-    let to_path =
-        |value: &Option<String>| value.clone().map(std::path::PathBuf::from).unwrap_or_default();
+    let raw_path_overrides = path_overrides_from_raw(p);
+    let layout = crate::paths::MediaPmPaths::from_root(&base.workspace_root)
+        .with_overrides(&raw_path_overrides);
     MediaRuntimeStorage {
         paths: super::super::RuntimePathsConfig {
-            cas_store_dir: to_path(&p.cas_store_dir),
-            conductor_cache_dir: to_path(&p.conductor_cache_dir),
-            conductor_config_file: to_path(&p.conductor_config_file),
-            conductor_env_example_file: to_path(&p.conductor_env_example_file),
-            conductor_env_file: to_path(&p.conductor_env_file),
-            conductor_gitignore_file: to_path(&p.conductor_gitignore_file),
-            conductor_provisioned_tools_dir: to_path(&p.conductor_provisioned_tools_dir),
-            conductor_schemas_dir: to_path(&p.conductor_schemas_dir),
-            conductor_state_config_file: to_path(&p.conductor_state_config_file),
-            conductor_step_outputs_dir: to_path(&p.conductor_step_outputs_dir),
-            mediapm_cache_dir: to_path(&p.mediapm_cache_dir),
-            mediapm_dir: to_path(&p.mediapm_dir),
-            mediapm_env_generated_file: to_path(&p.mediapm_env_generated_file),
-            mediapm_generated_conductor_config_file: to_path(
-                &p.mediapm_generated_conductor_config_file,
+            cas_store_dir: resolve_raw_path(&p.cas_store_dir, layout.cas_store_dir.clone()),
+            conductor_cache_dir: resolve_raw_path(
+                &p.conductor_cache_dir,
+                layout.conductor_cache_dir.clone(),
             ),
-            mediapm_hierarchy_root_dir: to_path(&p.mediapm_hierarchy_root_dir),
-            mediapm_schemas_dir: to_path(&p.mediapm_schemas_dir),
-            mediapm_state_config_file: to_path(&p.mediapm_state_config_file),
+            conductor_config_file: resolve_raw_path(
+                &p.conductor_config_file,
+                layout.conductor_user_ncl.clone(),
+            ),
+            conductor_env_example_file: resolve_raw_path(
+                &p.conductor_env_example_file,
+                layout.env_example_file.clone(),
+            ),
+            conductor_env_file: resolve_raw_path(&p.conductor_env_file, layout.env_file.clone()),
+            conductor_gitignore_file: resolve_raw_path(
+                &p.conductor_gitignore_file,
+                layout.gitignore_file.clone(),
+            ),
+            conductor_provisioned_tools_dir: resolve_raw_path(
+                &p.conductor_provisioned_tools_dir,
+                layout.tools_dir.clone(),
+            ),
+            conductor_schemas_dir: resolve_raw_path(
+                &p.conductor_schemas_dir,
+                layout.conductor_schemas_dir.clone(),
+            ),
+            conductor_state_config_file: resolve_raw_path(
+                &p.conductor_state_config_file,
+                layout.conductor_state_config.clone(),
+            ),
+            conductor_step_outputs_dir: resolve_raw_path(
+                &p.conductor_step_outputs_dir,
+                layout.step_outputs_dir.clone(),
+            ),
+            mediapm_cache_dir: resolve_raw_path(
+                &p.mediapm_cache_dir,
+                layout.mediapm_cache_dir.clone(),
+            ),
+            mediapm_dir: resolve_raw_path(&p.mediapm_dir, layout.runtime_root.clone()),
+            mediapm_env_generated_file: resolve_raw_path(
+                &p.mediapm_env_generated_file,
+                layout.env_generated_file.clone(),
+            ),
+            mediapm_generated_conductor_config_file: resolve_raw_path(
+                &p.mediapm_generated_conductor_config_file,
+                layout.conductor_generated_ncl.clone(),
+            ),
+            mediapm_hierarchy_root_dir: resolve_raw_path(
+                &p.mediapm_hierarchy_root_dir,
+                layout.hierarchy_root_dir.clone(),
+            ),
+            mediapm_schemas_dir: resolve_raw_path(
+                &p.mediapm_schemas_dir,
+                layout
+                    .schema_export_dir
+                    .clone()
+                    .unwrap_or_else(|| layout.runtime_root.join("schemas").join("mediapm")),
+            ),
+            mediapm_state_config_file: resolve_raw_path(
+                &p.mediapm_state_config_file,
+                layout.mediapm_state_json.clone(),
+            ),
         },
         materialization: super::super::RuntimeMaterializationConfig {
-            strategy_order: resolved_strategy_order(&latest.mediapm.materialization),
+            strategy_order: latest
+                .mediapm
+                .materialization
+                .strategy_order
+                .clone()
+                .resolve(defaults::default_strategy_order),
             sanitize_paths: latest
                 .mediapm
                 .materialization
                 .sanitize_paths
                 .clone()
-                .unwrap_or_else(defaults::default_sanitize_paths),
+                .resolve(defaults::default_sanitize_paths),
         },
         mediapm: super::super::RuntimeMediapmConfig {
             metadata_cache_ttl_seconds: latest
                 .mediapm
                 .metadata_cache_ttl_seconds
-                .unwrap_or_else(defaults::default_mediapm_metadata_cache_ttl_seconds),
+                .resolve(defaults::default_mediapm_metadata_cache_ttl_seconds),
         },
-        auth: resolve_auth_config(latest),
+        auth: resolve_auth_config(latest, layout.auth_file.clone()),
         cas: latest.cas,
         conductor: latest.conductor.clone(),
         tools: latest.tools.clone(),

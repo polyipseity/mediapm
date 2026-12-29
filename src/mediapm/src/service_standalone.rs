@@ -45,6 +45,8 @@ pub(crate) fn ensure_and_load_mediapm_document(
         load_mediapm_document(&paths.mediapm_ncl)
     } else {
         let document = MediaPmDocument::default();
+        let config_dir = paths.mediapm_ncl.parent().unwrap_or(&paths.root_dir);
+        let explicit = crate::config::versions::explicit_document(&document, config_dir)?;
         if let Some(parent) = paths.mediapm_ncl.parent() {
             std::fs::create_dir_all(parent).map_err(|source| MediaPmError::Io {
                 operation: "create mediapm document directory".to_string(),
@@ -52,20 +54,15 @@ pub(crate) fn ensure_and_load_mediapm_document(
                 source,
             })?;
         }
-        crate::config::save_mediapm_document(&paths.mediapm_ncl, &document)?;
-        // Return the same explicit value that was written, so an in-memory
-        // caller and the file agree instead of the caller seeing the sparse
-        // default the writer expanded.
-        let config_dir = paths.mediapm_ncl.parent().unwrap_or(&paths.root_dir);
-        crate::config::versions::explicit_document(&document, config_dir)
+        crate::config::save_mediapm_document(&paths.mediapm_ncl, &explicit)?;
+        Ok(explicit)
     }
 }
 
-/// Converts a `PathBuf` override into an `Option<PathBuf>`, mapping empty
-/// paths to `None` (use computed default).
+/// Returns the explicit path override, or `None` when the value is defaulted.
 #[must_use]
-fn opt_path(path: &Path) -> Option<PathBuf> {
-    if path.as_os_str().is_empty() { None } else { Some(path.to_path_buf()) }
+fn opt_path(path: &mediapm_utils::Value::Resolved<PathBuf>) -> Option<PathBuf> {
+    if path.is_explicit() { Some(path.value().clone()) } else { None }
 }
 
 /// Resolves effective paths for a given root, applying runtime storage
@@ -82,11 +79,8 @@ pub fn resolve_effective_paths_for_root(
         mediapm_dir: opt_path(&p.mediapm_dir),
         mediapm_hierarchy_root_dir: opt_path(&p.mediapm_hierarchy_root_dir),
         mediapm_state_config_file: opt_path(&p.mediapm_state_config_file),
-        mediapm_schemas_dir: if p.mediapm_schemas_dir.as_os_str().is_empty() {
-            MediapmSchemasDirOverride::Default
-        } else {
-            MediapmSchemasDirOverride::Path(p.mediapm_schemas_dir.clone())
-        },
+        mediapm_schemas_dir: opt_path(&p.mediapm_schemas_dir)
+            .map_or(MediapmSchemasDirOverride::Default, MediapmSchemasDirOverride::Path),
         mediapm_env_generated_file: opt_path(&p.mediapm_env_generated_file),
         mediapm_generated_conductor_config_file: opt_path(
             &p.mediapm_generated_conductor_config_file,
@@ -154,7 +148,9 @@ mod tests {
     #[test]
     fn auth_file_override_reaches_effective_paths() {
         let mut rt = MediaRuntimeStorage::default();
-        rt.auth.file = std::path::PathBuf::from("/elsewhere/auth.json");
+        rt.auth.file = mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
+            "/elsewhere/auth.json",
+        ));
         let paths = resolve_effective_paths_for_root(std::path::Path::new("/workspace"), &rt);
         assert_eq!(paths.auth_file, std::path::PathBuf::from("/elsewhere/auth.json"));
     }
@@ -175,7 +171,7 @@ mod tests {
 
         let document = ensure_and_load_mediapm_document(&paths).expect("create the default");
         assert!(paths.mediapm_ncl.exists(), "the default document must be written");
-        assert!(document.runtime.paths.mediapm_dir.is_some(), "the default is fully stated");
+        assert!(document.runtime.paths.mediapm_dir.is_stated(), "the default is fully stated");
 
         let source = std::fs::read_to_string(&paths.mediapm_ncl).expect("read the default");
         assert!(
@@ -202,7 +198,9 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let overrides = MediaRuntimeStorage {
             paths: RuntimePathsConfig {
-                mediapm_dir: ".custom-mediapm".into(),
+                mediapm_dir: mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
+                    ".custom-mediapm",
+                )),
                 ..RuntimePathsConfig::default()
             },
             ..MediaRuntimeStorage::default()

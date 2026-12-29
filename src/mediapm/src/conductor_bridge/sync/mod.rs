@@ -2472,10 +2472,10 @@ pub(crate) fn runtime_with(
 /// purpose -- they belong to `mediapm.ncl`, and this document is the
 /// conductor's own input.
 ///
-/// Conductor-owned runtime paths are stamped explicitly: a stated (non-empty)
-/// value is preserved as-is, and an omitted value is resolved to the effective
-/// path relative to the outermost conductor config directory (portable,
-/// no host-path leak when trees share a root).
+/// Conductor-owned runtime paths are stamped explicitly: an explicit value is
+/// preserved as-is, and a defaulted value is resolved to the effective path
+/// relative to the outermost conductor config directory (portable, no host-path
+/// leak when trees share a root).
 ///
 /// # Errors
 ///
@@ -2562,30 +2562,37 @@ pub(crate) fn stamp_conductor_runtime(
 
 /// Resolves the step-outputs directory a document setting stands for.
 ///
-/// A stated path (relative or absolute) already resolves correctly at run time
-/// against the outermost config file's directory, so it is kept as stated. An
-/// omitted setting means `<conductor dir>/outputs`, which is written relative to
-/// that same config directory so the generated document names no host path
-/// unless the two trees share none.
-fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: &Path) -> PathBuf {
-    if stated.as_os_str().is_empty() {
-        relative_path_from(config_dir, &conductor_dir.join("outputs"))
+/// An explicit path is preserved as-is. A defaulted setting means
+/// `<conductor dir>/outputs`, which is written relative to that same config
+/// directory so the generated document names no host path unless the two trees
+/// share none.
+fn effective_step_outputs_path(
+    stated: &mediapm_utils::Value::Resolved<PathBuf>,
+    config_dir: &Path,
+    conductor_dir: &Path,
+) -> PathBuf {
+    if stated.is_explicit() {
+        stated.value().clone()
     } else {
-        stated.to_path_buf()
+        relative_path_from(config_dir, &conductor_dir.join("outputs"))
     }
 }
 
 /// Resolves a conductor-owned config path for stamping into the generated
 /// document.
 ///
-/// A stated (non-empty) value is preserved as-is. An omitted value is
-/// expressed relative to the outermost conductor config directory so the
-/// generated document stays portable while still naming the effective path.
-fn effective_config_path(stated: &Path, config_dir: &Path, effective: &Path) -> PathBuf {
-    if stated.as_os_str().is_empty() {
-        relative_path_from(config_dir, effective)
+/// An explicit value is preserved as-is. A defaulted value is expressed
+/// relative to the outermost conductor config directory so the generated
+/// document stays portable while still naming the effective path.
+fn effective_config_path(
+    stated: &mediapm_utils::Value::Resolved<PathBuf>,
+    config_dir: &Path,
+    effective: &Path,
+) -> PathBuf {
+    if stated.is_explicit() {
+        stated.value().clone()
     } else {
-        stated.to_path_buf()
+        relative_path_from(config_dir, effective)
     }
 }
 

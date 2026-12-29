@@ -169,11 +169,11 @@ pub(crate) mod document_evaluations {
 /// via Nickel evaluation — JSON record syntax (`"key": value`) would parse as
 /// contract annotations and fail.
 ///
-/// Every schema value is written explicitly, defaults included (see
-/// [`crate::config::versions::explicit_document`]): the document is generated
-/// from the resolved model, so a reader sees the whole surface instead of a
-/// partial document whose meaning depends on this build's defaults. The one
-/// exception list lives beside that function.
+/// The wire document is saved as-is, preserving field origin: a defaulted
+/// (`Raw::Missing`) field stays omitted and an explicit (`Raw::Stated`) field
+/// is written even when it equals the current default. Fresh/materialized
+/// documents should be explicitized first via
+/// [`crate::config::versions::explicit_document`].
 ///
 /// The bytes are published through a sibling temporary and a rename, so a save
 /// that cannot finish leaves the previous document where the next sync loads
@@ -186,9 +186,7 @@ pub fn save_mediapm_document(
     path: &Path,
     doc: &crate::config::MediaPmDocument,
 ) -> Result<(), MediaPmError> {
-    let config_dir = path.parent().unwrap_or(Path::new("."));
-    let explicit = crate::config::versions::explicit_document(doc, config_dir)?;
-    let bytes = mediapm_utils::nickel::render_document_as_nickel(&explicit, "mediapm document")
+    let bytes = mediapm_utils::nickel::render_document_as_nickel(doc, "mediapm document")
         .map_err(MediaPmError::Serialization)?;
     mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|err| MediaPmError::Io {
         operation: "write mediapm document".to_string(),
@@ -668,7 +666,12 @@ mod tests {
                 mediapm_dir: "/m".into(),
             },
         );
-        assert_eq!(resolved.auth.file, std::path::PathBuf::from("/state/custom-auth.json"));
+        assert_eq!(
+            resolved.auth.file,
+            mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
+                "/state/custom-auth.json"
+            ))
+        );
 
         let round_trip_path = root.path().join("mediapm-roundtrip.ncl");
         save_mediapm_document(&round_trip_path, &document).expect("save migrated document");
@@ -715,13 +718,17 @@ mod tests {
         );
     }
 
-    /// A saved default document states every schema value, satisfies the
+    /// A saved explicit default document states every schema value, satisfies the
     /// active contract, and loads back as the default.
     #[test]
     fn save_writes_an_explicit_default_that_validates_and_round_trips() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
-        let document = crate::config::MediaPmDocument::default();
+        let document = crate::config::versions::explicit_document(
+            &crate::config::MediaPmDocument::default(),
+            root.path(),
+        )
+        .expect("explicit default");
 
         save_mediapm_document(&path, &document).expect("save the default document");
         let source = std::fs::read_to_string(&path).expect("read the saved document");
@@ -746,31 +753,44 @@ mod tests {
         assert!(loaded.media.is_empty());
         assert!(loaded.tools.is_empty());
         assert_eq!(
-            loaded.runtime.paths.mediapm_dir.as_deref(),
+            loaded.runtime.paths.mediapm_dir.as_stated().map(String::as_str),
             Some(".mediapm"),
             "the explicit path survives the round trip"
         );
     }
 
-    /// A document that states one value keeps it through the explicit save:
-    /// the writer resolves the model instead of replacing it with defaults.
+    /// A document that states one value keeps it through save while omitted
+    /// fields remain omitted (origin-preserving save).
     #[test]
-    fn save_preserves_stated_values_while_filling_the_rest() {
+    fn save_preserves_stated_values_and_omits_unset_fields() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
         let mut document = crate::config::MediaPmDocument::default();
         document.runtime.conductor.instance_ttl_seconds = 17;
-        document.runtime.paths.mediapm_dir = Some("custom".to_string());
+        document.runtime.paths.mediapm_dir =
+            mediapm_utils::Value::Raw::Stated("custom".to_string());
 
         save_mediapm_document(&path, &document).expect("save the stated document");
         let loaded = load_mediapm_document(&path).expect("reload");
 
         assert_eq!(loaded.runtime.conductor.instance_ttl_seconds, 17);
-        assert_eq!(loaded.runtime.paths.mediapm_dir.as_deref(), Some("custom"));
         assert_eq!(
-            loaded.runtime.paths.conductor_env_file.as_deref(),
-            Some("custom/.env"),
-            "an omitted path gets the dynamic default of the stated layout"
+            loaded.runtime.paths.mediapm_dir.as_stated().map(String::as_str),
+            Some("custom")
+        );
+        assert!(
+            loaded.runtime.paths.conductor_env_file.is_missing(),
+            "an omitted path stays omitted on save (origin preserved)"
+        );
+
+        let source = std::fs::read_to_string(&path).expect("read saved source");
+        assert!(
+            source.contains("mediapm_dir = \"custom\""),
+            "explicitly stated path must be written: {source}"
+        );
+        assert!(
+            !source.contains("conductor_env_file"),
+            "omitted field must not be written: {source}"
         );
     }
 
@@ -791,7 +811,8 @@ mod tests {
         for (index, policy) in policies.into_iter().enumerate() {
             let path = root.path().join(format!("mediapm-{index}.ncl"));
             let mut document = crate::config::MediaPmDocument::default();
-            document.runtime.mediapm.materialization.sanitize_paths = Some(policy.clone());
+            document.runtime.mediapm.materialization.sanitize_paths =
+                mediapm_utils::Value::Raw::Stated(policy.clone());
 
             save_mediapm_document(&path, &document).expect("save the stated document");
             let source = std::fs::read_to_string(&path).expect("read the saved document");
@@ -803,7 +824,7 @@ mod tests {
             let loaded = load_mediapm_document(&path).expect("reload");
             assert_eq!(
                 loaded.runtime.mediapm.materialization.sanitize_paths,
-                Some(policy),
+                mediapm_utils::Value::Raw::Stated(policy),
                 "the policy must survive the explicit save"
             );
         }

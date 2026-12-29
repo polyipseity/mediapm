@@ -328,6 +328,24 @@ impl<T: Default> Resolved<T> {
     }
 }
 
+impl<T: serde::Serialize> serde::Serialize for Resolved<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.value().serialize(serializer)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Resolved<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        T::deserialize(deserializer).map(Self::Explicit)
+    }
+}
+
 /// Rejects an empty or whitespace-only string used as a required path/value.
 ///
 /// Empty strings are not a sentinel for "missing" or "use default". A field

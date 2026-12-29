@@ -1065,12 +1065,11 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// Merges config-declared runtime storage with service-level overrides.
 ///
 /// Precedence order is: service override > `mediapm.ncl` value > built-in default.
-/// Most scalar and whole-value knobs read the override through a
-/// default-sentinel picker (`pick_lifecycle` for integers,
-/// `pick_unless_default` for any `PartialEq` value): an override equal to the
-/// built-in default carries no intent, so the `mediapm.ncl` value applies.
-/// The one expression this cannot make is forcing exactly the built-in
-/// default over a document that states something else.
+/// Mediapm-owned resolved fields (`Value::Resolved<T>`) merge by origin:
+/// an `Explicit` override wins, a `Default` override defers to the config layer.
+/// Conductor-owned scalar/whole-value knobs still use the default-sentinel
+/// pickers (`pick_lifecycle` for integers, `pick_unless_default` for any
+/// `PartialEq` value) where the conductor runtime type has no origin carrier.
 /// `provisioned_tool_ttl_seconds` is the exception: it reads the explicit
 /// `provisioned_tool_ttl_override`, so an explicit value always wins.
 ///
@@ -1093,107 +1092,100 @@ pub fn merge_runtime_storage(
 
     MediaRuntimeStorage {
         paths: config::RuntimePathsConfig {
-            cas_store_dir: pick_path(
+            cas_store_dir: pick_resolved(
                 &override_value.paths.cas_store_dir,
                 &config_value.paths.cas_store_dir,
             ),
-            conductor_cache_dir: pick_path(
+            conductor_cache_dir: pick_resolved(
                 &override_value.paths.conductor_cache_dir,
                 &config_value.paths.conductor_cache_dir,
             ),
-            conductor_config_file: pick_path(
+            conductor_config_file: pick_resolved(
                 &override_value.paths.conductor_config_file,
                 &config_value.paths.conductor_config_file,
             ),
-            conductor_env_example_file: pick_path(
+            conductor_env_example_file: pick_resolved(
                 &override_value.paths.conductor_env_example_file,
                 &config_value.paths.conductor_env_example_file,
             ),
-            conductor_env_file: pick_path(
+            conductor_env_file: pick_resolved(
                 &override_value.paths.conductor_env_file,
                 &config_value.paths.conductor_env_file,
             ),
-            conductor_gitignore_file: pick_path(
+            conductor_gitignore_file: pick_resolved(
                 &override_value.paths.conductor_gitignore_file,
                 &config_value.paths.conductor_gitignore_file,
             ),
-            conductor_provisioned_tools_dir: pick_path(
+            conductor_provisioned_tools_dir: pick_resolved(
                 &override_value.paths.conductor_provisioned_tools_dir,
                 &config_value.paths.conductor_provisioned_tools_dir,
             ),
-            conductor_schemas_dir: pick_path(
+            conductor_schemas_dir: pick_resolved(
                 &override_value.paths.conductor_schemas_dir,
                 &config_value.paths.conductor_schemas_dir,
             ),
-            conductor_state_config_file: pick_path(
+            conductor_state_config_file: pick_resolved(
                 &override_value.paths.conductor_state_config_file,
                 &config_value.paths.conductor_state_config_file,
             ),
-            conductor_step_outputs_dir: pick_path(
+            conductor_step_outputs_dir: pick_resolved(
                 &override_value.paths.conductor_step_outputs_dir,
                 &config_value.paths.conductor_step_outputs_dir,
             ),
-            mediapm_cache_dir: pick_path(
+            mediapm_cache_dir: pick_resolved(
                 &override_value.paths.mediapm_cache_dir,
                 &config_value.paths.mediapm_cache_dir,
             ),
-            mediapm_dir: pick_path(
+            mediapm_dir: pick_resolved(
                 &override_value.paths.mediapm_dir,
                 &config_value.paths.mediapm_dir,
             ),
-            mediapm_env_generated_file: pick_path(
+            mediapm_env_generated_file: pick_resolved(
                 &override_value.paths.mediapm_env_generated_file,
                 &config_value.paths.mediapm_env_generated_file,
             ),
-            mediapm_generated_conductor_config_file: pick_path(
+            mediapm_generated_conductor_config_file: pick_resolved(
                 &override_value.paths.mediapm_generated_conductor_config_file,
                 &config_value.paths.mediapm_generated_conductor_config_file,
             ),
-            mediapm_hierarchy_root_dir: pick_path(
+            mediapm_hierarchy_root_dir: pick_resolved(
                 &override_value.paths.mediapm_hierarchy_root_dir,
                 &config_value.paths.mediapm_hierarchy_root_dir,
             ),
-            mediapm_schemas_dir: pick_path(
+            mediapm_schemas_dir: pick_resolved(
                 &override_value.paths.mediapm_schemas_dir,
                 &config_value.paths.mediapm_schemas_dir,
             ),
-            mediapm_state_config_file: pick_path(
+            mediapm_state_config_file: pick_resolved(
                 &override_value.paths.mediapm_state_config_file,
                 &config_value.paths.mediapm_state_config_file,
             ),
         },
         materialization: config::RuntimeMaterializationConfig {
-            strategy_order: pick_unless_default(
-                override_value.materialization.strategy_order.clone(),
-                config_value.materialization.strategy_order.clone(),
-                &config::defaults::default_strategy_order(),
+            strategy_order: pick_resolved(
+                &override_value.materialization.strategy_order,
+                &config_value.materialization.strategy_order,
             ),
-            sanitize_paths: if override_value.materialization.sanitize_paths
-                == config::defaults::default_sanitize_paths()
-            {
-                config_value.materialization.sanitize_paths.clone()
-            } else {
-                override_value.materialization.sanitize_paths.clone()
-            },
+            sanitize_paths: pick_resolved(
+                &override_value.materialization.sanitize_paths,
+                &config_value.materialization.sanitize_paths,
+            ),
         },
         mediapm: config::RuntimeMediapmConfig {
-            metadata_cache_ttl_seconds: pick_lifecycle(
-                override_value.mediapm.metadata_cache_ttl_seconds,
-                config_value.mediapm.metadata_cache_ttl_seconds,
-                config::defaults::default_mediapm_metadata_cache_ttl_seconds(),
+            metadata_cache_ttl_seconds: pick_resolved(
+                &override_value.mediapm.metadata_cache_ttl_seconds,
+                &config_value.mediapm.metadata_cache_ttl_seconds,
             ),
         },
         auth: config::AuthConfig {
-            file: pick_path(&override_value.auth.file, &config_value.auth.file),
-            refresh_expired_login: pick_unless_default(
-                override_value.auth.refresh_expired_login,
-                config_value.auth.refresh_expired_login,
-                &config::defaults::default_auth_refresh_expired_login(),
+            file: pick_resolved(&override_value.auth.file, &config_value.auth.file),
+            refresh_expired_login: pick_resolved(
+                &override_value.auth.refresh_expired_login,
+                &config_value.auth.refresh_expired_login,
             ),
-            cache_ttl_seconds: pick_lifecycle(
-                override_value.auth.cache_ttl_seconds,
-                config_value.auth.cache_ttl_seconds,
-                config::defaults::default_auth_cache_ttl_seconds(),
+            cache_ttl_seconds: pick_resolved(
+                &override_value.auth.cache_ttl_seconds,
+                &config_value.auth.cache_ttl_seconds,
             ),
         },
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
@@ -1278,18 +1270,17 @@ fn merge_tool_requirements(
     merged
 }
 
-/// Picks the override path when it is set, otherwise falls back to the
-/// config path.
+/// Picks the override resolved value when it was explicitly stated, otherwise
+/// falls back to the config-layer resolved value.
 ///
-/// `MediaRuntimeStorage` path fields are `PathBuf` (not `Option`), so an empty
-/// buffer is the "unset" sentinel: the override wins only when non-empty.
+/// Origin is the merge signal: an `Explicit` override wins, a `Default`
+/// override means "not stated by this layer" and defers to config.
 #[must_use]
-fn pick_path(override_value: &Path, config_value: &Path) -> PathBuf {
-    if override_value.as_os_str().is_empty() {
-        config_value.to_path_buf()
-    } else {
-        override_value.to_path_buf()
-    }
+fn pick_resolved<T: Clone>(
+    override_value: &mediapm_utils::Value::Resolved<T>,
+    config_value: &mediapm_utils::Value::Resolved<T>,
+) -> mediapm_utils::Value::Resolved<T> {
+    if override_value.is_explicit() { override_value.clone() } else { config_value.clone() }
 }
 
 /// Picks the service override for a lifecycle scalar unless it equals the

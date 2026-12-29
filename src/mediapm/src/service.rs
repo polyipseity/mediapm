@@ -359,10 +359,9 @@ pub struct MediaPmService<Cas: CasApi + CasMaintenanceApi + ConstraintApi + Send
     shutdown_state: ServiceShutdownState,
 }
 
-/// Converts a `PathBuf` into an `Option`, treating empty buffers as `None`
-/// (unset path override).
-fn pathbuf_to_opt(p: PathBuf) -> Option<PathBuf> {
-    if p.as_os_str().is_empty() { None } else { Some(p) }
+/// Converts a resolved path into an explicit override path, if any.
+fn pathbuf_to_opt(p: mediapm_utils::Value::Resolved<PathBuf>) -> Option<PathBuf> {
+    if p.is_explicit() { Some(p.into_value()) } else { None }
 }
 
 /// Turns a caller-supplied phase budget into a deadline.
@@ -514,7 +513,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         paths: MediaPmPaths,
         runtime_storage_overrides: MediaRuntimeStorage,
     ) -> Self {
-        let metadata_ttl = runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds;
+        let metadata_ttl = *runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds.value();
         Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
             paths,
@@ -2015,7 +2014,7 @@ impl MediaPmService<FileSystemCas> {
             conductor,
             effective_paths,
             runtime_storage_overrides,
-            merged_runtime.mediapm.metadata_cache_ttl_seconds,
+            *merged_runtime.mediapm.metadata_cache_ttl_seconds.value(),
         ))
     }
 
@@ -3001,7 +3000,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let mut document = MediaPmDocument::default();
-        document.runtime.mediapm.metadata_cache_ttl_seconds = Some(7);
+        document.runtime.mediapm.metadata_cache_ttl_seconds = mediapm_utils::Value::Raw::Stated(7);
         save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
             .expect("write the mediapm document");
         // Only the cache root is an override; the TTL has to travel from the

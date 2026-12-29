@@ -465,8 +465,12 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
 
     let runtime = MediaRuntimeStorage {
         materialization: crate::config::RuntimeMaterializationConfig {
-            strategy_order: vec![crate::config::MaterializationMethod::Copy],
-            sanitize_paths: crate::config::SanitizePathsConfig::Default,
+            strategy_order: mediapm_utils::Value::Resolved::Explicit(vec![
+                crate::config::MaterializationMethod::Copy,
+            ]),
+            sanitize_paths: mediapm_utils::Value::Resolved::Explicit(
+                crate::config::SanitizePathsConfig::Default,
+            ),
         },
         cas: mediapm_conductor::config::RuntimeCasConfig {
             verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
@@ -500,10 +504,16 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             },
             ..Default::default()
         },
-        mediapm: crate::config::RuntimeMediapmConfig { metadata_cache_ttl_seconds: 42 },
+        mediapm: crate::config::RuntimeMediapmConfig {
+            metadata_cache_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(42),
+        },
         paths: crate::config::RuntimePathsConfig {
-            mediapm_dir: std::path::PathBuf::from("/custom/mediapm"),
-            mediapm_hierarchy_root_dir: std::path::PathBuf::from("/custom/library"),
+            mediapm_dir: mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
+                "/custom/mediapm",
+            )),
+            mediapm_hierarchy_root_dir: mediapm_utils::Value::Resolved::Explicit(
+                std::path::PathBuf::from("/custom/library"),
+            ),
             ..Default::default()
         },
         ..Default::default()
@@ -812,11 +822,21 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
 
     let runtime = MediaRuntimeStorage {
         paths: crate::config::RuntimePathsConfig {
-            conductor_step_outputs_dir: std::path::PathBuf::from("custom-outputs"),
-            conductor_config_file: std::path::PathBuf::from("cfg/conductor.ncl"),
-            conductor_state_config_file: std::path::PathBuf::from("state/conductor.json"),
-            conductor_schemas_dir: std::path::PathBuf::from("cfg/schemas"),
-            conductor_env_file: std::path::PathBuf::from("cfg/.env"),
+            conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
+                std::path::PathBuf::from("custom-outputs"),
+            ),
+            conductor_config_file: mediapm_utils::Value::Resolved::Explicit(
+                std::path::PathBuf::from("cfg/conductor.ncl"),
+            ),
+            conductor_state_config_file: mediapm_utils::Value::Resolved::Explicit(
+                std::path::PathBuf::from("state/conductor.json"),
+            ),
+            conductor_schemas_dir: mediapm_utils::Value::Resolved::Explicit(
+                std::path::PathBuf::from("cfg/schemas"),
+            ),
+            conductor_env_file: mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
+                "cfg/.env",
+            )),
             ..Default::default()
         },
         ..Default::default()
@@ -975,19 +995,31 @@ fn effective_step_outputs_path_keeps_a_stated_path() {
     let conductor_dir = Path::new("/workspace/.mediapm");
 
     assert_eq!(
-        effective_step_outputs_path(Path::new("custom/outputs"), base, conductor_dir),
+        effective_step_outputs_path(
+            &mediapm_utils::Value::Resolved::Explicit(PathBuf::from("custom/outputs")),
+            base,
+            conductor_dir,
+        ),
         PathBuf::from("custom/outputs"),
         "a stated relative path already resolves against the config dir"
     );
     assert_eq!(
-        effective_step_outputs_path(Path::new("/absolute/outputs"), base, conductor_dir),
+        effective_step_outputs_path(
+            &mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/absolute/outputs")),
+            base,
+            conductor_dir,
+        ),
         PathBuf::from("/absolute/outputs"),
         "an absolute path needs no rebasing"
     );
     assert_eq!(
-        effective_step_outputs_path(Path::new(""), base, conductor_dir),
+        effective_step_outputs_path(
+            &mediapm_utils::Value::Resolved::Default(PathBuf::new()),
+            base,
+            conductor_dir,
+        ),
         PathBuf::from("../.mediapm/outputs"),
-        "an omitted setting is written relative to the config dir"
+        "a defaulted setting is written relative to the config dir"
     );
 }
 

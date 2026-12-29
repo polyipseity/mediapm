@@ -58,12 +58,11 @@ mod document;
 mod v_latest;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::error::MediaPmError;
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemasDirOverride};
 
 pub use document::MediaPmDocument;
 pub use v_latest::MediaRuntimeStorageLatest;
@@ -206,8 +205,14 @@ pub fn resolve_runtime_storage(
 ///
 /// This is the read-direction boundary entry point for auth settings.
 #[must_use]
-pub fn resolve_auth_config(latest: &MediaRuntimeStorageLatest) -> super::AuthConfig {
-    v_latest::resolve_auth_config(latest)
+pub fn resolve_auth_config(
+    latest: &MediaRuntimeStorageLatest,
+    base: &RuntimeBasePaths,
+) -> super::AuthConfig {
+    let raw_path_overrides = v_latest::path_overrides_from_raw(&latest.paths);
+    let layout = crate::paths::MediaPmPaths::from_root(&base.workspace_root)
+        .with_overrides(&raw_path_overrides);
+    v_latest::resolve_auth_config(latest, layout.auth_file)
 }
 
 /// Resolves the materialization strategy order a document asks for.
@@ -230,7 +235,8 @@ pub fn resolve_sanitize_paths(latest: &MediaRuntimeStorageLatest) -> super::Sani
         .materialization
         .sanitize_paths
         .clone()
-        .unwrap_or_else(defaults::default_sanitize_paths)
+        .resolve(defaults::default_sanitize_paths)
+        .into_value()
 }
 
 /// The runtime knobs a document may deviate from the spelled-out defaults by.
@@ -257,19 +263,11 @@ pub struct RuntimeBoundaryDeviations {
     /// subdirectory is a deviation worth recording.
     pub hierarchy_root_dir: Option<String>,
 
-    /// Value for `paths.mediapm_state_config`.
+    /// Value for `paths.mediapm_state_config_file`.
     ///
-    /// Three states, all meaningful, which is why this is an
-    /// `Option<Option<String>>` and not a plain `Option`:
-    ///
-    /// - `None` — write the spelled-out default (`.mediapm/state.json`).
-    /// - `Some(None)` — write the knob as explicitly unset, serializing to
-    ///   `mediapm_state_config = null`. A document that means to demonstrate
-    ///   the unset state must not silently get the default instead, so this
-    ///   case is spelled out here rather than left to fall out of a
-    ///   `Default` impl.
-    /// - `Some(Some(path))` — write that path.
-    pub mediapm_state_config: Option<Option<String>>,
+    /// `None` writes the spelled-out default (`.mediapm/state.json`).
+    /// `Some(path)` writes that path explicitly.
+    pub mediapm_state_config: Option<String>,
 
     /// Value for `lifecycle.instance_ttl_seconds`.
     ///
@@ -346,41 +344,72 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
         conductor,
         mediapm: v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
-                cache_ttl_seconds: Some(defaults::default_auth_cache_ttl_seconds()),
-                refresh_expired_login: Some(defaults::default_auth_refresh_expired_login()),
+                cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                    defaults::default_auth_cache_ttl_seconds(),
+                ),
+                refresh_expired_login: mediapm_utils::Value::Raw::Stated(
+                    defaults::default_auth_refresh_expired_login(),
+                ),
             },
             materialization: v_latest::RuntimeMaterializationConfigLatest {
-                strategy_order: Some(defaults::default_strategy_order()),
-                sanitize_paths: Some(
+                strategy_order: mediapm_utils::Value::Raw::Stated(
+                    defaults::default_strategy_order(),
+                ),
+                sanitize_paths: mediapm_utils::Value::Raw::Stated(
                     sanitize_paths.unwrap_or_else(defaults::default_sanitize_paths),
                 ),
             },
-            metadata_cache_ttl_seconds: Some(defaults::default_mediapm_metadata_cache_ttl_seconds()),
+            metadata_cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                defaults::default_mediapm_metadata_cache_ttl_seconds(),
+            ),
         },
         paths: v_latest::RuntimePathsConfigLatest {
-            cas_store_dir: Some(spelled_path("cas_store_dir")),
-            conductor_cache_dir: Some(spelled_path("conductor_cache_dir")),
-            conductor_config_file: Some(spelled_path("conductor_config_file")),
-            conductor_env_example_file: Some(spelled_path("conductor_env_example_file")),
-            conductor_env_file: Some(spelled_path("conductor_env_file")),
-            conductor_gitignore_file: Some(spelled_path("conductor_gitignore_file")),
-            conductor_provisioned_tools_dir: Some(spelled_path("conductor_provisioned_tools_dir")),
-            conductor_schemas_dir: Some(spelled_path("conductor_schemas_dir")),
-            conductor_state_config_file: Some(spelled_path("conductor_state_config_file")),
-            conductor_step_outputs_dir: Some(spelled_path("conductor_step_outputs_dir")),
-            mediapm_auth_file: Some(".mediapm/auth.json".to_string()),
-            mediapm_cache_dir: Some(spelled_path("mediapm_cache_dir")),
-            mediapm_dir: Some(spelled_path("mediapm_dir")),
-            mediapm_env_generated_file: Some(spelled_path("mediapm_env_generated_file")),
-            mediapm_generated_conductor_config_file: Some(spelled_path(
-                "mediapm_generated_conductor_config_file",
+            cas_store_dir: mediapm_utils::Value::Raw::Stated(spelled_path("cas_store_dir")),
+            conductor_cache_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_cache_dir",
             )),
-            mediapm_hierarchy_root_dir: Some(
+            conductor_config_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_config_file",
+            )),
+            conductor_env_example_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_env_example_file",
+            )),
+            conductor_env_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_env_file",
+            )),
+            conductor_gitignore_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_gitignore_file",
+            )),
+            conductor_provisioned_tools_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_provisioned_tools_dir",
+            )),
+            conductor_schemas_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_schemas_dir",
+            )),
+            conductor_state_config_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_state_config_file",
+            )),
+            conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "conductor_step_outputs_dir",
+            )),
+            mediapm_auth_file: mediapm_utils::Value::Raw::Stated(".mediapm/auth.json".to_string()),
+            mediapm_cache_dir: mediapm_utils::Value::Raw::Stated(spelled_path("mediapm_cache_dir")),
+            mediapm_dir: mediapm_utils::Value::Raw::Stated(spelled_path("mediapm_dir")),
+            mediapm_env_generated_file: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "mediapm_env_generated_file",
+            )),
+            mediapm_generated_conductor_config_file: mediapm_utils::Value::Raw::Stated(
+                spelled_path("mediapm_generated_conductor_config_file"),
+            ),
+            mediapm_hierarchy_root_dir: mediapm_utils::Value::Raw::Stated(
                 hierarchy_root_dir.unwrap_or_else(|| spelled_path("mediapm_hierarchy_root_dir")),
             ),
-            mediapm_schemas_dir: Some(spelled_path("mediapm_schemas_dir")),
-            mediapm_state_config_file: mediapm_state_config
-                .unwrap_or_else(|| Some(spelled_path("mediapm_state_config_file"))),
+            mediapm_schemas_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
+                "mediapm_schemas_dir",
+            )),
+            mediapm_state_config_file: mediapm_utils::Value::Raw::Stated(
+                mediapm_state_config.unwrap_or_else(|| spelled_path("mediapm_state_config_file")),
+            ),
         },
         tools: BTreeMap::new(),
     }
@@ -433,7 +462,6 @@ pub fn explicit_document(
         mediapm_dir: config_dir.join(".mediapm"),
     };
     let resolved = resolve_runtime_storage(&document.runtime, &base);
-    let layout = MediaPmPaths::from_root(config_dir).with_overrides(&path_overrides(&resolved));
     let config_dir_s = config_dir;
 
     let runtime = MediaRuntimeStorageLatest {
@@ -441,72 +469,100 @@ pub fn explicit_document(
         conductor: resolved.conductor.clone(),
         mediapm: v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
-                cache_ttl_seconds: Some(resolved.auth.cache_ttl_seconds),
-                refresh_expired_login: Some(resolved.auth.refresh_expired_login),
+                cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                    *resolved.auth.cache_ttl_seconds.value(),
+                ),
+                refresh_expired_login: mediapm_utils::Value::Raw::Stated(
+                    *resolved.auth.refresh_expired_login.value(),
+                ),
             },
             materialization: v_latest::RuntimeMaterializationConfigLatest {
-                strategy_order: Some(resolved.materialization.strategy_order.clone()),
-                sanitize_paths: Some(resolved.materialization.sanitize_paths.clone()),
+                strategy_order: mediapm_utils::Value::Raw::Stated(
+                    resolved.materialization.strategy_order.value().clone(),
+                ),
+                sanitize_paths: mediapm_utils::Value::Raw::Stated(
+                    resolved.materialization.sanitize_paths.value().clone(),
+                ),
             },
-            metadata_cache_ttl_seconds: Some(resolved.mediapm.metadata_cache_ttl_seconds),
+            metadata_cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                *resolved.mediapm.metadata_cache_ttl_seconds.value(),
+            ),
         },
         paths: v_latest::RuntimePathsConfigLatest {
-            cas_store_dir: Some(document_path_string(&layout.cas_store_dir, config_dir_s)?),
-            conductor_cache_dir: Some(document_path_string(
-                &layout.conductor_cache_dir,
+            cas_store_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.cas_store_dir.value(),
                 config_dir_s,
             )?),
-            conductor_config_file: Some(document_path_string(
-                &layout.conductor_user_ncl,
+            conductor_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_cache_dir.value(),
                 config_dir_s,
             )?),
-            conductor_env_example_file: Some(document_path_string(
-                &layout.env_example_file,
+            conductor_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_config_file.value(),
                 config_dir_s,
             )?),
-            conductor_env_file: Some(document_path_string(&layout.env_file, config_dir_s)?),
-            conductor_gitignore_file: Some(document_path_string(
-                &layout.gitignore_file,
+            conductor_env_example_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_env_example_file.value(),
                 config_dir_s,
             )?),
-            conductor_provisioned_tools_dir: Some(document_path_string(
-                &layout.tools_dir,
+            conductor_env_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_env_file.value(),
                 config_dir_s,
             )?),
-            conductor_schemas_dir: Some(document_path_string(
-                &layout.conductor_schemas_dir,
+            conductor_gitignore_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_gitignore_file.value(),
                 config_dir_s,
             )?),
-            conductor_state_config_file: Some(document_path_string(
-                &layout.conductor_state_config,
+            conductor_provisioned_tools_dir: mediapm_utils::Value::Raw::Stated(
+                document_path_string(
+                    resolved.paths.conductor_provisioned_tools_dir.value(),
+                    config_dir_s,
+                )?,
+            ),
+            conductor_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_schemas_dir.value(),
                 config_dir_s,
             )?),
-            conductor_step_outputs_dir: Some(document_path_string(
-                &layout.step_outputs_dir,
+            conductor_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_state_config_file.value(),
                 config_dir_s,
             )?),
-            mediapm_auth_file: Some(document_path_string(&layout.auth_file, config_dir_s)?),
-            mediapm_cache_dir: Some(document_path_string(&layout.mediapm_cache_dir, config_dir_s)?),
-            mediapm_dir: Some(document_path_string(&layout.runtime_root, config_dir_s)?),
-            mediapm_env_generated_file: Some(document_path_string(
-                &layout.env_generated_file,
+            conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.conductor_step_outputs_dir.value(),
                 config_dir_s,
             )?),
-            mediapm_generated_conductor_config_file: Some(document_path_string(
-                &layout.conductor_generated_ncl,
+            mediapm_auth_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.auth.file.value(),
                 config_dir_s,
             )?),
-            mediapm_hierarchy_root_dir: Some(document_path_string(
-                &layout.hierarchy_root_dir,
+            mediapm_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_cache_dir.value(),
                 config_dir_s,
             )?),
-            mediapm_schemas_dir: layout
-                .schema_export_dir
-                .as_ref()
-                .map(|p| document_path_string(p, config_dir_s))
-                .transpose()?,
-            mediapm_state_config_file: Some(document_path_string(
-                &layout.mediapm_state_json,
+            mediapm_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_dir.value(),
+                config_dir_s,
+            )?),
+            mediapm_env_generated_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_env_generated_file.value(),
+                config_dir_s,
+            )?),
+            mediapm_generated_conductor_config_file: mediapm_utils::Value::Raw::Stated(
+                document_path_string(
+                    resolved.paths.mediapm_generated_conductor_config_file.value(),
+                    config_dir_s,
+                )?,
+            ),
+            mediapm_hierarchy_root_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_hierarchy_root_dir.value(),
+                config_dir_s,
+            )?),
+            mediapm_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_schemas_dir.value(),
+                config_dir_s,
+            )?),
+            mediapm_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+                resolved.paths.mediapm_state_config_file.value(),
                 config_dir_s,
             )?),
         },
@@ -521,37 +577,6 @@ pub fn explicit_document(
         runtime,
         state: None,
     })
-}
-
-/// Maps a resolved runtime storage onto the path-override bundle
-/// [`MediaPmPaths::with_overrides`] consumes.
-fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
-    fn stated(path: &Path) -> Option<PathBuf> {
-        if path.as_os_str().is_empty() { None } else { Some(path.to_path_buf()) }
-    }
-    MediaPmPathOverrides {
-        cas_store_dir: stated(&resolved.paths.cas_store_dir),
-        conductor_cache_dir: stated(&resolved.paths.conductor_cache_dir),
-        conductor_config_file: stated(&resolved.paths.conductor_config_file),
-        conductor_env_example_file: stated(&resolved.paths.conductor_env_example_file),
-        conductor_env_file: stated(&resolved.paths.conductor_env_file),
-        conductor_gitignore_file: stated(&resolved.paths.conductor_gitignore_file),
-        conductor_provisioned_tools_dir: stated(&resolved.paths.conductor_provisioned_tools_dir),
-        conductor_schemas_dir: stated(&resolved.paths.conductor_schemas_dir),
-        conductor_state_config_file: stated(&resolved.paths.conductor_state_config_file),
-        conductor_step_outputs_dir: stated(&resolved.paths.conductor_step_outputs_dir),
-        mediapm_cache_dir: stated(&resolved.paths.mediapm_cache_dir),
-        mediapm_dir: stated(&resolved.paths.mediapm_dir),
-        mediapm_env_generated_file: stated(&resolved.paths.mediapm_env_generated_file),
-        mediapm_generated_conductor_config_file: stated(
-            &resolved.paths.mediapm_generated_conductor_config_file,
-        ),
-        mediapm_hierarchy_root_dir: stated(&resolved.paths.mediapm_hierarchy_root_dir),
-        mediapm_schemas_dir: stated(&resolved.paths.mediapm_schemas_dir)
-            .map_or(MediapmSchemasDirOverride::Default, MediapmSchemasDirOverride::Path),
-        mediapm_state_config_file: stated(&resolved.paths.mediapm_state_config_file),
-        mediapm_auth_file: stated(&resolved.auth.file),
-    }
 }
 
 /// Spells one path for a config document, relative to the document's own
@@ -1116,7 +1141,7 @@ mod tests {
         explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
         spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
     };
-    use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
+    use crate::config::{MediaPmDocument, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
 
     /// Verifies an unset boundary path resolves to an empty `PathBuf` rather
@@ -1127,31 +1152,39 @@ mod tests {
     /// silently redirect saves to a different path than the one `MediaPmPaths`
     /// exposes for reads.
     #[test]
-    fn resolve_runtime_storage_leaves_unset_paths_empty() {
+    fn resolve_runtime_storage_resolves_unset_paths_to_effective_defaults() {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let resolved = resolve_runtime_storage(
             &MediaRuntimeStorageLatest { paths: RuntimePathsConfigLatest::default(), ..boundary },
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        for path in [
-            &resolved.paths.mediapm_dir,
-            &resolved.paths.mediapm_hierarchy_root_dir,
-            &resolved.paths.mediapm_state_config_file,
-            &resolved.paths.conductor_config_file,
-            &resolved.paths.mediapm_generated_conductor_config_file,
-            &resolved.paths.conductor_state_config_file,
-            &resolved.paths.conductor_schemas_dir,
-            &resolved.paths.mediapm_schemas_dir,
-            &resolved.paths.conductor_env_file,
-            &resolved.paths.mediapm_env_generated_file,
+        for (name, path) in [
+            ("mediapm_dir", &resolved.paths.mediapm_dir),
+            ("mediapm_hierarchy_root_dir", &resolved.paths.mediapm_hierarchy_root_dir),
+            ("mediapm_state_config_file", &resolved.paths.mediapm_state_config_file),
+            ("conductor_config_file", &resolved.paths.conductor_config_file),
+            (
+                "mediapm_generated_conductor_config_file",
+                &resolved.paths.mediapm_generated_conductor_config_file,
+            ),
+            ("conductor_state_config_file", &resolved.paths.conductor_state_config_file),
+            ("conductor_schemas_dir", &resolved.paths.conductor_schemas_dir),
+            ("mediapm_schemas_dir", &resolved.paths.mediapm_schemas_dir),
+            ("conductor_env_file", &resolved.paths.conductor_env_file),
+            ("mediapm_env_generated_file", &resolved.paths.mediapm_env_generated_file),
+            ("conductor_step_outputs_dir", &resolved.paths.conductor_step_outputs_dir),
         ] {
-            assert!(path.as_os_str().is_empty(), "unset boundary path must resolve to empty");
+            assert!(path.is_default(), "{name} must be defaulted when unset");
+            assert!(!path.value().as_os_str().is_empty(), "{name} default must not be empty");
         }
-        assert!(resolved.auth.file.as_os_str().is_empty(), "unset auth file must resolve to empty");
-        assert!(
-            resolved.paths.conductor_step_outputs_dir.as_os_str().is_empty(),
-            "unset step-outputs path must resolve to empty"
+        assert!(resolved.auth.file.is_default(), "unset auth file must be defaulted");
+        assert_eq!(resolved.auth.file.value(), &PathBuf::from("/w/.mediapm/auth.json"));
+        assert_eq!(resolved.paths.mediapm_dir.value(), &PathBuf::from("/w/.mediapm"));
+        assert_eq!(resolved.paths.mediapm_hierarchy_root_dir.value(), &PathBuf::from("/w"));
+        assert_eq!(
+            resolved.paths.conductor_step_outputs_dir.value(),
+            &PathBuf::from("/w/.mediapm/outputs")
         );
     }
 
@@ -1161,7 +1194,7 @@ mod tests {
     fn resolve_runtime_storage_keeps_a_stated_step_outputs_path() {
         let boundary = MediaRuntimeStorageLatest {
             paths: RuntimePathsConfigLatest {
-                conductor_step_outputs_dir: Some("/out".to_string()),
+                conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated("/out".to_string()),
                 ..RuntimePathsConfigLatest::default()
             },
             ..runtime_boundary(RuntimeBoundaryDeviations::default())
@@ -1170,7 +1203,10 @@ mod tests {
             &boundary,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
-        assert_eq!(resolved.paths.conductor_step_outputs_dir, PathBuf::from("/out"));
+        assert_eq!(
+            resolved.paths.conductor_step_outputs_dir,
+            mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/out"))
+        );
     }
 
     /// Verifies every scalar the boundary spells out resolves to the same
@@ -1187,12 +1223,12 @@ mod tests {
         );
 
         assert_eq!(
-            resolved.materialization.sanitize_paths,
+            *resolved.materialization.sanitize_paths.value(),
             crate::config::SanitizePathsConfig::default()
         );
         assert_eq!(
-            resolved.materialization.strategy_order,
-            crate::config::defaults::default_strategy_order()
+            resolved.materialization.strategy_order.value(),
+            &crate::config::defaults::default_strategy_order()
         );
         assert_eq!(
             resolved.cas.verify_on_read,
@@ -1223,23 +1259,23 @@ mod tests {
             crate::config::defaults::default_step_output_retention_seconds()
         );
         assert_eq!(
-            resolved.auth.refresh_expired_login,
+            *resolved.auth.refresh_expired_login.value(),
             crate::config::defaults::default_auth_refresh_expired_login()
         );
         assert_eq!(
-            resolved.auth.cache_ttl_seconds,
+            *resolved.auth.cache_ttl_seconds.value(),
             crate::config::defaults::default_auth_cache_ttl_seconds()
         );
         assert_eq!(
-            resolved.auth.file,
-            std::path::PathBuf::from(".mediapm/auth.json"),
+            resolved.auth.file.value(),
+            &std::path::PathBuf::from("/w/.mediapm/auth.json"),
             "the spelled-out default auth file path must resolve"
         );
-        assert_ne!(
-            resolved.paths.mediapm_dir,
-            MediaRuntimeStorage::default().paths.mediapm_dir,
-            "spelled-out paths must survive the round trip into the resolved model"
+        assert!(
+            resolved.paths.mediapm_dir.is_explicit(),
+            "spelled-out paths must survive the round trip into the resolved model as explicit values"
         );
+        assert_eq!(resolved.paths.mediapm_dir.value(), &PathBuf::from("/w/.mediapm"));
     }
 
     /// Verifies a v5 document that states `auth.file` still
@@ -1264,7 +1300,10 @@ mod tests {
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        assert_eq!(resolved.auth.file, PathBuf::from("/state/custom-auth.json"));
+        assert_eq!(
+            resolved.auth.file,
+            mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/state/custom-auth.json"))
+        );
     }
 
     /// Verifies the v9 auth block reaches the resolved config after migration.
@@ -1294,9 +1333,15 @@ mod tests {
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        assert_eq!(resolved.auth.file, PathBuf::from("/state/custom-auth.json"));
-        assert!(!resolved.auth.refresh_expired_login);
-        assert_eq!(resolved.auth.cache_ttl_seconds, 3600);
+        assert_eq!(
+            resolved.auth.file,
+            mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/state/custom-auth.json"))
+        );
+        assert_eq!(
+            resolved.auth.refresh_expired_login,
+            mediapm_utils::Value::Resolved::Explicit(false)
+        );
+        assert_eq!(resolved.auth.cache_ttl_seconds, mediapm_utils::Value::Resolved::Explicit(3600));
     }
 
     /// Verifies `auth.file` wins when a migrated v8-shaped document carried both
@@ -1319,7 +1364,10 @@ mod tests {
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        assert_eq!(resolved.auth.file, PathBuf::from("/preferred/auth.json"));
+        assert_eq!(
+            resolved.auth.file,
+            mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/preferred/auth.json"))
+        );
     }
 
     /// Verifies a document that states a background GC interval keeps it.
@@ -1421,8 +1469,10 @@ mod tests {
             &MediaRuntimeStorageLatest {
                 mediapm: super::v_latest::RuntimeMediapmConfigLatest {
                     materialization: super::v_latest::RuntimeMaterializationConfigLatest {
-                        strategy_order: Some(vec![crate::config::MaterializationMethod::Copy]),
-                        sanitize_paths: None,
+                        strategy_order: mediapm_utils::Value::Raw::Stated(vec![
+                            crate::config::MaterializationMethod::Copy,
+                        ]),
+                        sanitize_paths: mediapm_utils::Value::Raw::Missing,
                     },
                     ..Default::default()
                 },
@@ -1432,7 +1482,9 @@ mod tests {
         );
         assert_eq!(
             stated.materialization.strategy_order,
-            vec![crate::config::MaterializationMethod::Copy]
+            mediapm_utils::Value::Resolved::Explicit(vec![
+                crate::config::MaterializationMethod::Copy
+            ])
         );
     }
 
@@ -1499,13 +1551,16 @@ mod tests {
     fn runtime_boundary_spells_out_every_knob() {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
 
-        assert_eq!(boundary.paths.mediapm_dir.as_deref(), Some(".mediapm"));
-        assert_eq!(boundary.paths.mediapm_hierarchy_root_dir.as_deref(), Some("."));
+        assert_eq!(boundary.paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm"));
         assert_eq!(
-            boundary.paths.mediapm_state_config_file.as_deref(),
+            boundary.paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str),
+            Some(".")
+        );
+        assert_eq!(
+            boundary.paths.mediapm_state_config_file.as_stated().map(String::as_str),
             Some(".mediapm/state.json")
         );
-        assert!(boundary.mediapm.materialization.strategy_order.is_some());
+        assert!(boundary.mediapm.materialization.strategy_order.is_stated());
         assert!(boundary.cas.verify_on_read.sample.is_some());
         assert_eq!(
             boundary.cas.reconstructed_cache_ttl_seconds,
@@ -1528,7 +1583,7 @@ mod tests {
             "the staging default is the conductor's `in_place`"
         );
         assert!(
-            boundary.mediapm.materialization.sanitize_paths.is_some(),
+            boundary.mediapm.materialization.sanitize_paths.is_stated(),
             "the boundary spells out the default sanitization setting"
         );
     }
@@ -1543,9 +1598,9 @@ mod tests {
         };
         // Keep this test focused on the auth/path surface.
         document.runtime.mediapm.materialization.sanitize_paths =
-            Some(crate::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
-                '<', '_',
-            )])));
+            mediapm_utils::Value::Raw::Stated(crate::config::SanitizePathsConfig::Custom(
+                std::collections::BTreeMap::from([('<', '_')]),
+            ));
 
         let rendered =
             mediapm_utils::nickel::render_document_as_nickel(&document, "mediapm document")
@@ -1591,25 +1646,26 @@ mod tests {
         assert_eq!(env.as_deref(), Some("MEDIAPM_AUTH_FILE"));
     }
 
-    /// The v18 boundary spells out every path explicitly, including the state
-    /// config path; an explicit `null` stays unset rather than silently
-    /// taking that default.
+    /// The boundary spells out every path explicitly, including the state
+    /// config path; an explicit value is preserved rather than silently
+    /// taking the default.
     #[test]
-    fn explicitly_unset_state_config_differs_from_the_default() {
+    fn boundary_spells_out_state_config_path_and_preserves_explicit_override() {
         let default_boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-        let explicitly_unset = runtime_boundary(RuntimeBoundaryDeviations {
-            mediapm_state_config: Some(None),
+        let custom = runtime_boundary(RuntimeBoundaryDeviations {
+            mediapm_state_config: Some("custom/state.json".to_string()),
             ..Default::default()
         });
 
         assert_eq!(
-            explicitly_unset.paths.mediapm_state_config_file, None,
-            "an explicit null must remain unset"
-        );
-        assert_eq!(
-            default_boundary.paths.mediapm_state_config_file.as_deref(),
+            default_boundary.paths.mediapm_state_config_file.as_stated().map(String::as_str),
             Some(".mediapm/state.json"),
             "the default boundary spells out the state config path"
+        );
+        assert_eq!(
+            custom.paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            Some("custom/state.json"),
+            "an explicit state config path is preserved"
         );
     }
 
@@ -2740,29 +2796,44 @@ mod tests {
             .expect("the explicit document is spellable");
         let paths = &explicit.runtime.paths;
 
-        assert_eq!(paths.mediapm_dir.as_deref(), Some(".mediapm"));
-        assert_eq!(paths.mediapm_hierarchy_root_dir.as_deref(), Some("."));
-        assert_eq!(paths.mediapm_state_config_file.as_deref(), Some(".mediapm/state.json"));
-        assert_eq!(paths.conductor_config_file.as_deref(), Some("mediapm.conductor.ncl"));
+        assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm"));
+        assert_eq!(paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str), Some("."));
         assert_eq!(
-            paths.mediapm_generated_conductor_config_file.as_deref(),
+            paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            Some(".mediapm/state.json")
+        );
+        assert_eq!(
+            paths.conductor_config_file.as_stated().map(String::as_str),
+            Some("mediapm.conductor.ncl")
+        );
+        assert_eq!(
+            paths.mediapm_generated_conductor_config_file.as_stated().map(String::as_str),
             Some("mediapm.conductor.generated.ncl")
         );
         assert_eq!(
-            paths.conductor_state_config_file.as_deref(),
+            paths.conductor_state_config_file.as_stated().map(String::as_str),
             Some(".mediapm/state.conductor.json")
         );
-        assert_eq!(paths.conductor_schemas_dir.as_deref(), Some(".mediapm/schemas/conductor"));
-        assert_eq!(paths.mediapm_schemas_dir.as_deref(), Some(".mediapm/schemas/mediapm"));
-        assert_eq!(paths.conductor_env_file.as_deref(), Some(".mediapm/.env"));
-        assert_eq!(paths.mediapm_env_generated_file.as_deref(), Some(".mediapm/.env.generated"));
         assert_eq!(
-            paths.conductor_step_outputs_dir.as_deref(),
+            paths.conductor_schemas_dir.as_stated().map(String::as_str),
+            Some(".mediapm/schemas/conductor")
+        );
+        assert_eq!(
+            paths.mediapm_schemas_dir.as_stated().map(String::as_str),
+            Some(".mediapm/schemas/mediapm")
+        );
+        assert_eq!(paths.conductor_env_file.as_stated().map(String::as_str), Some(".mediapm/.env"));
+        assert_eq!(
+            paths.mediapm_env_generated_file.as_stated().map(String::as_str),
+            Some(".mediapm/.env.generated")
+        );
+        assert_eq!(
+            paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
             Some(".mediapm/outputs"),
             "an omitted step-outputs root defaults under the mediapm dir"
         );
         assert_eq!(
-            paths.mediapm_auth_file.as_deref(),
+            paths.mediapm_auth_file.as_stated().map(String::as_str),
             Some(".mediapm/auth.json"),
             "the auth file default follows the effective mediapm dir"
         );
@@ -2773,18 +2844,31 @@ mod tests {
     #[test]
     fn explicit_document_computes_dynamic_defaults_from_the_stated_layout() {
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.mediapm_dir = Some("custom-runtime".to_string());
+        document.runtime.paths.mediapm_dir =
+            mediapm_utils::Value::Raw::Stated("custom-runtime".to_string());
         let explicit = explicit_document(&document, Path::new("/workspace"))
             .expect("the explicit document is spellable");
 
         let paths = &explicit.runtime.paths;
-        assert_eq!(paths.mediapm_dir.as_deref(), Some("custom-runtime"));
-        assert_eq!(paths.mediapm_state_config_file.as_deref(), Some("custom-runtime/state.json"));
-        assert_eq!(paths.conductor_env_file.as_deref(), Some("custom-runtime/.env"));
-        assert_eq!(paths.conductor_step_outputs_dir.as_deref(), Some("custom-runtime/outputs"));
-        assert_eq!(paths.mediapm_auth_file.as_deref(), Some("custom-runtime/auth.json"));
+        assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some("custom-runtime"));
         assert_eq!(
-            paths.conductor_config_file.as_deref(),
+            paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            Some("custom-runtime/state.json")
+        );
+        assert_eq!(
+            paths.conductor_env_file.as_stated().map(String::as_str),
+            Some("custom-runtime/.env")
+        );
+        assert_eq!(
+            paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+            Some("custom-runtime/outputs")
+        );
+        assert_eq!(
+            paths.mediapm_auth_file.as_stated().map(String::as_str),
+            Some("custom-runtime/auth.json")
+        );
+        assert_eq!(
+            paths.conductor_config_file.as_stated().map(String::as_str),
             Some("mediapm.conductor.ncl"),
             "a path stated independently keeps its own value"
         );
@@ -2806,14 +2890,15 @@ mod tests {
 
         let mut document = MediaPmDocument::default();
         document.runtime.paths.conductor_config_file =
-            Some(conductor_document.to_string_lossy().into_owned());
-        document.runtime.paths.conductor_step_outputs_dir = Some("custom/outputs".to_string());
+            mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
+        document.runtime.paths.conductor_step_outputs_dir =
+            mediapm_utils::Value::Raw::Stated("custom/outputs".to_string());
 
         let explicit =
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.conductor_step_outputs_dir.as_deref(),
+            explicit.runtime.paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
             Some("custom/outputs"),
             "the stated path is spelled relative to the conductor config dir it resolves against"
         );
@@ -2835,14 +2920,14 @@ mod tests {
 
         let mut document = MediaPmDocument::default();
         document.runtime.paths.conductor_config_file =
-            Some(conductor_document.to_string_lossy().into_owned());
-        document.runtime.paths.conductor_step_outputs_dir = Some(String::new());
+            mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
+        // conductor_step_outputs_dir is intentionally omitted (Raw::Missing).
 
         let explicit =
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.conductor_step_outputs_dir.as_deref(),
+            explicit.runtime.paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
             Some(".mediapm/outputs"),
             "an omitted step_outputs must resolve to the default mediapm outputs path"
         );
