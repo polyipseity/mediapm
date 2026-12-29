@@ -584,6 +584,9 @@ impl MediaTaggerNetworkCache {
     }
 
     /// Persists current media-tagger cache index JSON with replace-on-rename semantics.
+    ///
+    /// Identical bytes are left untouched so the index keeps its inode and
+    /// modification time when nothing changed.
     pub(super) fn write_index_file(
         &self,
         index: &MediaTaggerNetworkCacheIndex,
@@ -613,19 +616,20 @@ impl MediaTaggerNetworkCache {
 
         // Replace the destination with one rename, with no `remove_file` first.
         //
-        // `mediapm_utils::fs::write_bytes_atomically` publishes through a sibling
-        // temp file and a same-directory rename, so a reader sees the old or new
-        // index, never an absent or partial file. Removing the destination
-        // beforehand would open a window in which `index.json` does not
-        // exist, and the file's only reader, `load_media_tagger_network_cache_index`
-        // (reached solely from `MediaTaggerNetworkCache::new`), maps a missing file
-        // to an empty index. A cache constructed inside that window would start
-        // with no rows, re-download what it wants, and its first
-        // `upsert_index_entry` would persist an index built from that empty map
-        // — erasing every row the file held and orphaning their CAS payloads
-        // under `store/`. Guarded by
+        // `mediapm_utils::fs::write_bytes_if_changed` publishes through a sibling
+        // temp file and a same-directory rename when the bytes differ, so a
+        // reader sees the old or new index, never an absent or partial file.
+        // Removing the destination beforehand would open a window in which
+        // `index.json` does not exist, and the file's only reader,
+        // `load_media_tagger_network_cache_index` (reached solely from
+        // `MediaTaggerNetworkCache::new`), maps a missing file to an empty
+        // index. A cache constructed inside that window would start with no
+        // rows, re-download what it wants, and its first `upsert_index_entry`
+        // would persist an index built from that empty map — erasing every row
+        // the file held and orphaning their CAS payloads under `store/`.
+        // Guarded by
         // `index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader`.
-        mediapm_utils::fs::write_bytes_atomically(path, bytes.as_bytes())
+        mediapm_utils::fs::write_bytes_if_changed(path, bytes.as_bytes())
             .with_context(|| format!("replacing media-tagger cache index '{}'", path.display()))?;
 
         Ok(())

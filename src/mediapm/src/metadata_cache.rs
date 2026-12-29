@@ -224,7 +224,9 @@ impl MetadataCache {
     /// The bytes are published through a sibling temporary and a rename, so a
     /// reader — this process or the next run — sees the whole cache or the
     /// previous one. A save that cannot finish leaves the previous file in
-    /// place, which reads as the entries it holds rather than as none.
+    /// place, which reads as the entries it holds rather than as none. When the
+    /// on-disk bytes already match, the file keeps its inode and modification
+    /// time.
     ///
     /// # Errors
     ///
@@ -243,7 +245,7 @@ impl MetadataCache {
             entries: entries.clone(),
         };
         let json_bytes = serde_json::to_vec_pretty(&file)?;
-        mediapm_utils::fs::write_bytes_atomically(&self.cache_path, &json_bytes)?;
+        mediapm_utils::fs::write_bytes_if_changed(&self.cache_path, &json_bytes)?;
 
         *dirty = false;
         Ok(())

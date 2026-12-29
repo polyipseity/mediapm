@@ -688,7 +688,7 @@ fn write_manifest_file(
             source: std::io::Error::other(source),
         })?;
     encoded.push(b'\n');
-    mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded).map_err(|source| {
+    mediapm_utils::fs::write_bytes_if_changed(&manifest_path, &encoded).map_err(|source| {
         StepOutputError::Io {
             operation: "write the step-output manifest",
             path: manifest_path,
@@ -727,7 +727,7 @@ async fn write_one_output<Cas: CasApi + ?Sized>(
             source,
         })?;
     }
-    mediapm_utils::fs::write_bytes_atomically(&path, text.as_bytes()).map_err(|source| {
+    mediapm_utils::fs::write_bytes_if_changed(&path, text.as_bytes()).map_err(|source| {
         StepOutputError::Io { operation: "write a step output", path: path.clone(), source }
     })?;
     Ok(Some(path_to_manifest_name(&relative)))

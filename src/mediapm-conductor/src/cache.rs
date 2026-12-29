@@ -1345,14 +1345,15 @@ fn collect_referenced_hashes_from_indexes(cache_root: &Path) -> BTreeSet<String>
     referenced
 }
 
-/// Writes one index envelope through the shared atomic publish.
+/// Writes one index envelope through the shared atomic publish when bytes change.
 ///
 /// The replacement is a single rename, so a reader observes either the previous
 /// index or the new one and never a missing file. That matters beyond this
 /// writer: `collect_referenced_hashes_from_indexes` reads only the `*.json`
 /// files under the cache root and maps a missing one to an empty index, so a
 /// window in which the file does not exist makes a prune scan treat a live
-/// reference as absent and delete a payload that is still indexed.
+/// reference as absent and delete a payload that is still indexed. Identical
+/// bytes keep the existing inode and modification time.
 fn write_index_file(
     index_path: &Path,
     index: &CacheIndex,
@@ -1376,7 +1377,7 @@ fn write_index_file(
     }
     let rendered = serde_json::to_string_pretty(&index_to_write)
         .map_err(|error| ConductorError::Serialization(format!("encoding cache index: {error}")))?;
-    mediapm_utils::fs::write_bytes_atomically(index_path, format!("{rendered}\n").as_bytes())
+    mediapm_utils::fs::write_bytes_if_changed(index_path, format!("{rendered}\n").as_bytes())
         .map_err(|source| ConductorError::Io {
             operation: "replacing cache index".to_string(),
             path: index_path.to_path_buf(),

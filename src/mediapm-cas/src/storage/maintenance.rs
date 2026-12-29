@@ -247,7 +247,10 @@ impl MaintenanceCursor {
         Some(MaintenanceProgress { phase: document.phase, after })
     }
 
-    /// Publish `progress` atomically (temporary sibling plus rename).
+    /// Publish `progress` atomically when the bytes change.
+    ///
+    /// An unchanged cursor keeps its inode and modification time, which avoids
+    /// needless temp-file churn when a pass re-saves the same resume point.
     ///
     /// # Errors
     ///
@@ -268,7 +271,7 @@ impl MaintenanceCursor {
             .map_err(|error| CasError::internal(format!("encode maintenance cursor: {error}")))?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
-            mediapm_utils::fs::write_bytes_atomically(&path, &bytes)
+            mediapm_utils::fs::write_bytes_if_changed(&path, &bytes)
         })
         .await
         .map_err(|error| CasError::internal(format!("join maintenance cursor write: {error}")))?

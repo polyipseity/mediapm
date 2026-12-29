@@ -141,7 +141,7 @@ pub fn write_document(output_path: &Path, metadata_map: &[(String, String)]) -> 
         })?;
     }
 
-    fs::write(output_path, rendered)
+    mediapm_utils::fs::write_bytes_if_changed(output_path, rendered.as_bytes())
         .with_context(|| format!("writing ffmetadata file '{}'", output_path.display()))?;
 
     Ok(())

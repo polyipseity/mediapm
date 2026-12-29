@@ -174,16 +174,14 @@ pub(crate) fn ensure_payload_tree_user_execute_bits(root: &Path) -> Result<(), C
     Ok(())
 }
 
-/// Writes cache metadata through the shared atomic publish.
+/// Writes cache metadata only when the bytes change.
 ///
 /// The document records which payload a provisioned tool directory holds, so a
 /// run either reads the whole of it or reads the previous one. Publishing by
 /// rename gives that: a reader never sees a partial document, and a save that
-/// fails leaves the previous copy in place.
-///
-/// The parent directory is created here, because the publish itself creates
-/// nothing — a writer that created its own parent could resurrect a directory a
-/// teardown had just removed.
+/// fails leaves the previous copy in place. When the metadata is already
+/// current, the file keeps its inode and modification time and no temporary is
+/// created.
 ///
 /// # Errors
 ///
@@ -194,21 +192,13 @@ pub(crate) fn persist_cache_metadata(
     metadata_path: &Path,
     metadata: &Metadata,
 ) -> Result<(), ConductorError> {
-    if let Some(parent) = metadata_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
-            operation: "creating tool-content cache metadata parent directory".to_string(),
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-
     let rendered = serde_json::to_string_pretty(metadata).map_err(|error| {
         ConductorError::Serialization(format!("encoding tool-content cache metadata: {error}"))
     })?;
     let mut document = rendered;
     document.push('\n');
 
-    mediapm_utils::fs::write_bytes_atomically(metadata_path, document.as_bytes()).map_err(
+    mediapm_utils::fs::write_bytes_if_changed(metadata_path, document.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "publishing tool-content cache metadata".to_string(),
             path: metadata_path.to_path_buf(),

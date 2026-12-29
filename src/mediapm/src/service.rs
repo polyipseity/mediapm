@@ -244,7 +244,7 @@ async fn persist_boot_verifier<C: CasApi>(
         .join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| MediaPmError::Io {
         operation: "persisting the boot verifier".to_string(),
         path: path.to_path_buf(),
         source,
