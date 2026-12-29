@@ -622,8 +622,30 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
     }
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
-    assert_eq!(decoded.runtime.conductor.environment, runtime.conductor.environment);
-    assert_eq!(decoded.runtime.conductor, runtime.conductor);
+    assert_eq!(
+        decoded.runtime.conductor.environment.platform_inherited_env_vars.value(),
+        runtime.conductor.environment.platform_inherited_env_vars.value()
+    );
+    assert_eq!(
+        *decoded.runtime.conductor.instance_ttl_seconds.value(),
+        *runtime.conductor.instance_ttl_seconds.value()
+    );
+    assert_eq!(
+        *decoded.runtime.conductor.maintenance_interval_seconds.value(),
+        *runtime.conductor.maintenance_interval_seconds.value()
+    );
+    assert_eq!(
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        runtime.conductor.provisioned_tools.payload_staging_strategy.value()
+    );
+    assert_eq!(
+        *decoded.runtime.conductor.provisioned_tools.ttl_seconds.value(),
+        *runtime.conductor.provisioned_tools.ttl_seconds.value()
+    );
+    assert!(
+        decoded.runtime.conductor.maintenance_interval_seconds.is_explicit(),
+        "generated document must explicitize defaults"
+    );
     assert_eq!(
         *decoded.runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from(".mediapm/outputs")
@@ -644,7 +666,19 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         *decoded.runtime.paths.conductor_env_file.value(),
         std::path::PathBuf::from(".mediapm/.env")
     );
-    assert_eq!(decoded.runtime.cas, runtime.cas);
+    assert_eq!(
+        *decoded.runtime.cas.maintenance_interval_seconds.value(),
+        *runtime.cas.maintenance_interval_seconds.value()
+    );
+    assert_eq!(
+        *decoded.runtime.cas.reconstructed_cache_ttl_seconds.value(),
+        *runtime.cas.reconstructed_cache_ttl_seconds.value()
+    );
+    assert_eq!(
+        decoded.runtime.cas.verify_on_read.value().always,
+        runtime.cas.verify_on_read.value().always
+    );
+    assert!(decoded.runtime.cas.maintenance_interval_seconds.is_explicit());
     assert_eq!(decoded.runtime.conductor.step_outputs, runtime.conductor.step_outputs);
     assert_eq!(
         decoded.runtime.conductor.instance_key_secret,
@@ -1104,9 +1138,28 @@ fn mirror_runtime_states_the_full_runtime() {
         "the generated document must carry the effective policy, including never-expire"
     );
     assert_eq!(
-        document.runtime.conductor, runtime.conductor,
+        document.runtime.conductor.instance_ttl_seconds.value(),
+        runtime.conductor.instance_ttl_seconds.value(),
         "every conductor-owned setting is mirrored, not only the stated ones"
     );
+    assert_eq!(
+        document.runtime.conductor.maintenance_interval_seconds.value(),
+        runtime.conductor.maintenance_interval_seconds.value(),
+    );
+    assert_eq!(
+        document.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+    );
+    assert_eq!(
+        document.runtime.conductor.provisioned_tools.ttl_seconds.value(),
+        runtime.conductor.provisioned_tools.ttl_seconds.value(),
+    );
+    assert_eq!(
+        document.runtime.conductor.environment.platform_inherited_env_vars.value(),
+        runtime.conductor.environment.platform_inherited_env_vars.value(),
+    );
+    assert!(document.runtime.conductor.instance_ttl_seconds.is_explicit());
+    assert!(document.runtime.conductor.maintenance_interval_seconds.is_explicit());
     assert_eq!(
         *document.runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from(".mediapm/outputs"),

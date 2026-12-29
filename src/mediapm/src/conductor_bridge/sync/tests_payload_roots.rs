@@ -164,13 +164,18 @@ fn staged_document(
     tools: &[(&str, ConfigPayloadStaging, u8)],
 ) -> NickelDocument {
     let mut document = NickelDocument::default();
-    document.runtime.conductor.provisioned_tools.payload_staging_strategy =
-        mediapm_utils::value::Resolved::Explicit(document_default);
+    let is_default = document_default == PayloadStaging::default();
+    document.runtime.conductor.provisioned_tools.payload_staging_strategy = if is_default {
+        mediapm_utils::value::Resolved::Default(document_default)
+    } else {
+        mediapm_utils::value::Resolved::Explicit(document_default)
+    };
     for (key, staging, hash_byte) in tools {
         let content_map = BTreeMap::from([(
             format!("{key}/bin"),
             format!("blake3:{}", blake3::Hash::from([*hash_byte; 32]).to_hex()),
         )]);
+        let is_default_staging = *staging == ConfigPayloadStaging::Inherit;
         document.tools.insert(
             (*key).to_string(),
             ToolSpec {
@@ -179,7 +184,11 @@ fn staged_document(
                 kind: ToolKindSpec::default(),
                 runtime: ToolRuntime {
                     content_map,
-                    payload_staging: mediapm_utils::value::Resolved::Explicit(*staging),
+                    payload_staging: if is_default_staging {
+                        mediapm_utils::value::Resolved::Default(*staging)
+                    } else {
+                        mediapm_utils::value::Resolved::Explicit(*staging)
+                    },
                     ..Default::default()
                 },
                 ..Default::default()

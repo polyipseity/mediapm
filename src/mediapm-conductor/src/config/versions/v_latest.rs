@@ -1353,7 +1353,22 @@ impl ConductorRuntimeConfigLatest {
         let explicit_path = |name: &str,
                              value: mediapm_utils::Value::Resolved<std::path::PathBuf>|
          -> Result<mediapm_utils::Value::Raw<String>, String> {
-            Ok(mediapm_utils::Value::Raw::Stated(path_string(name, &value.into_value())?))
+            match value {
+                mediapm_utils::Value::Resolved::Explicit(path) => {
+                    Ok(mediapm_utils::Value::Raw::Stated(path_string(name, &path)?))
+                }
+                mediapm_utils::Value::Resolved::Default(path) => {
+                    if path.as_os_str().is_empty() {
+                        // Derived runtime paths default to "compute from conductor_dir".
+                        // There is no stable concrete string to explicitize before
+                        // resolution, so the default stays omitted rather than encoded
+                        // as an empty-string sentinel.
+                        Ok(mediapm_utils::Value::Raw::Missing)
+                    } else {
+                        Ok(mediapm_utils::Value::Raw::Stated(path_string(name, &path)?))
+                    }
+                }
+            }
         };
         Ok(Self {
             cas: RuntimeCasConfigLatest {
