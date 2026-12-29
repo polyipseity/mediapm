@@ -10,7 +10,7 @@ Central policy for config/schema contracts. Keep names/descriptions precise and 
 
 ## Scopes (distinct)
 
-- **Mediapm document config**: project `mediapm.ncl` (`mediapm` / `mediapm-config`), versioned by `src/mediapm/src/config/versions/`; runtime/materialized example copy `.mediapm/config/mediapm/mediapm.ncl`.
+- **Mediapm document config**: project `mediapm.ncl` (`mediapm` / `mediapm-config`), versioned by `src/mediapm/src/config/versions/`; runtime/materialized example copy `.mediapm/config/mediapm/mediapm.ncl`. Workspace schema exports default to `.mediapm/schemas/mediapm/` and `.mediapm/schemas/conductor/`.
 - **Conductor document config**: generated `mediapm.conductor.generated.ncl` + user `conductor.ncl` (`conductor` / `conductor-config`), versioned by `src/mediapm-conductor/src/config/versions/`; runtime `.mediapm/config/conductor/conductor.ncl`.
 - **Document config field presence**: defaulted document-config fields use `mediapm_utils::value::Raw<T>` / `Resolved<T>`; omission means default, explicit stays explicit (even when equal to the default), and resolved runtime values carry origin. See `state-and-versioning.instructions.md`.
 - **User config**: machine-local `<user config dir>/config.json` (`user-config`, v1), versioned by `src/mediapm/src/config/user_config/versions/`; defaults/override sources are separate from document config.
@@ -21,7 +21,7 @@ Central policy for config/schema contracts. Keep names/descriptions precise and 
 
 - Workspace export root `<config_export_dir>/` (default `.mediapm/config/`) keeps schema-id subdirs: `mediapm-config/`, `conductor-config/`, `mediapm-state/`, `conductor-state/`, `cache-workspace-materialization/`, `cache-workspace-metadata/`, `conductor-maintenance/`, `step-output-manifest/`, `cache-media-tagger-network-index/`. Export all readable versions (`vN.schema.json`) per schema; do not prune history. Same bytes => do not rewrite.
 - User-dir schemas (independent export): `<user config dir>/schemas/user-config/vN.schema.json`; `<user cache dir>/schemas/user-cache-tools/vN.schema.json`; `<user cache dir>/schemas/user-cache-tool-metadata/vN.schema.json`. Export all readable versions; keep stale-file cleanup inside `schemas/<schema-id>/` only.
-- Relative `$schema` refs (from data file): user config `schemas/user-config/v1.schema.json`; tool index `schemas/user-cache-tools/v2.schema.json`; tool metadata `schemas/user-cache-tool-metadata/v2.schema.json`. Workspace/runtime files use relative refs to workspace schema files (e.g. `config/mediapm/mediapm-state/v5.schema.json`, `config/conductor/conductor-state/v7.schema.json`).
+- Relative `$schema` refs (from data file): user config `schemas/user-config/v1.schema.json`; tool index `schemas/user-cache-tools/v2.schema.json`; tool metadata `schemas/user-cache-tool-metadata/v2.schema.json`. Workspace/runtime files use relative refs to workspace schema files (e.g. `schemas/mediapm/mediapm-state/v5.schema.json`, `schemas/conductor/conductor-state/v7.schema.json`).
 - CAS metadata snapshots keep no `$schema` (content-addressed bytes); this exception is explicit.
 
 ## User-scope lifecycle

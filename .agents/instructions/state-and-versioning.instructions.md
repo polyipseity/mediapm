@@ -39,7 +39,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 
 - Mediastate follows same model: `state/versions/vN.ncl`, `state/versions/mod.ncl`, runtime `src/mediapm/src/state/{mod,versions}.rs`. No legacy unversioned state contract file.
 - Loader: parse -> schema validate/migrate -> typed `MediaPmState`. Unsupported/future/unknown fields/malformed fail fast with actionable diagnostics.
-- Current: mediapm document config v20 (`src/mediapm/src/config/versions/mod.ncl` current, `config/mediapm/mediapm-config/v20.schema.json`), mediapm state v5 (`src/mediapm/src/state/versions/mod.ncl`, JSON ref `config/mediapm/mediapm-state/v5.schema.json`), conductor config v16 (`src/mediapm-conductor/src/config/versions/mod.ncl`, `config/conductor/conductor-config/v16.schema.json`), conductor state JSON v7 (`config/conductor/conductor-state/v7.schema.json`). User-config v1; user-cache index v2 (readable v1+v2). Media-tagger network cache index v1 (`cache-media-tagger-network-index/v1.schema.json`). Sync report v10.
+- Current: mediapm document config v21 (`src/mediapm/src/config/versions/mod.ncl` current, `schemas/mediapm/mediapm-config/v21.schema.json`), mediapm state v5 (`src/mediapm/src/state/versions/mod.ncl`, JSON ref `schemas/mediapm/mediapm-state/v5.schema.json`), conductor config v17 (`src/mediapm-conductor/src/config/versions/mod.ncl`, `schemas/conductor/conductor-config/v17.schema.json`), conductor state JSON v7 (`schemas/conductor/conductor-state/v7.schema.json`). User-config v1; user-cache index v2 (readable v1+v2). Media-tagger network cache index v1 (`cache-media-tagger-network-index/v1.schema.json`). Sync report v10.
 
 ## Domain-separated state and naming
 
