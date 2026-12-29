@@ -1462,7 +1462,6 @@ impl Drop for Cache {
             }
             if std::thread::panicking() {
                 tracing::error!("{LOOP_SHUTDOWN_MESSAGE}");
-                eprintln!("{LOOP_SHUTDOWN_MESSAGE}");
                 return;
             }
             panic!("{LOOP_SHUTDOWN_MESSAGE}");

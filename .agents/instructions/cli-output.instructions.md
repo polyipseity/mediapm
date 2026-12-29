@@ -13,7 +13,7 @@ applyTo: "src/**/main.rs,src/**/args.rs,src/mediapm-conductor/src/cli.rs,src/**/
 
 ## Shared rendering
 
-- `mediapm-utils::report` owns plain rendering primitives and `DiagnosticSink` (injected `warning`/`error` blocks). No direct `eprintln!` in library code; CLI/demo entrypoints render.
+- `mediapm-utils::report` owns plain rendering primitives, `DiagnosticSink` (`warning`/`error` blocks), and `SummarySink` (step summary lines). No direct `eprintln!` in library code; CLI/demo entrypoints render. Narrow `Drop` boundary: `Conductor::drop` temp-survivor cleanup writes a best-effort stderr line plus `tracing::debug!` because no sink is available in `Drop`.
 - Warnings: one line `Δ {headline}`. Errors: `✗ {headline}` + indented detail lines (two spaces per depth). Preserve actionable context (step/phase/tool/ids/paths/stderr excerpts) in details.
 
 ## Ownership
@@ -21,6 +21,7 @@ applyTo: "src/**/main.rs,src/**/args.rs,src/mediapm-conductor/src/cli.rs,src/**/
 - Conductor owns workflow/step diagnostics (step-output allocation warnings, step process failure/blocking chains) and renders them through injected sink.
 - Mediapm owns tool-sync/materialization/config/service diagnostics and renders them.
 - Shared utility is formatting/sink/types only; ownership stays separate.
+- Summary lines are step-owned: each step renders and emits its own line through the injected summary sink (tools, one line per workflow run, materialize). No overall step-summary renderer.
 - `SyncSummary.warnings` = mediapm-owned; `SyncSummary.conductor_warnings` = conductor-owned (retained, rendered by conductor). Sync report `version` is 10.
 
 ## Emission rules

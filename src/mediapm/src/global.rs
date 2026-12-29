@@ -516,26 +516,31 @@ pub(crate) mod opened_cache_policy {
 
 /// Returns the status of the global tool cache.
 ///
-/// Ensures the user cache/config layout exists, then opens the user-level cache
+/// Resolves the user cache/config paths, then opens the user-level cache
 /// **without** starting the background prune loop (a short-lived CLI must not
 /// spawn a lingering thread) and reports the real entry counts from each domain
-/// index plus the cache root/store/index paths.
+/// index plus the cache root/store/index paths. The caller ensures the global
+/// layout when needed; this function does not create config or schema files.
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError`] if the global cache root cannot be resolved,
-/// ensured, or opened.
+/// Returns [`ConductorError`] if the global cache root cannot be resolved or
+/// opened.
 pub async fn global_tool_cache_status(
     user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
     cache_ttls: CacheTtls,
     runtime: &MediaRuntimeStorage,
 ) -> Result<GlobalToolCacheStatus, ConductorError> {
-    let paths = ensure_global_directory_layout_with_overrides(
+    let paths = MediaPmGlobalPaths::resolve_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .map_err(|error| ConductorError::Workflow(error.to_string()))?;
+    .ok_or_else(|| {
+        ConductorError::Workflow(
+            "cannot resolve global user cache or user config directory".to_string(),
+        )
+    })?;
     let cache = open_user_tool_cache(&paths.user_cache_dir, cache_ttls, runtime).await?;
     let mut entry_count = 0u64;
     for domain in cache_ttls.domains() {
@@ -568,26 +573,32 @@ pub struct GlobalToolCacheStatus {
 
 /// Prunes expired entries from the global tool cache.
 ///
-/// Ensures the user cache/config layout exists, then opens the user-level cache
+/// Resolves the user cache/config paths, then opens the user-level cache
 /// **without** starting the background prune loop, prunes both cache domains,
 /// and reports the removed entry and payload counts. An explicit prune always
-/// runs: only the background loop paces itself, and it does so in memory.
+/// runs: only the background loop paces itself, and it does so in memory. The
+/// caller ensures the global layout when needed; this function does not create
+/// config or schema files.
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError`] if the global cache root cannot be resolved,
-/// ensured, or opened.
+/// Returns [`ConductorError`] if the global cache root cannot be resolved or
+/// opened.
 pub async fn global_tool_cache_prune_expired(
     user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
     cache_ttls: CacheTtls,
     runtime: &MediaRuntimeStorage,
 ) -> Result<GlobalToolCachePruneSummary, ConductorError> {
-    let paths = ensure_global_directory_layout_with_overrides(
+    let paths = MediaPmGlobalPaths::resolve_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .map_err(|error| ConductorError::Workflow(error.to_string()))?;
+    .ok_or_else(|| {
+        ConductorError::Workflow(
+            "cannot resolve global user cache or user config directory".to_string(),
+        )
+    })?;
     let cache = open_user_tool_cache(&paths.user_cache_dir, cache_ttls, runtime).await?;
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
@@ -718,6 +729,61 @@ mod tests {
     /// The user-level cache open applies the resolved runtime policy: the
     /// document's non-default reconstructed-bytes TTL reaches the opened
     /// cache, so an open that silently kept the CAS default fails here.
+    /// Status reports without creating the user config/cache schema layout; the
+    /// caller ensures layout (resolve_cache_ttls / explicit ensure) so status
+    /// must not duplicate that work.
+    #[tokio::test]
+    async fn global_tool_cache_status_does_not_ensure_the_global_layout() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_without_background(root.path(), &CacheTtls::default().domains())
+            .await
+            .expect("open cache");
+        cache.store_bytes("tools", "tool-a", b"a").await;
+        drop(cache);
+
+        let config_dir = root.path().join("config");
+        let status = global_tool_cache_status(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("status");
+        assert_eq!(status.entry_count, 1);
+        assert!(
+            !config_dir.exists(),
+            "status must not create the user config layout; the caller owns ensure"
+        );
+    }
+
+    /// Prune-expired reports without creating the user config/cache schema
+    /// layout; the caller ensures layout so prune must not duplicate that work.
+    #[tokio::test]
+    async fn global_tool_cache_prune_expired_does_not_ensure_the_global_layout() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_without_background(root.path(), &CacheTtls::default().domains())
+            .await
+            .expect("open cache");
+        cache.store_bytes("tools", "tool-a", b"a").await;
+        drop(cache);
+
+        let config_dir = root.path().join("config");
+        let summary = global_tool_cache_prune_expired(
+            Some(root.path()),
+            Some(config_dir.as_path()),
+            CacheTtls::default(),
+            &runtime(),
+        )
+        .await
+        .expect("prune");
+        assert_eq!(summary.removed_entries, 0);
+        assert!(
+            !config_dir.exists(),
+            "prune-expired must not create the user config layout; the caller owns ensure"
+        );
+    }
+
     #[tokio::test]
     async fn global_tool_cache_status_opens_with_the_runtime_policy() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");

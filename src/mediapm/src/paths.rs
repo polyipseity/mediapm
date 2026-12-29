@@ -255,3 +255,19 @@ fn resolve_path(base_dir: &Path, raw: impl AsRef<Path>) -> PathBuf {
 fn normalize_path(path: &Path) -> PathBuf {
     path.components().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Disabled` is a programmatic override that skips mediapm schema export.
+    #[test]
+    fn mediapm_schemas_dir_disabled_skips_export() {
+        let paths = MediaPmPaths::from_root("/repo");
+        let resolved = paths.with_overrides(&MediaPmPathOverrides {
+            mediapm_schemas_dir: MediapmSchemasDirOverride::Disabled,
+            ..MediaPmPathOverrides::default()
+        });
+        assert_eq!(resolved.schema_export_dir, None);
+    }
+}

@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v18.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v21.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `resolve_runtime_storage` is the one place the boundary family is
 //!   resolved into the option-free resolved model; callers outside `versions/`
 //!   reach it only through `versions::resolve_runtime_storage`.
-//! - Do not add fields here that the active `v18.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v21.ncl` contract does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 

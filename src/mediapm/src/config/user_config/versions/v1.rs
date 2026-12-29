@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 #[schemars(
     title = "mediapm user config v1",
-    description = "User-scope mediapm configuration. Generated alongside the config file; edit config.json, not this schema."
+    description = "User-scope mediapm configuration. Generated under `schemas/user-config/`; edit `config.json`, not this schema."
 )]
 pub(crate) struct UserConfigV1 {
     /// JSON Schema reference (relative path). Accepted and emitted by mediapm.

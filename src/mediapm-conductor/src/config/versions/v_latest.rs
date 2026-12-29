@@ -29,8 +29,8 @@ use crate::error::ConductorError;
 pub(crate) const NICKEL_VERSION_LATEST: u32 = 17;
 
 // ---------------------------------------------------------------------------
-// Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
-// and are what `serde_json` deserializes after Nickel evaluation.
+// Persisted envelope types — these match the current latest Nickel contract
+// exactly and are what `serde_json` deserializes after Nickel evaluation.
 // ---------------------------------------------------------------------------
 
 /// Latest persisted save mode: a boolean, or `"full"`.
@@ -50,7 +50,7 @@ pub(crate) enum SaveModeLatest {
 }
 
 impl Serialize for SaveModeLatest {
-    /// Writes a boolean or `"full"`, matching the v11 Nickel contract.
+    /// Writes a boolean or `"full"`, matching the Nickel contract.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -225,8 +225,8 @@ impl From<super::super::InputBinding> for InputBindingLatest {
 
 /// Latest persisted payload staging strategy.
 ///
-/// This is the document-level default, and its names mirror the
-/// `PayloadStagingV4` contract in `v4.ncl`: `in_place`, `hard_link`, `copy`. An
+/// This is the document-level default, and its names mirror the payload-staging
+/// contract in the latest Nickel contract: `in_place`, `hard_link`, `copy`. An
 /// absent field means the document states no default, which resolves to
 /// `in_place`. A tool's own field is a [`ConfigPayloadStagingLatest`], whose
 /// absent value means `inherit`.
@@ -264,8 +264,8 @@ impl From<PayloadStaging> for PayloadStagingLatest {
 
 /// Latest persisted per-tool staging choice.
 ///
-/// The names mirror the `ConfigPayloadStagingV4` contract in `v4.ncl`: the three
-/// strategies `PayloadStagingV4` accepts, plus `inherit` for the document's
+/// The names mirror the config payload-staging contract in the latest Nickel
+/// contract: the three staging strategies plus `inherit` for the document's
 /// default. An absent field means `inherit`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1738,8 +1738,8 @@ mod tests {
         assert_eq!(mode, SaveModeLatest::Full);
     }
 
-    /// The latest save mode writes the v11 Nickel shapes: a boolean for
-    /// `true`/`false` and the string `"full"`, never the legacy words.
+    /// The latest save mode writes the Nickel shapes: a boolean for
+    /// `true`/`false` and the string `"full"`.
     #[test]
     fn save_mode_latest_uses_the_boolean_and_full_shapes() {
         for (mode, wire) in [
@@ -1816,7 +1816,7 @@ mod tests {
     }
 
     /// Every save mode survives `encode_document` → `decode_document` through
-    /// the Nickel rendering and v11 contract.
+    /// the Nickel rendering and the current contract.
     #[test]
     fn every_save_mode_survives_a_nickel_encode_decode_round_trip() {
         for save in [SaveMode::False, SaveMode::True, SaveMode::Full] {
@@ -2172,8 +2172,8 @@ mod tests {
         assert_eq!(decoded.retention_seconds, RetentionSecondsLatest::Never);
     }
 
-    /// The v11 flat keys are not part of the v12 boundary: each one is
-    /// rejected by name instead of being silently dropped.
+    /// Flat runtime keys are not part of the nested runtime boundary: each one
+    /// is rejected by name instead of being silently dropped.
     #[test]
     fn runtime_boundary_rejects_the_old_flat_keys() {
         for value in [
@@ -2183,8 +2183,9 @@ mod tests {
             serde_json::json!({ "verify_on_read_sample_denominator": 7 }),
             serde_json::json!({ "verify_on_read_stale_timeout_secs": 42 }),
         ] {
-            serde_json::from_value::<ConductorRuntimeConfigLatest>(value)
-                .expect_err("a v11 flat key must not be accepted at the v12 boundary");
+            serde_json::from_value::<ConductorRuntimeConfigLatest>(value).expect_err(
+                "a flat runtime key must not be accepted at the nested runtime boundary",
+            );
         }
     }
 

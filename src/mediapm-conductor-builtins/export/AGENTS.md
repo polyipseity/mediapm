@@ -4,11 +4,11 @@ Crate: `mediapm-conductor-builtin-export`
 
 ## Parameters
 
-- `cas_hash: String` (required): CAS hash to export.
-- `dest: String` (required): output file/directory/glob path.
+- `kind: String` (required): `file` or `folder`.
+- `path: String` (required): destination file/directory path.
+- `content` input: file bytes or folder archive bytes.
 
 ## Contract
 
-- Impure: filesystem writes. Stage to temp then rename (no partial output).
-- Overwrite behavior policy-driven. Preflight free space (payload + buffer).
-- Remove partial files on failure or full disk.
+- Impure: filesystem writes. File export writes bytes directly with `std::fs::write`; folder export unpacks into the destination directory.
+- No overwrite policy, free-space preflight, or partial-file cleanup beyond what the underlying filesystem calls do.
