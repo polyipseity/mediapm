@@ -1720,7 +1720,7 @@ pub(crate) fn reconcile_media_workflows(
     repin_tools: bool,
     invalidated_steps: &BTreeSet<(String, String)>,
     reuse_evidence: &ReuseEvidence,
-    step_output_policy: RuntimeStepOutputConfig,
+    step_output_policy: &RuntimeStepOutputConfig,
 ) -> Result<(), MediaPmError> {
     let pinning = StepPinning {
         previous_workflows: capture_previous_managed_workflows(generated_doc),
@@ -1812,7 +1812,7 @@ mod tests {
             false,
             &BTreeSet::new(),
             &ReuseEvidence::default(),
-            policy,
+            &policy,
         )
         .expect("reconcile media workflows");
 
@@ -1855,7 +1855,7 @@ mod tests {
                 false,
                 &BTreeSet::new(),
                 &ReuseEvidence::default(),
-                policy.clone(),
+                &policy,
             )
         };
         let path = &paths.conductor_generated_ncl;
@@ -1934,7 +1934,7 @@ mod tests {
             false,
             &BTreeSet::new(),
             &ReuseEvidence::default(),
-            RuntimeStepOutputConfig::default(),
+            &RuntimeStepOutputConfig::default(),
         )
         .expect("reconcile media workflows");
         let saved_bytes =

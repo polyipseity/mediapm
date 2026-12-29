@@ -2682,7 +2682,7 @@ pub(crate) fn mirror_runtime_into_generated_document(
 /// boot; the user document stays authoritative for its own edits.
 pub(crate) fn stamp_step_output_policy(
     document: &mut NickelDocument,
-    policy: crate::config::RuntimeStepOutputConfig,
+    policy: &crate::config::RuntimeStepOutputConfig,
 ) {
     document.runtime.conductor.step_outputs = mediapm_conductor::config::StepOutputPolicy {
         enabled: policy.enabled,

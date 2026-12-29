@@ -1791,7 +1791,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.conductor.step_outputs.clone(),
+            &runtime_storage.conductor.step_outputs,
         )?;
 
         Ok(ToolsPhaseOutcome {

@@ -463,7 +463,7 @@ pub fn explicit_document(
         mediapm_dir: config_dir.join(".mediapm"),
     };
     let resolved = resolve_runtime_storage(&document.runtime, &base);
-    let config_dir_s = config_dir;
+    let paths = explicit_runtime_paths(&resolved, config_dir)?;
 
     let runtime = MediaRuntimeStorageLatest {
         cas: resolved.cas,
@@ -489,84 +489,7 @@ pub fn explicit_document(
                 *resolved.mediapm.metadata_cache_ttl_seconds.value(),
             ),
         },
-        paths: v_latest::RuntimePathsConfigLatest {
-            cas_store_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.cas_store_dir.value(),
-                config_dir_s,
-            )?),
-            conductor_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_cache_dir.value(),
-                config_dir_s,
-            )?),
-            conductor_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_config_file.value(),
-                config_dir_s,
-            )?),
-            conductor_env_example_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_env_example_file.value(),
-                config_dir_s,
-            )?),
-            conductor_env_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_env_file.value(),
-                config_dir_s,
-            )?),
-            conductor_gitignore_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_gitignore_file.value(),
-                config_dir_s,
-            )?),
-            conductor_provisioned_tools_dir: mediapm_utils::Value::Raw::Stated(
-                document_path_string(
-                    resolved.paths.conductor_provisioned_tools_dir.value(),
-                    config_dir_s,
-                )?,
-            ),
-            conductor_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_schemas_dir.value(),
-                config_dir_s,
-            )?),
-            conductor_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_state_config_file.value(),
-                config_dir_s,
-            )?),
-            conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.conductor_step_outputs_dir.value(),
-                config_dir_s,
-            )?),
-            mediapm_auth_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.auth.file.value(),
-                config_dir_s,
-            )?),
-            mediapm_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_cache_dir.value(),
-                config_dir_s,
-            )?),
-            mediapm_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_dir.value(),
-                config_dir_s,
-            )?),
-            mediapm_env_generated_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_env_generated_file.value(),
-                config_dir_s,
-            )?),
-            mediapm_generated_conductor_config_file: mediapm_utils::Value::Raw::Stated(
-                document_path_string(
-                    resolved.paths.mediapm_generated_conductor_config_file.value(),
-                    config_dir_s,
-                )?,
-            ),
-            mediapm_hierarchy_root_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_hierarchy_root_dir.value(),
-                config_dir_s,
-            )?),
-            mediapm_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_schemas_dir.value(),
-                config_dir_s,
-            )?),
-            mediapm_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
-                resolved.paths.mediapm_state_config_file.value(),
-                config_dir_s,
-            )?),
-        },
+        paths,
         tools: BTreeMap::new(),
     };
 
@@ -577,6 +500,88 @@ pub fn explicit_document(
         tools: document.tools.clone(),
         runtime,
         state: None,
+    })
+}
+
+fn explicit_runtime_paths(
+    resolved: &MediaRuntimeStorage,
+    config_dir: &Path,
+) -> Result<v_latest::RuntimePathsConfigLatest, MediaPmError> {
+    Ok(v_latest::RuntimePathsConfigLatest {
+        cas_store_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.cas_store_dir.value(),
+            config_dir,
+        )?),
+        conductor_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_cache_dir.value(),
+            config_dir,
+        )?),
+        conductor_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_config_file.value(),
+            config_dir,
+        )?),
+        conductor_env_example_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_env_example_file.value(),
+            config_dir,
+        )?),
+        conductor_env_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_env_file.value(),
+            config_dir,
+        )?),
+        conductor_gitignore_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_gitignore_file.value(),
+            config_dir,
+        )?),
+        conductor_provisioned_tools_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_provisioned_tools_dir.value(),
+            config_dir,
+        )?),
+        conductor_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_schemas_dir.value(),
+            config_dir,
+        )?),
+        conductor_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_state_config_file.value(),
+            config_dir,
+        )?),
+        conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.conductor_step_outputs_dir.value(),
+            config_dir,
+        )?),
+        mediapm_auth_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.auth.file.value(),
+            config_dir,
+        )?),
+        mediapm_cache_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_cache_dir.value(),
+            config_dir,
+        )?),
+        mediapm_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_dir.value(),
+            config_dir,
+        )?),
+        mediapm_env_generated_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_env_generated_file.value(),
+            config_dir,
+        )?),
+        mediapm_generated_conductor_config_file: mediapm_utils::Value::Raw::Stated(
+            document_path_string(
+                resolved.paths.mediapm_generated_conductor_config_file.value(),
+                config_dir,
+            )?,
+        ),
+        mediapm_hierarchy_root_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_hierarchy_root_dir.value(),
+            config_dir,
+        )?),
+        mediapm_schemas_dir: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_schemas_dir.value(),
+            config_dir,
+        )?),
+        mediapm_state_config_file: mediapm_utils::Value::Raw::Stated(document_path_string(
+            resolved.paths.mediapm_state_config_file.value(),
+            config_dir,
+        )?),
     })
 }
 
@@ -2312,7 +2317,7 @@ mod tests {
         assert_eq!(policy["stale"]["timeout_seconds"], 2_592_000);
     }
 
-    /// v13<->v14 preserves verify_on_read knob presence: an unstated
+    /// v13<->v14 preserves `verify_on_read` knob presence: an unstated
     /// denominator/stale-timeout stays unstated across the list/object reshape.
     #[test]
     fn v13_v14_round_trip_preserves_verify_on_read_flag_presence() {
@@ -2378,14 +2383,14 @@ mod tests {
 
         // v14 explicit bool strategy (enabled, no knob) down-migrates without
         // injecting the knob.
-        let v14_bool = r#"{
+        let v14_bool = r"{
           version = 14,
           runtime = {
             cas = {
               verify_on_read = { always = false, modified = false, sample = true, stale = false },
             },
           },
-        }"#;
+        }";
         let down_bool = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({v14_bool})"))
             .expect("v14 migrates down");
         assert_eq!(
@@ -2460,7 +2465,7 @@ mod tests {
     #[test]
     fn v17_v18_round_trip_preserves_empty_runtime_and_paths_groups() {
         // Empty runtime: stated, but no paths/cas/conductor/mediapm inside.
-        let empty_runtime = r#"{ version = 17, runtime = {} }"#;
+        let empty_runtime = r"{ version = 17, runtime = {} }";
         let up = evaluate_mod_ncl_expression(&format!("shared.migrate_to 18 ({empty_runtime})"))
             .expect("empty v17 runtime migrates up");
         assert_eq!(up["version"], 18);
@@ -2481,7 +2486,7 @@ mod tests {
         );
 
         // Empty paths: group is stated but has no fields.
-        let empty_paths = r#"{ version = 17, runtime = { paths = {} } }"#;
+        let empty_paths = r"{ version = 17, runtime = { paths = {} } }";
         let up_paths =
             evaluate_mod_ncl_expression(&format!("shared.migrate_to 18 ({empty_paths})"))
                 .expect("empty v17 paths migrate up");
@@ -2516,7 +2521,7 @@ mod tests {
         );
 
         // Down direction: v18 empty runtime/paths must not gain v17 fields.
-        let v18_empty_runtime = r#"{ version = 18, runtime = {} }"#;
+        let v18_empty_runtime = r"{ version = 18, runtime = {} }";
         let down_empty =
             evaluate_mod_ncl_expression(&format!("shared.migrate_to 17 ({v18_empty_runtime})"))
                 .expect("empty v18 runtime migrates down");
@@ -2526,7 +2531,7 @@ mod tests {
             "v18->v17 must not inject paths/groups into an empty runtime: {down_empty}"
         );
 
-        let v18_empty_paths = r#"{ version = 18, runtime = { paths = {} } }"#;
+        let v18_empty_paths = r"{ version = 18, runtime = { paths = {} } }";
         let down_empty_paths =
             evaluate_mod_ncl_expression(&format!("shared.migrate_to 17 ({v18_empty_paths})"))
                 .expect("empty v18 paths migrate down");

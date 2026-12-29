@@ -64,12 +64,12 @@ fn regression_stamp_payload_staging_records_the_choice() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.clone().into_value(),
+        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::HardLink,
         "the tool's choice is stamped over the strategy its spec builder declared"
     );
     assert_eq!(
-        document.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        document.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::Copy,
         "the library default is recorded once on the document, over the value it held"
     );
@@ -95,7 +95,7 @@ fn a_tool_without_a_content_map_is_not_stamped() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.clone().into_value(),
+        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::Copy,
         "a tool with no payload keeps its declared strategy"
     );
@@ -125,7 +125,7 @@ fn a_tool_without_a_payload_directory_still_gets_its_strategy_stamped() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.clone().into_value(),
+        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::HardLink,
         "the stamp records the choice even when no payload directory exists yet"
     );
@@ -215,7 +215,7 @@ fn regression_a_hard_link_request_survives_a_sync() {
     );
 
     assert_eq!(
-        document.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        document.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::HardLink,
         "the library records its request once, at the document level"
     );
@@ -228,11 +228,11 @@ fn regression_a_hard_link_request_survives_a_sync() {
     );
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::HardLink
     );
     assert_eq!(
-        decoded.tools[conductor_tool_id].runtime.payload_staging.clone().into_value(),
+        decoded.tools[conductor_tool_id].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::Inherit,
         "an omitted tool line loads as the choice to inherit the document default"
     );
@@ -272,12 +272,12 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
     );
 
     assert_eq!(
-        document.tools[overriding].runtime.payload_staging.clone().into_value(),
+        document.tools[overriding].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::InPlace,
         "the overriding tool's choice is stamped in the document"
     );
     assert_eq!(
-        document.tools[inheriting].runtime.payload_staging.clone().into_value(),
+        document.tools[inheriting].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::Inherit,
         "a tool that stated nothing keeps saying nothing, so the document default decides"
     );
@@ -291,15 +291,15 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::Copy
     );
     assert_eq!(
-        decoded.tools[overriding].runtime.payload_staging.clone().into_value(),
+        decoded.tools[overriding].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::InPlace
     );
     assert_eq!(
-        decoded.tools[inheriting].runtime.payload_staging.clone().into_value(),
+        decoded.tools[inheriting].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::Inherit
     );
 }
@@ -327,11 +327,11 @@ fn regression_a_document_with_no_staging_decision_emits_no_staging_field() {
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::InPlace
     );
     assert_eq!(
-        decoded.tools["plain@blake3:cc"].runtime.payload_staging.clone().into_value(),
+        decoded.tools["plain@blake3:cc"].runtime.payload_staging.into_value(),
         ConfigPayloadStaging::Inherit
     );
 }
@@ -369,7 +369,7 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let decoded = decode_document(encoded.as_bytes())
         .expect("a copy-staged tool names no payload root and still loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::Copy
     );
 
@@ -381,7 +381,7 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let decoded = decode_document(encoded.as_bytes())
         .expect("an in-place tool derives its payload directory and loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.clone().into_value(),
+        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::InPlace
     );
 }
