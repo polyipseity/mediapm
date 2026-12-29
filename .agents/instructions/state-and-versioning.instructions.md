@@ -26,6 +26,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 - Validation/migration logic is schema-contract-driven where practical (no parallel hand-maintained field lists). Every migration is declared in schema metadata graph and tested; metadata is explicit.
 - Legacy persisted validation routes through schema-version migration/validation, not ad hoc normalization. Prefer typed enums/structs/unions over permissive strings.
 - Legacy migration preserves semantic meaning; no safe mapping => fail fast with actionable error. Typed contract at edge.
+- Defaulted document-config fields use `mediapm_utils::value` carriers: `Raw<T>` (`Missing | Stated(T)`) at wire/parse and `Resolved<T>` (`Default(T) | Explicit(T)`) at runtime. Migrations preserve omission vs explicit (omitted stays omitted; explicit stays explicit, even when equal to the default). Generated/materialized documents explicitize defaults except documented exceptions. No empty-string or null sentinel for missing; explicit null is valid only for nullable schema fields (`Raw<Option<T>>` / `Resolved<Option<T>>`) and differs from absence. Reject explicit empty path strings at the typed boundary.
 - Config orchestration is per family (no mixed global path): separate contract/validation/migration/typed loading. Loader order: parse -> schema-version validate/migrate -> deserialize typed config. Unsupported/future versions fail fast with actionable diagnostics (schema + path + supported range).
 
 ## Mediaconfig schema versioning (`mediapm.ncl`)
@@ -50,6 +51,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 ## Safety
 
 - Prefer transactional writes for state/index/registry files.
+- Small files (configs, schemas, indexes, state/metadata records) skip write when bytes are unchanged (preserve inode/mtime); exempt CAS content-addressed blobs, large/streaming payloads, append-only logs, unique temp files, and documented intentional overwrites.
 - Do not silently drop unknown/corrupt records unless policy explicitly allows quarantine + audit trail.
 - Corrupt state load paths must preserve prior bytes (or a backup) and require explicit recovery.
 - Out-of-support legacy upgrade recovery may discard prior user state only with an explicit operator action that names the discard (e.g. `--nuke`) and warns first; never silently.

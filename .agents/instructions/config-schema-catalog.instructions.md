@@ -12,6 +12,7 @@ Central policy for config/schema contracts. Keep names/descriptions precise and 
 
 - **Mediapm document config**: project `mediapm.ncl` (`mediapm` / `mediapm-config`), versioned by `src/mediapm/src/config/versions/`; runtime/materialized example copy `.mediapm/config/mediapm/mediapm.ncl`.
 - **Conductor document config**: generated `mediapm.conductor.generated.ncl` + user `conductor.ncl` (`conductor` / `conductor-config`), versioned by `src/mediapm-conductor/src/config/versions/`; runtime `.mediapm/config/conductor/conductor.ncl`.
+- **Document config field presence**: defaulted document-config fields use `mediapm_utils::value::Raw<T>` / `Resolved<T>`; omission means default, explicit stays explicit (even when equal to the default), and resolved runtime values carry origin. See `state-and-versioning.instructions.md`.
 - **User config**: machine-local `<user config dir>/config.json` (`user-config`, v1), versioned by `src/mediapm/src/config/user_config/versions/`; defaults/override sources are separate from document config.
 - **Workspace cache/state artifacts**: `.mediapm/` state/outputs/locks/indexes (`mediapm-state`, `conductor-state`, `cache-workspace-*`, `conductor-maintenance`, `step-output-manifest`, etc.).
 - **User cache**: machine-local cache root (default `<OS cache dir>/mediapm`) index/metadata files (`user-cache-tools`, `user-cache-tool-metadata`, `cache-media-tagger-network-index`).

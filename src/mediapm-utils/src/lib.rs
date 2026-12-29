@@ -11,6 +11,7 @@
 //! - [`http_gate`] — process-wide per-host HTTP concurrency gate
 //! - `dir_gate` with the `dir-gate` feature — lease-counting gate for directory-entry mutations
 //! - [`temp`] — prefixed temp directories for tests, examples, and runtime
+//! - [`value`] — `Value::Raw<T>` / `Value::Resolved<T>` config presence carriers
 //! - `report` — result-line formatting
 //!   (`StatusIcon`, `print_result`, `format_duration`)
 //!
@@ -31,6 +32,10 @@ pub mod progress;
 pub mod temp;
 pub mod timestamp;
 pub mod types;
+pub mod value;
+#[doc(inline)]
+/// Namespace alias so callers can write `Value::Raw<T>` / `Value::Resolved<T>`.
+pub use value as Value;
 
 #[cfg(feature = "dir-gate")]
 pub mod dir_gate;
