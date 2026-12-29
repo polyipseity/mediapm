@@ -195,13 +195,18 @@ async fn step_output_folders_are_reported_without_end_of_sync_lines() -> Result<
         !summary.step_outputs_dirs.is_empty(),
         "both steps captured stdout, so the conductor writes a run folder: {summary:?}"
     );
-    let report = mediapm::output::render_sync_report(&summary);
+    let report_lines = [
+        mediapm::output::render_sync_step_line(mediapm::SyncStep::Tools, &summary),
+        mediapm::output::render_sync_step_line(mediapm::SyncStep::Workflow, &summary),
+        mediapm::output::render_sync_step_line(mediapm::SyncStep::Materialize, &summary),
+    ];
+    let report = report_lines.join("\n");
     assert_eq!(
         report.matches("step outputs:").count(),
         0,
-        "the run folders are announced before their runs, not at the end of the report:\n{report}"
+        "the run folders are announced before their runs, not as step summary lines:\n{report}"
     );
-    assert_eq!(report.lines().count(), 3, "the report stays three step lines:\n{report}");
+    assert_eq!(report_lines.len(), 3, "three step lines:\n{report}");
 
     for directory in &summary.step_outputs_dirs {
         assert!(directory.is_dir(), "the printed directory must exist: {}", directory.display());

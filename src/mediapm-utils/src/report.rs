@@ -122,6 +122,26 @@ impl DiagnosticSink for StderrDiagnosticSink {
     }
 }
 
+/// Sink that receives rendered summary lines from a library/service owner.
+///
+/// Summary lines are human-readable step outcomes (`✓ tools ...`, `– workflow ...`).
+/// Injection stays library-silent by default; callers that want terminal output
+/// pass [`StdoutSummarySink`].
+pub trait SummarySink: Send + Sync {
+    /// Emits one rendered summary line without a trailing newline.
+    fn emit_line(&self, line: &str);
+}
+
+/// A [`SummarySink`] that writes summary lines to stdout.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StdoutSummarySink;
+
+impl SummarySink for StdoutSummarySink {
+    fn emit_line(&self, line: &str) {
+        println!("{line}");
+    }
+}
+
 /// The note-line marker (`→`), defined once for every note in all three CLIs.
 const NOTE_GLYPH: &str = "\u{2192}";
 
@@ -408,6 +428,35 @@ pub fn render_diagnostics(
 #[must_use]
 pub fn format_phase_duration(d: Duration) -> String {
     format!("{:.1}s", d.as_secs_f64())
+}
+
+/// Renders one summary step line: icon, label, measured phase duration, then counters.
+///
+/// The shape is shared by mediapm and conductor so step-owned summary lines
+/// keep one vocabulary: `{icon} {label} {duration} k=v ...`.
+#[must_use]
+pub fn format_summary_step_line(
+    icon: StatusIcon,
+    label: &str,
+    elapsed: Duration,
+    counters: &[(&str, usize)],
+) -> String {
+    use std::fmt::Write;
+    let duration = format_phase_duration(elapsed);
+    let mut line = format!("{} {label} {duration}", icon.styled_glyph());
+    for (name, value) in counters {
+        line.push(' ');
+        write!(line, "{name}={value}").expect("writing to a String cannot fail");
+    }
+    line
+}
+
+/// Renders a skipped summary step line: no-change glyph, label, and `skipped`.
+///
+/// Nothing ran, so no counters are rendered.
+#[must_use]
+pub fn format_skipped_summary_step_line(label: &str) -> String {
+    format!("{} {label}  skipped", StatusIcon::NoChange.styled_glyph())
 }
 
 /// Renders the demo result elapsed note: `→ elapsed: 12.345 s` (seconds, 3 decimals).
@@ -731,6 +780,22 @@ mod tests {
     /// Other tests strip styling, so this is the one place the cyan/yellow/red
     /// bold decision is observed. They remain correct while colours are on
     /// because `plain` strips whatever was emitted.
+    #[test]
+    fn format_summary_step_line_renders_icon_label_duration_and_counters() {
+        let line = format_summary_step_line(
+            StatusIcon::Success,
+            "tools",
+            Duration::from_millis(12_300),
+            &[("added", 2), ("updated", 0), ("unchanged", 6), ("removed", 0)],
+        );
+        assert_eq!(plain(&line), "✓ tools 12.3s added=2 updated=0 unchanged=6 removed=0");
+    }
+
+    #[test]
+    fn format_skipped_summary_step_line_renders_no_change_and_label() {
+        assert_eq!(plain(&format_skipped_summary_step_line("workflow")), "– workflow  skipped");
+    }
+
     #[test]
     fn glyphs_carry_their_style_when_colors_are_enabled() {
         console::set_colors_enabled(true);

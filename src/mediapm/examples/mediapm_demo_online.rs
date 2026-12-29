@@ -818,6 +818,7 @@ fn demo_sync_options(timeouts: DemoTimeouts, no_progress: bool) -> mediapm::Sync
         },
         observer: Some(demo_observer()),
         diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
+        summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
         ..Default::default()
     }
 }
@@ -4539,8 +4540,6 @@ async fn run_online_demo(
             .await
             .map_err(|error| demo_sync_error("online demo sync failed", error))?;
 
-        mediapm::output::print_sync_summary(&summary, &mediapm_utils::report::StderrDiagnosticSink);
-
         let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
         let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
         configure_demo_ffprobe_command(&machine, &tool_binaries)?;
@@ -4610,7 +4609,6 @@ async fn run_online_demo(
             &materialized_before,
             &materialized_after,
         )?;
-        mediapm::output::print_sync_summary(&second, &mediapm_utils::report::StderrDiagnosticSink);
 
         let store_size_bytes =
             summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;

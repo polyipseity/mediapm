@@ -2070,6 +2070,7 @@ impl MediaPmService<FileSystemCas> {
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
                 diagnostic_sink: None,
+                summary_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2098,6 +2099,7 @@ impl MediaPmService<FileSystemCas> {
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
                 diagnostic_sink: None,
+                summary_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2169,6 +2171,7 @@ impl MediaPmService<FileSystemCas> {
             phase_timeouts,
             cache_ttls,
             diagnostic_sink,
+            summary_sink,
         } = options;
         let crate::SyncPhaseTimeouts {
             tools: tools_timeout,
@@ -2262,10 +2265,24 @@ impl MediaPmService<FileSystemCas> {
             // Tool-phase notices lead the list: that phase runs first, so the
             // summary reads in run order.
             warnings.extend(tools_report.warnings.iter().cloned());
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_tools_sync_step_line(tools_report));
+            }
+            if let Some(ref sink) = diagnostic_sink {
+                for warning in &tools_report.warnings {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
+            }
 
             // Notify observer: tool sync phase complete.
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Tools(tools_report.clone()));
+            }
+        } else if !run_tools {
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_skipped_step_line("tools"));
             }
         }
 
@@ -2411,6 +2428,7 @@ impl MediaPmService<FileSystemCas> {
                     })),
                     resolved_workflow_config.clone().map(Box::new),
                     diagnostic_sink.clone(),
+                    summary_sink.clone(),
                     Some(mediapm_conductor::diagnostics::WorkflowFailureContext::BeforeMaterialization),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
@@ -2475,8 +2493,19 @@ impl MediaPmService<FileSystemCas> {
                 }
             }
 
-            // Notify observer: workflow phase complete.
             workflow_elapsed = workflow_started.elapsed();
+            if workflow_names.is_empty() {
+                if let Some(ref sink) = summary_sink {
+                    sink.emit_line(&mediapm_utils::report::format_summary_step_line(
+                        mediapm_utils::report::StatusIcon::NoChange,
+                        "workflow",
+                        workflow_elapsed,
+                        &[("executed", 0), ("cached", 0), ("failed", 0)],
+                    ));
+                }
+            }
+
+            // Notify observer: workflow phase complete.
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Workflow(crate::WorkflowSyncSummary {
                     executed_steps,
@@ -2492,6 +2521,12 @@ impl MediaPmService<FileSystemCas> {
             // against the file, because a workflow step can rewrite the generated
             // document; on a mismatch it reloads instead.
             carried_generated_doc = Some(generated_doc);
+        } else {
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&mediapm_utils::report::format_skipped_summary_step_line(
+                    "workflow",
+                ));
+            }
         }
 
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
@@ -2540,32 +2575,15 @@ impl MediaPmService<FileSystemCas> {
             );
 
             let mut secondary_diagnostics: Vec<crate::diagnostics::MediaPmDiagnostic> = Vec::new();
-            // `warnings` contains only mediapm-owned tool-sync warnings here:
-            // tool-sync hint warnings are carried separately, and materialization
-            // has not run on this abort-before-materialization path.
-            for warning in &warnings {
-                secondary_diagnostics.push(
-                    crate::diagnostics::MediaPmDiagnostic::warning(
-                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSync,
-                        warning.clone(),
-                        Vec::new(),
-                    )
-                    .with_context(
-                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
-                    ),
-                );
-            }
+            // Tool-sync phase warnings were already emitted at the tool phase point.
+            // Emit hint warnings now (their owning point) and do not duplicate them
+            // in the returned diagnostics that main.rs will render.
             for warning in &hint_warnings {
-                secondary_diagnostics.push(
-                    crate::diagnostics::MediaPmDiagnostic::warning(
-                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSyncHint,
-                        warning.clone(),
-                        Vec::new(),
-                    )
-                    .with_context(
-                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
-                    ),
-                );
+                if let Some(ref sink) = diagnostic_sink {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
             }
             if let Err(err) = &tool_sync_hint_result {
                 secondary_diagnostics.push(
@@ -2616,6 +2634,11 @@ impl MediaPmService<FileSystemCas> {
                 message,
                 diagnostics: secondary_diagnostics,
             });
+        }
+        for warning in &hint_warnings {
+            if let Some(ref sink) = diagnostic_sink {
+                sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(warning));
+            }
         }
         warnings.extend(hint_warnings);
         tool_sync_hint_result?;
@@ -2741,7 +2764,14 @@ impl MediaPmService<FileSystemCas> {
             )?;
 
             // 8. Gather warnings from materializer.
-            warnings.extend(materialize_report.notices);
+            warnings.extend(materialize_report.notices.iter().cloned());
+            if let Some(ref sink) = diagnostic_sink {
+                for warning in &materialize_report.notices {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
+            }
             materialize_step = MaterializeStep {
                 paths: materialize_report.materialized_paths,
                 skipped: materialize_report.skipped_paths,
@@ -2750,6 +2780,13 @@ impl MediaPmService<FileSystemCas> {
                 removed_empty: materialize_report.removed_empty_dirs,
                 elapsed: materialize_elapsed,
             };
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_materialize_step_line(&materialize_step));
+            }
+        } else {
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_skipped_step_line("materialize"));
+            }
         }
 
         let tools_step =

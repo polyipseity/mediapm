@@ -46,6 +46,7 @@ pub mod cli_tools;
 pub use api::{
     ConductorApi, InstanceMarkerCounts, ManagedToolExecutableResolution, PathOverrides, RunSummary,
     RunWorkflowOptions, RuntimeDiagnostics, RuntimeStoragePaths, StepOutputsRequest,
+    emit_workflow_run_summary_line, render_workflow_run_summary_line,
     resolve_managed_tool_executable_with_filesystem_cas,
 };
 pub use conductor_impl::Conductor;

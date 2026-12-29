@@ -669,6 +669,7 @@ where
         workflow_name: &str,
         options: RunWorkflowOptions,
     ) -> Result<RunSummary, ConductorError> {
+        let run_started = std::time::Instant::now();
         // The caller's overall bar is finished by this facade, after the state
         // save, never inside the coordinator: the bar stays finalizing through
         // the actor's cleanup and the save, and turns red on any failure,
@@ -689,6 +690,7 @@ where
         let finish_overall = |_failed: bool| {};
         let mut options = options;
         let diagnostic_sink = options.diagnostic_sink.clone();
+        let summary_sink = options.summary_sink.clone();
         let failure_context = options.failure_context;
         let pre_resolved = options.resolved_config.take();
 
@@ -854,6 +856,7 @@ where
         summary.step_outputs_dir = outcome.dir;
         summary.warnings.extend(outcome.warnings);
         summary.warnings.extend(allocation_warning);
+        summary.elapsed = run_started.elapsed();
         finish_overall(summary.failed_steps > 0);
         for warning in &summary.warnings {
             crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
@@ -866,6 +869,7 @@ where
                 failure_context,
             );
         }
+        crate::api::emit_workflow_run_summary_line(summary_sink.as_ref(), &summary);
         Ok(summary)
     }
 

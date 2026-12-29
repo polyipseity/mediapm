@@ -1359,6 +1359,7 @@ pub(crate) fn conductor_run_workflow_options(
     decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
     resolved_config: Option<Box<mediapm_conductor::api::ResolvedWorkflowConfig>>,
     diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
+    summary_sink: Option<Arc<dyn mediapm_utils::report::SummarySink + Send + Sync>>,
     failure_context: Option<mediapm_conductor::diagnostics::WorkflowFailureContext>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
@@ -1370,6 +1371,7 @@ pub(crate) fn conductor_run_workflow_options(
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),
         diagnostic_sink,
+        summary_sink,
         failure_context,
         ..mediapm_conductor::RunWorkflowOptions::default()
     }

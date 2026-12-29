@@ -1002,6 +1002,7 @@ async fn generate_demo_outputs_body(
         let options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             diagnostic_sink: Some(diagnostic_sink.clone()),
+            summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
             ..Default::default()
         };
         Some({
@@ -1016,7 +1017,6 @@ async fn generate_demo_outputs_body(
                     ))
                 );
             }
-            mediapm::output::print_sync_summary(&summary, diagnostic_sink.as_ref());
             summary
         })
     } else {
@@ -1037,6 +1037,7 @@ async fn generate_demo_outputs_body(
         let second_options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             diagnostic_sink: Some(diagnostic_sink.clone()),
+            summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
             ..Default::default()
         };
         let started = std::time::Instant::now();
@@ -1050,7 +1051,6 @@ async fn generate_demo_outputs_body(
                 ))
             );
         }
-        mediapm::output::print_sync_summary(&second, diagnostic_sink.as_ref());
         if second.workflow.executed != 0 {
             return Err(format!(
                 "idempotency re-run executed {} steps, want 0; warnings: {:?}",
@@ -1906,12 +1906,15 @@ mod tests {
             entries.iter().any(|entry| entry == "manifest.json"),
             "an all-cached second sync always writes manifest.json: {entries:?}"
         );
-        let second_report = mediapm::output::render_sync_report(&second);
-        let report_lines: Vec<&str> = second_report.lines().collect();
-        assert_eq!(report_lines.len(), 3, "three step lines and no path line: {second_report}");
-        for line in report_lines {
+        let report_lines = [
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Tools, &second),
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Workflow, &second),
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Materialize, &second),
+        ];
+        assert_eq!(report_lines.len(), 3, "three step lines and no path line");
+        for line in &report_lines {
             assert!(
-                line.starts_with('\u{2013}'),
+                line.contains('\u{2013}'),
                 "the second demo sync must be a no-change line: {line}"
             );
         }

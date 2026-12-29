@@ -43,7 +43,6 @@ use crate::error::ConductorError;
 use crate::gc::{ConductorGcReport, GcClassification};
 use crate::instance_key_secret::InstanceKeySecretPolicy;
 use crate::state::ConductorState;
-use crate::tools::HostBuiltins;
 
 // ---------------------------------------------------------------------------
 // CLI structure
@@ -349,19 +348,15 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     };
     let options = RunWorkflowOptions {
         force_rerun,
-        tool_selector: None,
-        // The binary is its own host and ships no runners of its own: a document
-        // naming an id this build does not supply fails the run before its first
-        // step, naming the registration it is missing.
-        host_builtins: HostBuiltins::default(),
-        deadline: None,
-        step_outputs_request,
         decoded_config_document: None,
         resolved_config: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
         diagnostic_sink: Some(Arc::new(StderrDiagnosticSink)),
+        summary_sink: Some(Arc::new(mediapm_utils::report::StdoutSummarySink)),
+        step_outputs_request,
         failure_context: None,
+        ..RunWorkflowOptions::default()
     };
     let summary = match conductor.run_workflow(workflow_name, options).await {
         Ok(summary) => summary,
@@ -375,7 +370,6 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         }
     };
     group.join();
-    println!("{}", workflow_run_line(workflow_name, &summary));
     if let Some(code) = workflow_run_exit_code(&summary) {
         // `process::exit` runs no destructors, so release the two progress
         // owners explicitly instead of leaving their `Drop` to the exit.
@@ -411,36 +405,6 @@ async fn shutdown_conductor_before_exit(conductor: &Conductor<ConfiguredCas>) {
 /// reason the line folds them: they never ran because an ancestor failed.
 fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
     (summary.failed_steps + summary.blocked_steps > 0).then_some(1)
-}
-
-/// Renders the one line `conductor run` prints for a finished workflow run.
-///
-/// Pure so every outcome can be asserted without running a workflow. It uses
-/// the same three step meanings as the mediapm sync report: failed or blocked
-/// is shortfall (`✗`), executed is work (`✓`), and a run that only served the
-/// cache is nothing to do (`–`). A blocked step never ran because an ancestor
-/// failed, so it folds into the printed failed counter, exactly as the sync
-/// report's workflow line folds it.
-fn workflow_run_line(workflow_name: &str, summary: &RunSummary) -> String {
-    let failed = summary.failed_steps + summary.blocked_steps;
-    let icon = if failed > 0 {
-        StatusIcon::Error
-    } else if summary.executed_steps > 0 {
-        StatusIcon::Success
-    } else {
-        StatusIcon::NoChange
-    };
-    format_result_line(
-        icon,
-        &format!("workflow '{workflow_name}'"),
-        &[
-            ("executed", &summary.executed_steps as &dyn std::fmt::Display),
-            ("cached", &summary.cached_steps),
-            ("failed", &failed),
-            ("retried", &summary.retried_steps),
-        ],
-        None,
-    )
 }
 
 async fn cmd_state(args: StateArgs) -> Result<(), ConductorError> {
@@ -842,7 +806,7 @@ mod tests {
         Cli, MarkerChange, StatusIcon, cas_open_options, change_instance_invalidation,
         conductor_gc_state_block, exported_schemas_line, format_note_line, gc_summary_line,
         imported_tool_line, marker_change_line, open_configured_cas, removed_external_data_line,
-        removed_tool_line, set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
+        removed_tool_line, set_instance_invalidation, workflow_run_exit_code,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1571,22 +1535,19 @@ mod tests {
         );
     }
 
-    /// A run line carries the same three meanings as the sync report's
-    /// workflow line: shortfall (`✗`) outranks work (`✓`), which outranks a
-    /// cache-only run (`–`). Blocked steps fold into the printed failed count,
-    /// because a blocked step never ran: an ancestor failed first.
+    /// A run line uses the shared summary-step shape owned by conductor.
     #[test]
     fn a_run_line_uses_the_shared_three_step_meanings() {
         let cases = [
             (
                 "a failed run is shortfall",
                 RunSummary { executed_steps: 2, failed_steps: 1, ..RunSummary::default() },
-                "\u{2717} workflow 'default'    executed=2  cached=0  failed=1  retried=0",
+                "\u{2717} workflow 0.0s executed=2 cached=0 failed=1",
             ),
             (
                 "blocked steps fold into failed",
                 RunSummary { cached_steps: 3, blocked_steps: 2, ..RunSummary::default() },
-                "\u{2717} workflow 'default'    executed=0  cached=3  failed=2  retried=0",
+                "\u{2717} workflow 0.0s executed=0 cached=3 failed=2",
             ),
             (
                 "executed work is done",
@@ -1596,17 +1557,22 @@ mod tests {
                     retried_steps: 1,
                     ..RunSummary::default()
                 },
-                "\u{2713} workflow 'default'    executed=4  cached=1  failed=0  retried=1",
+                "\u{2713} workflow 0.0s executed=4 cached=1 failed=0",
             ),
             (
                 "a cache-only run is nothing to do",
                 RunSummary { cached_steps: 5, ..RunSummary::default() },
-                "\u{2013} workflow 'default'    executed=0  cached=5  failed=0  retried=0",
+                "\u{2013} workflow 0.0s executed=0 cached=5 failed=0",
             ),
         ];
 
         for (case, summary, expected) in cases {
-            assert_eq!(workflow_run_line("default", &summary), expected, "{case}");
+            assert_eq!(
+                console::strip_ansi_codes(&crate::api::render_workflow_run_summary_line(&summary))
+                    .into_owned(),
+                expected,
+                "{case}"
+            );
         }
     }
 

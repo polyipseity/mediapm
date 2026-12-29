@@ -510,11 +510,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
                 let diagnostic_sink = mediapm_utils::report::StderrDiagnosticSink;
                 let summary = service.sync_library_with_options(options).await?;
-                mediapm::output::print_sync_summary(&summary, &diagnostic_sink);
                 let status = match sync_exit_status(&summary) {
                     None => None,
-                    // The `Δ` lines above are the warning, so only the status is
-                    // left to add.
                     Some(EXIT_WARNING) => Some(EXIT_WARNING),
                     Some(status) => {
                         mediapm_utils::report::DiagnosticSink::emit_error(
@@ -1112,6 +1109,7 @@ fn sync_library_options(
         steps: sync_steps(&args.only),
         phase_timeouts: mediapm::SyncPhaseTimeouts::default(),
         diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
+        summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
     }
 }
 

@@ -160,9 +160,15 @@ mod tests {
             vec!["manifest.json".to_owned()],
             "an all-cached re-run writes only the manifest, no captured payload file"
         );
+        let rendered = [
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Tools, &second),
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Workflow, &second),
+            mediapm::output::render_sync_step_line(mediapm::SyncStep::Materialize, &second),
+        ]
+        .join("\n");
         assert!(
-            !mediapm::output::render_sync_report(&second).contains("step outputs:"),
-            "the report never repeats the folder at the end"
+            !rendered.contains("step outputs:"),
+            "step summary lines never repeat the folder at the end"
         );
 
         service.shutdown().await.expect("service shutdown");

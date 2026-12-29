@@ -312,8 +312,9 @@ fn run_output_dir_count(outputs_root: &Path) -> usize {
 /// drifting together cannot pass.
 fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::SyncSummary) {
     use mediapm::output::{
-        StatusIcon, SyncOutcome, materialize_step_icon, render_sync_report, sync_outcome,
-        tools_step_icon, workflow_step_icon,
+        StatusIcon, SyncOutcome, materialize_step_icon, render_materialize_step_line,
+        render_tools_step_line, render_workflow_step_line, sync_outcome, tools_step_icon,
+        workflow_step_icon,
     };
 
     assert_eq!(
@@ -366,14 +367,23 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
     let workflow_dur = mediapm_utils::report::format_phase_duration(second.workflow.elapsed);
     let materialize_dur = mediapm_utils::report::format_phase_duration(second.materialize.elapsed);
     assert_eq!(
-        render_sync_report(second),
-        format!(
-            "\u{2013} tools {tools_dur} added=0 updated=0 unchanged=0 removed=0\n\
-             \u{2013} workflow {workflow_dur} executed=0 cached={} failed=0\n\
-             \u{2013} materialize {materialize_dur} written=0 unchanged={} removed=0\n",
-            first.workflow.executed, first.materialize.paths,
-        ),
-        "the second sync is exactly three no-change step lines and no path line"
+        [
+            render_tools_step_line(&second.tools),
+            render_workflow_step_line(&second.workflow),
+            render_materialize_step_line(&second.materialize),
+        ],
+        [
+            format!("\u{2013} tools {tools_dur} added=0 updated=0 unchanged=0 removed=0"),
+            format!(
+                "\u{2013} workflow {workflow_dur} executed=0 cached={} failed=0",
+                first.workflow.executed
+            ),
+            format!(
+                "\u{2013} materialize {materialize_dur} written=0 unchanged={} removed=0",
+                first.materialize.paths
+            ),
+        ],
+        "the second sync is exactly three no-change step lines"
     );
     assert_eq!(
         sync_outcome(second),
