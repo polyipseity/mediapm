@@ -596,6 +596,7 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
             schema,
         ));
     }
+    #[cfg(feature = "media-tagger")]
     for (version, schema) in crate::builtins::media_tagger::cover_art::json_schema_values() {
         files.push((
             dir.join("cache-media-tagger-network-index").join(format!("v{version}.schema.json")),

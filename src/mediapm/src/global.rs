@@ -165,12 +165,12 @@ fn default_user_config_dir() -> Result<PathBuf, crate::config::user_config::User
 pub fn ensure_global_directory_layout_with_overrides(
     user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
-) -> Result<MediaPmGlobalPaths, anyhow::Error> {
+) -> Result<MediaPmGlobalPaths, Box<dyn std::error::Error + Send + Sync>> {
     let paths = MediaPmGlobalPaths::resolve_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .ok_or_else(|| anyhow::anyhow!("cannot resolve global user cache or user config directory"))?;
+    .ok_or_else(|| format!("cannot resolve global user cache or user config directory"))?;
 
     // 1. Validate/decode existing user config before any mutation.
     let existing_user_config = match std::fs::read(paths.user_config_file()) {
@@ -194,7 +194,7 @@ pub fn ensure_global_directory_layout_with_overrides(
 
     // Create cache store dir (runtime layout).
     std::fs::create_dir_all(paths.tool_cache_store_dir()).map_err(|source| {
-        anyhow::anyhow!(
+        format!(
             "creating global tool cache store '{}' failed: {source}",
             paths.tool_cache_store_dir().display()
         )
@@ -207,10 +207,7 @@ pub fn ensure_global_directory_layout_with_overrides(
     let config = existing_user_config.unwrap_or_default();
     crate::config::user_config::save_user_config_at(&paths.user_config_file(), &config).map_err(
         |error| {
-            anyhow::anyhow!(
-                "writing user config '{}' failed: {error}",
-                paths.user_config_file().display()
-            )
+            format!("writing user config '{}' failed: {error}", paths.user_config_file().display())
         },
     )?;
 
@@ -220,7 +217,9 @@ pub fn ensure_global_directory_layout_with_overrides(
     Ok(paths)
 }
 
-fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
+fn migrate_legacy_cache_layout(
+    user_cache_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let legacy = user_cache_dir.join("cache");
     if !legacy.is_dir() {
         return Ok(());
@@ -231,10 +230,7 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
         if from.is_file() && !to.exists() && std::fs::rename(&from, &to).is_err() {
             std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)).map_err(
                 |source| {
-                    anyhow::anyhow!(
-                        "migrating legacy cache file '{}' failed: {source}",
-                        from.display()
-                    )
+                    format!("migrating legacy cache file '{}' failed: {source}", from.display())
                 },
             )?;
         }
@@ -247,14 +243,14 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
             // previous interrupted/partial migration. Remove it so the legacy
             // cache/ dir can become empty and be cleaned up.
             std::fs::remove_dir_all(&legacy_store).map_err(|source| {
-                anyhow::anyhow!(
+                format!(
                     "removing leftover legacy cache store '{}' failed: {source}",
                     legacy_store.display()
                 )
             })?;
         } else if std::fs::rename(&legacy_store, &new_store).is_err() {
             copy_dir_recursive(&legacy_store, &new_store).map_err(|source| {
-                anyhow::anyhow!(
+                format!(
                     "migrating legacy cache store '{}' failed: {source}",
                     legacy_store.display()
                 )
@@ -267,7 +263,9 @@ fn migrate_legacy_cache_layout(user_cache_dir: &Path) -> Result<(), anyhow::Erro
     Ok(())
 }
 
-fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), anyhow::Error> {
+fn ensure_user_cache_indexes_and_schemas(
+    user_cache_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for (domain, index_file) in [
         (
             crate::user_cache_schema::UserCacheDomain::Tools,
@@ -291,9 +289,8 @@ fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), an
         // unknown/unsupported versions are preserved untouched while schema
         // files are still normalized.
         if index_path.is_file() {
-            let raw = std::fs::read(&index_path).map_err(|e| {
-                anyhow::anyhow!("reading user cache index '{}': {e}", index_path.display())
-            })?;
+            let raw = std::fs::read(&index_path)
+                .map_err(|e| format!("reading user cache index '{}': {e}", index_path.display()))?;
             if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&raw) {
                 let version = value.get("version").and_then(serde_json::Value::as_u64);
                 let version_is_readable = matches!(version, Some(1 | 2));
@@ -312,15 +309,12 @@ fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), an
                     }
                     if changed {
                         let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| {
-                            anyhow::anyhow!(
-                                "encoding user cache index '{}': {e}",
-                                index_path.display()
-                            )
+                            format!("encoding user cache index '{}': {e}", index_path.display())
                         })?;
                         bytes.push(b'\n');
                         mediapm_utils::fs::write_bytes_if_changed(&index_path, &bytes).map_err(
                             |e| {
-                                anyhow::anyhow!(
+                                format!(
                                     "writing migrated user cache index '{}': {e}",
                                     index_path.display()
                                 )
@@ -343,7 +337,7 @@ fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), an
             &crate::user_cache_schema::json_schema_values(domain),
         )
         .map_err(|e| {
-            anyhow::anyhow!(
+            format!(
                 "writing user cache schema dir '{}' for '{}': {e}",
                 user_cache_dir.join("schemas").join(schema_id).display(),
                 index_path.display()
@@ -356,7 +350,7 @@ fn ensure_user_cache_indexes_and_schemas(user_cache_dir: &Path) -> Result<(), an
 fn cleanup_legacy_adjacent_user_schemas(
     user_config_dir: &Path,
     user_cache_dir: &Path,
-) -> Result<(), anyhow::Error> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     cleanup_legacy_adjacent_config_schemas_in_dir(user_config_dir)?;
     cleanup_legacy_adjacent_cache_schemas_in_dir(user_cache_dir)?;
 
@@ -372,10 +366,11 @@ fn cleanup_legacy_adjacent_user_schemas(
                 // Missing is benign; non-empty means unknown files remain.
             }
             Err(source) => {
-                return Err(anyhow::anyhow!(
+                return Err(format!(
                     "removing legacy cache dir '{}' failed: {source}",
                     legacy_cache_dir.display()
-                ));
+                )
+                .into());
             }
         }
     } else if legacy_cache_dir.exists() {
@@ -384,31 +379,36 @@ fn cleanup_legacy_adjacent_user_schemas(
     Ok(())
 }
 
-fn cleanup_legacy_adjacent_config_schemas_in_dir(dir: &Path) -> Result<(), anyhow::Error> {
+fn cleanup_legacy_adjacent_config_schemas_in_dir(
+    dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     remove_legacy_adjacent_schema_files_matching(dir, &["config.v"])
 }
 
-fn cleanup_legacy_adjacent_cache_schemas_in_dir(dir: &Path) -> Result<(), anyhow::Error> {
+fn cleanup_legacy_adjacent_cache_schemas_in_dir(
+    dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     remove_legacy_adjacent_schema_files_matching(dir, &["tools.v", "tool_metadata.v"])
 }
 
 fn remove_legacy_adjacent_schema_files_matching(
     dir: &Path,
     prefixes: &[&str],
-) -> Result<(), anyhow::Error> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
-            return Err(anyhow::anyhow!(
+            return Err(format!(
                 "reading directory '{}' for legacy schema cleanup: {source}",
                 dir.display()
-            ));
+            )
+            .into());
         }
     };
     for entry in entries {
         let entry = entry.map_err(|source| {
-            anyhow::anyhow!(
+            format!(
                 "reading directory entry in '{}' for legacy schema cleanup: {source}",
                 dir.display()
             )
@@ -421,10 +421,7 @@ fn remove_legacy_adjacent_schema_files_matching(
             continue;
         }
         std::fs::remove_file(entry.path()).map_err(|source| {
-            anyhow::anyhow!(
-                "removing legacy adjacent schema '{}' failed: {source}",
-                entry.path().display()
-            )
+            format!("removing legacy adjacent schema '{}' failed: {source}", entry.path().display())
         })?;
     }
     Ok(())
@@ -632,15 +629,15 @@ pub struct GlobalToolCachePruneSummary {
 pub fn global_tool_cache_clear(
     user_cache_dir_override: Option<&Path>,
     user_config_dir_override: Option<&Path>,
-) -> Result<(), anyhow::Error> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = MediaPmGlobalPaths::resolve_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .ok_or_else(|| anyhow::anyhow!("cannot resolve global user cache or user config directory"))?;
+    .ok_or_else(|| format!("cannot resolve global user cache or user config directory"))?;
     if paths.user_cache_dir.is_dir() {
         std::fs::remove_dir_all(&paths.user_cache_dir).map_err(|source| {
-            anyhow::anyhow!(
+            format!(
                 "removing global user cache dir '{}' failed: {source}",
                 paths.user_cache_dir.display()
             )

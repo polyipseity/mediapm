@@ -143,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             resolve_step_outputs_root(
-                &decoded.runtime.paths.conductor_step_outputs_dir,
+                decoded.runtime.paths.conductor_step_outputs_dir.value().as_path(),
                 &roots.workspace_root,
                 step_outputs_root.clone(),
             ),
