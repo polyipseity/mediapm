@@ -2280,10 +2280,8 @@ impl MediaPmService<FileSystemCas> {
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Tools(tools_report.clone()));
             }
-        } else if !run_tools {
-            if let Some(ref sink) = summary_sink {
-                sink.emit_line(&crate::output::render_skipped_step_line("tools"));
-            }
+        } else if !run_tools && let Some(ref sink) = summary_sink {
+            sink.emit_line(&crate::output::render_skipped_step_line("tools"));
         }
 
         // Tool sync rewrites `.env.generated`; reload dotenv so workflow
@@ -2494,15 +2492,15 @@ impl MediaPmService<FileSystemCas> {
             }
 
             workflow_elapsed = workflow_started.elapsed();
-            if workflow_names.is_empty() {
-                if let Some(ref sink) = summary_sink {
-                    sink.emit_line(&mediapm_utils::report::format_summary_step_line(
-                        mediapm_utils::report::StatusIcon::NoChange,
-                        "workflow",
-                        workflow_elapsed,
-                        &[("executed", 0), ("cached", 0), ("failed", 0)],
-                    ));
-                }
+            if workflow_names.is_empty()
+                && let Some(ref sink) = summary_sink
+            {
+                sink.emit_line(&mediapm_utils::report::format_summary_step_line(
+                    mediapm_utils::report::StatusIcon::NoChange,
+                    "workflow",
+                    workflow_elapsed,
+                    &[("executed", 0), ("cached", 0), ("failed", 0)],
+                ));
             }
 
             // Notify observer: workflow phase complete.
@@ -2521,12 +2519,8 @@ impl MediaPmService<FileSystemCas> {
             // against the file, because a workflow step can rewrite the generated
             // document; on a mismatch it reloads instead.
             carried_generated_doc = Some(generated_doc);
-        } else {
-            if let Some(ref sink) = summary_sink {
-                sink.emit_line(&mediapm_utils::report::format_skipped_summary_step_line(
-                    "workflow",
-                ));
-            }
+        } else if let Some(ref sink) = summary_sink {
+            sink.emit_line(&mediapm_utils::report::format_skipped_summary_step_line("workflow"));
         }
 
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
@@ -2783,10 +2777,8 @@ impl MediaPmService<FileSystemCas> {
             if let Some(ref sink) = summary_sink {
                 sink.emit_line(&crate::output::render_materialize_step_line(&materialize_step));
             }
-        } else {
-            if let Some(ref sink) = summary_sink {
-                sink.emit_line(&crate::output::render_skipped_step_line("materialize"));
-            }
+        } else if let Some(ref sink) = summary_sink {
+            sink.emit_line(&crate::output::render_skipped_step_line("materialize"));
         }
 
         let tools_step =

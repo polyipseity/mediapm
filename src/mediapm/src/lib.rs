@@ -540,7 +540,7 @@ fn cleanup_legacy_schema_root(legacy: &Path) -> Result<(), MediaPmError> {
             if let Ok(children) = std::fs::read_dir(&path) {
                 for child in children.flatten() {
                     let child_path = child.path();
-                    if child.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    if child.file_type().is_ok_and(|t| t.is_dir()) {
                         remove_stale_generated_schema_files_in_dir(
                             &child_path,
                             &std::collections::BTreeSet::new(),

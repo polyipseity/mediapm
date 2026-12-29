@@ -730,7 +730,7 @@ mod tests {
     /// document's non-default reconstructed-bytes TTL reaches the opened
     /// cache, so an open that silently kept the CAS default fails here.
     /// Status reports without creating the user config/cache schema layout; the
-    /// caller ensures layout (resolve_cache_ttls / explicit ensure) so status
+    /// caller ensures layout (`resolve_cache_ttls` / explicit ensure) so status
     /// must not duplicate that work.
     #[tokio::test]
     async fn global_tool_cache_status_does_not_ensure_the_global_layout() {
