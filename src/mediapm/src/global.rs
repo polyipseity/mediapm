@@ -170,7 +170,7 @@ pub fn ensure_global_directory_layout_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .ok_or_else(|| format!("cannot resolve global user cache or user config directory"))?;
+    .ok_or_else(|| "cannot resolve global user cache or user config directory".to_owned())?;
 
     // 1. Validate/decode existing user config before any mutation.
     let existing_user_config = match std::fs::read(paths.user_config_file()) {
@@ -634,7 +634,7 @@ pub fn global_tool_cache_clear(
         user_cache_dir_override,
         user_config_dir_override,
     )
-    .ok_or_else(|| format!("cannot resolve global user cache or user config directory"))?;
+    .ok_or_else(|| "cannot resolve global user cache or user config directory".to_owned())?;
     if paths.user_cache_dir.is_dir() {
         std::fs::remove_dir_all(&paths.user_cache_dir).map_err(|source| {
             format!(

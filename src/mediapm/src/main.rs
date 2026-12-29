@@ -857,7 +857,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 let paths = ensure_global_directory_layout_with_overrides(
                     cli_user_cache_dir.as_deref(),
                     cli.user_config_dir.as_deref(),
-                )?;
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 print_result(
                     StatusIcon::Success,
                     "global dir initialized",
@@ -938,7 +939,8 @@ async fn main_cli() -> anyhow::Result<()> {
                     global_tool_cache_clear(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                    )?;
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                     print_result(StatusIcon::Success, "tool cache cleared", &[], None);
                     Ok(())
                 }
@@ -1076,6 +1078,7 @@ fn ensure_auth_global_layout(
         user_cache_dir_override,
         user_config_dir_override,
     )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Resolves the user-scope cache timings and maps them onto the cache policy.
@@ -1096,7 +1099,8 @@ fn resolve_cache_ttls(
     let paths = mediapm::ensure_global_directory_layout_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
-    )?;
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     let document = mediapm::config::user_config::load_user_config_at(&paths.user_config_file())?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
