@@ -530,7 +530,7 @@ impl MergeState {
             );
         }
         if let Some(value) =
-            rt.conductor.provisioned_tools.payload_staging_strategy.as_stated().cloned()
+            rt.conductor.provisioned_tools.payload_staging_strategy.as_stated().copied()
         {
             fold_runtime(
                 &mut self.runtime_provisioned_tool_payload_staging,
@@ -541,7 +541,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.provisioned_tools.ttl_seconds.as_stated().cloned() {
+        if let Some(value) = rt.conductor.provisioned_tools.ttl_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_provisioned_tool_ttl,
                 "conductor.provisioned_tools.ttl_seconds",
@@ -551,7 +551,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.instance_ttl_seconds.as_stated().cloned() {
+        if let Some(value) = rt.conductor.instance_ttl_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_instance_ttl,
                 "conductor.instance_ttl_seconds",
@@ -561,7 +561,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.maintenance_interval_seconds.as_stated().cloned() {
+        if let Some(value) = rt.conductor.maintenance_interval_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_conductor_maintenance_interval,
                 "conductor.maintenance_interval_seconds",
@@ -581,7 +581,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(stated) = rt.conductor.instance_key_secret.as_stated().cloned() {
+        if let Some(stated) = rt.conductor.instance_key_secret.as_stated().copied() {
             let current = self
                 .runtime_instance_key_secret
                 .as_ref()
@@ -606,7 +606,7 @@ impl MergeState {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-        if let Some(value) = rt.cas.maintenance_interval_seconds.as_stated().cloned() {
+        if let Some(value) = rt.cas.maintenance_interval_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_cas_maintenance_interval,
                 "cas.maintenance_interval_seconds",
@@ -616,7 +616,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.cas.reconstructed_cache_ttl_seconds.as_stated().cloned() {
+        if let Some(value) = rt.cas.reconstructed_cache_ttl_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_cas_reconstructed_cache_ttl,
                 "cas.reconstructed_cache_ttl_seconds",
@@ -626,7 +626,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.cas.verify_on_read.as_stated().cloned() {
+        if let Some(value) = rt.cas.verify_on_read.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_verify_on_read,
                 "cas.verify_on_read",
@@ -638,6 +638,7 @@ impl MergeState {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn merge_runtime_path_fields(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();

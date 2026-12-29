@@ -376,7 +376,7 @@ impl ExportWork {
 /// read is a warning, not a failure; the export that follows repairs it.
 fn resolve_export_work(
     work: ExportWork,
-    policy: StepOutputPolicy,
+    policy: &StepOutputPolicy,
     outputs_root: &Path,
     captured: &[CapturedStepOutput],
     exclude_dir: Option<&Path>,
@@ -506,7 +506,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     let captured = collect_captured_outputs(state, workflow_names);
     let work = resolve_export_work(
         work,
-        policy.clone(),
+        &policy,
         outputs_root,
         &captured,
         run.map(|run| run.dir.as_path()),

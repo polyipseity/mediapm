@@ -1252,7 +1252,7 @@ fn secret_to_raw_explicit(
 }
 
 fn step_outputs_to_raw(
-    policy: StepOutputPolicy,
+    policy: &StepOutputPolicy,
 ) -> mediapm_utils::Value::Raw<StepOutputPolicyLatest> {
     let enabled_default = policy.enabled.is_default();
     let retention_default = policy.retention_seconds.is_default();
@@ -1260,17 +1260,19 @@ fn step_outputs_to_raw(
         return mediapm_utils::Value::Raw::Missing;
     }
     mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
-        enabled: mediapm_utils::Value::Raw::from(policy.enabled),
-        retention_seconds: mediapm_utils::Value::Raw::from(policy.retention_seconds),
+        enabled: mediapm_utils::Value::Raw::from(policy.enabled.clone()),
+        retention_seconds: mediapm_utils::Value::Raw::from(policy.retention_seconds.clone()),
     })
 }
 
 fn step_outputs_to_raw_explicit(
-    policy: StepOutputPolicy,
+    policy: &StepOutputPolicy,
 ) -> mediapm_utils::Value::Raw<StepOutputPolicyLatest> {
     mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
-        enabled: mediapm_utils::Value::Raw::Stated(policy.enabled.into_value()),
-        retention_seconds: mediapm_utils::Value::Raw::Stated(policy.retention_seconds.into_value()),
+        enabled: mediapm_utils::Value::Raw::Stated(policy.enabled.clone().into_value()),
+        retention_seconds: mediapm_utils::Value::Raw::Stated(
+            policy.retention_seconds.clone().into_value(),
+        ),
     })
 }
 
@@ -1310,7 +1312,7 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                         rt.conductor.provisioned_tools.ttl_seconds,
                     ),
                 },
-                step_outputs: step_outputs_to_raw(rt.conductor.step_outputs),
+                step_outputs: step_outputs_to_raw(&rt.conductor.step_outputs),
             },
             paths: RuntimePathsConfigLatest {
                 cas_store_dir: path_to_raw(rt.paths.cas_store_dir),
@@ -1390,7 +1392,7 @@ impl ConductorRuntimeConfigLatest {
                         rt.conductor.provisioned_tools.ttl_seconds.into_value(),
                     ),
                 },
-                step_outputs: step_outputs_to_raw_explicit(rt.conductor.step_outputs),
+                step_outputs: step_outputs_to_raw_explicit(&rt.conductor.step_outputs),
             },
             paths: RuntimePathsConfigLatest {
                 cas_store_dir: explicit_path("cas store dir", rt.paths.cas_store_dir)?,
