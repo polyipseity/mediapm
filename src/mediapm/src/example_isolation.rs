@@ -1,6 +1,11 @@
 //! Isolation helpers for `mediapm` examples and examples-as-tests.
 //!
-//! Sets `MEDIAPM_EXAMPLE_*` env overrides to [`mediapm_utils::temp`] directories.
+//! Sets `MEDIAPM_EXAMPLE_*` env overrides to [`mediapm_utils::temp`] directories
+//! and also overrides the real user-scope env vars (`MEDIAPM_USER_CACHE_DIR`,
+//! `MEDIAPM_USER_CONFIG_DIR`) so isolated runs never touch real OS user dirs.
+//! Explicit `cargo run --example` runs (no guard) resolve the real OS user cache
+//! unless `MEDIAPM_EXAMPLE_CACHE_ROOT` is set; the real user config/cache dirs
+//! are then resolved from platform dirs or the real `MEDIAPM_USER_*` env vars.
 //! See `.agents/instructions/temp-and-paths.instructions.md`.
 
 use std::ffi::OsString;
@@ -340,9 +345,12 @@ mod tests {
                 .expect("ensure isolated layout");
         assert!(paths.tool_cache_store_dir().is_dir());
         assert!(paths.user_config_file().is_file());
-        assert!(cache.join("tools.v2.schema.json").is_file());
-        assert!(cache.join("tool_metadata.v2.schema.json").is_file());
-        assert!(config.join("config.v1.schema.json").is_file());
+        assert!(cache.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+        assert!(config.join("schemas/user-config/v1.schema.json").is_file());
         assert!(config.join("config.json").is_file());
+        assert!(!cache.join("tools.v2.schema.json").exists());
+        assert!(!cache.join("tool_metadata.v2.schema.json").exists());
+        assert!(!config.join("config.v1.schema.json").exists());
     }
 }

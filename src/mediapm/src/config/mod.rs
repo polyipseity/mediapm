@@ -196,7 +196,7 @@ pub struct PlatformInheritedEnvVars {
     pub windows: Vec<String>,
 }
 
-/// Resolved v18 path layout (mediapm context defaults).
+/// Resolved runtime path layout (mediapm context defaults).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuntimePathsConfig {
     #[serde(default)]

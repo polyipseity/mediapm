@@ -1254,7 +1254,7 @@ async fn failed_step_details_name_workflow_step_and_error() {
     assert_eq!(detail.workflow_name, "diagnostics");
     assert_eq!(detail.step_id, "step-2-ffmpeg");
     assert!(
-        detail.error.contains("mediapm-tool-that-does-not-exist"),
+        detail.failure.to_string().contains("mediapm-tool-that-does-not-exist"),
         "the error has to name the executable that could not be launched: {detail:?}"
     );
     tc.shutdown().await;

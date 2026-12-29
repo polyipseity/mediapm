@@ -17,6 +17,21 @@ pub const TOOL_METADATA_DOMAIN: &str = "tool_metadata";
 pub const TOOL_CONTENT_INDEX_FILE_NAME: &str = "tools.json";
 /// Index file for the tool metadata domain.
 pub const TOOL_METADATA_INDEX_FILE_NAME: &str = "tool_metadata.json";
+/// Schema directory id for the user-cache tools index (`tools.json`).
+pub const USER_CACHE_TOOLS_SCHEMA_ID: &str = "user-cache-tools";
+/// Schema directory id for the user-cache tool metadata index (`tool_metadata.json`).
+pub const USER_CACHE_TOOL_METADATA_SCHEMA_ID: &str = "user-cache-tool-metadata";
+/// Current user-cache index schema version, tied to cache index format version 2.
+pub const CACHE_INDEX_SCHEMA_VERSION: u32 = 2;
+
+/// Returns the relative `$schema` ref for a user-cache index schema file.
+///
+/// The ref is resolved relative to the cache index JSON file and points into
+/// the user-scope schema directory: `schemas/<schema-id>/v<version>.schema.json`.
+#[must_use]
+pub fn cache_index_schema_ref(schema_id: &str, version: u32) -> String {
+    format!("schemas/{schema_id}/v{version}.schema.json")
+}
 
 /// TTL policy for the domains of the user-wide download cache.
 ///
@@ -68,31 +83,32 @@ impl CacheTtls {
         }
     }
 
-    /// Domain config for one named cache domain.
-    #[must_use]
-    pub fn domain_config(self, domain: &str, index_file_name: &str) -> CacheDomainConfig {
-        let stem = std::path::Path::new(index_file_name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("index");
-        CacheDomainConfig {
-            domain: domain.to_string(),
-            index_file_name: index_file_name.to_string(),
-            entry_ttl_seconds: self.entry_ttl_for_domain(domain),
-            index_schema_ref: Some(format!("{stem}.v2.schema.json")),
-        }
-    }
-
     /// Domain config for the downloaded payloads (`tools.json`).
     #[must_use]
     pub fn content_domain(self) -> CacheDomainConfig {
-        self.domain_config(TOOL_CONTENT_DOMAIN, TOOL_CONTENT_INDEX_FILE_NAME)
+        CacheDomainConfig {
+            domain: TOOL_CONTENT_DOMAIN.to_string(),
+            index_file_name: TOOL_CONTENT_INDEX_FILE_NAME.to_string(),
+            entry_ttl_seconds: self.entry_ttl_for_domain(TOOL_CONTENT_DOMAIN),
+            index_schema_ref: Some(cache_index_schema_ref(
+                USER_CACHE_TOOLS_SCHEMA_ID,
+                CACHE_INDEX_SCHEMA_VERSION,
+            )),
+        }
     }
 
     /// Domain config for the resolved version/tag answers (`tool_metadata.json`).
     #[must_use]
     pub fn metadata_domain(self) -> CacheDomainConfig {
-        self.domain_config(TOOL_METADATA_DOMAIN, TOOL_METADATA_INDEX_FILE_NAME)
+        CacheDomainConfig {
+            domain: TOOL_METADATA_DOMAIN.to_string(),
+            index_file_name: TOOL_METADATA_INDEX_FILE_NAME.to_string(),
+            entry_ttl_seconds: self.entry_ttl_for_domain(TOOL_METADATA_DOMAIN),
+            index_schema_ref: Some(cache_index_schema_ref(
+                USER_CACHE_TOOL_METADATA_SCHEMA_ID,
+                CACHE_INDEX_SCHEMA_VERSION,
+            )),
+        }
     }
 
     /// Domain configs for one cache root holding both domains.

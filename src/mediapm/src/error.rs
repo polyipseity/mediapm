@@ -21,6 +21,7 @@
 //! | MPM-E010 | Unsaved materialized variant | A variant the hierarchy materializes is declared with `save = false`, so the library would hold a file whose bytes nothing keeps | Keep it (`save = "full"`, `true` or `"auto"`), or drop the hierarchy entry that selects it |
 //! | MPM-E011 | Invalid variant capture | A variant declaration cannot be captured as one coherent shape (for example, a file capture with multiple languages, a file capture with `zip_member`, or `langs` on a non-subtitles variant) | Use `capture_kind: folder` for multi-file captures, or drop the conflicting field |
 //! | MPM-E012 | Sync phase timeout | A sync phase outlived the budget its caller set | Raise that phase's budget in `SyncPhaseTimeouts`, or fix what makes the phase slow |
+//! | MPM-E013 | Workflow failure already reported | Conductor already emitted the workflow failure block; mediapm collected secondary consequences | Inspect the preceding conductor failure block and any mediapm-owned diagnostic details |
 
 //!
 //! A `ToolRequirement` that fails to deserialize answers `MPM-E004` at both
@@ -32,6 +33,7 @@ use std::path::PathBuf;
 use mediapm_conductor::ConductorError;
 use thiserror::Error;
 
+use crate::diagnostics::MediaPmDiagnostic;
 use crate::sync_report::SyncStep;
 
 /// Error category for mediapm orchestration and runtime coordination.
@@ -93,6 +95,18 @@ pub enum MediaPmError {
         /// The budget it was given, in whole seconds.
         budget_secs: u64,
     },
+    /// A workflow failed after conductor already emitted the failure block.
+    ///
+    /// `message` preserves the library-facing chain (including failed/blocked
+    /// detail) for `Display`/JSON consumers. `diagnostics` carries mediapm-owned
+    /// secondary consequences collected after the workflow failure.
+    #[error("workflow error: {message}")]
+    WorkflowFailureReported {
+        /// Library-facing workflow failure message.
+        message: String,
+        /// Mediapm-owned secondary diagnostics.
+        diagnostics: Vec<MediaPmDiagnostic>,
+    },
 }
 
 impl MediaPmError {
@@ -107,6 +121,7 @@ impl MediaPmError {
             Self::Io { .. } => "MPM-E007",
             Self::ConductorDocument { .. } => "MPM-E008",
             Self::PhaseTimeout { .. } => "MPM-E012",
+            Self::WorkflowFailureReported { .. } => "MPM-E013",
             Self::Conductor(_) | Self::ConductorShutdown(_) => "CND-",
         }
     }
@@ -122,5 +137,17 @@ mod tests {
         let error = MediaPmError::PhaseTimeout { phase: SyncStep::Workflow, budget_secs: 30 };
         assert_eq!(error.to_string(), "sync phase 'workflow' exceeded its 30s budget");
         assert_eq!(error.code(), "MPM-E012");
+    }
+
+    /// A workflow failure reported after conductor emission keeps the library chain and code.
+    #[test]
+    fn workflow_failure_reported_preserves_message_and_code() {
+        let error = MediaPmError::WorkflowFailureReported {
+            message: "workflow failed before materialization: 1 failed step(s), 0 blocked step(s)\n- step 'x' failed".to_owned(),
+            diagnostics: Vec::new(),
+        };
+        assert_eq!(error.code(), "MPM-E013");
+        assert!(error.to_string().contains("workflow error:"));
+        assert!(error.to_string().contains("step 'x' failed"));
     }
 }

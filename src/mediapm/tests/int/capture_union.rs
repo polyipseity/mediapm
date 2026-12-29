@@ -227,7 +227,7 @@ async fn step_output_folders_are_reported_without_end_of_sync_lines() -> Result<
 }
 
 /// The wiring, not the writer: a conductor `RunSummary.warnings` entry reaches
-/// the sync summary's Δ warning path.
+/// the sync summary's conductor-owned warning channel.
 ///
 /// A file where the conductor's outputs root belongs is a controlled failure
 /// seam: retention pruning cannot read it, and the conductor reports that as a
@@ -247,16 +247,16 @@ async fn conductor_step_output_warning_reaches_the_sync_summary() -> Result<(), 
     let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(
         summary
-            .warnings
+            .conductor_warnings
             .iter()
             .any(|warning| warning.contains("step outputs") && warning.contains("pruning")),
         "the conductor's prune warning must reach the sync summary: {:?}",
-        summary.warnings
+        summary.conductor_warnings
     );
-    let diagnostics = mediapm::output::render_summary_diagnostics(&summary.warnings, &[]);
     assert!(
-        diagnostics.contains("step outputs") && diagnostics.contains("pruning"),
-        "the warning must render on the Δ path:\n{diagnostics}"
+        !summary.warnings.iter().any(|warning| warning.contains("step outputs")),
+        "mediapm-owned warnings must not duplicate the conductor warning: {:?}",
+        summary.warnings
     );
 
     service.shutdown().await.expect("service shutdown");

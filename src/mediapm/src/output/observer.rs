@@ -3,14 +3,13 @@
 //! The progress screens own the bars, and
 //! [`print_sync_summary`](crate::output::print_sync_summary) owns the text
 //! lines, so this observer renders only what has no summary to ride on: the
-//! pre-run step-outputs note and a warning on a failed run's error path. It
-//! stays as the CLI's observer so the phase reports keep a CLI-side recipient
-//! without a second print site.
+//! pre-run step-outputs note. It stays as the CLI's observer so the phase
+//! reports keep a CLI-side recipient without a second print site.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use mediapm_utils::report::{StatusIcon, print_warning};
+use mediapm_utils::report::StatusIcon;
 
 use crate::{
     MaterializationSyncSummary, MaterializeStep, SyncPhaseObserver, SyncPhaseReport, WorkflowStep,
@@ -84,10 +83,6 @@ impl SyncPhaseObserver for CliSyncObserver {
 
     fn on_workflow_run_start(&self, step_outputs_run: &Path) {
         println!("{}", crate::output::render_step_outputs_line(step_outputs_run));
-    }
-
-    fn on_warning(&self, warning: &str) {
-        print_warning(warning);
     }
 }
 

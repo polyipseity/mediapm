@@ -175,6 +175,7 @@ async fn seed_payload(workspace: &Path, payload: Bytes) -> String {
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
     let runtime = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(cache_root.path().join("user-config")),
         ..MediaRuntimeStorage::default()
     };
     let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(workspace, runtime)
@@ -670,10 +671,10 @@ fn sync_exits_three_when_no_variant_has_a_producer() {
 }
 
 /// A failed workflow aborts the binary before materialization and prints the
-/// failed step detail (R53). The run exits non-zero and must not fall through
+/// failed step detail (R53). The run exits 1 and must not fall through
 /// to a materialization symptom.
 #[tokio::test]
-async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
+async fn sync_binary_prints_failed_step_detail_and_exits_one() {
     let workspace = workspace_with_failed_import_step().await;
     let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
 
@@ -690,14 +691,33 @@ async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
         describe("a failed workflow aborts before materialization (R53)", &output)
     );
     assert!(
-        stderr.contains("workflow failed before materialization"),
+        stderr.contains("before materialization"),
         "the error must make the R53 abort-before-materialization explicit: {stderr}"
     );
-    let step_detail = "workflow 'mediapm.media.failed-import-step' step \
-         '1.1/import/primary/ingest' failed: import kind='cas_hash' invalid hash 'x'";
     assert!(
-        stderr.contains(step_detail),
-        "the error must print the workflow, step id and error together: {stderr}"
+        stderr.contains("workflow 'mediapm.media.failed-import-step'"),
+        "the error must name the workflow: {stderr}"
+    );
+    assert!(
+        stderr.contains("step '1.1/import/primary/ingest' failed"),
+        "the error must name the failed step: {stderr}"
+    );
+    assert!(
+        stderr.contains("import kind='cas_hash' invalid hash 'x'"),
+        "the error must print the step error detail: {stderr}"
+    );
+    assert!(
+        !stderr.contains("workflow error:"),
+        "the conductor-emitted failure must not be wrapped in a duplicate workflow error chain: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Error:"),
+        "no raw debug Error output must leak into human output: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("step '1.1/import/primary/ingest' failed").count(),
+        1,
+        "the failed step detail must appear once (one conductor failure block): {stderr}"
     );
     assert!(
         !stderr.contains("no content hash, so its output cannot be written"),
@@ -722,16 +742,31 @@ fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
         describe("a failed workflow is an error", &output)
     );
     assert!(
-        stderr.contains("workflow failed before materialization"),
+        stderr.contains("before materialization"),
         "the error must make the R53 abort-before-materialization explicit: {stderr}"
     );
     assert!(
-        stderr.contains(
-            "workflow 'mediapm.media.exit-status-media' step \
-             '1.1/import/primary/ingest' failed:"
-        ),
+        stderr.contains("workflow 'mediapm.media.exit-status-media'"),
+        "{}",
+        describe("the workflow must be named in the error", &output)
+    );
+    assert!(
+        stderr.contains("step '1.1/import/primary/ingest' failed"),
         "{}",
         describe("the root-cause step failure must be named in the error", &output)
+    );
+    assert!(
+        !stderr.contains("workflow error:"),
+        "the conductor-emitted failure must not be wrapped in a duplicate workflow error chain: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Error:"),
+        "no raw debug Error output must leak into human output: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("step '1.1/import/primary/ingest' failed").count(),
+        1,
+        "the failed step detail must appear once (one conductor failure block): {stderr}"
     );
     assert!(
         !stderr.contains("has no content hash, so its output cannot be written"),

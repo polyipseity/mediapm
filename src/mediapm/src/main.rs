@@ -19,13 +19,10 @@ use mediapm::MediaPmService;
 #[cfg(feature = "cli")]
 use mediapm::ToolRecheck;
 #[cfg(feature = "cli")]
-use mediapm::config::user_config::{self, UserCacheOverrides};
+use mediapm::config::user_config::UserCacheOverrides;
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
-use mediapm::output::{
-    StatusIcon, format_report_block, print_error, print_hint, print_result,
-    print_summary_diagnostics, print_warning,
-};
+use mediapm::output::{StatusIcon, format_report_block, print_hint, print_result, print_warning};
 #[cfg(feature = "cli")]
 use mediapm::{
     MediaMetadataValue, MediaPmGlobalPaths, MediaPmPaths, MediaRuntimeStorage, MediaSourceSpec,
@@ -134,16 +131,52 @@ fn render_tool_sync_result_line(summary: &mediapm::ToolsSyncSummary) -> String {
 /// notice has one line shape across every command.
 fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
     println!("{}", render_tool_sync_result_line(summary));
-    print_summary_diagnostics(&summary.warnings, &[]);
+    let sink = mediapm_utils::report::StderrDiagnosticSink;
+    mediapm::output::emit_summary_diagnostics(&summary.warnings, &[], &sink);
+}
+
+fn print_anyhow_error(err: &anyhow::Error) {
+    use mediapm_utils::report::{
+        DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+    };
+    let sink = StderrDiagnosticSink;
+    if let Some(mpm) = err.downcast_ref::<mediapm::MediaPmError>() {
+        match mpm {
+            mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } => {
+                // Conductor already emitted the workflow failure block.
+                for diagnostic in diagnostics {
+                    match diagnostic.severity {
+                        mediapm_utils::report::DiagnosticSeverity::Warning => {
+                            sink.emit_warning(&diagnostic.render_warning_line());
+                        }
+                        mediapm_utils::report::DiagnosticSeverity::Error => {
+                            sink.emit_error(&diagnostic.render_error_block());
+                        }
+                    }
+                }
+            }
+            _ => {
+                sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+            }
+        }
+        return;
+    }
+    // Non-mediapm error: render as a flattened block, no raw `Error:` debug output.
+    sink.emit_error(&format_diagnostic_error_block(format!("{err:#}"), &[]));
 }
 
 fn main() {
     let worker = match std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(run) {
         Ok(worker) => worker,
         Err(err) => {
-            // A spawn failure is a process failure like any other: one shared
-            // error line, then exit 1, so the status agrees with the glyph.
-            print_error(format!("failed to spawn the mediapm worker thread: {err}"));
+            use mediapm_utils::report::{
+                DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+            };
+            let sink = StderrDiagnosticSink;
+            sink.emit_error(&format_diagnostic_error_block(
+                format!("failed to spawn the mediapm worker thread: {err}"),
+                &[],
+            ));
             std::process::exit(1);
         }
     };
@@ -160,7 +193,13 @@ fn run() {
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            print_error(format!("failed to build the mediapm tokio runtime: {err}"));
+            use mediapm_utils::report::{
+                DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+            };
+            StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(
+                format!("failed to build the mediapm tokio runtime: {err}"),
+                &[],
+            ));
             std::process::exit(1);
         }
     };
@@ -173,16 +212,20 @@ async fn async_main() {
         // The CLI body owns several service lifecycles, so its future is
         // deliberately heap-pinned rather than grown on this stack frame.
         if let Err(err) = Box::pin(main_cli()).await {
-            // One shared error line for every binary, then exit 1. Nothing is
-            // alive to drop by now, so skipping destructors loses no state.
-            print_error(format!("{err:#}"));
+            print_anyhow_error(&err);
             std::process::exit(1);
         }
     }
 
     #[cfg(not(feature = "cli"))]
     {
-        print_error("the mediapm binary requires the 'cli' feature");
+        use mediapm_utils::report::{
+            DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+        };
+        StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(
+            "the mediapm binary requires the 'cli' feature",
+            &[],
+        ));
         std::process::exit(1);
     }
 }
@@ -454,26 +497,36 @@ async fn main_cli() -> anyhow::Result<()> {
             // of the sync; the binary only maps the flags onto the options.
             let options = sync_library_options(
                 &args,
-                resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                resolve_cache_ttls(
+                    user_cache_overrides,
+                    cli_user_cache_dir.as_deref(),
+                    cli.user_config_dir.as_deref(),
+                )?,
             );
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
+                let diagnostic_sink = mediapm_utils::report::StderrDiagnosticSink;
                 let summary = service.sync_library_with_options(options).await?;
-                mediapm::output::print_sync_summary(&summary);
+                mediapm::output::print_sync_summary(&summary, &diagnostic_sink);
                 let status = match sync_exit_status(&summary) {
                     None => None,
                     // The `Δ` lines above are the warning, so only the status is
                     // left to add.
                     Some(EXIT_WARNING) => Some(EXIT_WARNING),
                     Some(status) => {
-                        print_error(format!(
-                            "sync did not produce everything the config asked for: \
-                             missing={} failed_steps={}",
-                            summary.materialize.missing, summary.workflow.failed
-                        ));
+                        mediapm_utils::report::DiagnosticSink::emit_error(
+                            &diagnostic_sink,
+                            &mediapm_utils::report::format_diagnostic_error_block(
+                                format!(
+                                    "sync did not produce everything the config asked for: missing={} failed_steps={}",
+                                    summary.materialize.missing, summary.workflow.failed
+                                ),
+                                &[],
+                            ),
+                        );
                         Some(status)
                     }
                 };
@@ -527,6 +580,7 @@ async fn main_cli() -> anyhow::Result<()> {
                             no_progress,
                             resolve_cache_ttls(
                                 user_cache_overrides,
+                                cli_user_cache_dir.as_deref(),
                                 cli.user_config_dir.as_deref(),
                             )?,
                         )
@@ -823,7 +877,11 @@ async fn main_cli() -> anyhow::Result<()> {
                     let status = global_tool_cache_status(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                        resolve_cache_ttls(
+                            user_cache_overrides,
+                            cli_user_cache_dir.as_deref(),
+                            cli.user_config_dir.as_deref(),
+                        )?,
                         &runtime,
                     )
                     .await?;
@@ -855,7 +913,11 @@ async fn main_cli() -> anyhow::Result<()> {
                     let summary = global_tool_cache_prune_expired(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                        resolve_cache_ttls(user_cache_overrides, cli.user_config_dir.as_deref())?,
+                        resolve_cache_ttls(
+                            user_cache_overrides,
+                            cli_user_cache_dir.as_deref(),
+                            cli.user_config_dir.as_deref(),
+                        )?,
                         &runtime,
                     )
                     .await?;
@@ -889,6 +951,10 @@ async fn main_cli() -> anyhow::Result<()> {
             passthrough_conductor(&args.args, &effective_paths).await
         }
         Command::Auth { offline, command } => {
+            ensure_auth_global_layout(
+                cli_user_cache_dir.as_deref(),
+                cli.user_config_dir.as_deref(),
+            )?;
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -927,7 +993,10 @@ async fn main_cli() -> anyhow::Result<()> {
                     Ok(())
                 }
                 Err(error) => {
-                    print_error(error);
+                    use mediapm_utils::report::{
+                        DiagnosticSink, StderrDiagnosticSink, format_diagnostic_error_block,
+                    };
+                    StderrDiagnosticSink.emit_error(&format_diagnostic_error_block(error, &[]));
                     // No service is alive in this arm, so exiting skips no required drop.
                     std::process::exit(1);
                 }
@@ -987,6 +1056,18 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
     steps
 }
 
+/// Ensures the global user-config/cache layout that the `auth` command needs
+/// before it touches auth state.
+fn ensure_auth_global_layout(
+    user_cache_dir_override: Option<&std::path::Path>,
+    user_config_dir_override: Option<&std::path::Path>,
+) -> anyhow::Result<mediapm::MediaPmGlobalPaths> {
+    mediapm::ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )
+}
+
 /// Resolves the user-scope cache timings and maps them onto the cache policy.
 ///
 /// `clap` has already ranked the CLI flag over the environment variable for
@@ -999,9 +1080,14 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 /// decoded, or generated.
 fn resolve_cache_ttls(
     overrides: UserCacheOverrides,
+    user_cache_dir_override: Option<&std::path::Path>,
     user_config_dir_override: Option<&std::path::Path>,
 ) -> anyhow::Result<mediapm::CacheTtls> {
-    let document = user_config::load_user_config_with(user_config_dir_override)?;
+    let paths = mediapm::ensure_global_directory_layout_with_overrides(
+        user_cache_dir_override,
+        user_config_dir_override,
+    )?;
+    let document = mediapm::config::user_config::load_user_config_at(&paths.user_config_file())?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
 
@@ -1025,6 +1111,7 @@ fn sync_library_options(
         repin_tools: args.repin_tools,
         steps: sync_steps(&args.only),
         phase_timeouts: mediapm::SyncPhaseTimeouts::default(),
+        diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
     }
 }
 
@@ -1212,9 +1299,24 @@ fn media_tool_media_tagger_options(
         musicbrainz_endpoint: args.musicbrainz_endpoint,
         caa_endpoint: args.caa_endpoint,
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
-        cache_index_schema_file: paths.schema_export_dir.as_ref().map(|schema_dir| {
-            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
-        }),
+        cache_index_schema_file: args
+            .cache_index_schema_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE").and_then(|value| {
+                    let value = std::path::PathBuf::from(value);
+                    let text = value.to_string_lossy();
+                    (!text.trim().is_empty()).then_some(value)
+                })
+            })
+            .or_else(|| {
+                paths.schema_export_dir.as_ref().map(|schema_dir| {
+                    schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+                })
+            }),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
         use_cache: args.use_cache,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::parse(&args.write_tags)
@@ -2289,6 +2391,93 @@ mod tests {
         assert_eq!(explicit_options.auth_file.as_deref(), Some(explicit_paths.auth_file.as_path()));
     }
 
+    /// Regression: the workflow passes `--cache-index-schema-file` to the
+    /// sandbox media-tagger binary; the CLI must accept it (previously exit 2:
+    /// "unexpected argument '--cache-index-schema-file' found").
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_accepts_cache_index_schema_file_flag() {
+        let args = parse_media_tagger_args(&[
+            "--cache-index-schema-file",
+            "/tmp/cache-media-tagger-network-index/v1.schema.json",
+        ])
+        .expect("--cache-index-schema-file must parse (regression: unexpected argument exit 2)");
+        assert_eq!(
+            args.cache_index_schema_file.as_deref(),
+            Some("/tmp/cache-media-tagger-network-index/v1.schema.json")
+        );
+    }
+
+    /// Direct route precedence: explicit --cache-index-schema-file flag wins over
+    /// `MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE` env and over the default exported
+    /// schema path.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn tool_media_tagger_cache_index_schema_file_precedence() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = super::resolve_effective_paths_for_root(
+            dir.path(),
+            &super::MediaRuntimeStorage::default(),
+        );
+        let default_path = paths.schema_export_dir.as_ref().map(|schema_dir| {
+            schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
+        });
+
+        // Env wins over default when flag is absent.
+        let env_guard = unsafe {
+            SecretEnvGuard::set(
+                "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE",
+                "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json",
+            )
+        };
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[]).expect("baseline args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            Some(std::path::Path::new(
+                "/tmp/from-env/cache-media-tagger-network-index/v1.schema.json"
+            )),
+            "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE env must win over default when flag is absent"
+        );
+
+        // Explicit flag wins over env.
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[
+                "--cache-index-schema-file",
+                "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json",
+            ])
+            .expect("flag args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            Some(std::path::Path::new(
+                "/tmp/from-flag/cache-media-tagger-network-index/v1.schema.json"
+            )),
+            "explicit --cache-index-schema-file flag must win over env"
+        );
+        drop(env_guard);
+
+        // Default exported schema path when flag and env are absent.
+        let _unset = unsafe { SecretEnvGuard::removed("MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE") };
+        let options = super::media_tool_media_tagger_options(
+            parse_media_tagger_args(&[]).expect("baseline args parse"),
+            &paths,
+        )
+        .expect("options");
+        assert_eq!(
+            options.cache_index_schema_file.as_deref(),
+            default_path.as_deref(),
+            "default exported cache-media-tagger-network-index/v1.schema.json path must be used when flag and env are absent"
+        );
+    }
+
     /// Protects the CLI contract that a media-tagger boolean option accepts
     /// an explicit `false` value in both `--flag false` and `--flag=false`
     /// spellings — the workflow renders these as value pairs, and a parse
@@ -2403,6 +2592,7 @@ mod tests {
             steps: vec![],
             step_outputs_dirs: vec![],
             warnings: vec![],
+            conductor_warnings: vec![],
         }
     }
 
@@ -2525,8 +2715,8 @@ mod tests {
         let helper_end = source[helper_start..].find("\n}\n").expect("the helper's end");
         let helper = &source[helper_start..helper_start + helper_end + 2];
         assert!(
-            helper.contains("print_summary_diagnostics(&summary.warnings, &[])"),
-            "the printer must use the shared renderer: {helper}"
+            helper.contains("emit_summary_diagnostics(&summary.warnings, &[], &sink)"),
+            "the printer must use the shared sink renderer: {helper}"
         );
     }
 
@@ -3020,5 +3210,86 @@ mod tests {
             Some(std::path::Path::new("/tmp/config.json")),
             "the parsed value must be the directory the caller named"
         );
+    }
+
+    /// Sync/startup TTL resolution ensures user config + cache schema dirs via the
+    /// real code path (not by calling ensure directly in the test).
+    #[test]
+    fn resolve_cache_ttls_ensures_user_config_and_cache_schema_dirs() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        let ttls = super::resolve_cache_ttls(
+            mediapm::config::user_config::UserCacheOverrides::default(),
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("resolve cache ttls");
+
+        assert_eq!(ttls, mediapm::CacheTtls::default());
+        assert!(config_dir.join("config.json").is_file());
+        assert!(config_dir.join("schemas/user-config/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
+    }
+
+    /// CLI/env-style overrides win over values from a seeded user config file.
+    #[test]
+    fn resolve_cache_ttls_applies_overrides_over_seeded_config() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::write(
+            config_dir.join("config.json"),
+            r#"{"$schema":"schemas/user-config/v1.schema.json","version":1,"user_cache_entry_ttl_seconds":42,"user_tool_content_cache_ttl_seconds":111,"user_tool_metadata_cache_ttl_seconds":222,"user_cache_prune_interval_seconds":333}
+"#,
+        )
+        .expect("seed config");
+
+        let ttls = super::resolve_cache_ttls(
+            mediapm::config::user_config::UserCacheOverrides {
+                cache_entry_ttl_seconds: Some(7),
+                tool_content_cache_ttl_seconds: None,
+                tool_metadata_cache_ttl_seconds: Some(99),
+                cache_prune_interval_seconds: None,
+            },
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("resolve cache ttls");
+
+        assert_eq!(
+            ttls,
+            mediapm::CacheTtls::from(mediapm::config::user_config::UserCacheTimings {
+                cache_entry_ttl_seconds: 7,
+                tool_content_cache_ttl_seconds: 111,
+                tool_metadata_cache_ttl_seconds: 99,
+                cache_prune_interval_seconds: 333,
+            })
+        );
+    }
+
+    /// The auth command's global-layout ensure creates the user config and
+    /// cache schema dirs it relies on before touching auth state.
+    #[test]
+    fn auth_command_ensures_global_directory_layout() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cache_root = dir.path().join("cache-root");
+        let config_dir = dir.path().join("config");
+
+        let paths = super::ensure_auth_global_layout(
+            Some(cache_root.as_path()),
+            Some(config_dir.as_path()),
+        )
+        .expect("auth global layout ensure");
+
+        assert_eq!(paths.user_cache_dir, cache_root);
+        assert_eq!(paths.user_config_dir, config_dir);
+        assert!(config_dir.join("config.json").is_file());
+        assert!(config_dir.join("schemas/user-config/v1.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tools/v2.schema.json").is_file());
+        assert!(cache_root.join("schemas/user-cache-tool-metadata/v2.schema.json").is_file());
     }
 }

@@ -896,12 +896,13 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     )]);
     let tracker = RecordingProgressTracker::new();
 
-    let runtime = runtime_with(
+    let mut runtime = runtime_with(
         TEST_SECRET_POLICY,
         PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         crate::config::RuntimeStepOutputConfig::default(),
     );
+    runtime.user_config_dir_override = Some(cache_root_tmp.path().join("user-config"));
     let result = reconcile_desired_tools_until(
         workspace_cas,
         &paths,

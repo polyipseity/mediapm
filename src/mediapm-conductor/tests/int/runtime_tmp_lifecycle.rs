@@ -389,9 +389,10 @@ async fn runtime_tmp_removed_when_an_executable_step_times_out() {
 
     let outcome = test.conductor().run_workflow("default", RunWorkflowOptions::default()).await;
     let timeout_seen = match &outcome {
-        Ok(summary) => {
-            summary.failed_step_details.iter().any(|detail| detail.error.contains("timed out"))
-        }
+        Ok(summary) => summary
+            .failed_step_details
+            .iter()
+            .any(|detail| detail.failure.to_string().contains("timed out")),
         Err(error) => error.to_string().contains("timed out"),
     };
     assert!(timeout_seen, "the sleeping step must hit the watchdog timeout: {outcome:?}");

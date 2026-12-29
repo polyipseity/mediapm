@@ -1,24 +1,34 @@
 ---
-description: "Use when formatting CLI output in mediapm crates."
-name: "CLI output"
-applyTo: "src/**/*.rs, src/**/AGENTS.md"
+description: "Use when changing CLI or example console output, progress rendering, or workflow warning text."
+name: "CLI Output"
+applyTo: "src/**/main.rs,src/**/args.rs,src/mediapm-conductor/src/cli.rs,src/**/output/**/*.rs,src/**/progress.rs,src/mediapm-utils/src/report.rs,src/mediapm/examples/**/*.rs,tests/scripts/output_vocabulary.rs"
 ---
 
 # CLI output
 
-`mediapm_utils::report` owns every human glyph, prefix, spacing, style, stream, and block shape in the three CLIs, and their example framing. Never hand-write `→`, `Δ`, `✓`, `✗`, `–`, `─`, `Example:`, `warning:`, `error:`, indent, or ANSI escapes.
+## Vocabulary
 
-- Result (stdout): `{icon} {op}    {k}={v}`; `✓` did work, `–` nothing to do, `Δ` warnings, `✗` shortfall wins.
-- State (stdout): icon plus `<Subject>: <state>`; service lists sort by label unless a documented order applies.
-- Note: `→ {message}` at column 0, stdout in a report, stderr as guidance. Human labels are lowercase except proper nouns, identifiers, paths, and quoted data.
-- Warning/error (stderr): `Δ {message}` / `✗ {message}`.
-- Report block (stdout): `<subject>:` then `<key>: <value>`, nested deeper.
+- Success: `✓ ...` / `ok ...` (`ok ...` for low-level status only). Failure: `✗ ...` / `error: ...`. Warning: `Δ ...` / `warning: ...`. Progress: `· ...`. Also allowed: `Error:`, `Warning:`, `Usage:`.
+- No emoji/unicode pictographs. Keep low-level phase/transport labels unchanged unless the contract requires.
 
-Report to stdout, diagnostics to stderr. Machine output is raw: CAS `put`/`get`, `tool list` TSV, `--json`, `state compile`, completions, passthrough. A top-level failure prints `✗`, exits 1; status matches glyph (`sync` warnings 3, incomplete library 4).
+## Shared rendering
 
-Counters: one shape, no derived or always-zero counter, past-tense outcomes. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints a `→ step outputs: <dir>` note before each run; an export failure is a `Δ` warning.
+- `mediapm-utils::report` owns plain rendering primitives and `DiagnosticSink` (injected `warning`/`error` blocks). No direct `eprintln!` in library code; CLI/demo entrypoints render.
+- Warnings: one line `Δ {headline}`. Errors: `✗ {headline}` + indented detail lines (two spaces per depth). Preserve actionable context (step/phase/tool/ids/paths/stderr excerpts) in details.
 
-- Fetch progress: provider-reported measured total is authoritative; opening hint is a seed. Final row reconciles `actual/actual` (e.g. `6.5M/6.5M`), never a max-clamped hint denominator; clamp only fill within current total.
-- Truncation keeps variant prefix (`video_untagg`) and media id/name tail; bracketed labels stay balanced. Test rendered bracketed final form.
+## Ownership
 
-`tests/scripts/output_vocabulary.rs` enforces it.
+- Conductor owns workflow/step diagnostics (step-output allocation warnings, step process failure/blocking chains) and renders them through injected sink.
+- Mediapm owns tool-sync/materialization/config/service diagnostics and renders them.
+- Shared utility is formatting/sink/types only; ownership stays separate.
+- `SyncSummary.warnings` = mediapm-owned; `SyncSummary.conductor_warnings` = conductor-owned (retained, rendered by conductor). Sync report `version` is 10.
+
+## Emission rules
+
+- Emit one primary diagnostic block for one failure. Conductor step failure is rendered once; mediapm must not duplicate the same block (for `WorkflowFailureReported`, keep library error chain + mediapm-owned secondary diagnostics only).
+- Process-exit failures keep headline + preserved stderr/details (trimmed; no fake chain). Warning/failure channel follows severity (not stream origin).
+
+## Exit/status
+
+- Keep exit codes stable: sync warnings => exit 3; unresolved library failure => exit 4; workflow/tooling/preflight failure => exit 1.
+- Top-level CLI errors print block before exit. Do not regress warning-vs-error precedence.

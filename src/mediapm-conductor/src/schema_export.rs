@@ -68,10 +68,7 @@ fn write_contract_file(path: &Path, source: &str) -> Result<(), ConductorError> 
             source: source_err,
         })?;
     }
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source_err| {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source_err| {
         ConductorError::Io {
             operation: "writing schema file".to_string(),
             path: path.to_path_buf(),
@@ -273,10 +270,7 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
         ConductorError::Internal(format!("failed to encode JSON schema: {error}"))
     })?;
     bytes.push(b'\n');
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| ConductorError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| ConductorError::Io {
         operation: "writing json schema".to_string(),
         path: path.to_path_buf(),
         source,

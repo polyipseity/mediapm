@@ -26,7 +26,8 @@ use mediapm_cas::{
     CasApi, CasConvergenceApi, CasMaintenanceApi, ConfiguredCas, ConstraintApi, FileSystemCas, Hash,
 };
 use mediapm_utils::report::{
-    StatusIcon, format_note_line, format_report_block, format_result_line, print_warning,
+    StatusIcon, StderrDiagnosticSink, format_note_line, format_report_block, format_result_line,
+    print_warning,
 };
 use tokio::sync::OnceCell;
 
@@ -328,18 +329,13 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     // starts: the line names the exact directory, and the same note formatter
     // and wording are used by the mediapm sync. An allocation failure is
     // carried into the run as a request it must not retry, so the folder is
-    // never exported into unannounced; the summary prints it as a warning
-    // instead of aborting the run.
-    let (step_outputs_request, step_outputs_warning) = match conductor.prepare_step_outputs_run() {
+    // never exported into unannounced; the conductor emits the warning.
+    let step_outputs_request = match conductor.prepare_step_outputs_run() {
         Ok(run) => {
             println!("{}", format_note_line(crate::outputs::step_outputs_line(run.dir())));
-            (StepOutputsRequest::Prepared(Box::new(run)), None)
+            StepOutputsRequest::Prepared(Box::new(run))
         }
-        Err(error) => {
-            let request = StepOutputsRequest::Failed(error.to_string());
-            let warning = request.failure_warning();
-            (request, warning)
-        }
+        Err(error) => StepOutputsRequest::Failed(error.to_string()),
     };
 
     // The terminal owns the draw target for the workflow screen, so it must
@@ -364,28 +360,22 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         resolved_config: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
+        diagnostic_sink: Some(Arc::new(StderrDiagnosticSink)),
+        failure_context: None,
     };
     let summary = match conductor.run_workflow(workflow_name, options).await {
         Ok(summary) => summary,
         Err(error) => {
-            // The summary is the only renderer of a successful run's warnings,
-            // and a failed run has none: print the caller's step-outputs
-            // failure here instead of letting it vanish with the error. Both
-            // progress owners are released first so the line lands on a
-            // settled stderr rather than under a live screen.
+            // Conductor-owned warnings/failures were already emitted through
+            // the sink. Release the progress owners before returning so the
+            // caller renders the top-level error on a settled screen.
             drop(group);
             drop(terminal);
-            if let Some(warning) = step_outputs_warning {
-                print_warning(warning);
-            }
             return Err(error);
         }
     };
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
-    for warning in &summary.warnings {
-        print_warning(warning);
-    }
     if let Some(code) = workflow_run_exit_code(&summary) {
         // `process::exit` runs no destructors, so release the two progress
         // owners explicitly instead of leaving their `Drop` to the exit.
@@ -1644,6 +1634,16 @@ mod tests {
         assert_eq!(workflow_run_exit_code(&work), None, "a successful run exits 0");
         let cached = RunSummary { cached_steps: 5, ..RunSummary::default() };
         assert_eq!(workflow_run_exit_code(&cached), None, "a cache-only run exits 0");
+    }
+
+    #[test]
+    fn top_level_cmd_error_renders_as_diagnostic_block() {
+        let err = crate::error::ConductorError::Workflow("unknown workflow 'nope'".to_owned());
+        let rendered = crate::diagnostics::render_error_diagnostic_block(&err, None);
+        assert_eq!(
+            console::strip_ansi_codes(&rendered).into_owned(),
+            "✗ conductor error\n  unknown workflow 'nope'"
+        );
     }
 
     /// Both CLIs print the CAS convergence blocks from the one CAS-owned

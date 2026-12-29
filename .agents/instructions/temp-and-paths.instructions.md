@@ -1,61 +1,42 @@
 ---
-description: "Use for temp dirs, isolation, paths and janitor behavior."
-name: "Temp, paths, and isolation"
-applyTo: "src/**/*.rs, scripts/**"
+description: "Use when changing temp-dir allocation, env-driven paths, runtime config/cache layout, or path selection rules."
+name: "Temp and Paths"
+applyTo: "src/**/paths.rs,src/**/temp.rs,src/mediapm-cas/src/storage/file_system.rs,src/mediapm-conductor/src/{maintenance,step_outputs}.rs,src/mediapm/src/{global,service,materializer/**,provisioning/**,tools/**}.rs,scripts/clean-mediapm-temp.*"
 ---
 
-# Temp, paths, and isolation
+# Temp and path rules
 
-Spec for mediapm temp roots, isolation, and `MediaPmPaths`. Helpers/prefix: `src/mediapm-utils/src/temp.rs`; example env: `src/mediapm/src/example_isolation.rs`.
+Use these rules for temp-dir allocation and path selection.
 
-## Temp contract
+## Ownership boundary
 
-All mediapm temp roots use `mediapm-{role}-{unique}`. `MEDIAPM_TEMP_PREFIX = "mediapm-"` only in `src/mediapm-utils/src/temp.rs`.
+`mediapm_utils::temp` is the only temp owner. `ManagedTempDir` + `temp_path`/`temp_dir`/`fallback_temp_dir`; constructors take `prefix` (+ optional `root` for role roots). `create_unique_dir` takes `(root, prefix, delete_on_drop) -> (PathBuf, Option<ManagedTempDir>)`; cleanup failures are best-effort warn.
 
-| Role | Helper | Use |
-| --- | --- | --- |
-| output | `output_dir()` | Example/test roots |
-| cache | `cache_dir()` | Hermetic user cache |
-| runtime | `runtime_dir_for_workspace(root)` | Conductor tmp root, stable 16-hex workspace hash |
+## Runtime config dir rule
 
-Roots are RAII `ManagedTempDir`, bound for their scope; a helper creating a store under a lazy root returns the owner. Runtime roots are lazy and removed on every `run_workflow` exit (success, failure, early error); SIGKILL/crash leaves them to the janitor.
+- Create runtime/config dirs at point of use (root, config export, conductor, per-domain, tool-cache entries), not eagerly.
+- User config/cache dirs auto-created at point of use (`global init/path` resolution, cache/auth, service startup). Default cache root `<OS cache dir>/mediapm` (legacy `<OS cache dir>/mediapm/cache/` migration-only). Default config root `<OS config dir>/mediapm`.
+- `global path` reports only `user_cache_dir` and `user_config_dir` (sorted). No schema/config file path fields.
+- User-scope schemas: `schemas/<schema-id>/vN.schema.json` (`user-config` in config dir; `user-cache-tools`/`user-cache-tool-metadata` in cache dir). Data refs are relative (`schemas/user-config/v1.schema.json`, `schemas/user-cache-tools/v2.schema.json`, `schemas/user-cache-tool-metadata/v2.schema.json`).
+- `global clear --yes` removes mediapm-owned cache data, recreates empty cache layout + cache schema files, preserves `<user config dir>/config.json`.
+- Sync creates config dirs only for selected/enabled tools and phases that can produce them.
+- Provisioned-tool layout: one deterministic leaf path, required dirs `[tool_dir]` (`config/<tool-id>/`), no extra roots. `FfmpegLayout` -> `config/tools/ffmpeg/bin/`; `MediainfoLayout` -> `config/tools/mediainfo/bin/` on Unix else flat package dir; `MediaTaggerLayout` -> `config/tools/media-tagger/`.
+- Exported JSON Schemas live under `src/mediapm/.mediapm/config/` via `mediapm::export_config_contracts` (conductor export + mediapm-owned artifacts). `cargo --locked test*` exports by default unless `MEDIAPM_SKIP_CONFIG_EXPORT=1`; non-`test*` nextest flows run `cargo --locked export-config` first. Deterministic, banner preserved, write only on byte change. User-dir schema export/cleanup is separate (config-schema-catalog).
 
-- Role helpers only: no bare `tempfile::tempdir()`/`TempDir::new()`, including tests; prefix-capable constructors are role helpers and `tempfile::Builder::new().prefix(...)` in `temp.rs`. No `OnceLock<ManagedTempDir>` for workspace dirs.
+## Helper and allocation rules
+
+- Temp dir/file: `temp_dir`/`temp_path`/`fallback_temp_dir`. Config/cache/dir paths: no temp helper. Helpers only inside `mediapm_utils::temp`/`mediapm_utils::fs`.
+- OS-backed dir: `fallback_temp_dir(role)`. Unique owned dir: `create_unique_dir(root,prefix,delete_on_drop)`. Persistent non-temp: `PathBuf`/`ensure_dir_exists`.
+- Role prefixes: `mediapm-conductor-runtime-`, `mediapm-conductor-output-<id>-`, `mediapm-conductor-payload-<id>-`, `mediapm-conductor-generated-<step-id>-`, `mediapm-materialization-*`, `mediapm-tool-fs-`, `mediapm-tool-download-`, `mediapm-tool-archive-`, `mediapm-tool-image-`, `mediapm-cas-*`, `mediapm-import-*`, `mediapm-export-*`.
+- `mediapm-output-<id>` is a boundary: durable until consumer finishes. `workspace_output_roots()` classifies durable workspace output roots (`examples/outputs/*`) and excludes ignored scratch.
+- No `into_path`/`keep` leaks; no raw temp remove. `ensure_safe_path` before delete. No second temp implementation.
+
+Roots are RAII `ManagedTempDir` bound to scope. Conductor runtime roots are lazy and removed on every `run_workflow` exit; SIGKILL/crash leaves janitor cleanup.
 
 ## CAS temp root removal
 
-A `mediapm-output-*` root holding a CAS store may be removed once the last `FileSystemCas` drops: its `Drop` cancels the WAL consumer and closes the mutation gate (`mediapm_cas::io_gate`), so `create_dir_all` cannot resurrect the tree; the conductor uses `DirGate` likewise at its runtime root. Lease directory-entry ops (create, write-plus-rename) through `CasIoGate::run`, never across `.await` (`close` can deadlock on `current_thread`); open-handle I/O needs none. Tests: `FileCasFixture` drops the store before its `ManagedTempDir`, never rely on tuple order.
+`mediapm-output-*` roots may be removed once last `FileSystemCas` drops (`Drop` cancels WAL consumer, closes mutation gate). `DirGate` same for conductor runtime root. Lease create/write-rename through `CasIoGate::run`, never across `.await`.
 
-## Janitor contract
+## Janitor
 
-Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` (sh; `/tmp` unset) or `[System.IO.Path]::GetTempPath()` (ps1), overridable only by `--root`, never env. Sweep depth-1 `mediapm-*` only, never `<os-cache>/mediapm/cache/`.
-
-- `--dry-run`: `would remove:` lines + count, exit 0. Real run probes first; surviving probe -> stderr + exit 1, no removals. Else clears readonly (30 tries, 100 ms in `.ps1`; `.sh` no retry), prints `removed:` lines + count; survivor -> `failed to remove: <path>`, continue, exit 1 with count.
-- No matches: `no mediapm temp directories found`, exit 0. Unknown arg/bad root: stderr, exit 1.
-- Self-match: seed in nested `scope` under a `mediapm-` sandbox, pass via `--root` (or child `TMPDIR`). Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
-
-## Gates and authoring
-
-Test-runner `test` order: docs-budget gate (not test), nextest, Picard, tempdir, janitor. `docs_budget.rs` counts `.agents/instructions/**/*.md`, root `AGENTS.md`, `src/**/AGENTS.md`; >95k info, >99k warn/exit 0, >100k err/exit 1. Non-zero nextest skips post-suite gates.
-
-- Readonly trees need `remove_dir_all_with_retry` (plain `remove_dir_all` fails on readonly; also `ManagedTempDir` drop).
-
-## Env overrides and isolation
-
-`MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and is never cleaned.
-
-- `IsolatedExampleRoots::with_cache()`/`output_only()` hold process env lock for guard lifetime (`parking_lot::ReentrantMutex`, nested on one thread ok). Guards drop in reverse order, never across threads. Direct env mutation needs `lock_process_env()`; so do tests assuming default env.
-- Integration: `output_dir() + cache_dir() + user_cache_dir_override` (+ `user_config_dir_override` when isolating user config); no real OS/canonical output roots. Spawned binary: `--user-cache-dir <cache_dir> --user-config-dir <config_dir>`, strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache (`dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows).
-- Share-violation fallbacks keep `isolated_output_dir()` alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots`.
-
-## Paths layout
-
-`MediaPmPaths` (`src/mediapm/src/paths.rs`) has exactly 15 fields: `root_dir`; `runtime_root` `{root_dir}/.mediapm/`; docs `mediapm_ncl`, `conductor_user_ncl`, `conductor_generated_ncl` (`{root_dir}/...`), `mediapm_state_json`, `conductor_state_config`, `env_file`, `env_generated_file`, `auth_file` (`{runtime_root}/...`, auth file is `auth.json`); dirs `conductor_tmp_dir` `$TMPDIR/mediapm-runtime-{16hex}/`, `conductor_schema_dir` `{runtime_root}/config/conductor/`, `schema_export_dir` `Some({runtime_root}/config/mediapm/)`, `tools_dir` `{runtime_root}/tools/`; `hierarchy_root_dir` `{root_dir}`.
-
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`), derived from `runtime_root` with no overrides. Step outputs are conductor-owned under `paths.step_outputs`; each run announces `→ step outputs: <dir>` before start. `runtime.step_outputs` (`enabled`, `retention_seconds`; null = never expire) controls writing/pruning.
-
-Every explicit relative path resolves against the outermost Nickel config file's directory; omitted defaults are computed from the resolved layout. `MediaPmPathOverrides::mediapm_schema_dir` (`Option<Option<PathBuf>>`): unset exports to `{runtime_root}/config/mediapm/`, `Some(None)` disables, `Some(Some(path))` overrides. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`) against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
-
-- `conductor_tmp_dir` is under OS temp, not `runtime_root`; per-step sandboxes `{conductor_tmp_dir}/sandbox/` are removed after each `run_workflow`. `tools_dir` is always under `runtime_root`.
-- Export dirs hold Nickel sources (byte for byte) and JSON schemas (`vN.schema.json`, flat hyphenated type dirs, all readable versions; historical on-disk formats schema-only, no reader/renumber); `schema_export_dir: None` skips mediapm.
-- `.env.example` is machine-managed beside `env_file`, regenerated on construction/refresh; not a `MediaPmPaths` field.
+Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Root defaults to `$TMPDIR` or `[System.IO.Path]::GetTempPath()`; overridable only by `--root`. Sweep depth-1 `mediapm-*` only; never legacy `<os-cache>/mediapm/cache/` (migration-only). Dry-run lists `would remove:`; real run probes first, clears readonly best-effort, removes, reports survivors. Unknown arg/bad root => stderr exit 1.

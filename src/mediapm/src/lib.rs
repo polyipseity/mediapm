@@ -25,6 +25,8 @@ pub mod config;
 /// Golden demo hierarchy layout contract (examples + tests).
 #[doc(hidden)]
 pub mod demo_hierarchy_spec;
+/// Typed mediapm-owned diagnostics.
+pub mod diagnostics;
 pub mod env_registry;
 mod error;
 /// Example and test temp isolation (`MEDIAPM_EXAMPLE_*` env overrides, fallback roots, cleanup).
@@ -102,9 +104,8 @@ pub use config::{
 };
 pub use error::MediaPmError;
 pub use global::{
-    CacheTtls, CacheTtlsFromUserTimings, GlobalToolCachePruneSummary, GlobalToolCacheStatus,
-    MEDIAPM_GIT_HASH, MediaPmGlobalPaths, ensure_global_directory_layout,
-    ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
+    CacheTtls, GlobalToolCachePruneSummary, GlobalToolCacheStatus, MEDIAPM_GIT_HASH,
+    MediaPmGlobalPaths, ensure_global_directory_layout_with_overrides, global_tool_cache_clear,
     global_tool_cache_prune_expired, global_tool_cache_status,
 };
 pub use materializer::MaterializeReport;
@@ -141,8 +142,9 @@ pub struct MediaPackage {
 /// when a counter's meaning changes. Version 8 is the file-count meaning of the
 /// materialization counters: they used to count hierarchy entries, and a
 /// folder entry is one entry that writes many files. Version 9 adds measured
-/// per-phase elapsed time to the report and phase summaries.
-pub const SYNC_REPORT_VERSION: u32 = 9;
+/// per-phase elapsed time to the report and phase summaries. Version 10
+/// separates conductor-owned workflow warnings from mediapm-owned warnings.
+pub const SYNC_REPORT_VERSION: u32 = 10;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -270,9 +272,14 @@ pub struct SyncSummary {
     /// one readable file per text output plus a manifest that names every
     /// captured output by CAS hash.
     pub step_outputs_dirs: Vec<PathBuf>,
-    /// Warnings surfaced during sync, one `Δ` line each. A run that carries
-    /// warnings and nothing worse is a warning, not an error.
+    /// Mediapm-owned warnings surfaced during sync, one `Δ` line each. A run
+    /// that carries warnings and nothing worse is a warning, not an error.
     pub warnings: Vec<String>,
+    /// Conductor-owned workflow warnings retained for library/JSON consumers.
+    ///
+    /// These are emitted once through the conductor diagnostic sink during the
+    /// run and are not rendered again by mediapm summary rendering.
+    pub conductor_warnings: Vec<String>,
 }
 
 /// Aggregate result of the managed-workflow phase.
@@ -291,8 +298,9 @@ pub struct WorkflowSyncSummary {
     pub blocked_steps: usize,
     /// Non-fatal workflow findings, one `Δ` line each at the phase printer.
     pub warnings: Vec<String>,
-    /// Terminal step failures, one `✗` line each at the phase printer. A
-    /// detail here also reaches the final [`SyncSummary::warnings`].
+    /// Terminal step failures, one `✗` line each at the phase printer. On a
+    /// workflow failure these details are preserved in the phase report and in
+    /// [`MediaPmError::WorkflowFailureReported`]'s library-chain message.
     pub errors: Vec<String>,
     /// Wall-clock time the workflow phase took.
     pub elapsed: Duration,
@@ -652,10 +660,7 @@ fn write_json_schema_file(path: &Path, value: &serde_json::Value) -> Result<(), 
         MediaPmError::Workflow(format!("failed to encode JSON schema: {error}"))
     })?;
     bytes.push(b'\n');
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|error| MediaPmError::Io {
         operation: "write json schema".to_string(),
         path: path.to_path_buf(),
         source: error,
@@ -883,10 +888,7 @@ fn write_contract_file(path: &Path, source: &str) -> Result<(), MediaPmError> {
             source: error,
         })?;
     }
-    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|error| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|error| MediaPmError::Io {
         operation: "write contract source".to_string(),
         path: path.to_path_buf(),
         source: error,
@@ -1249,6 +1251,10 @@ pub fn merge_platform_inherited_env_vars(
 /// caller already merged the generated document: the conductor enforces the
 /// deadline, fills a prepared folder instead of allocating a second one, and
 /// reuses the resolved config instead of re-reading it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards distinct optional runtime wiring channels into RunWorkflowOptions"
+)]
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
@@ -1256,6 +1262,8 @@ pub(crate) fn conductor_run_workflow_options(
     step_outputs_request: mediapm_conductor::StepOutputsRequest,
     decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
     resolved_config: Option<Box<mediapm_conductor::api::ResolvedWorkflowConfig>>,
+    diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
+    failure_context: Option<mediapm_conductor::diagnostics::WorkflowFailureContext>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
@@ -1265,6 +1273,8 @@ pub(crate) fn conductor_run_workflow_options(
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),
+        diagnostic_sink,
+        failure_context,
         ..mediapm_conductor::RunWorkflowOptions::default()
     }
 }
@@ -2174,13 +2184,12 @@ mod tests {
     ///
     /// A report is a persisted artifact read by machines, so the number is
     /// pinned rather than compared to itself: a counter whose meaning changes
-    /// without a bump would let an old report parse as a current one. Version 9
-    /// added wall-clock `elapsed` durations to the tool, workflow, and
-    /// materialization phase summaries.
+    /// without a bump would let an old report parse as a current one. Version 10
+    /// separates conductor-owned workflow warnings from mediapm-owned warnings.
     #[test]
     fn sync_report_version_is_pinned() {
         assert_eq!(
-            SYNC_REPORT_VERSION, 9,
+            SYNC_REPORT_VERSION, 10,
             "bump this pin with the version when the report shape or a counter's meaning changes"
         );
     }

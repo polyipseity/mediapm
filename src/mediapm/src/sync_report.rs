@@ -84,15 +84,6 @@ pub trait SyncPhaseObserver: Send + Sync {
     /// `→ step outputs: <dir>` note line, and a library observer is not forced
     /// to write to stdout.
     fn on_workflow_run_start(&self, _step_outputs_run: &Path) {}
-
-    /// Called for a warning the sync owes the caller outside a phase report.
-    ///
-    /// A run that fails returns no summary, and the summary is where a
-    /// successful sync renders its warnings, so this carries the warnings that
-    /// would otherwise be lost with the error. Rendering is the observer's job
-    /// here too: the default does nothing, and the CLI observer prints the
-    /// shared `Δ` warning line.
-    fn on_warning(&self, _warning: &str) {}
 }
 
 /// Outcome of one sync phase, delivered to a [`SyncPhaseObserver`].
@@ -213,6 +204,10 @@ pub struct SyncLibraryOptions {
     pub cache_ttls: CacheTtls,
     /// Receives one report per completed phase, in execution order.
     pub observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
+    /// Receives rendered diagnostics emitted by mediapm/conductor during sync.
+    ///
+    /// `None` means no printing.
+    pub diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
 }
 
 /// Progress plumbing overrides for a library sync.

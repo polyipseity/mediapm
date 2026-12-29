@@ -998,12 +998,11 @@ async fn generate_demo_outputs_body(
     }
 
     let maybe_summary = if run_sync {
-        let options = mediapm::SyncLibraryOptions { ..Default::default() };
-        // The observer is the CLI boundary's phase hook; it renders no text,
-        // because the run summary owns the step lines.
+        let diagnostic_sink = std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
         let options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
-            ..options
+            diagnostic_sink: Some(diagnostic_sink.clone()),
+            ..Default::default()
         };
         Some({
             let started = std::time::Instant::now();
@@ -1017,7 +1016,7 @@ async fn generate_demo_outputs_body(
                     ))
                 );
             }
-            mediapm::output::print_sync_summary(&summary);
+            mediapm::output::print_sync_summary(&summary, diagnostic_sink.as_ref());
             summary
         })
     } else {
@@ -1034,8 +1033,10 @@ async fn generate_demo_outputs_body(
     // claiming it, and the run refuses to finish if the re-run did work.
     if maybe_summary.is_some() {
         print_lines(&[format_rule("second sync (idempotency)")]);
+        let diagnostic_sink = std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
         let second_options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
+            diagnostic_sink: Some(diagnostic_sink.clone()),
             ..Default::default()
         };
         let started = std::time::Instant::now();
@@ -1049,7 +1050,7 @@ async fn generate_demo_outputs_body(
                 ))
             );
         }
-        mediapm::output::print_sync_summary(&second);
+        mediapm::output::print_sync_summary(&second, diagnostic_sink.as_ref());
         if second.workflow.executed != 0 {
             return Err(format!(
                 "idempotency re-run executed {} steps, want 0; warnings: {:?}",
@@ -1158,8 +1159,56 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[tokio::main]
-async fn main() -> ExampleResult<()> {
+fn emit_demo_error(
+    err: &(dyn std::error::Error + 'static),
+    sink: &dyn mediapm_utils::report::DiagnosticSink,
+) {
+    use mediapm_utils::report::format_diagnostic_error_block;
+    if let Some(mpm) = err.downcast_ref::<mediapm::MediaPmError>() {
+        if let mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } = mpm {
+            // Conductor already emitted the workflow failure block.
+            for diagnostic in diagnostics {
+                match diagnostic.severity {
+                    mediapm_utils::report::DiagnosticSeverity::Warning => {
+                        sink.emit_warning(&diagnostic.render_warning_line());
+                    }
+                    mediapm_utils::report::DiagnosticSeverity::Error => {
+                        sink.emit_error(&diagnostic.render_error_block());
+                    }
+                }
+            }
+            return;
+        }
+        sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+        return;
+    }
+    // Some demo errors are wrapped as strings/Box<dyn Error>.
+    if let Some(mpm) = err.source().and_then(|e| e.downcast_ref::<mediapm::MediaPmError>()) {
+        if let mediapm::MediaPmError::WorkflowFailureReported { diagnostics, .. } = mpm {
+            // Conductor already emitted the workflow failure block.
+            for diagnostic in diagnostics {
+                match diagnostic.severity {
+                    mediapm_utils::report::DiagnosticSeverity::Warning => {
+                        sink.emit_warning(&diagnostic.render_warning_line());
+                    }
+                    mediapm_utils::report::DiagnosticSeverity::Error => {
+                        sink.emit_error(&diagnostic.render_error_block());
+                    }
+                }
+            }
+            return;
+        }
+        sink.emit_error(&mediapm::diagnostics::render_error_block(mpm));
+        return;
+    }
+    sink.emit_error(&format_diagnostic_error_block(format!("{err}"), &[]));
+}
+
+fn print_demo_error(err: &(dyn std::error::Error + 'static)) {
+    emit_demo_error(err, &mediapm_utils::report::StderrDiagnosticSink);
+}
+
+async fn async_main() -> ExampleResult<()> {
     // Under `cargo test` argv belongs to the harness; the parser is tested
     // directly and the embedded test passes defaults through the env roots.
     let cli = if cfg!(test) { DemoCli::default() } else { DemoCli::parse() };
@@ -1185,6 +1234,14 @@ async fn main() -> ExampleResult<()> {
     let paths = Box::pin(generate_demo_outputs(true, &roots)).await?;
     print_lines(&result_framing_lines(&paths.output_root, started.elapsed()));
     Ok(())
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(err) = async_main().await {
+        print_demo_error(err.as_ref());
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
@@ -1236,6 +1293,74 @@ mod tests {
         );
     }
 
+    /// A workflow failure already reported by conductor renders only
+    /// mediapm-owned secondary diagnostics (no duplicate workflow headline).
+    #[test]
+    fn workflow_failure_reported_renders_only_secondary_diagnostics() {
+        use mediapm::diagnostics::{
+            MediaPmDiagnostic, MediaPmDiagnosticContext, MediaPmDiagnosticSubject,
+        };
+        use mediapm_utils::report::{DiagnosticLine, DiagnosticSink};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct RecordingSink {
+            warnings: Mutex<Vec<String>>,
+            errors: Mutex<Vec<String>>,
+        }
+
+        impl DiagnosticSink for RecordingSink {
+            fn emit_warning(&self, line: &str) {
+                self.warnings.lock().expect("lock").push(line.to_owned());
+            }
+
+            fn emit_error(&self, block: &str) {
+                self.errors.lock().expect("lock").push(block.to_owned());
+            }
+        }
+
+        let err = mediapm::MediaPmError::WorkflowFailureReported {
+            message: "workflow failed before materialization: 1 failed step(s), 0 blocked step(s)\n- step '1.1/import/primary/ingest' failed\n  command exited with code 2".to_owned(),
+            diagnostics: vec![
+                MediaPmDiagnostic::warning(
+                    MediaPmDiagnosticSubject::ToolSync,
+                    "stale tool payload could not be removed",
+                    Vec::new(),
+                )
+                .with_context(MediaPmDiagnosticContext::AfterWorkflowFailure),
+                MediaPmDiagnostic::error(
+                    MediaPmDiagnosticSubject::StateSave,
+                    "failed to save mediapm state after workflow failure: permission denied",
+                    vec![DiagnosticLine::new(0, "path: /tmp/state.json".to_owned())],
+                )
+                .with_context(MediaPmDiagnosticContext::AfterWorkflowFailure),
+            ],
+        };
+
+        let sink = RecordingSink::default();
+        super::emit_demo_error(&err, &sink);
+
+        let warnings = sink.warnings.lock().expect("lock").clone();
+        let errors = sink.errors.lock().expect("lock").clone();
+        assert_eq!(warnings.len(), 1, "one secondary warning: {warnings:?}");
+        assert!(warnings[0].contains("stale tool payload could not be removed"));
+        assert_eq!(errors.len(), 1, "one secondary error: {errors:?}");
+        assert!(errors[0].contains("failed to save mediapm state after workflow failure"));
+        assert!(errors[0].contains("path: /tmp/state.json"));
+        assert!(
+            !errors.iter().any(|block| block.contains("workflow error:")),
+            "conductor headline/message must not be duplicated: {errors:?}"
+        );
+        assert!(
+            !errors.iter().any(|block| block.contains("Error:")),
+            "no raw debug Error output: {errors:?}"
+        );
+        assert!(
+            !warnings.iter().any(|line| line.contains("workflow error:")),
+            "no duplicate workflow headline in warnings: {warnings:?}"
+        );
+    }
+
     /// Executes the documented example entry point via `main()` in full-sync mode
     /// and pins the framing sequence: identity and start block, one rule per sync,
     /// then the result block and the closing identity.
@@ -1252,7 +1377,12 @@ mod tests {
             super::reset_output_root(&roots).expect("resolve the demo output root");
 
         super::FRAMING_LINES.with(|buffer| buffer.borrow_mut().clear());
-        super::main().expect("example main should run to completion");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(32 * 1024 * 1024)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        runtime.block_on(super::async_main()).expect("example main should run to completion");
 
         let framing: Vec<String> = super::FRAMING_LINES
             .with(|buffer| buffer.borrow().iter().map(|line| plain(line)).collect());

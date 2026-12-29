@@ -512,6 +512,8 @@ async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::
             },
             ..Default::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
+        user_cache_dir_override: Some(root.path().join("user-cache")),
         ..mediapm::MediaRuntimeStorage::default()
     };
 
@@ -568,6 +570,8 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
             },
             ..Default::default()
         },
+        user_config_dir_override: Some(root.path().join("user-config")),
+        user_cache_dir_override: Some(root.path().join("user-cache")),
         ..mediapm::MediaRuntimeStorage::default()
     };
 
@@ -889,19 +893,33 @@ fn cli_force_generate_executes_the_keyed_service_boot() {
 #[tokio::test]
 async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), mediapm::MediaPmError> {
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let paths = MediaPmPaths::from_root(root.path());
     let uri = Url::parse("local:keyed-cache-miss").expect("url must parse");
+    let runtime = mediapm::MediaRuntimeStorage {
+        user_cache_dir_override: Some(cache_root.path().to_path_buf()),
+        user_config_dir_override: Some(cache_root.path().join("user-config")),
+        ..mediapm::MediaRuntimeStorage::default()
+    };
 
-    let mut unkeyed =
-        MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, false)).await?;
+    let mut unkeyed = MediaPmService::new_fs_at_with_runtime_storage_overrides_and_policy(
+        paths.root_dir.clone(),
+        runtime.clone(),
+        &secret_policy(false, true, false, false),
+    )
+    .await?;
     seed_and_add_import_source(&mut unkeyed, &uri, b"unkeyed instance fixture").await?;
     let first = Box::pin(sync_library_with_test_terminal(&mut unkeyed)).await?;
     assert!(first.workflow.executed >= 1, "the unkeyed run must record instances");
     unkeyed.shutdown().await.expect("unkeyed shutdown");
     drop(unkeyed);
 
-    let mut keyed =
-        MediaPmService::open_with_policy(&paths, &secret_policy(true, true, true, false)).await?;
+    let mut keyed = MediaPmService::new_fs_at_with_runtime_storage_overrides_and_policy(
+        paths.root_dir.clone(),
+        runtime,
+        &secret_policy(true, true, true, false),
+    )
+    .await?;
     assert!(
         matches!(keyed.conductor().instance_key_mode(), ResolvedSecretMode::Keyed(_)),
         "force generation must produce a keyed boot"
@@ -914,5 +932,6 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
 
     keyed.shutdown().await.expect("keyed shutdown");
     drop(keyed);
+    drop(cache_root);
     Ok(())
 }

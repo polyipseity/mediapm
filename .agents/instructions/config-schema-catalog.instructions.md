@@ -1,45 +1,41 @@
 ---
-description: "Use when adding, renaming, or auditing config/schema contracts, schema exports, $schema refs, or user/workspace config and cache files."
-name: "Config and schema catalog"
-applyTo: "src/**/*.rs,src/**/*.ncl,.agents/instructions/*.md,AGENTS.md,src/**/AGENTS.md"
+description: "Use when adding, renaming, exporting, or documenting config schemas, $schema refs, or user/workspace config scopes."
+name: "Config Schema Catalog"
+applyTo: "src/**/config/**,src/**/schema_export.rs,src/**/user_cache_schema.rs,src/**/global.rs,src/**/materializer/**,src/**/conductor_bridge/**,src/mediapm-conductor/src/{cache.rs,cache_user_level.rs,config/**,maintenance.rs,step_outputs.rs},src/mediapm/examples/**,src/mediapm/tests/fixtures/**,.agents/coverage-matrix.md"
 ---
 
-# Config and schema catalog
+# Config schema catalog
 
-This repository has several config/schema layers. Names, titles, descriptions, and docs must state the owner and scope. A name that could mean two things is wrong.
+Central policy for config/schema contracts. Keep names/descriptions precise and non-ambiguous.
 
-## Scopes (never collapse)
+## Scopes (distinct)
 
-- **mediapm document config**: the workspace mediapm document (`mediapm.ncl` / `config/mod.ncl` + `config/v*.ncl`) and its runtime/runtime-merge contract. Owner: `mediapm` config versions.
-- **conductor document config**: the conductor document (`mediapm.conductor.ncl` / conductor `config/mod.ncl` + `config/v*.ncl`) and conductor-owned runtime/state contract. Owner: `mediapm-conductor` config versions.
-- **user config**: user-scope JSON config (`config.json`) under the user config dir. Owner: mediapm user-config module. It is not a mediapm document config and not a conductor document config.
-- **workspace cache**: workspace `.mediapm/cache/...` data owned by mediapm (materialization, metadata, media-tagger network index). Distinct from user cache.
-- **user cache**: user-scope tool cache (`tools.json`, `tool_metadata.json`, CAS store) under the user cache dir. Structure comes from conductor cache engine; schema names/titles/descriptions and export ownership are mediapm-owned.
+- **Mediapm document config**: project `mediapm.ncl` (`mediapm` / `mediapm-config`), versioned by `src/mediapm/src/config/versions/`; runtime/materialized example copy `.mediapm/config/mediapm/mediapm.ncl`.
+- **Conductor document config**: generated `mediapm.conductor.generated.ncl` + user `conductor.ncl` (`conductor` / `conductor-config`), versioned by `src/mediapm-conductor/src/config/versions/`; runtime `.mediapm/config/conductor/conductor.ncl`.
+- **User config**: machine-local `<user config dir>/config.json` (`user-config`, v1), versioned by `src/mediapm/src/config/user_config/versions/`; defaults/override sources are separate from document config.
+- **Workspace cache/state artifacts**: `.mediapm/` state/outputs/locks/indexes (`mediapm-state`, `conductor-state`, `cache-workspace-*`, `conductor-maintenance`, `step-output-manifest`, etc.).
+- **User cache**: machine-local cache root (default `<OS cache dir>/mediapm`) index/metadata files (`user-cache-tools`, `user-cache-tool-metadata`, `cache-media-tagger-network-index`).
 
-## Export ownership and layout
+## Schema IDs and export layout
 
-- `mediapm::export_config_contracts` exports mediapm-owned contract tree and JSON schemas. `mediapm-conductor::schema_export::export_config_contracts` exports conductor-owned/CAS-owned contract tree and JSON schemas. CAS stays the semantic owner of CAS metadata/maintenance formats.
-- Contract source keys stay `config/mod.ncl` and `config/vN.ncl` internally; exporters map destination paths to `mediapm-config/` (mediapm root) and `conductor-config/` (conductor root).
-- Mediapm JSON schema root: `mediapm-config/` (Nickel contracts), `user-config/`, `mediapm-state/`, `auth/`, `cache-workspace-metadata/`, `cache-workspace-materialization/`, `cache-media-tagger-network-index/`, `user-cache-tools/`, `user-cache-tool-metadata/`.
-- Conductor JSON schema root: `conductor-config/` (Nickel contracts), `conductor-state/`, `conductor-maintenance/`, `cas-maintenance/`, `cas-metadata/`, `provisioned-tool-metadata/`, `step-output-manifest/`.
-- Do not export `tools-index` / `tool-metadata-index`. Use `user-cache-tools` / `user-cache-tool-metadata`.
-- Do not export user config schema as `config/v*.schema.json`; use `user-config/`.
+- Workspace export root `<config_export_dir>/` (default `.mediapm/config/`) keeps schema-id subdirs: `mediapm-config/`, `conductor-config/`, `mediapm-state/`, `conductor-state/`, `cache-workspace-materialization/`, `cache-workspace-metadata/`, `conductor-maintenance/`, `step-output-manifest/`, `cache-media-tagger-network-index/`. Export all readable versions (`vN.schema.json`) per schema; do not prune history. Same bytes => do not rewrite.
+- User-dir schemas (independent export): `<user config dir>/schemas/user-config/vN.schema.json`; `<user cache dir>/schemas/user-cache-tools/vN.schema.json`; `<user cache dir>/schemas/user-cache-tool-metadata/vN.schema.json`. Export all readable versions; keep stale-file cleanup inside `schemas/<schema-id>/` only.
+- Relative `$schema` refs (from data file): user config `schemas/user-config/v1.schema.json`; tool index `schemas/user-cache-tools/v2.schema.json`; tool metadata `schemas/user-cache-tool-metadata/v2.schema.json`. Workspace/runtime files use relative refs to workspace schema files (e.g. `config/mediapm/mediapm-state/v5.schema.json`, `config/conductor/conductor-state/v7.schema.json`).
+- CAS metadata snapshots keep no `$schema` (content-addressed bytes); this exception is explicit.
 
-## Naming and descriptions
+## User-scope lifecycle
 
-- Titles/descriptions must name the exact data file/scope and owner intent (e.g. "Mediapm-owned user-cache tools index (`tools.json`)..." not "cache index").
-- Keep historical versioned schema shapes truthful. New behavior needs a new version when the persisted/wire contract changes.
-- Distinguish `step_outputs.enabled` (step-output retention on/off, boolean) from `SaveMode` (`true|false|"full"` for output capture / `external_data.<key>.save`).
+- Ensure/save: validate/decode first (malformed/unsupported => fail fast, zero mutations); migrate data and persist only on byte change; write all readable schema versions to `schemas/<schema-id>/` (skip byte-identical); remove stale generated `v<digits>.schema.json` only inside that schema-id dir; keep unknown files.
+- Migration-only legacy adjacent cleanup (non-recursive exact `config.v<digits>.schema.json` / `tools.v<digits>.schema.json` / `tool_metadata.v<digits>.schema.json`) runs in user config dir, user cache dir, legacy `<user_cache_dir>/cache/` after legacy data migration/schema writes; preserve unknown files; remove legacy `cache/` only when empty. No adjacent placement/pruning code.
+- Entry points that read/write user dirs run ensure before use; `global path` reports only. Never weaken validation before migration.
 
-## `$schema` and lifecycle
+## Naming and docs
 
-- Mediapm-owned persisted JSON files should carry a resolving `$schema` when a schema exists (relative ref).
-- Exemptions (explicit): CAS metadata snapshots (`metadata-v3.json`) omit `$schema` by CAS semantic ownership contract; tool-produced outputs (`report.json`, yt-dlp `info.json`, etc.) are not mediapm-owned JSON contracts unless explicitly wired.
-- User config/cache files and their adjacent schemas are created/migrated on use. `global path` is side-effect free. Demos use isolated roots.
-- Auto-migrate when possible. Order: migrate data, write new schema file/version, remove old schema file/version. Never leave stale schema files after a successful migration.
+- Schema titles/descriptions: state owner + purpose + scope; avoid collisions (`mediapm` vs `mediapm-conductor`, document config vs user config vs cache).
+- `$schema` const names include owner + domain + artifact; filenames/schema IDs stay explicit kebab-case.
+- Versioned contract docs are short, factual, field-level where useful; no internal phase numbers/implementation IDs. Stale cleanup removes only owned generated/stale schema files; preserve Nickel sources and unknown user files.
 
-## Media-tagger identifier config semantics
+## Verification
 
-- Seven identifier keys: `musicbrainz_recording_id`, `musicbrainz_release_id`, `musicbrainz_release_group_id`, `musicbrainz_track_id`, `isrc`, `discid`, `iswc`.
-- Effective defaults when neither media `identifiers` nor the media-tagger step option sets a key: `musicbrainz_recording_id` is `required`; the other six are `infer`. Absent inputs inject no literals; sandbox parsing applies those defaults.
-- Precedence is per key: a media-tagger step option wins over the media `identifiers` value for the same key (`none`, `infer`, `required`, or an explicit value). Each absent step key inherits the media `identifiers` value independently, even when the media value is default or non-default. Behavior unchanged.
+- Keep code/tests/docs/fixtures coherent (schema IDs, `$schema` refs, file names). Checked-in generated outputs with schema refs must resolve. `examples/outputs/demo-online` is read-only unless regenerated explicitly; if stale, record/residualize, do not overwrite silently.
+- Diagnostic ownership/lifecycle: `.agents/instructions/cli-output.instructions.md`.

@@ -1,7 +1,7 @@
 //! Prints the default generated user config JSON document.
 //!
-//! The user config lives at `<config dir>/mediapm/config.json`, version 1
-//! today. A missing file is generated atomically with every value explicit, so
+//! The user config lives at `<user config dir>/config.json` (version 1
+//! today). A missing file is generated atomically with every value explicit, so
 //! a reader sees the whole surface rather than a partial document whose meaning
 //! depends on defaults. This example writes that default under an isolated
 //! config directory inside its workspace and prints the file; it never touches
@@ -18,9 +18,9 @@ use mediapm_utils::report::{format_example_end, format_example_section, format_e
 
 /// Identity this example's framing rules carry.
 const EXAMPLE_NAME: &str = "mediapm_explicit_user_config";
-/// Config-dir-relative document name, matching the OS config dir layout.
-const DOCUMENT_NAME: &str = "mediapm/config.json";
-/// Isolated stand-in for the platform config directory.
+/// Document name under the user config dir.
+const DOCUMENT_NAME: &str = "config.json";
+/// Isolated stand-in for the user config directory.
 const ISOLATED_CONFIG_DIR: &str = "config";
 
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
@@ -106,8 +106,9 @@ mod tests {
         let roots = test_roots();
 
         let text = generate_document(&roots).expect("generate document");
-        let path = roots.workspace_root.join(ISOLATED_CONFIG_DIR).join(DOCUMENT_NAME);
-        assert_eq!(path, user_config_path_in(&roots.workspace_root.join(ISOLATED_CONFIG_DIR)));
+        let config_dir = roots.workspace_root.join(ISOLATED_CONFIG_DIR);
+        let path = config_dir.join(DOCUMENT_NAME);
+        assert_eq!(path, user_config_path_in(&config_dir));
 
         let value: serde_json::Value =
             serde_json::from_str(&text).expect("the generated user config is JSON");
@@ -120,6 +121,15 @@ mod tests {
         ] {
             assert!(value.get(key).is_some(), "{key} must be stated explicitly: {text}");
         }
+        assert_eq!(value["$schema"], "schemas/user-config/v1.schema.json");
+        assert!(
+            config_dir.join("schemas/user-config/v1.schema.json").is_file(),
+            "user-config schema must be exported under isolated user config dir"
+        );
+        assert!(
+            !config_dir.join("config.v1.schema.json").exists(),
+            "no adjacent schema file must be written"
+        );
         assert_eq!(
             load_user_config_at(&path).expect("reload the generated document"),
             UserConfig::default(),

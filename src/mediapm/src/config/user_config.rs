@@ -1,18 +1,22 @@
-//! User-scope JSON configuration (`<config dir>/mediapm/config.json`).
+//! User-scope JSON configuration (`<user config dir>/config.json`).
 //!
 //! Workspace-scope settings live in `mediapm.ncl`; this document carries the
 //! settings that belong to the user rather than to one workspace, so every
-//! field name starts with `user_`. The path is
-//! `dirs::config_dir()/mediapm/config.json`: on macOS
-//! `~/Library/Application Support/mediapm/config.json`, on Linux
-//! `${XDG_CONFIG_HOME:-~/.config}/mediapm/config.json`, and on Windows
-//! `%APPDATA%\mediapm\config.json`.
+//! field name starts with `user_`. The document lives at
+//! `<user config dir>/config.json`; by default the user config dir is the
+//! platform config directory's `mediapm/` subdirectory (overridable via
+//! `MEDIAPM_USER_CONFIG_DIR` or an explicit directory override).
 //!
 //! The document is integer-versioned JSON (version 1 today), decoded strictly:
 //! an unknown key, a missing field, malformed JSON, or a version this build
-//! does not read is an error. Only a missing file is generated, atomically and
-//! with every value written explicitly, so a reader sees the whole surface
-//! rather than a partial document whose meaning depends on defaults.
+//! does not read is an error. Only a missing file is generated; saves follow
+//! data -> schemas -> cleanup order: config bytes are written only when
+//! changed, then readable schema versions are exported under
+//! `schemas/user-config/vN.schema.json` (skipping byte-identical files) and
+//! stale generated schema files inside that schema-id dir are removed. The
+//! config is written atomically with every value explicit, so a reader sees
+//! the whole surface rather than a partial document whose meaning depends on
+//! defaults.
 //!
 //! ## Precedence
 //!
@@ -184,10 +188,10 @@ pub enum UserConfigError {
     },
 }
 
-/// Returns the user-config document path for one config base directory.
+/// Returns the user-config document path for one user config directory.
 #[must_use]
 pub fn user_config_path_in(config_dir: &Path) -> PathBuf {
-    config_dir.join("mediapm").join("config.json")
+    config_dir.join("config.json")
 }
 
 /// Returns the user-config document path.
@@ -201,12 +205,6 @@ pub fn user_config_path_in(config_dir: &Path) -> PathBuf {
 /// config directory and no override is set.
 pub fn user_config_path() -> Result<PathBuf, UserConfigError> {
     user_config_path_with(None)
-}
-
-/// Returns the adjacent schema path for `config_file`.
-#[must_use]
-pub fn user_config_schema_path_for(config_file: &Path) -> PathBuf {
-    config_file.with_file_name(versions::adjacent_schema_file_name(config_file))
 }
 
 /// Returns the user-config root directory, preferring an explicit override.
@@ -248,9 +246,9 @@ pub fn load_user_config() -> Result<UserConfig, UserConfigError> {
     load_user_config_with(None)
 }
 
-/// Loads the user config, preferring an explicit path override.
+/// Loads the user config, preferring an explicit user config directory override.
 ///
-/// `override_path` wins over `MEDIAPM_USER_CONFIG_FILE` and the platform
+/// `override_dir` wins over `MEDIAPM_USER_CONFIG_DIR` and the platform
 /// default. A missing file at the resolved path is written atomically with
 /// every value explicit and then returned as [`UserConfig::default`].
 ///
@@ -258,8 +256,21 @@ pub fn load_user_config() -> Result<UserConfig, UserConfigError> {
 ///
 /// Returns [`UserConfigError`] when the path cannot be resolved, the document
 /// cannot be read or decoded, or a missing document cannot be generated.
-pub fn load_user_config_with(override_path: Option<&Path>) -> Result<UserConfig, UserConfigError> {
-    load_user_config_at(&user_config_path_with(override_path)?)
+pub fn load_user_config_with(override_dir: Option<&Path>) -> Result<UserConfig, UserConfigError> {
+    load_user_config_at(&user_config_path_with(override_dir)?)
+}
+
+/// Decodes user-config bytes without reading or writing the filesystem.
+///
+/// # Errors
+///
+/// Returns [`UserConfigError`] when the bytes are malformed or declare an
+/// unsupported version.
+pub(crate) fn decode_user_config_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<UserConfig, UserConfigError> {
+    versions::decode(path, bytes)
 }
 
 /// Loads the user config at `path`.
@@ -303,11 +314,13 @@ pub fn json_schema_values() -> Vec<(u32, serde_json::Value)> {
 
 /// Writes the user config at `path` atomically, creating its parent directory.
 ///
-/// Also writes the adjacent JSON Schema for the current version
-/// (`yyy.vN.schema.json` next to `yyy.json`), then removes stale schema
-/// versions for the same config stem. Schema is written before the config JSON
-/// so a reader always finds a schema when it finds a fresh config; old schemas
-/// are removed only after the config write succeeds.
+/// The write follows data -> schemas -> cleanup order: config bytes are encoded
+/// with the current `$schema` ref and written only when changed, then all
+/// readable user-config schema versions are written under
+/// `schemas/user-config/` (skipping byte-identical files) and stale generated
+/// schema files inside that schema-id directory are removed even when config
+/// bytes were unchanged. This function never manages adjacent files in the
+/// config directory root.
 ///
 /// # Errors
 ///
@@ -322,74 +335,29 @@ pub fn save_user_config_at(path: &Path, config: &UserConfig) -> Result<(), UserC
         })?;
     }
 
-    let schema_name = versions::adjacent_schema_file_name(path);
-    let schema_path = path.with_file_name(&schema_name);
-    let schema_bytes = versions::encode_schema_json().map_err(|source| {
-        UserConfigError::Encode { path: schema_path.clone(), detail: source.to_string() }
-    })?;
-    mediapm_utils::fs::write_bytes_atomically(&schema_path, &schema_bytes).map_err(|source| {
-        UserConfigError::Io {
-            operation: "write user config schema",
-            path: schema_path.clone(),
-            source,
-        }
-    })?;
-
-    let schema_ref = versions::schema_ref_for(path);
-    let bytes = versions::encode(config, Some(schema_ref)).map_err(|source| {
+    let bytes = versions::encode(config, Some(versions::schema_ref())).map_err(|source| {
         UserConfigError::Encode { path: path.to_path_buf(), detail: source.to_string() }
     })?;
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| {
         UserConfigError::Io { operation: "write user config", path: path.to_path_buf(), source }
     })?;
 
-    remove_stale_adjacent_user_config_schemas(path)?;
-    Ok(())
-}
-
-/// Removes stale adjacent `yyy.vN.schema.json` files for older versions.
-fn remove_stale_adjacent_user_config_schemas(path: &Path) -> Result<(), UserConfigError> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-        return Ok(());
-    };
-    let current = versions::adjacent_schema_file_name(path);
-    let prefix = format!("{stem}.v");
-    let suffix = ".schema.json";
-    let entries = std::fs::read_dir(parent).map_err(|source| UserConfigError::Io {
-        operation: "read user config directory for schema cleanup",
-        path: parent.to_path_buf(),
+    let config_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    crate::user_cache_schema::write_schema_dir(
+        config_dir,
+        versions::USER_CONFIG_SCHEMA_ID,
+        "v",
+        &versions::json_schema_values(),
+    )
+    .map_err(|source| UserConfigError::Io {
+        operation: "write user config schema",
+        path: config_dir
+            .join("schemas")
+            .join(versions::USER_CONFIG_SCHEMA_ID)
+            .join(format!("v{}.schema.json", versions::CURRENT_VERSION)),
         source,
     })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| UserConfigError::Io {
-            operation: "read user config directory entry for schema cleanup",
-            path: parent.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name == current {
-            continue;
-        }
-        if !name.starts_with(&prefix) || !name.ends_with(suffix) {
-            continue;
-        }
-        let version_part = &name[prefix.len()..name.len() - suffix.len()];
-        if version_part.is_empty() || !version_part.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let stale = entry.path();
-        std::fs::remove_file(&stale).map_err(|source| UserConfigError::Io {
-            operation: "remove stale user config schema",
-            path: stale,
-            source,
-        })?;
-    }
+
     Ok(())
 }
 
@@ -432,7 +400,7 @@ mod tests {
             written,
             concat!(
                 "{\n",
-                "  \"$schema\": \"config.v1.schema.json\",\n",
+                "  \"$schema\": \"schemas/user-config/v1.schema.json\",\n",
                 "  \"version\": 1,\n",
                 "  \"user_cache_entry_ttl_seconds\": 604800,\n",
                 "  \"user_tool_content_cache_ttl_seconds\": 604800,\n",
@@ -442,35 +410,48 @@ mod tests {
             )
         );
 
-        let schema_path = path.with_file_name("config.v1.schema.json");
-        assert!(schema_path.exists(), "adjacent schema should be written");
+        let schema_path = path
+            .parent()
+            .expect("parent")
+            .join("schemas")
+            .join("user-config")
+            .join("v1.schema.json");
+        assert!(schema_path.exists(), "schema should be written under schemas/user-config/");
         let schema: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&schema_path).expect("schema")).unwrap();
         assert_eq!(schema["title"], "mediapm user config v1");
     }
 
-    /// Save writes the adjacent schema and removes stale schema versions for the
-    /// same config stem, while keeping unrelated files.
+    /// Save writes schema files only under `schemas/user-config/` and removes stale
+    /// generated schema files inside that schema-id dir, while preserving unknown
+    /// files there and leaving adjacent root files untouched.
     #[test]
-    fn save_writes_adjacent_schema_and_removes_stale_schema_versions() {
+    fn save_writes_schemas_under_schema_dir_and_cleans_only_inside_schema_dir() {
         let (_dir, path) = temp_config_path();
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
-        // Stale old-version schema and an unrelated file that must survive.
-        let stale = path.with_file_name("config.v0.schema.json");
-        let unrelated = path.with_file_name("config.v0.schema.json.bak");
+        let schema_dir = path.parent().expect("parent").join("schemas").join("user-config");
+        std::fs::create_dir_all(&schema_dir).expect("create schema dir");
+        let stale = schema_dir.join("v0.schema.json");
+        let unknown = schema_dir.join("README.txt");
+        let adjacent_legacy = path.with_file_name("config.v0.schema.json");
         std::fs::write(&stale, "{}\n").expect("write stale");
-        std::fs::write(&unrelated, "keep\n").expect("write unrelated");
+        std::fs::write(&unknown, "keep\n").expect("write unknown");
+        std::fs::write(&adjacent_legacy, "{}\n").expect("write adjacent legacy");
 
         save_user_config_at(&path, &UserConfig::default()).expect("save");
 
-        assert!(!stale.exists(), "stale old schema version should be removed");
-        assert!(unrelated.exists(), "unrelated file must not be removed");
-        let current = path.with_file_name("config.v1.schema.json");
+        assert!(!stale.exists(), "stale generated schema inside schema-id dir should be removed");
+        assert!(unknown.exists(), "unknown file inside schema-id dir must be preserved");
+        assert!(
+            adjacent_legacy.exists(),
+            "save must not remove adjacent legacy schema files in config root"
+        );
+        let current = schema_dir.join("v1.schema.json");
         assert!(current.exists(), "current schema should exist");
     }
 
     /// Loading then saving normalizes an old config file (no $schema) to include
-    /// the $schema ref and writes the adjacent schema.
+    /// the current schema ref and writes schemas under `schemas/user-config/`.
     #[test]
     fn load_then_save_migrates_config_to_include_schema_ref() {
         let (_dir, path) = temp_config_path();
@@ -496,8 +477,14 @@ mod tests {
 
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).unwrap();
-        assert_eq!(written["$schema"], "config.v1.schema.json");
-        assert!(path.with_file_name("config.v1.schema.json").exists());
+        assert_eq!(written["$schema"], "schemas/user-config/v1.schema.json");
+        let schema_path = path
+            .parent()
+            .expect("parent")
+            .join("schemas")
+            .join("user-config")
+            .join("v1.schema.json");
+        assert!(schema_path.exists());
     }
 
     /// The decoder accepts a $schema field (closed-field checks still apply).
@@ -505,7 +492,7 @@ mod tests {
     fn decode_accepts_schema_field_and_rejects_unknown_fields() {
         let (_dir, path) = temp_config_path();
         let bytes = br#"{
-  "$schema": "config.v1.schema.json",
+  "$schema": "schemas/user-config/v1.schema.json",
   "version": 1,
   "user_cache_entry_ttl_seconds": 604800,
   "user_tool_content_cache_ttl_seconds": 604800,
@@ -517,7 +504,7 @@ mod tests {
         assert_eq!(loaded, UserConfig::default());
 
         let bad = br#"{
-  "$schema": "config.v1.schema.json",
+  "$schema": "schemas/user-config/v1.schema.json",
   "version": 1,
   "user_cache_entry_ttl_seconds": 604800,
   "user_tool_content_cache_ttl_seconds": 604800,
@@ -589,19 +576,18 @@ mod tests {
         );
     }
 
-    /// The three documented platform layouts all end at
-    /// `<config dir>/mediapm/config.json`.
+    /// The user config file lives at `config.json` inside the user config dir.
     #[test]
-    fn documented_platform_layouts_resolve_the_same_relative_path() {
+    fn user_config_path_in_uses_config_json_under_the_user_config_dir() {
         let cases = [
-            "/Users/example/Library/Application Support",
-            "/home/example/.config",
-            "C:/Users/example/AppData/Roaming",
+            "/Users/example/Library/Application Support/mediapm",
+            "/home/example/.config/mediapm",
+            "C:/Users/example/AppData/Roaming/mediapm",
         ];
         for base in cases {
             assert_eq!(
                 user_config_path_in(Path::new(base)),
-                Path::new(base).join("mediapm").join("config.json"),
+                Path::new(base).join("config.json"),
                 "{base}"
             );
         }
@@ -661,6 +647,60 @@ mod tests {
                 cache_prune_interval_seconds: 2,
             },
             "an override replaces only its own setting, and zero is a real TTL"
+        );
+    }
+
+    /// Fresh save writes config data before schema files.
+    #[test]
+    fn save_writes_config_data_before_schema_files() {
+        let (_dir, path) = temp_config_path();
+        let parent = path.parent().expect("parent");
+        std::fs::create_dir_all(parent).expect("create parent");
+        // Make `schemas` a file so schema writing fails after config data write.
+        std::fs::write(parent.join("schemas"), "not a dir").expect("block schemas dir");
+
+        let err =
+            save_user_config_at(&path, &UserConfig::default()).expect_err("schema write must fail");
+        assert!(path.exists(), "config data must be written before schema files: {err}");
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read config")).unwrap();
+        assert_eq!(written["$schema"], "schemas/user-config/v1.schema.json");
+        assert_eq!(written["version"], 1);
+    }
+
+    /// Unchanged config bytes still trigger stale schema-dir cleanup, and
+    /// byte-identical rewrites preserve file mtimes.
+    #[test]
+    fn unchanged_config_still_cleans_stale_schema_dir_and_preserves_mtime() {
+        let (_dir, path) = temp_config_path();
+        save_user_config_at(&path, &UserConfig::default()).expect("initial save");
+        let config_meta_before = std::fs::metadata(&path).expect("config meta");
+        let schema_path = path
+            .parent()
+            .expect("parent")
+            .join("schemas")
+            .join("user-config")
+            .join("v1.schema.json");
+        let schema_meta_before = std::fs::metadata(&schema_path).expect("schema meta");
+
+        let stale = schema_path.with_file_name("v0.schema.json");
+        std::fs::write(&stale, "{}\n").expect("write stale");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        save_user_config_at(&path, &UserConfig::default()).expect("second save");
+
+        assert!(!stale.exists(), "stale schema inside schema-id dir must be removed");
+        let config_meta_after = std::fs::metadata(&path).expect("config meta after");
+        let schema_meta_after = std::fs::metadata(&schema_path).expect("schema meta after");
+        assert_eq!(
+            config_meta_before.modified().ok(),
+            config_meta_after.modified().ok(),
+            "unchanged config bytes must not be rewritten"
+        );
+        assert_eq!(
+            schema_meta_before.modified().ok(),
+            schema_meta_after.modified().ok(),
+            "unchanged schema bytes must not be rewritten"
         );
     }
 }

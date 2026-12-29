@@ -256,7 +256,15 @@ pub fn load_mediapm_state_document(
         let state = crate::state::ser::migrate_from_old_nickel(value)?;
 
         // Save migrated state as JSON.
-        save_mediapm_state_document(path, &state, None)?;
+        let schema_path = path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("config")
+            .join("mediapm")
+            .join("mediapm-state")
+            .join("v5.schema.json");
+        let schema_ref = Some(crate::materializer::outputs::relative_json_ref(path, &schema_path));
+        save_mediapm_state_document(path, &state, schema_ref)?;
 
         // Remove the old .ncl file.
         std::fs::remove_file(&nickel_path).map_err(|e| MediaPmError::Io {

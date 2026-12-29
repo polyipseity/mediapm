@@ -1,79 +1,62 @@
 ---
-description: "Use for persisted state, migrations, Nickel schemas and versioning."
-name: "State, versioning, and Nickel"
-applyTo: "src/**/*.rs, **/*.ncl"
+description: "Use when changing versioned schemas, migrations, strict validation boundaries, or persisted domain-separated state contracts."
+name: "State and Versioning"
+applyTo: "src/**/config/**,src/**/state/**,src/**/schema*.rs,src/**/versions/**,src/**/migration*.rs,src/mediapm-cas/**,src/mediapm-conductor/src/{maintenance,step_outputs}.rs"
 ---
 
-# State, versioning, and Nickel
+# State and Versioning
 
-## Integer versioning
+The goal is stable, deterministic, strict evolution of versioned state/config/data contracts.
 
-- Schema, wire, domain-separator, key-scheme, migration versions are integers: `v1 -> v2 -> v3`; never `v2.1`, never invented/renumbered. SemVer packages/upstream tags out of scope. Scheme change = new integer; delete compatibility branches for unreleased revisions.
-- Keep scheme/schema versions separate when independent; runtime scheme constant belongs to deriving module, not `versions/` wire module. Historical decode/test formats are real versions: export schema (e.g. materialization cache v1 schema-only, current `CACHE_VERSION = 2`), never rename current data.
+## Scope
 
-## Conductor state v7 and instance keys
+- Applies to versioned schemas/contracts (config, persisted JSON/Nickel, registries, caches, CAS records/indexes, any persisted wire format).
+- Applies to schema export, migration, validation, and persistence code paths.
+- Config/schema catalog ownership and layout live in `.agents/instructions/config-schema-catalog.instructions.md` (canonical).
 
-- Conductor state is V7: `instance_key_secret_verifier` holds a keyed verifier or explicit `null`, and older states migrate to V7 on load. The verifier is not the secret.
-- Instance-key versioning, keyed digests, and secret handling: `src/mediapm-conductor/AGENTS.md`.
+## Conventions
 
-## State format reality
+- Integer `version` only (`1,2,...`); no decimal markers or `v1.0.schema.json`. Versions are contract epochs; new shipped contracts start at `1`.
+- Legacy pre-integer data decodes, migrates forward, persists as current integer version. History is one file per major (`v1.ncl`, ...); explicit integer migration edges. each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`).
+- Deterministic selection: exact validates; older migrates stepwise; unsupported/future fails fast (never clamp).
 
-- `state.json`: machine-managed pretty JSON, always written (audit, no byte-change detection), not Nickel.
-- `mediapm.ncl` user intent; `conductor.generated.ncl` machine runtime; legacy `state.ncl` auto-migrated on load then deleted; never write new `.ncl` state.
-- Missing, unknown, or unparseable version aborts load; never rebuild empty. Only a missing file rebuilds.
-- `state.conductor.json` has independent integer ladder loaded separately.
-- Mediapm/conductor JSON data files write a relative `$schema` (CAS metadata excepted); reads ignore unknown `$schema`. User config (`dirs::config_dir()/mediapm/config.json`) and tool-cache indexes keep adjacent `*.vN.schema.json`; `mediapm global init` creates cache dirs and missing config dir/file/schema.
+## Strictness
 
-## Credentials outside state
+- Contract-first validation: accept only active-schema shapes; unknown fields fail fast at every scope unless an open map is declared.
+- Validation/migration logic is schema-contract-driven where practical (no parallel hand-maintained field lists). Every migration is declared in schema metadata graph and tested; metadata is explicit.
+- Legacy persisted validation routes through schema-version migration/validation, not ad hoc normalization. Prefer typed enums/structs/unions over permissive strings.
+- Legacy migration preserves semantic meaning; no safe mapping => fail fast with actionable error. Typed contract at edge.
+- Config orchestration is per family (no mixed global path): separate contract/validation/migration/typed loading. Loader order: parse -> schema-version validate/migrate -> deserialize typed config. Unsupported/future versions fail fast with actionable diagnostics (schema + path + supported range).
 
-Versioned `auth.json` (path/overrides in `temp-and-paths.instructions.md`), v6 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v5 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+## Mediaconfig schema versioning (`mediapm.ncl`)
 
-## mediapm state shape
+- `config/versions/vN.ncl` holds the exact vN contract. `config/versions/mod.ncl` is the only authority for `current_version` + `supported_versions` and owns migration/validation dispatch.
+- Runtime loads through schema-versioned flow (no ad hoc fallback). Every supported version has a vN file, migration metadata, and migration tests.
+- Bump flow: add `v(N+1).ncl` full contract, add `vN_to_vN_plus_1`, update mod metadata/aliases, add/update tests, update `config/defaults.rs`/runtime expectations. No legacy unversioned contract file.
 
-- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 18`; V1-V4 migrated read-only, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files`, `managed_tools`; no per-media progress map. v17 sanitize: `sanitize_paths` `"default"`/`false`/object; `sanitize_names` `"inherit"`/`"default"`/`false`/object; ownership per node/component (folder/leaf independent; child `"inherit"` takes parent node's effective setting).
-- Current config docs: mediapm v18, conductor v14. Export: mediapm owns mediapm schemas only; conductor exports conductor+CAS schemas (CAS semantic owner, conductor config-bearing exporter). CAS metadata JSON omits `$schema` (exception; decode tolerates legacy `$schema`).
-- Mediapm v18 config: `runtime.mediapm` is the flat mediapm-owned block (`auth`, `materialization`, `metadata_cache_ttl_seconds`); `runtime.cas` and `runtime.conductor` are split; no `runtime.tools`. Auth is `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`). Paths use context-specific base dirs (`mediapm_dir`/`conductor_dir`); each side rejects the other side's base/prefix. Mediapm paths carry `mediapm_hierarchy_root_dir`, separate `mediapm_cache_dir`/`conductor_cache_dir` (same value allowed), and `mediapm_env_generated_file`; conductor derives standalone `<conductor_env_file>.generated` and has no `env_generated_file` field.
-- Generated config docs are full explicit (every effective value, including defaults), deterministic sorted keys, shared generated banner, no per-field comments. Keep config edits full explicit with deterministic sorted keys.
-- Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
-- `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
-- No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
+## State schema versioning (`state.ncl` / state JSON)
 
-## Versioned struct protocol
+- Mediastate follows same model: `state/versions/vN.ncl`, `state/versions/mod.ncl`, runtime `src/mediapm/src/state/{mod,versions}.rs`. No legacy unversioned state contract file.
+- Loader: parse -> schema validate/migrate -> typed `MediaPmState`. Unsupported/future/unknown fields/malformed fail fast with actionable diagnostics.
+- Current: mediapm document config v20 (`src/mediapm/src/config/versions/mod.ncl` current, `config/mediapm/mediapm-config/v20.schema.json`), mediapm state v5 (`src/mediapm/src/state/versions/mod.ncl`, JSON ref `config/mediapm/mediapm-state/v5.schema.json`), conductor config v16 (`src/mediapm-conductor/src/config/versions/mod.ncl`, `config/conductor/conductor-config/v16.schema.json`), conductor state JSON v7 (`config/conductor/conductor-state/v7.schema.json`). User-config v1; user-cache index v2 (readable v1+v2). Media-tagger network cache index v1 (`cache-media-tagger-network-index/v1.schema.json`). Sync report v10.
 
-One unversioned source of truth per surface; each version in its own `versions/` file with `pub(crate)` envelopes; `versions/mod.rs` sole bridge and one version-tag location. Sequential `From`/`migrate_*` hops, no optics; migration keeps content, not provenance; unknown/unreadable version errors, old read paths stay.
+## Domain-separated state and naming
 
-## Strict `versions/` boundary
+- Every persisted JSON record with domain-specific semantics carries a domain-separator `$schema` (not a generic root `version` unless a versioned JSON Schema doc). Keep schema constants/refs beside the owning domain module.
+- Use a root `version` field only for versioned JSON Schema documents (meta-schema draft URL in `$schema`).
+- CAS: storage metadata/boundary state uses `$schema` domain separators; CAS semantic ownership stays in mediapm-cas; content-addressed value blobs are raw bytes (no `$schema`). See mediapm-cas AGENTS.
+- Reference-value JSON records (manifests/indexes/mappings kept for lookup/provenance) carry a versioned `$schema` and live under a `manifest` path segment where applicable.
 
-- `versions/vX.rs` (`vX.rs`): no external unversioned imports; only immediately previous module, only for migration. Isomorphism in `versions/mod.rs`. Outside access via `versions/mod.rs`; no public `versions::vX` re-export.
-- Every Rust file under `versions/` keeps `DO NOT REMOVE` docstring. Guards: `has_known_versioned_type_leak`, `no_file_outside_versions_references_a_version_module_path`, `every_versions_dir_keeps_policy_guard_docstring`.
+## Safety
 
-## Config document pattern
+- Prefer transactional writes for state/index/registry files.
+- Do not silently drop unknown/corrupt records unless policy explicitly allows quarantine + audit trail.
+- Corrupt state load paths must preserve prior bytes (or a backup) and require explicit recovery.
+- Out-of-support legacy upgrade recovery may discard prior user state only with an explicit operator action that names the discard (e.g. `--nuke`) and warns first; never silently.
+- `.mediapm/` artifacts are mediapm-owned (namespaced): ignore unknown files/folders unless a command explicitly claims them.
 
-- Parse `*Latest` at boundary, resolve defaults; user config plain serde-default values, not `Option<T>` (exceptions `user_cache_dir_override`/`user_config_dir_override` host facts, `resolved_*` provenance). Version types/`From` in version file, not `config/mod.rs`; boundaries (`from_boundary`, `into_boundary`, merge) in `versions/mod.rs`, no re-export.
+## Exit/error catalog
 
-## Nickel conventions
-
-- `# |||` docs, `#` headers/notes, 2-space indent, no tabs, export record `{ ... }`; persisted docs have numeric top-level `version`.
-- `vN.ncl` exports `validate_document_vN`, `envelope_contract_vN`, migration; `mod.ncl` registry only (`current_version`, `supported_versions`, `migrate_to`, `SupportedVersion`, unversioned aliases). Config NCL is self-contained per version: `config/mod.ncl` + `config/vN.ncl` (no `versions/`/fragment dirs); each `vN.ncl` owns its full contract and `mod.ncl` is the sole multi-version importer.
-- Migration into a version lives there (`v2.ncl` -> `migrate_v1_to_v2`, `v1.ncl` -> `migrate_v2_to_v1`); fresh records via `std.record.remove "version"` + `& { version = N }`.
-- Contracts: `std.contract.from_predicate`, `std.contract.any_of`, `{ _ : Type }`, `{ .. }` only with `# |||` why-comment, `{ field | Contract | optional }`, `| default = value`, `Dyn` only where no closed set exists.
-- Schema export is flat one level under the owner root: every readable version as `config/vN.ncl` or `<type>/vN.schema.json`; compound type folders hyphenated (`cas-metadata/`, `cache-workspace-materialization/`); never `versions/`/`contracts/` nesting.
-
-## Nickel strictness S1-S13
-
-S1 closed records (no `..` without why-comment); S2 tag fields mirror Rust enums; S3 integer guards; S4 top-level `version`; S5 per-version exports/docs/record; S6 `mod.ncl` registry aliases; S7 `#[serde(deny_unknown_fields)]` on boundaries; S8 no `Value`/`Dyn`/bare dict for closed shapes, typed untagged enums with per-variant deny; S9 fail fast on unknown names; S10 contracts evaluated (`export_config_contracts` writes, runtime never reads); S11 migration satisfies target (round-trip); S12 parity tests assert strictness; S13 new schemas follow cycle + coverage matrix.
-
-## Nickel pitfalls
-
-Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18 (use `std.is_string`). Contracts: `std.contract.from_predicate`; `from_validator` expects `'Ok`/`'Error`. No shorthand self-reference; use `let` export. Contracts not JSON-serializable.
-
-## Migration and identifier policy
-
-- D8: each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`); migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never alias.
-- Step option overrides reuse flat source key names (no dot parsing). No namespace prefix; cross-tool key collisions unsupported.
-- Wire spellings stay pinned/case-sensitive (`musicbrainz`, `acoustid`) across renames; clap/serde/config tests cover mapping.
-
-## Hash, checksum, and normalization
-
-- Multihash via `Hash` helpers + `multihash`; no hand-rolled varint. Tie integrity field to bytes covered, verify where envelope validated; older unverified field read as-is.
-- No NFD in versioned structs/envelopes; NFD only for mediapm internal filepath handling.
+- Codes: `MPM-E001..E004` config, `MPM-E005..E010` sync/tooling, `MPM-E011` no-op sync, `MPM-E012` partial sync, `MPM-E013` workflow failure reported (human diagnostics already emitted; details retained for JSON/library). Conductor `CND-E001..CND-E017`.
+- `SyncSummary.warnings` = mediapm-owned diagnostics; `SyncSummary.conductor_warnings` = conductor-owned diagnostics (retained, rendered by conductor). v10.
+- `MediaPmError` Display is single-line stable (`code: ...; ...`); unknown internal causes are not dumped.
