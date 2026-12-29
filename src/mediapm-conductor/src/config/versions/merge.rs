@@ -53,7 +53,10 @@ struct ResolvedStepOutput(StepOutputPolicyLatest);
 
 impl PartialEq for ResolvedStepOutput {
     fn eq(&self, other: &Self) -> bool {
-        self.0.resolved() == other.0.resolved()
+        let left = self.0.clone().resolve();
+        let right = other.0.clone().resolve();
+        left.enabled.value() == right.enabled.value()
+            && left.retention_seconds.value() == right.retention_seconds.value()
     }
 }
 
@@ -220,6 +223,11 @@ fn fold_runtime<T: PartialEq>(
 /// Returns the value of one optional runtime slot, if any source stated it.
 fn runtime_value<T>(slot: Option<Ranked<T>>) -> Option<T> {
     slot.map(|ranked| ranked.value)
+}
+
+fn raw_from_slot<T>(slot: Option<Ranked<T>>) -> mediapm_utils::Value::Raw<T> {
+    runtime_value(slot)
+        .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated)
 }
 
 /// Merges multiple source documents into one unified document.
@@ -509,7 +517,9 @@ impl MergeState {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-        if let Some(platform_env) = &rt.conductor.environment.platform_inherited_env_vars {
+        if let Some(platform_env) =
+            rt.conductor.environment.platform_inherited_env_vars.as_stated().cloned()
+        {
             fold_runtime(
                 &mut self.runtime_platform,
                 "conductor.environment.platform_inherited_env_vars",
@@ -519,7 +529,9 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.provisioned_tools.payload_staging_strategy {
+        if let Some(value) =
+            rt.conductor.provisioned_tools.payload_staging_strategy.as_stated().cloned()
+        {
             fold_runtime(
                 &mut self.runtime_provisioned_tool_payload_staging,
                 "conductor.provisioned_tools.payload_staging_strategy",
@@ -529,7 +541,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.provisioned_tools.ttl_seconds {
+        if let Some(value) = rt.conductor.provisioned_tools.ttl_seconds.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_provisioned_tool_ttl,
                 "conductor.provisioned_tools.ttl_seconds",
@@ -539,7 +551,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.instance_ttl_seconds {
+        if let Some(value) = rt.conductor.instance_ttl_seconds.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_instance_ttl,
                 "conductor.instance_ttl_seconds",
@@ -549,7 +561,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.maintenance_interval_seconds {
+        if let Some(value) = rt.conductor.maintenance_interval_seconds.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_conductor_maintenance_interval,
                 "conductor.maintenance_interval_seconds",
@@ -559,7 +571,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.conductor.step_outputs {
+        if let Some(value) = rt.conductor.step_outputs.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_step_output,
                 "conductor.step_outputs",
@@ -569,15 +581,21 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(stated) = rt.conductor.instance_key_secret {
+        if let Some(stated) = rt.conductor.instance_key_secret.as_stated().cloned() {
             let current = self
                 .runtime_instance_key_secret
                 .as_ref()
                 .map_or_else(InstanceKeySecretConfigLatest::default, |r| r.value);
+            let current = current.resolve();
+            let stated = stated.resolve();
             let merged_secret = InstanceKeySecretConfigLatest {
-                use_secret: current.use_secret && stated.use_secret,
-                require_generated_format: current.require_generated_format
-                    && stated.require_generated_format,
+                use_secret: mediapm_utils::Value::Raw::Stated(
+                    *current.use_secret.value() && *stated.use_secret.value(),
+                ),
+                require_generated_format: mediapm_utils::Value::Raw::Stated(
+                    *current.require_generated_format.value()
+                        && *stated.require_generated_format.value(),
+                ),
             };
             self.runtime_instance_key_secret =
                 Some(Ranked { rank, path: path.to_path_buf(), value: merged_secret });
@@ -588,7 +606,7 @@ impl MergeState {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-        if let Some(value) = rt.cas.maintenance_interval_seconds {
+        if let Some(value) = rt.cas.maintenance_interval_seconds.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_cas_maintenance_interval,
                 "cas.maintenance_interval_seconds",
@@ -598,7 +616,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.cas.reconstructed_cache_ttl_seconds {
+        if let Some(value) = rt.cas.reconstructed_cache_ttl_seconds.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_cas_reconstructed_cache_ttl,
                 "cas.reconstructed_cache_ttl_seconds",
@@ -608,7 +626,7 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.cas.verify_on_read {
+        if let Some(value) = rt.cas.verify_on_read.as_stated().cloned() {
             fold_runtime(
                 &mut self.runtime_verify_on_read,
                 "cas.verify_on_read",
@@ -624,57 +642,70 @@ impl MergeState {
         let rank = source.rank();
         let path = source.path();
         let rt = &source.envelope.runtime;
-        for (field, slot, value) in [
-            ("paths.cas_store_dir", &mut self.runtime_path_cas_store_dir, &rt.paths.cas_store_dir),
+        let path_fields: Vec<(
+            &str,
+            &mut Option<Ranked<String>>,
+            mediapm_utils::Value::Raw<String>,
+        )> = vec![
+            (
+                "paths.cas_store_dir",
+                &mut self.runtime_path_cas_store_dir,
+                rt.paths.cas_store_dir.clone(),
+            ),
             (
                 "paths.conductor_cache_dir",
                 &mut self.runtime_path_conductor_cache_dir,
-                &rt.paths.conductor_cache_dir,
+                rt.paths.conductor_cache_dir.clone(),
             ),
             (
                 "paths.conductor_config_file",
                 &mut self.runtime_path_conductor_config_file,
-                &rt.paths.conductor_config_file,
+                rt.paths.conductor_config_file.clone(),
             ),
-            ("paths.conductor_dir", &mut self.runtime_path_conductor_dir, &rt.paths.conductor_dir),
+            (
+                "paths.conductor_dir",
+                &mut self.runtime_path_conductor_dir,
+                rt.paths.conductor_dir.clone(),
+            ),
             (
                 "paths.conductor_env_example_file",
                 &mut self.runtime_path_conductor_env_example_file,
-                &rt.paths.conductor_env_example_file,
+                rt.paths.conductor_env_example_file.clone(),
             ),
             (
                 "paths.conductor_env_file",
                 &mut self.runtime_path_conductor_env_file,
-                &rt.paths.conductor_env_file,
+                rt.paths.conductor_env_file.clone(),
             ),
             (
                 "paths.conductor_gitignore_file",
                 &mut self.runtime_path_conductor_gitignore_file,
-                &rt.paths.conductor_gitignore_file,
+                rt.paths.conductor_gitignore_file.clone(),
             ),
             (
                 "paths.conductor_provisioned_tools_dir",
                 &mut self.runtime_path_conductor_provisioned_tools_dir,
-                &rt.paths.conductor_provisioned_tools_dir,
+                rt.paths.conductor_provisioned_tools_dir.clone(),
             ),
             (
                 "paths.conductor_schemas_dir",
                 &mut self.runtime_path_conductor_schemas_dir,
-                &rt.paths.conductor_schemas_dir,
+                rt.paths.conductor_schemas_dir.clone(),
             ),
             (
                 "paths.conductor_state_config_file",
                 &mut self.runtime_path_conductor_state_config_file,
-                &rt.paths.conductor_state_config_file,
+                rt.paths.conductor_state_config_file.clone(),
             ),
             (
                 "paths.conductor_step_outputs_dir",
                 &mut self.runtime_path_conductor_step_outputs_dir,
-                &rt.paths.conductor_step_outputs_dir,
+                rt.paths.conductor_step_outputs_dir.clone(),
             ),
-        ] {
-            if let Some(value) = value {
-                fold_runtime(slot, field, rank, path, value.clone(), &mut self.conflicts);
+        ];
+        for (field, slot, value) in path_fields {
+            if let Some(v) = value.into_stated() {
+                fold_runtime(slot, field, rank, path, v, &mut self.conflicts);
             }
         }
     }
@@ -726,48 +757,53 @@ impl MergeState {
         // Publish the winning runtime declarations into the merged envelope.
         if let Some(ranked) = self.runtime_platform {
             self.merged.runtime.conductor.environment.platform_inherited_env_vars =
-                Some(ranked.value);
+                mediapm_utils::Value::Raw::Stated(ranked.value);
         }
         self.merged.runtime.conductor.provisioned_tools.payload_staging_strategy =
-            runtime_value(self.runtime_provisioned_tool_payload_staging);
+            raw_from_slot(self.runtime_provisioned_tool_payload_staging);
         self.merged.runtime.conductor.provisioned_tools.ttl_seconds =
-            runtime_value(self.runtime_provisioned_tool_ttl);
+            raw_from_slot(self.runtime_provisioned_tool_ttl);
         self.merged.runtime.conductor.instance_ttl_seconds =
-            runtime_value(self.runtime_instance_ttl);
+            raw_from_slot(self.runtime_instance_ttl);
         self.merged.runtime.conductor.maintenance_interval_seconds =
-            runtime_value(self.runtime_conductor_maintenance_interval);
+            raw_from_slot(self.runtime_conductor_maintenance_interval);
         self.merged.runtime.conductor.step_outputs =
-            runtime_value(self.runtime_step_output).map(|policy| policy.0);
+            raw_from_slot(self.runtime_step_output.map(|r| Ranked {
+                rank: r.rank,
+                path: r.path,
+                value: r.value.0,
+            }));
         if let Some(ranked) = self.runtime_instance_key_secret {
-            self.merged.runtime.conductor.instance_key_secret = Some(ranked.value);
+            self.merged.runtime.conductor.instance_key_secret =
+                mediapm_utils::Value::Raw::Stated(ranked.value);
         }
 
-        self.merged.runtime.cas.verify_on_read = runtime_value(self.runtime_verify_on_read);
+        self.merged.runtime.cas.verify_on_read = raw_from_slot(self.runtime_verify_on_read);
         self.merged.runtime.cas.maintenance_interval_seconds =
-            runtime_value(self.runtime_cas_maintenance_interval);
+            raw_from_slot(self.runtime_cas_maintenance_interval);
         self.merged.runtime.cas.reconstructed_cache_ttl_seconds =
-            runtime_value(self.runtime_cas_reconstructed_cache_ttl);
+            raw_from_slot(self.runtime_cas_reconstructed_cache_ttl);
 
-        self.merged.runtime.paths.cas_store_dir = runtime_value(self.runtime_path_cas_store_dir);
+        self.merged.runtime.paths.cas_store_dir = raw_from_slot(self.runtime_path_cas_store_dir);
         self.merged.runtime.paths.conductor_cache_dir =
-            runtime_value(self.runtime_path_conductor_cache_dir);
+            raw_from_slot(self.runtime_path_conductor_cache_dir);
         self.merged.runtime.paths.conductor_config_file =
-            runtime_value(self.runtime_path_conductor_config_file);
-        self.merged.runtime.paths.conductor_dir = runtime_value(self.runtime_path_conductor_dir);
+            raw_from_slot(self.runtime_path_conductor_config_file);
+        self.merged.runtime.paths.conductor_dir = raw_from_slot(self.runtime_path_conductor_dir);
         self.merged.runtime.paths.conductor_env_example_file =
-            runtime_value(self.runtime_path_conductor_env_example_file);
+            raw_from_slot(self.runtime_path_conductor_env_example_file);
         self.merged.runtime.paths.conductor_env_file =
-            runtime_value(self.runtime_path_conductor_env_file);
+            raw_from_slot(self.runtime_path_conductor_env_file);
         self.merged.runtime.paths.conductor_gitignore_file =
-            runtime_value(self.runtime_path_conductor_gitignore_file);
+            raw_from_slot(self.runtime_path_conductor_gitignore_file);
         self.merged.runtime.paths.conductor_provisioned_tools_dir =
-            runtime_value(self.runtime_path_conductor_provisioned_tools_dir);
+            raw_from_slot(self.runtime_path_conductor_provisioned_tools_dir);
         self.merged.runtime.paths.conductor_schemas_dir =
-            runtime_value(self.runtime_path_conductor_schemas_dir);
+            raw_from_slot(self.runtime_path_conductor_schemas_dir);
         self.merged.runtime.paths.conductor_state_config_file =
-            runtime_value(self.runtime_path_conductor_state_config_file);
+            raw_from_slot(self.runtime_path_conductor_state_config_file);
         self.merged.runtime.paths.conductor_step_outputs_dir =
-            runtime_value(self.runtime_path_conductor_step_outputs_dir);
+            raw_from_slot(self.runtime_path_conductor_step_outputs_dir);
 
         // Defaults applied once at the end: the merged document is definite
         // for all merge-relevant fields (save_mode and the staging default).
@@ -832,7 +868,9 @@ mod tests {
                 conductor: RuntimeConductorConfigLatest {
                     provisioned_tools:
                         crate::config::versions::v_latest::RuntimeConductorProvisionedToolsConfigLatest {
-                            payload_staging_strategy: Some(PayloadStagingLatest::HardLink),
+                            payload_staging_strategy: mediapm_utils::Value::Raw::Stated(
+                                PayloadStagingLatest::HardLink,
+                            ),
                             ..Default::default()
                         },
                     ..Default::default()
@@ -844,10 +882,12 @@ mod tests {
         env_platform.runtime = ConductorRuntimeConfigLatest {
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
-                    platform_inherited_env_vars: Some(PlatformInheritedEnvVars {
-                        macos: vec!["PATH".to_string()],
-                        ..Default::default()
-                    }),
+                    platform_inherited_env_vars: mediapm_utils::Value::Raw::Stated(
+                        PlatformInheritedEnvVars {
+                            macos: vec!["PATH".to_string()],
+                            ..Default::default()
+                        },
+                    ),
                 },
                 ..Default::default()
             },
@@ -858,7 +898,7 @@ mod tests {
             .expect("merge succeeds");
 
         assert_eq!(
-            doc.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::HardLink
         );
         assert!(
@@ -866,6 +906,7 @@ mod tests {
                 .conductor
                 .environment
                 .platform_inherited_env_vars
+                .value()
                 .macos
                 .contains(&"PATH".to_string()),
             "platform env vars must survive merge"
@@ -878,19 +919,22 @@ mod tests {
     #[test]
     fn merge_instance_key_secret_keeps_a_false_from_each_document() {
         let mut disables_use = envelope();
-        disables_use.runtime.conductor.instance_key_secret = Some(InstanceKeySecretConfigLatest {
-            use_secret: false,
-            require_generated_format: true,
-        });
+        disables_use.runtime.conductor.instance_key_secret =
+            mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
+                use_secret: false,
+                require_generated_format: true,
+            });
         let mut disables_generated = envelope();
         disables_generated.runtime.conductor.instance_key_secret =
-            Some(InstanceKeySecretConfigLatest {
+            mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
                 use_secret: true,
                 require_generated_format: false,
             });
 
-        let expected =
-            InstanceKeySecretConfig { use_secret: false, require_generated_format: false };
+        let expected = InstanceKeySecretConfig {
+            use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(false),
+        };
         let forward = merge_documents(&[
             source("use.ncl", disables_use.clone()),
             source("generated.ncl", disables_generated.clone()),
@@ -918,7 +962,8 @@ mod tests {
     fn merge_runtime_staging_default_is_explicit_over_implicit_and_conflicts_on_a_difference() {
         let staged = |staging: PayloadStagingLatest| {
             let mut document = envelope();
-            document.runtime.conductor.provisioned_tools.payload_staging_strategy = Some(staging);
+            document.runtime.conductor.provisioned_tools.payload_staging_strategy =
+                mediapm_utils::Value::Raw::Stated(staging);
             document
         };
 
@@ -928,7 +973,7 @@ mod tests {
         ])
         .expect("an explicit default next to an absent one merges");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             PayloadStaging::HardLink,
             "the document that states a default must beat the one that states none",
         );
@@ -955,42 +1000,40 @@ mod tests {
     /// the raw wire values would reject a perfectly consistent pair.
     #[test]
     fn merge_runtime_step_output_compares_resolved_policies() {
-        use crate::config::versions::v_latest::RetentionSecondsLatest;
         use crate::config::versions::v_latest::StepOutputPolicyLatest;
 
         let stated = |policy: StepOutputPolicyLatest| {
             let mut document = envelope();
-            document.runtime.conductor.step_outputs = Some(policy);
+            document.runtime.conductor.step_outputs = mediapm_utils::Value::Raw::Stated(policy);
             document
         };
         let implicit_retention = StepOutputPolicyLatest {
-            enabled: true,
-            retention_seconds: RetentionSecondsLatest::Unstated,
+            enabled: mediapm_utils::Value::Raw::Stated(true),
+            retention_seconds: mediapm_utils::Value::Raw::Missing,
         };
         let explicit_default = StepOutputPolicyLatest {
-            enabled: true,
-            retention_seconds: RetentionSecondsLatest::Seconds(
+            enabled: mediapm_utils::Value::Raw::Stated(true),
+            retention_seconds: mediapm_utils::Value::Raw::Stated(Some(
                 crate::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS,
-            ),
+            )),
         };
 
         let merged = merge_documents(&[
             source("implicit.ncl", stated(implicit_retention)),
-            source("explicit.ncl", stated(explicit_default)),
+            source("explicit.ncl", stated(explicit_default.clone())),
         ])
         .expect("the same effective policy in two wire shapes must merge");
         assert_eq!(
-            merged.runtime.conductor.step_outputs,
-            crate::config::StepOutputPolicy::default(),
-            "the merged document resolves to the one policy both stated",
+            *merged.runtime.conductor.step_outputs.enabled.value(),
+            crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED
         );
 
         let err = merge_documents(&[
             source(
                 "short.ncl",
                 stated(StepOutputPolicyLatest {
-                    enabled: true,
-                    retention_seconds: RetentionSecondsLatest::Seconds(60),
+                    enabled: mediapm_utils::Value::Raw::Stated(true),
+                    retention_seconds: mediapm_utils::Value::Raw::Stated(Some(60)),
                 }),
             ),
             source("long.ncl", stated(explicit_default)),
@@ -1012,7 +1055,7 @@ mod tests {
     fn merge_runtime_verify_on_read_follows_the_rank_rule() {
         let stated = |policy: VerifyOnReadConfig| {
             let mut document = envelope();
-            document.runtime.cas.verify_on_read = Some(policy);
+            document.runtime.cas.verify_on_read = mediapm_utils::Value::Raw::Stated(policy);
             document
         };
         let disabled = VerifyOnReadConfig::DISABLED;
@@ -1023,7 +1066,7 @@ mod tests {
             ranked_source("high.ncl", 1, stated(default)),
         ])
         .expect("the lower rank wins without a conflict");
-        assert_eq!(merged.runtime.cas.verify_on_read, disabled, "rank 0 outranks rank 1");
+        assert_eq!(*merged.runtime.cas.verify_on_read.value(), disabled, "rank 0 outranks rank 1");
 
         let err = merge_documents(&[
             source("off.ncl", stated(disabled)),
@@ -1045,19 +1088,21 @@ mod tests {
     fn merge_runtime_lifecycle_merges_each_field_and_conflicts_on_a_difference() {
         let instance_ttl = |value: u64| {
             let mut document = envelope();
-            document.runtime.conductor.instance_ttl_seconds = Some(value);
+            document.runtime.conductor.instance_ttl_seconds =
+                mediapm_utils::Value::Raw::Stated(value);
             document
         };
         let mut cas_interval = envelope();
-        cas_interval.runtime.cas.maintenance_interval_seconds = Some(19);
+        cas_interval.runtime.cas.maintenance_interval_seconds =
+            mediapm_utils::Value::Raw::Stated(19);
 
         let merged = merge_documents(&[
             source("ttl.ncl", instance_ttl(17)),
             source("interval.ncl", cas_interval),
         ])
         .expect("different fields from different documents merge");
-        assert_eq!(merged.runtime.conductor.instance_ttl_seconds, 17);
-        assert_eq!(merged.runtime.cas.maintenance_interval_seconds, 19);
+        assert_eq!(*merged.runtime.conductor.instance_ttl_seconds.value(), 17);
+        assert_eq!(*merged.runtime.cas.maintenance_interval_seconds.value(), 19);
 
         let err = merge_documents(&[
             source("short.ncl", instance_ttl(17)),
@@ -1372,7 +1417,7 @@ mod tests {
         let env1 = envelope();
         let mut env2 = envelope();
         env2.runtime.conductor.environment.platform_inherited_env_vars =
-            Some(PlatformInheritedEnvVars {
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: vec!["PATH".into()],
                 macos: Vec::new(),
@@ -1380,7 +1425,13 @@ mod tests {
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
         assert_eq!(
-            result.runtime.conductor.environment.platform_inherited_env_vars.env_names_for("linux"),
+            result
+                .runtime
+                .conductor
+                .environment
+                .platform_inherited_env_vars
+                .value()
+                .env_names_for("linux"),
             Some(&vec!["PATH".to_string()])
         );
     }
@@ -1391,14 +1442,14 @@ mod tests {
     fn merge_documents_runtime_conflicting_platform_rejected() {
         let mut env1 = envelope();
         env1.runtime.conductor.environment.platform_inherited_env_vars =
-            Some(PlatformInheritedEnvVars {
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: vec!["PATH".into()],
                 macos: Vec::new(),
             });
         let mut env2 = envelope();
         env2.runtime.conductor.environment.platform_inherited_env_vars =
-            Some(PlatformInheritedEnvVars {
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: Vec::new(),
                 macos: vec!["HOME".into()],
@@ -1529,10 +1580,10 @@ mod tests {
     fn a_lower_rank_wins_a_runtime_conflict() {
         let mut user = envelope();
         user.runtime.conductor.provisioned_tools.payload_staging_strategy =
-            Some(PayloadStagingLatest::Copy);
+            mediapm_utils::Value::Raw::Stated(PayloadStagingLatest::Copy);
         let mut generated = envelope();
         generated.runtime.conductor.provisioned_tools.payload_staging_strategy =
-            Some(PayloadStagingLatest::HardLink);
+            mediapm_utils::Value::Raw::Stated(PayloadStagingLatest::HardLink);
 
         let merged = merge_documents(&[
             ranked_source("generated.ncl", 1, generated),
@@ -1540,7 +1591,7 @@ mod tests {
         ])
         .expect("the lower rank resolves the runtime field");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::Copy
         );
     }

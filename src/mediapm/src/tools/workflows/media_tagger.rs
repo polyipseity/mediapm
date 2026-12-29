@@ -700,7 +700,7 @@ pub(crate) fn build_media_tagger_spec(
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
             pure: Some(false),
-            max_concurrent_calls: Some(1),
+            max_concurrent_calls: mediapm_utils::Value::Resolved::Explicit(Some(1)),
             content_map,
             inherited_env_vars: vec![
                 "MEDIAPM_TAGGER_CACHE_DIR".to_string(),

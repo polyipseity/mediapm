@@ -1145,7 +1145,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Fetch metadata via ffprobe (cache hit skips the probe).
         let effective = self.resolve_effective_runtime_storage()?;
         let env_pairs = crate::child_env::host_inherited_env_pairs(
-            &effective.conductor.environment.platform_inherited_env_vars,
+            effective.conductor.environment.platform_inherited_env_vars.value(),
         );
         let metadata = fetch_local_source_metadata(
             path,
@@ -1791,7 +1791,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.conductor.step_outputs,
+            runtime_storage.conductor.step_outputs.clone(),
         )?;
 
         Ok(ToolsPhaseOutcome {
@@ -1951,11 +1951,12 @@ impl MediaPmService<FileSystemCas> {
         // those merged values too, which keeps provisioning and the running
         // conductor on one policy.
         let config_policy = MediapmSecretPolicy {
-            use_secret: merged_runtime.conductor.instance_key_secret.use_secret,
-            require_generated_format: merged_runtime
+            use_secret: *merged_runtime.conductor.instance_key_secret.use_secret.value(),
+            require_generated_format: *merged_runtime
                 .conductor
                 .instance_key_secret
-                .require_generated_format,
+                .require_generated_format
+                .value(),
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_runtime_into_generated_document(&effective_paths, &merged_runtime)?;
@@ -2681,11 +2682,11 @@ impl MediaPmService<FileSystemCas> {
             // and after the fallible lookups below: a screen ends Active when it is
             // joined by Drop, so an early error must not commit a live row.
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
-                &self
-                    .resolve_effective_runtime_storage_from(&document)
+                self.resolve_effective_runtime_storage_from(&document)
                     .conductor
                     .environment
-                    .platform_inherited_env_vars,
+                    .platform_inherited_env_vars
+                    .value(),
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let (materialize_group, materialize_overall_handle) =
@@ -2831,8 +2832,8 @@ impl MediaPmService<InMemoryCas> {
         })?;
         let default_secret = mediapm_conductor::config::InstanceKeySecretConfig::default();
         let config_policy = MediapmSecretPolicy {
-            use_secret: default_secret.use_secret,
-            require_generated_format: default_secret.require_generated_format,
+            use_secret: *default_secret.use_secret.value(),
+            require_generated_format: *default_secret.require_generated_format.value(),
         };
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
@@ -3533,13 +3534,16 @@ mod tests {
             user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([("yt-dlp".to_string(), ToolRequirement::default())]),
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    ..mediapm_conductor::config::VerifyOnReadConfig::default()
-                },
-                maintenance_interval_seconds:
+                verify_on_read: mediapm_utils::Value::Resolved::Explicit(
+                    mediapm_conductor::config::VerifyOnReadConfig {
+                        always: true,
+                        ..mediapm_conductor::config::VerifyOnReadConfig::default()
+                    },
+                ),
+                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-                reconstructed_cache_ttl_seconds: 123,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(123),
             },
             ..MediaRuntimeStorage::default()
         };

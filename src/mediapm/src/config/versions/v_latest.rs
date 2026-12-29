@@ -414,7 +414,7 @@ pub fn resolve_runtime_storage(
                 .resolve(defaults::default_mediapm_metadata_cache_ttl_seconds),
         },
         auth: resolve_auth_config(latest, layout.auth_file.clone()),
-        cas: latest.cas,
+        cas: latest.cas.clone(),
         conductor: latest.conductor.clone(),
         tools: latest.tools.clone(),
         user_cache_dir_override: None,

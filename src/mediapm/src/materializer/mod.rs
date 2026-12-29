@@ -388,7 +388,7 @@ pub(crate) async fn sync_hierarchy_until(
     // The phase runs live work from entry (Task 6); `pb`'s finish parks it.
     pb.set_animating(true);
 
-    let cas_read_verifies = document.runtime.cas.verify_on_read
+    let cas_read_verifies = *document.runtime.cas.verify_on_read.value()
         != mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
     let shared = Arc::new(SyncSharedState {
         hierarchy_root: hierarchy_root.clone(),

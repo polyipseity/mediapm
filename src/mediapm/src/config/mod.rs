@@ -338,21 +338,23 @@ impl MediaRuntimeStorage {
     /// Maps the typed verify-on-read policy to CAS trigger strategies.
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
-        self.cas.verify_on_read.to_verify_strategies()
+        self.cas.verify_on_read.value().to_verify_strategies()
     }
 
     /// Full CAS open options derived from merged runtime config.
     #[must_use]
     pub fn cas_open_options(&self) -> mediapm_cas::CasOpenOptions {
         let mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale } =
-            self.cas.verify_on_read;
+            *self.cas.verify_on_read.value();
         let stated =
             mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale };
         mediapm_cas::CasOpenOptions {
             verify_strategies: stated.to_verify_strategies(),
-            cache_ttl: std::time::Duration::from_secs(self.cas.reconstructed_cache_ttl_seconds),
+            cache_ttl: std::time::Duration::from_secs(
+                *self.cas.reconstructed_cache_ttl_seconds.value(),
+            ),
             maintenance_interval: std::time::Duration::from_secs(
-                self.cas.maintenance_interval_seconds,
+                *self.cas.maintenance_interval_seconds.value(),
             ),
             maintenance_cursor_schema_file: None,
         }

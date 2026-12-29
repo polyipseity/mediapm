@@ -101,7 +101,7 @@ impl MediaPmDocument {
     #[must_use]
     pub fn effective_payload_staging(&self, tool: &ToolRequirement) -> PayloadStaging {
         tool.payload_staging
-            .resolve(self.runtime.conductor.provisioned_tools.payload_staging_strategy)
+            .resolve(*self.runtime.conductor.provisioned_tools.payload_staging_strategy.value())
     }
 }
 #[cfg(test)]

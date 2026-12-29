@@ -219,7 +219,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
             let config_dir =
                 crate::conductor_impl::outermost_config_dir(&config_paths, &paths.conductor_dir);
             let effective_env = crate::outputs::resolve_step_outputs_root(
-                &runtime.paths.conductor_env_file,
+                runtime.paths.conductor_env_file.value().as_path(),
                 &config_dir,
                 crate::runtime_env::runtime_dotenv_path(&paths.conductor_dir),
             );
@@ -229,7 +229,7 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 effective_env.file_name().and_then(|n| n.to_str()).unwrap_or(".env")
             ));
             let env_example = crate::outputs::resolve_step_outputs_root(
-                &runtime.paths.conductor_env_example_file,
+                runtime.paths.conductor_env_example_file.value().as_path(),
                 &config_dir,
                 crate::runtime_env::runtime_dotenv_example_path(&paths.conductor_dir),
             );
@@ -304,9 +304,11 @@ fn cas_open_options(
     // schema; CAS remains the semantic owner of the format).
     mediapm_cas::CasOpenOptions {
         verify_strategies: runtime.to_verify_strategies(),
-        cache_ttl: std::time::Duration::from_secs(runtime.cas.reconstructed_cache_ttl_seconds),
+        cache_ttl: std::time::Duration::from_secs(
+            *runtime.cas.reconstructed_cache_ttl_seconds.value(),
+        ),
         maintenance_interval: std::time::Duration::from_secs(
-            runtime.cas.maintenance_interval_seconds,
+            *runtime.cas.maintenance_interval_seconds.value(),
         ),
         maintenance_cursor_schema_file: Some(
             paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
@@ -904,7 +906,10 @@ mod tests {
             force_generate: true,
             force_disable: false,
         };
-        let config = InstanceKeySecretConfig { use_secret: false, require_generated_format: false };
+        let config = InstanceKeySecretConfig {
+            use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(false),
+        };
         assert_eq!(
             merge_secret_policy(cli, config),
             InstanceKeySecretPolicy {
@@ -967,9 +972,9 @@ mod tests {
         // runtime config by the conductor itself (no programmatic transport).
         let _conductor =
             Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
-        assert_eq!(runtime.conductor.instance_ttl_seconds, 111);
-        assert_eq!(runtime.conductor.maintenance_interval_seconds, 222);
-        assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 444);
+        assert_eq!(*runtime.conductor.instance_ttl_seconds.value(), 111);
+        assert_eq!(*runtime.conductor.maintenance_interval_seconds.value(), 222);
+        assert_eq!(*runtime.conductor.provisioned_tools.ttl_seconds.value(), 444);
 
         let ConfiguredCas::FileSystem(store) = cas else {
             panic!("a filesystem store path opens a filesystem store");
@@ -986,8 +991,10 @@ mod tests {
         let conductor_dir = dir.path().join(".conductor");
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
         let mut runtime = crate::config::ConductorRuntimeConfig::default();
-        runtime.conductor.instance_key_secret =
-            InstanceKeySecretConfig { use_secret: false, require_generated_format: true };
+        runtime.conductor.instance_key_secret = InstanceKeySecretConfig {
+            use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
+        };
         let document = NickelDocument { runtime, ..NickelDocument::default() };
         std::fs::write(
             dir.path().join("conductor.ncl"),

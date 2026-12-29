@@ -94,11 +94,11 @@ pub fn apply(
         runtime: ToolRuntime {
             pure: Some(true),
             content_map: content_map.clone(),
-            max_retries: 0,
-            max_concurrent_calls: None,
+            max_retries: mediapm_utils::Value::Resolved::Explicit(0),
+            max_concurrent_calls: mediapm_utils::Value::Resolved::Default(None),
             // `sd` is invoked from the content map the caller hands it, so it
             // needs no payload root and stages that map by copying it.
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..ToolRuntime::default()
         },
     };
@@ -107,7 +107,7 @@ pub fn apply(
         spec,
         ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..ToolRuntime::default()
         },
     )

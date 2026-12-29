@@ -601,11 +601,11 @@ pub struct ToolRuntime {
     /// `None` means unlimited, which is also the default. A document that wants a
     /// cap states a positive count; `0` is refused at load rather than silently
     /// meaning unlimited, because the two are different intents.
-    #[serde(default)]
-    pub max_concurrent_calls: Option<usize>,
+    #[serde(default = "default_tool_max_concurrent_calls")]
+    pub max_concurrent_calls: mediapm_utils::Value::Resolved<Option<usize>>,
     /// Maximum retry attempts for this tool after the first failed attempt.
     #[serde(default = "default_tool_max_retries")]
-    pub max_retries: usize,
+    pub max_retries: mediapm_utils::Value::Resolved<usize>,
     /// How this tool asks for its payload to be staged.
     ///
     /// The default is [`ConfigPayloadStaging::Inherit`], which takes
@@ -615,12 +615,20 @@ pub struct ToolRuntime {
     /// the conductor tool id at use time; a document that carries a content map
     /// and asks for one of them fails validation at load when that directory is
     /// not usable, rather than silently copying.
-    #[serde(default)]
-    pub payload_staging: ConfigPayloadStaging,
+    #[serde(default = "default_tool_payload_staging")]
+    pub payload_staging: mediapm_utils::Value::Resolved<ConfigPayloadStaging>,
 }
 
-const fn default_tool_max_retries() -> usize {
-    DEFAULT_TOOL_MAX_RETRIES
+const fn default_tool_max_retries() -> mediapm_utils::Value::Resolved<usize> {
+    mediapm_utils::Value::Resolved::Default(DEFAULT_TOOL_MAX_RETRIES)
+}
+
+const fn default_tool_max_concurrent_calls() -> mediapm_utils::Value::Resolved<Option<usize>> {
+    mediapm_utils::Value::Resolved::Default(None)
+}
+
+const fn default_tool_payload_staging() -> mediapm_utils::Value::Resolved<ConfigPayloadStaging> {
+    mediapm_utils::Value::Resolved::Default(ConfigPayloadStaging::Inherit)
 }
 
 impl Default for ToolRuntime {
@@ -629,12 +637,12 @@ impl Default for ToolRuntime {
             content_map: BTreeMap::new(),
             pure: None,
             inherited_env_vars: Vec::new(),
-            max_concurrent_calls: None,
+            max_concurrent_calls: default_tool_max_concurrent_calls(),
             // Three retries is the documented default and the only reason this is
             // hand-written: a derived `Default` would say zero and quietly make
             // the default dead.
-            max_retries: DEFAULT_TOOL_MAX_RETRIES,
-            payload_staging: ConfigPayloadStaging::Inherit,
+            max_retries: default_tool_max_retries(),
+            payload_staging: default_tool_payload_staging(),
         }
     }
 }
@@ -778,8 +786,7 @@ where
 /// Groups the platform-keyed inherited env var names under a single
 /// sub-record so the top-level [`ConductorRuntimeConfig`] stays flat for
 /// scalar flags while platform-specific data is namespaced.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimePlatformEnvConfig {
     /// Platform-keyed inherited env var names.
     ///
@@ -788,36 +795,40 @@ pub struct RuntimePlatformEnvConfig {
     /// are resolved at `to_unified()` time against the current platform.
     /// Absent from the wire means "use platform defaults"; the resolved
     /// config always carries the effective lists.
-    #[serde(default)]
-    pub platform_inherited_env_vars: PlatformInheritedEnvVars,
+    #[serde(default = "default_platform_inherited_env_vars_resolved")]
+    pub platform_inherited_env_vars: mediapm_utils::Value::Resolved<PlatformInheritedEnvVars>,
+}
+
+fn default_platform_inherited_env_vars_resolved()
+-> mediapm_utils::Value::Resolved<PlatformInheritedEnvVars> {
+    mediapm_utils::Value::Resolved::Default(PlatformInheritedEnvVars::default())
+}
+
+impl Default for RuntimePlatformEnvConfig {
+    fn default() -> Self {
+        Self { platform_inherited_env_vars: default_platform_inherited_env_vars_resolved() }
+    }
 }
 
 /// Conductor-owned secret policy for instance-key derivation.
 ///
 /// This carries only policy booleans: the secret bytes live beside the state
-/// file and never enter a config document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// file and never enter a config document. Each field carries default/explicit
+/// origin so user-document saves preserve omission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceKeySecretConfig {
     /// Whether keyed derivation is enabled.
-    #[serde(default = "default_instance_key_secret_use")]
-    pub use_secret: bool,
+    pub use_secret: mediapm_utils::Value::Resolved<bool>,
     /// Whether generated-format and entropy checks apply.
-    #[serde(default = "default_instance_key_secret_require_generated")]
-    pub require_generated_format: bool,
-}
-
-const fn default_instance_key_secret_use() -> bool {
-    true
-}
-
-const fn default_instance_key_secret_require_generated() -> bool {
-    true
+    pub require_generated_format: mediapm_utils::Value::Resolved<bool>,
 }
 
 impl Default for InstanceKeySecretConfig {
     fn default() -> Self {
-        Self { use_secret: true, require_generated_format: true }
+        Self {
+            use_secret: mediapm_utils::Value::Resolved::Default(true),
+            require_generated_format: mediapm_utils::Value::Resolved::Default(true),
+        }
     }
 }
 
@@ -1084,51 +1095,57 @@ impl Serialize for VerifyOnReadConfig {
 ///
 /// This is boolean enablement, not [`SaveMode`] (`true | false | "full"`),
 /// which applies to output-capture and `external_data` save settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Fields carry default/explicit origin so user-document saves preserve omission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StepOutputPolicy {
     /// Whether a successful run's captured outputs are written.
-    #[serde(default = "crate::defaults::default_step_outputs_enabled")]
-    pub enabled: bool,
+    pub enabled: mediapm_utils::Value::Resolved<bool>,
     /// Retention for written run directories, in seconds; `None` never expires.
-    #[serde(default = "crate::defaults::default_step_output_retention_seconds")]
-    pub retention_seconds: Option<u64>,
+    /// `Resolved::Default` means the field was absent; `Resolved::Explicit(None)`
+    /// means explicit `null` (never expire).
+    pub retention_seconds: mediapm_utils::Value::Resolved<Option<u64>>,
 }
 
 impl Default for StepOutputPolicy {
     fn default() -> Self {
         Self {
-            enabled: crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED,
-            retention_seconds: crate::defaults::default_step_output_retention_seconds(),
+            enabled: mediapm_utils::Value::Resolved::Default(
+                crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED,
+            ),
+            retention_seconds: mediapm_utils::Value::Resolved::Default(
+                crate::defaults::default_step_output_retention_seconds(),
+            ),
         }
     }
 }
 
 /// Conductor-owned provisioned-tool settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuntimeConductorProvisionedToolsConfig {
     /// How a step stages a tool's provisioned payload when the tool names no strategy of
     /// its own.
-    #[serde(default)]
-    pub payload_staging_strategy: PayloadStaging,
+    pub payload_staging_strategy: mediapm_utils::Value::Resolved<PayloadStaging>,
     /// How long an unused provisioned tool entry survives, in seconds.
-    #[serde(default = "crate::defaults::default_provisioned_tool_ttl_seconds")]
-    pub ttl_seconds: u64,
+    pub ttl_seconds: mediapm_utils::Value::Resolved<u64>,
 }
 
 impl Default for RuntimeConductorProvisionedToolsConfig {
     fn default() -> Self {
         Self {
-            payload_staging_strategy: PayloadStaging::default(),
-            ttl_seconds: crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
+            payload_staging_strategy: mediapm_utils::Value::Resolved::Default(
+                PayloadStaging::default(),
+            ),
+            ttl_seconds: mediapm_utils::Value::Resolved::Default(
+                crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
+            ),
         }
     }
 }
 
 /// Conductor-owned runtime settings shared by conductor consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RuntimeConductorConfig {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
@@ -1137,11 +1154,11 @@ pub struct RuntimeConductorConfig {
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
     /// How long an unreferenced instance survives, in seconds.
-    #[serde(default = "crate::defaults::default_instance_ttl_seconds")]
-    pub instance_ttl_seconds: u64,
+    #[serde(default = "default_instance_ttl_seconds_resolved")]
+    pub instance_ttl_seconds: mediapm_utils::Value::Resolved<u64>,
     /// Interval between conductor maintenance passes, in seconds.
-    #[serde(default = "crate::defaults::default_conductor_maintenance_interval_seconds")]
-    pub maintenance_interval_seconds: u64,
+    #[serde(default = "default_conductor_maintenance_interval_seconds_resolved")]
+    pub maintenance_interval_seconds: mediapm_utils::Value::Resolved<u64>,
     /// Provisioned-tool settings.
     #[serde(default)]
     pub provisioned_tools: RuntimeConductorProvisionedToolsConfig,
@@ -1150,14 +1167,24 @@ pub struct RuntimeConductorConfig {
     pub step_outputs: StepOutputPolicy,
 }
 
+fn default_instance_ttl_seconds_resolved() -> mediapm_utils::Value::Resolved<u64> {
+    mediapm_utils::Value::Resolved::Default(crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
+}
+
+fn default_conductor_maintenance_interval_seconds_resolved() -> mediapm_utils::Value::Resolved<u64>
+{
+    mediapm_utils::Value::Resolved::Default(
+        crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
+    )
+}
+
 impl Default for RuntimeConductorConfig {
     fn default() -> Self {
         Self {
             environment: RuntimePlatformEnvConfig::default(),
             instance_key_secret: InstanceKeySecretConfig::default(),
-            instance_ttl_seconds: crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
-            maintenance_interval_seconds:
-                crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
+            instance_ttl_seconds: default_instance_ttl_seconds_resolved(),
+            maintenance_interval_seconds: default_conductor_maintenance_interval_seconds_resolved(),
             provisioned_tools: RuntimeConductorProvisionedToolsConfig::default(),
             step_outputs: StepOutputPolicy::default(),
         }
@@ -1165,72 +1192,83 @@ impl Default for RuntimeConductorConfig {
 }
 
 /// Path settings shared by conductor consumers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// Each field carries default/explicit origin so user-document saves preserve
+/// omission and explicit values keep their exact spelling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuntimePathsConfig {
     /// CAS store directory.
-    #[serde(default)]
-    pub cas_store_dir: std::path::PathBuf,
+    pub cas_store_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Conductor-owned cache directory.
-    #[serde(default)]
-    pub conductor_cache_dir: std::path::PathBuf,
+    pub conductor_cache_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// User conductor config path.
-    #[serde(default)]
-    pub conductor_config_file: std::path::PathBuf,
+    pub conductor_config_file: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Conductor base directory.
-    #[serde(default)]
-    pub conductor_dir: std::path::PathBuf,
+    pub conductor_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Generated env example file path.
-    #[serde(default)]
-    pub conductor_env_example_file: std::path::PathBuf,
+    pub conductor_env_example_file: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// User env file path.
-    #[serde(default)]
-    pub conductor_env_file: std::path::PathBuf,
+    pub conductor_env_file: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Generated gitignore file path.
-    #[serde(default)]
-    pub conductor_gitignore_file: std::path::PathBuf,
+    pub conductor_gitignore_file: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Provisioned tools directory.
-    #[serde(default)]
-    pub conductor_provisioned_tools_dir: std::path::PathBuf,
+    pub conductor_provisioned_tools_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Conductor schema directory.
-    #[serde(default)]
-    pub conductor_schemas_dir: std::path::PathBuf,
+    pub conductor_schemas_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Conductor state config path.
-    #[serde(default)]
-    pub conductor_state_config_file: std::path::PathBuf,
+    pub conductor_state_config_file: mediapm_utils::Value::Resolved<std::path::PathBuf>,
     /// Step-output directory.
-    #[serde(default)]
-    pub conductor_step_outputs_dir: std::path::PathBuf,
+    pub conductor_step_outputs_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
+}
+
+impl Default for RuntimePathsConfig {
+    fn default() -> Self {
+        let p = || mediapm_utils::Value::Resolved::Default(std::path::PathBuf::new());
+        Self {
+            cas_store_dir: p(),
+            conductor_cache_dir: p(),
+            conductor_config_file: p(),
+            conductor_dir: p(),
+            conductor_env_example_file: p(),
+            conductor_env_file: p(),
+            conductor_gitignore_file: p(),
+            conductor_provisioned_tools_dir: p(),
+            conductor_schemas_dir: p(),
+            conductor_state_config_file: p(),
+            conductor_step_outputs_dir: p(),
+        }
+    }
 }
 
 /// CAS read-verification and maintenance settings shared by conductor consumers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuntimeCasConfig {
     /// How cache reads are verified.
-    #[serde(default)]
-    pub verify_on_read: VerifyOnReadConfig,
+    pub verify_on_read: mediapm_utils::Value::Resolved<VerifyOnReadConfig>,
     /// Interval between CAS maintenance passes, in seconds.
-    #[serde(default = "crate::defaults::default_cas_maintenance_interval_seconds")]
-    pub maintenance_interval_seconds: u64,
+    pub maintenance_interval_seconds: mediapm_utils::Value::Resolved<u64>,
     /// TTL of the CAS reconstructed-bytes cache, in seconds.
-    #[serde(default = "crate::defaults::default_cas_reconstructed_cache_ttl_seconds")]
-    pub reconstructed_cache_ttl_seconds: u64,
+    pub reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved<u64>,
 }
 
 impl Default for RuntimeCasConfig {
     fn default() -> Self {
         Self {
-            verify_on_read: VerifyOnReadConfig::default(),
-            maintenance_interval_seconds: crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-            reconstructed_cache_ttl_seconds:
+            verify_on_read: mediapm_utils::Value::Resolved::Default(VerifyOnReadConfig::default()),
+            maintenance_interval_seconds: mediapm_utils::Value::Resolved::Default(
+                crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+            ),
+            reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved::Default(
                 crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS,
+            ),
         }
     }
 }
 
 /// Runtime configuration for the conductor itself (not per-tool).
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConductorRuntimeConfig {
     /// CAS read-verification and maintenance settings.
     #[serde(default)]
@@ -1247,58 +1285,7 @@ impl ConductorRuntimeConfig {
     /// Maps the verify-on-read policy to CAS enum variants.
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
-        self.cas.verify_on_read.to_verify_strategies()
-    }
-}
-
-impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::{MapAccess, Visitor};
-        use std::fmt;
-
-        struct ConductorRuntimeConfigVisitor;
-
-        impl<'de> Visitor<'de> for ConductorRuntimeConfigVisitor {
-            type Value = ConductorRuntimeConfig;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("conductor runtime config object")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut config = ConductorRuntimeConfig::default();
-
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "cas" => {
-                            config.cas = map.next_value()?;
-                        }
-                        "conductor" => {
-                            config.conductor = map.next_value()?;
-                        }
-                        "paths" => {
-                            config.paths = map.next_value()?;
-                        }
-                        other => {
-                            return Err(serde::de::Error::unknown_field(
-                                other,
-                                &["cas", "conductor", "paths"],
-                            ));
-                        }
-                    }
-                }
-
-                Ok(config)
-            }
-        }
-
-        deserializer.deserialize_map(ConductorRuntimeConfigVisitor)
+        self.cas.verify_on_read.value().to_verify_strategies()
     }
 }
 
@@ -1689,8 +1676,8 @@ mod tests {
     fn tool_runtime_defaults() {
         let rt = ToolRuntime::default();
         assert_eq!(rt.pure, None);
-        assert_eq!(rt.max_retries, DEFAULT_TOOL_MAX_RETRIES);
-        assert_eq!(rt.max_concurrent_calls, None);
+        assert_eq!(*rt.max_retries.value(), DEFAULT_TOOL_MAX_RETRIES);
+        assert_eq!(*rt.max_concurrent_calls.value(), None);
         assert!(rt.content_map.is_empty());
     }
 
@@ -2203,7 +2190,7 @@ mod tests {
             "cas": { "verify_on_read": true },
         }))
         .expect("the shorthand decodes");
-        assert_eq!(config.cas.verify_on_read, VerifyOnReadConfig::default());
+        assert_eq!(*config.cas.verify_on_read.value(), VerifyOnReadConfig::default());
     }
 
     /// A strategy name outside the closed set is an error, not a silently
@@ -2266,7 +2253,7 @@ mod tests {
         }))
         .expect("the largest u32 denominator must decode");
         assert_eq!(
-            config.cas.verify_on_read.sample,
+            config.cas.verify_on_read.value().sample,
             Some(SampleVerifyConfig { denominator: u32::MAX })
         );
     }
@@ -2296,7 +2283,7 @@ mod tests {
         }))
         .expect("a partial object decodes");
         assert_eq!(
-            config.cas.verify_on_read,
+            *config.cas.verify_on_read.value(),
             VerifyOnReadConfig {
                 sample: Some(SampleVerifyConfig { denominator: 10 }),
                 ..VerifyOnReadConfig::default()
@@ -2311,14 +2298,15 @@ mod tests {
     fn conductor_runtime_config_default_has_platform_default_inherited_env_vars() {
         let cfg = ConductorRuntimeConfig::default();
         assert_eq!(
-            cfg.conductor.provisioned_tools.payload_staging_strategy,
+            *cfg.conductor.provisioned_tools.payload_staging_strategy.value(),
             PayloadStaging::InPlace
         );
-        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.windows.len(), 46);
-        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.linux.len(), 51);
-        assert_eq!(cfg.conductor.environment.platform_inherited_env_vars.macos.len(), 40);
+        let platform = cfg.conductor.environment.platform_inherited_env_vars.value();
+        assert_eq!(platform.windows.len(), 46);
+        assert_eq!(platform.linux.len(), 51);
+        assert_eq!(platform.macos.len(), 40);
         assert!(
-            !cfg.conductor.environment.platform_inherited_env_vars.is_empty(),
+            !platform.is_empty(),
             "default platform lists are stated, so the struct is not empty"
         );
     }
@@ -2328,11 +2316,11 @@ mod tests {
     #[test]
     fn runtime_defaults_are_the_documented_values() {
         let cfg = ConductorRuntimeConfig::default();
-        assert_eq!(cfg.conductor.instance_ttl_seconds, 86_400);
-        assert_eq!(cfg.conductor.maintenance_interval_seconds, 86_400);
-        assert_eq!(cfg.cas.maintenance_interval_seconds, 86_400);
-        assert_eq!(cfg.conductor.provisioned_tools.ttl_seconds, 86_400);
-        assert_eq!(cfg.cas.reconstructed_cache_ttl_seconds, 3_600);
+        assert_eq!(*cfg.conductor.instance_ttl_seconds.value(), 86_400);
+        assert_eq!(*cfg.conductor.maintenance_interval_seconds.value(), 86_400);
+        assert_eq!(*cfg.cas.maintenance_interval_seconds.value(), 86_400);
+        assert_eq!(*cfg.conductor.provisioned_tools.ttl_seconds.value(), 86_400);
+        assert_eq!(*cfg.cas.reconstructed_cache_ttl_seconds.value(), 3_600);
     }
 
     /// The verify defaults: `modified` on, a one-in-1024 sample, a 30-day
@@ -2353,7 +2341,10 @@ mod tests {
         let cfg = ConductorRuntimeConfig::default();
         assert_eq!(
             cfg.conductor.instance_key_secret,
-            InstanceKeySecretConfig { use_secret: true, require_generated_format: true }
+            InstanceKeySecretConfig {
+                use_secret: mediapm_utils::Value::Resolved::Default(true),
+                require_generated_format: mediapm_utils::Value::Resolved::Default(true),
+            }
         );
     }
 
@@ -2362,23 +2353,39 @@ mod tests {
     /// sub-record must not turn the other one off.
     #[test]
     fn instance_key_secret_config_decodes_with_generated_format_default() {
-        let cfg: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
-            "conductor": { "instance_key_secret": { "use_secret": false } }
-        }))
+        let doc = crate::config::versions::from_boundary(
+            r#"{
+              version = 17,
+              runtime = {
+                conductor = { instance_key_secret = { use_secret = false } },
+              },
+            }"#,
+        )
         .expect("partial instance_key_secret decodes");
-        assert!(!cfg.conductor.instance_key_secret.use_secret);
-        assert!(cfg.conductor.instance_key_secret.require_generated_format);
+        assert!(!*doc.runtime.conductor.instance_key_secret.use_secret.value());
+        assert!(*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
+        assert!(doc.runtime.conductor.instance_key_secret.use_secret.is_explicit());
+        assert!(doc.runtime.conductor.instance_key_secret.require_generated_format.is_default());
     }
 
     /// The secret sub-record is closed, so a misspelled policy key fails at the
     /// config boundary instead of being ignored.
     #[test]
     fn instance_key_secret_config_rejects_unknown_field() {
-        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
-            "conductor": { "instance_key_secret": { "use_secret": false, "typo": true } }
-        }))
+        let error = crate::config::versions::from_boundary(
+            r#"{
+              version = 17,
+              runtime = {
+                conductor = { instance_key_secret = { use_secret = false, typo = true } },
+              },
+            }"#,
+        )
         .expect_err("unknown instance_key_secret field must be rejected");
-        assert!(format!("{error}").contains("typo"), "unexpected error: {error}");
+        let message = format!("{error}");
+        assert!(
+            message.contains("typo") || message.to_lowercase().contains("unknown"),
+            "unexpected error: {message}"
+        );
     }
 
     /// Absent `platform_inherited_env_vars` resolves to the platform defaults,
@@ -2388,21 +2395,23 @@ mod tests {
     fn platform_inherited_env_vars_absent_uses_defaults_and_explicit_empty_wins() {
         let absent: RuntimePlatformEnvConfig =
             serde_json::from_str("{}").expect("absent platform_inherited_env_vars");
-        assert_eq!(absent.platform_inherited_env_vars.windows.len(), 46);
-        assert_eq!(absent.platform_inherited_env_vars.linux.len(), 51);
-        assert_eq!(absent.platform_inherited_env_vars.macos.len(), 40);
+        assert!(absent.platform_inherited_env_vars.is_default());
+        assert_eq!(absent.platform_inherited_env_vars.value().windows.len(), 46);
+        assert_eq!(absent.platform_inherited_env_vars.value().linux.len(), 51);
+        assert_eq!(absent.platform_inherited_env_vars.value().macos.len(), 40);
 
         let stated: RuntimePlatformEnvConfig = serde_json::from_str(
             r#"{"platform_inherited_env_vars":{"linux":["PATH"],"macos":[]}}"#,
         )
         .expect("stated platform_inherited_env_vars");
-        assert_eq!(stated.platform_inherited_env_vars.linux, vec!["PATH".to_string()]);
+        assert!(stated.platform_inherited_env_vars.is_explicit());
+        assert_eq!(stated.platform_inherited_env_vars.value().linux, vec!["PATH".to_string()]);
         assert!(
-            stated.platform_inherited_env_vars.macos.is_empty(),
+            stated.platform_inherited_env_vars.value().macos.is_empty(),
             "an explicitly empty array yields an empty environment for that platform"
         );
         assert_eq!(
-            stated.platform_inherited_env_vars.windows.len(),
+            stated.platform_inherited_env_vars.value().windows.len(),
             46,
             "an absent platform field inside a stated block resolves to that platform's defaults"
         );

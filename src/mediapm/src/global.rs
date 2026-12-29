@@ -676,13 +676,16 @@ mod tests {
     fn runtime_with_non_default_open_policy() -> crate::config::MediaRuntimeStorage {
         crate::config::MediaRuntimeStorage {
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    ..mediapm_conductor::config::VerifyOnReadConfig::default()
-                },
-                maintenance_interval_seconds:
+                verify_on_read: mediapm_utils::Value::Resolved::Explicit(
+                    mediapm_conductor::config::VerifyOnReadConfig {
+                        always: true,
+                        ..mediapm_conductor::config::VerifyOnReadConfig::default()
+                    },
+                ),
+                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-                reconstructed_cache_ttl_seconds: 123,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(123),
             },
             ..crate::config::MediaRuntimeStorage::default()
         }

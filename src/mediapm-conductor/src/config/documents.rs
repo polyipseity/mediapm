@@ -160,6 +160,7 @@ impl NickelDocument {
             .conductor
             .environment
             .platform_inherited_env_vars
+            .value()
             .env_names_for(current_platform)
         {
             for name in platform_names {
@@ -223,8 +224,8 @@ impl NickelDocument {
                     name: spec.name.clone(),
                     version: spec.version.clone(),
                     is_impure: spec.effective_impure(),
-                    max_concurrent_calls: spec.runtime.max_concurrent_calls,
-                    max_retries: spec.runtime.max_retries,
+                    max_concurrent_calls: spec.runtime.max_concurrent_calls.value().to_owned(),
+                    max_retries: *spec.runtime.max_retries.value(),
                     builtin_id,
                     command_parts,
                     success_codes,
@@ -508,7 +509,8 @@ impl NickelDocument {
     pub(crate) fn effective_payload_staging(&self, spec: &ToolSpec) -> PayloadStaging {
         spec.runtime
             .payload_staging
-            .resolve(self.runtime.conductor.provisioned_tools.payload_staging_strategy)
+            .value()
+            .resolve(*self.runtime.conductor.provisioned_tools.payload_staging_strategy.value())
     }
 
     /// Validates that every tool whose payload staging reads a payload
@@ -1861,7 +1863,10 @@ mod tests {
                     version: None,
                     kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                     name: name.to_string(),
-                    runtime: ToolRuntime { payload_staging: staging, ..ToolRuntime::default() },
+                    runtime: ToolRuntime {
+                        payload_staging: mediapm_utils::Value::Resolved::Explicit(staging),
+                        ..ToolRuntime::default()
+                    },
                     ..ToolSpec::default()
                 },
             )
@@ -1874,7 +1879,9 @@ mod tests {
             runtime: ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
                     provisioned_tools: crate::config::RuntimeConductorProvisionedToolsConfig {
-                        payload_staging_strategy: PayloadStaging::HardLink,
+                        payload_staging_strategy: mediapm_utils::Value::Resolved::Explicit(
+                            PayloadStaging::HardLink,
+                        ),
                         ..crate::config::RuntimeConductorProvisionedToolsConfig::default()
                     },
                     ..crate::config::RuntimeConductorConfig::default()
@@ -1998,13 +2005,9 @@ mod tests {
 
         // Stated list wins: only PATH is inherited from the platform layer.
         let mut doc = NickelDocument::default();
-        let platform_vars = doc
-            .runtime
-            .conductor
-            .environment
-            .platform_inherited_env_vars
-            .env_names_for(platform)
-            .expect("current platform");
+        let defaults =
+            doc.runtime.conductor.environment.platform_inherited_env_vars.value().clone();
+        let platform_vars = defaults.env_names_for(platform).expect("current platform");
         // Pick a name from the defaults that is not PATH and is unlikely to be
         // contributed by other layers, to prove the stated list replaced the
         // default list rather than being merged into it.
@@ -2013,21 +2016,21 @@ mod tests {
             .find(|name| name.as_str() != "PATH")
             .expect("platform defaults contain more than PATH")
             .clone();
+        let mut stated = defaults.clone();
         match platform {
             "windows" => {
-                doc.runtime.conductor.environment.platform_inherited_env_vars.windows =
-                    vec!["PATH".to_string()];
+                stated.windows = vec!["PATH".to_string()];
             }
             "linux" => {
-                doc.runtime.conductor.environment.platform_inherited_env_vars.linux =
-                    vec!["PATH".to_string()];
+                stated.linux = vec!["PATH".to_string()];
             }
             "macos" => {
-                doc.runtime.conductor.environment.platform_inherited_env_vars.macos =
-                    vec!["PATH".to_string()];
+                stated.macos = vec!["PATH".to_string()];
             }
             _ => unreachable!("known platform"),
         }
+        doc.runtime.conductor.environment.platform_inherited_env_vars =
+            mediapm_utils::Value::Resolved::Explicit(stated);
         let env = doc.execution_env_vars_for(&empty_executable_tool());
         assert!(env.contains_key("PATH"), "the stated list must still inherit its names");
         assert!(
@@ -2037,14 +2040,18 @@ mod tests {
 
         // Explicitly empty array yields an empty environment for that platform.
         let mut doc = NickelDocument::default();
+        let mut empty =
+            doc.runtime.conductor.environment.platform_inherited_env_vars.value().clone();
         match platform {
             "windows" => {
-                doc.runtime.conductor.environment.platform_inherited_env_vars.windows.clear();
+                empty.windows.clear();
             }
-            "linux" => doc.runtime.conductor.environment.platform_inherited_env_vars.linux.clear(),
-            "macos" => doc.runtime.conductor.environment.platform_inherited_env_vars.macos.clear(),
+            "linux" => empty.linux.clear(),
+            "macos" => empty.macos.clear(),
             _ => unreachable!("known platform"),
         }
+        doc.runtime.conductor.environment.platform_inherited_env_vars =
+            mediapm_utils::Value::Resolved::Explicit(empty);
         let env = doc.execution_env_vars_for(&empty_executable_tool());
         assert!(
             env.is_empty(),

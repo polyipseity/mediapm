@@ -457,25 +457,30 @@ async fn main_cli() -> anyhow::Result<()> {
     // resolved model is built directly. Every knob the CLI does not expose
     // keeps its `Default` value, which is exactly what resolving a boundary
     // block with only these fields set would have produced.
+    let cli_path = |value: Option<PathBuf>| -> mediapm_utils::Value::Resolved<PathBuf> {
+        match value {
+            Some(path) => mediapm_utils::Value::Resolved::Explicit(path),
+            None => mediapm_utils::Value::Resolved::Default(PathBuf::new()),
+        }
+    };
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
-            mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
-            mediapm_hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
-            mediapm_state_config_file: cli.media_state_config.clone().unwrap_or_default(),
-            mediapm_schemas_dir: cli.mediapm_schemas_dir.clone().unwrap_or_default(),
-            conductor_config_file: cli.conductor_config.clone().unwrap_or_default(),
-            mediapm_generated_conductor_config_file: cli
-                .conductor_generated_config
-                .clone()
-                .unwrap_or_default(),
-            conductor_state_config_file: cli.conductor_state_config.clone().unwrap_or_default(),
-            conductor_schemas_dir: PathBuf::new(),
-            conductor_env_file: cli.env_file.clone().unwrap_or_default(),
-            mediapm_env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
+            mediapm_dir: cli_path(cli_mediapm_dir.clone()),
+            mediapm_hierarchy_root_dir: cli_path(cli.hierarchy_root_dir.clone()),
+            mediapm_state_config_file: cli_path(cli.media_state_config.clone()),
+            mediapm_schemas_dir: cli_path(cli.mediapm_schemas_dir.clone()),
+            conductor_config_file: cli_path(cli.conductor_config.clone()),
+            mediapm_generated_conductor_config_file: cli_path(
+                cli.conductor_generated_config.clone(),
+            ),
+            conductor_state_config_file: cli_path(cli.conductor_state_config.clone()),
+            conductor_schemas_dir: mediapm_utils::Value::Resolved::Default(PathBuf::new()),
+            conductor_env_file: cli_path(cli.env_file.clone()),
+            mediapm_env_generated_file: cli_path(cli.env_generated_file.clone()),
             ..RuntimePathsConfig::default()
         },
         auth: mediapm::config::AuthConfig {
-            file: cli.auth_file.clone().unwrap_or_default(),
+            file: cli_path(cli.auth_file.clone()),
             ..Default::default()
         },
         materialization: RuntimeMaterializationConfig::default(),
@@ -965,12 +970,20 @@ async fn main_cli() -> anyhow::Result<()> {
                     },
                     |doc| {
                         (
-                            doc.runtime.mediapm.auth.refresh_expired_login.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_refresh_expired_login,
-                            ),
-                            doc.runtime.mediapm.auth.cache_ttl_seconds.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_cache_ttl_seconds,
-                            ),
+                            doc.runtime
+                                .mediapm
+                                .auth
+                                .refresh_expired_login
+                                .resolve(
+                                    mediapm::config::defaults::default_auth_refresh_expired_login,
+                                )
+                                .into_value(),
+                            doc.runtime
+                                .mediapm
+                                .auth
+                                .cache_ttl_seconds
+                                .resolve(mediapm::config::defaults::default_auth_cache_ttl_seconds)
+                                .into_value(),
                         )
                     },
                 );
@@ -2350,7 +2363,9 @@ mod tests {
 
         let runtime_root_rt = super::MediaRuntimeStorage {
             paths: super::RuntimePathsConfig {
-                mediapm_dir: PathBuf::from("custom-runtime"),
+                mediapm_dir: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
+                    "custom-runtime",
+                )),
                 ..Default::default()
             },
             ..Default::default()
@@ -2370,7 +2385,9 @@ mod tests {
 
         let explicit_rt = super::MediaRuntimeStorage {
             auth: mediapm::config::AuthConfig {
-                file: PathBuf::from("credentials/custom.auth.json"),
+                file: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
+                    "credentials/custom.auth.json",
+                )),
                 ..Default::default()
             },
             ..Default::default()

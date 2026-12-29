@@ -333,10 +333,11 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
 
     let mut conductor = mediapm_conductor::config::RuntimeConductorConfig::default();
     if let Some(seconds) = instance_ttl_seconds {
-        conductor.instance_ttl_seconds = seconds;
+        conductor.instance_ttl_seconds = mediapm_utils::Value::Resolved::Explicit(seconds);
     }
     if let Some(vars) = platform_inherited_env_vars {
-        conductor.environment.platform_inherited_env_vars = vars;
+        conductor.environment.platform_inherited_env_vars =
+            mediapm_utils::Value::Resolved::Explicit(vars);
     }
 
     MediaRuntimeStorageLatest {
@@ -1232,31 +1233,45 @@ mod tests {
         );
         assert_eq!(
             resolved.cas.verify_on_read,
-            mediapm_conductor::config::VerifyOnReadConfig::default()
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::config::VerifyOnReadConfig::default()
+            )
         );
         assert_eq!(
             resolved.cas.reconstructed_cache_ttl_seconds,
-            mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
+            )
         );
         assert_eq!(
             resolved.conductor.instance_ttl_seconds,
-            crate::config::defaults::default_instance_ttl_seconds()
+            mediapm_utils::Value::Resolved::Default(
+                crate::config::defaults::default_instance_ttl_seconds()
+            )
         );
         assert_eq!(
             resolved.conductor.maintenance_interval_seconds,
-            mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
+            )
         );
         assert_eq!(
             resolved.conductor.provisioned_tools.ttl_seconds,
-            crate::config::defaults::default_provisioned_tool_ttl_seconds()
+            mediapm_utils::Value::Resolved::Default(
+                crate::config::defaults::default_provisioned_tool_ttl_seconds()
+            )
         );
         assert_eq!(
             resolved.conductor.step_outputs.enabled,
-            crate::config::defaults::default_step_outputs_enabled()
+            mediapm_utils::Value::Resolved::Default(
+                crate::config::defaults::default_step_outputs_enabled()
+            )
         );
         assert_eq!(
             resolved.conductor.step_outputs.retention_seconds,
-            crate::config::defaults::default_step_output_retention_seconds()
+            mediapm_utils::Value::Resolved::Default(
+                crate::config::defaults::default_step_output_retention_seconds()
+            )
         );
         assert_eq!(
             *resolved.auth.refresh_expired_login.value(),
@@ -1380,7 +1395,7 @@ mod tests {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let stated = MediaRuntimeStorageLatest {
             conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                maintenance_interval_seconds: 42,
+                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(42),
                 ..mediapm_conductor::config::RuntimeConductorConfig::default()
             },
             ..boundary
@@ -1392,7 +1407,8 @@ mod tests {
         );
 
         assert_eq!(
-            resolved.conductor.maintenance_interval_seconds, 42,
+            resolved.conductor.maintenance_interval_seconds,
+            mediapm_utils::Value::Resolved::Explicit(42),
             "a stated interval must reach the resolved model unchanged"
         );
     }
@@ -1561,25 +1577,31 @@ mod tests {
             Some(".mediapm/state.json")
         );
         assert!(boundary.mediapm.materialization.strategy_order.is_stated());
-        assert!(boundary.cas.verify_on_read.sample.is_some());
+        assert!(boundary.cas.verify_on_read.value().sample.is_some());
         assert_eq!(
             boundary.cas.reconstructed_cache_ttl_seconds,
-            mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
+            )
         );
         assert_eq!(
             boundary.conductor.instance_ttl_seconds,
-            mediapm_conductor::defaults::DEFAULT_INSTANCE_TTL_SECONDS
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::defaults::DEFAULT_INSTANCE_TTL_SECONDS
+            )
         );
         assert_eq!(
             boundary.conductor.provisioned_tools.ttl_seconds,
-            mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
+            mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
+            ),
             "the write direction spells out the provisioned-tool TTL"
         );
-        assert!(boundary.conductor.step_outputs.enabled);
+        assert!(*boundary.conductor.step_outputs.enabled.value());
 
         assert_eq!(
             boundary.conductor.provisioned_tools.payload_staging_strategy,
-            mediapm_conductor::PayloadStaging::InPlace,
+            mediapm_utils::Value::Resolved::Default(mediapm_conductor::PayloadStaging::InPlace),
             "the staging default is the conductor's `in_place`"
         );
         assert!(
@@ -1821,15 +1843,20 @@ mod tests {
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v11 doc must deserialize");
-        assert!(document.runtime.conductor.step_outputs.enabled, "absent keeps the default policy");
+        assert!(
+            *document.runtime.conductor.step_outputs.enabled.value(),
+            "absent keeps the default policy"
+        );
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
         );
-        assert!(resolved.conductor.step_outputs.enabled);
+        assert!(*resolved.conductor.step_outputs.enabled.value());
         assert_eq!(
             resolved.conductor.step_outputs.retention_seconds,
-            Some(mediapm_conductor::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS)
+            mediapm_utils::Value::Resolved::Default(Some(
+                mediapm_conductor::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS
+            ))
         );
     }
 
@@ -1863,8 +1890,8 @@ mod tests {
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated doc must deserialize");
         let policy = document.runtime.conductor.step_outputs;
-        assert!(!policy.enabled);
-        assert_eq!(policy.retention_seconds, None, "null means never expire");
+        assert!(!*policy.enabled.value());
+        assert_eq!(*policy.retention_seconds.value(), None, "null means never expire");
     }
 
     /// A negative or fractional retention is refused by the contract instead
@@ -2044,10 +2071,15 @@ mod tests {
             &document.runtime,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
-        assert_eq!(resolved.conductor.instance_ttl_seconds, 17);
+        assert_eq!(
+            resolved.conductor.instance_ttl_seconds,
+            mediapm_utils::Value::Resolved::Explicit(17)
+        );
         assert_eq!(
             resolved.conductor.provisioned_tools.ttl_seconds,
-            crate::config::defaults::default_provisioned_tool_ttl_seconds(),
+            mediapm_utils::Value::Resolved::Default(
+                crate::config::defaults::default_provisioned_tool_ttl_seconds()
+            ),
             "an absent TTL resolves to the built-in default"
         );
 

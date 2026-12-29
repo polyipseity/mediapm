@@ -1065,11 +1065,9 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// Merges config-declared runtime storage with service-level overrides.
 ///
 /// Precedence order is: service override > `mediapm.ncl` value > built-in default.
-/// Mediapm-owned resolved fields (`Value::Resolved<T>`) merge by origin:
-/// an `Explicit` override wins, a `Default` override defers to the config layer.
-/// Conductor-owned scalar/whole-value knobs still use the default-sentinel
-/// pickers (`pick_lifecycle` for integers, `pick_unless_default` for any
-/// `PartialEq` value) where the conductor runtime type has no origin carrier.
+/// Resolved fields (`Value::Resolved<T>`) merge by origin: an `Explicit`
+/// override wins, a `Default` override defers to the config layer, so
+/// omission/default versus explicit origin survives the merge.
 /// `provisioned_tool_ttl_seconds` is the exception: it reads the explicit
 /// `provisioned_tool_ttl_override`, so an explicit value always wins.
 ///
@@ -1085,11 +1083,6 @@ pub fn merge_runtime_storage(
     config_value: &MediaRuntimeStorage,
     override_value: &MediaRuntimeStorage,
 ) -> MediaRuntimeStorage {
-    let merged_platform_inherited_env_vars = merge_platform_inherited_env_vars(
-        &config_value.conductor.environment.platform_inherited_env_vars,
-        &override_value.conductor.environment.platform_inherited_env_vars,
-    );
-
     MediaRuntimeStorage {
         paths: config::RuntimePathsConfig {
             cas_store_dir: pick_resolved(
@@ -1190,61 +1183,104 @@ pub fn merge_runtime_storage(
         },
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars: merged_platform_inherited_env_vars,
+                platform_inherited_env_vars: pick_resolved(
+                    &override_value.conductor.environment.platform_inherited_env_vars,
+                    &config_value.conductor.environment.platform_inherited_env_vars,
+                ),
             },
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: config_value.conductor.instance_key_secret.use_secret
-                    && override_value.conductor.instance_key_secret.use_secret,
-                require_generated_format: config_value
+                use_secret: if config_value.conductor.instance_key_secret.use_secret.is_default()
+                    && override_value.conductor.instance_key_secret.use_secret.is_default()
+                {
+                    mediapm_utils::Value::Resolved::Default(
+                        *config_value.conductor.instance_key_secret.use_secret.value()
+                            && *override_value.conductor.instance_key_secret.use_secret.value(),
+                    )
+                } else {
+                    mediapm_utils::Value::Resolved::Explicit(
+                        *config_value.conductor.instance_key_secret.use_secret.value()
+                            && *override_value.conductor.instance_key_secret.use_secret.value(),
+                    )
+                },
+                require_generated_format: if config_value
                     .conductor
                     .instance_key_secret
                     .require_generated_format
-                    && override_value.conductor.instance_key_secret.require_generated_format,
+                    .is_default()
+                    && override_value
+                        .conductor
+                        .instance_key_secret
+                        .require_generated_format
+                        .is_default()
+                {
+                    mediapm_utils::Value::Resolved::Default(
+                        *config_value
+                            .conductor
+                            .instance_key_secret
+                            .require_generated_format
+                            .value()
+                            && *override_value
+                                .conductor
+                                .instance_key_secret
+                                .require_generated_format
+                                .value(),
+                    )
+                } else {
+                    mediapm_utils::Value::Resolved::Explicit(
+                        *config_value
+                            .conductor
+                            .instance_key_secret
+                            .require_generated_format
+                            .value()
+                            && *override_value
+                                .conductor
+                                .instance_key_secret
+                                .require_generated_format
+                                .value(),
+                    )
+                },
             },
-            instance_ttl_seconds: pick_lifecycle(
-                override_value.conductor.instance_ttl_seconds,
-                config_value.conductor.instance_ttl_seconds,
-                mediapm_conductor::defaults::default_instance_ttl_seconds(),
+            instance_ttl_seconds: pick_resolved(
+                &override_value.conductor.instance_ttl_seconds,
+                &config_value.conductor.instance_ttl_seconds,
             ),
-            maintenance_interval_seconds: pick_lifecycle(
-                override_value.conductor.maintenance_interval_seconds,
-                config_value.conductor.maintenance_interval_seconds,
-                mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
+            maintenance_interval_seconds: pick_resolved(
+                &override_value.conductor.maintenance_interval_seconds,
+                &config_value.conductor.maintenance_interval_seconds,
             ),
             provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
-                payload_staging_strategy: pick_unless_default(
-                    override_value.conductor.provisioned_tools.payload_staging_strategy,
-                    config_value.conductor.provisioned_tools.payload_staging_strategy,
-                    &mediapm_conductor::PayloadStaging::InPlace,
+                payload_staging_strategy: pick_resolved(
+                    &override_value.conductor.provisioned_tools.payload_staging_strategy,
+                    &config_value.conductor.provisioned_tools.payload_staging_strategy,
                 ),
                 ttl_seconds: override_value
                     .provisioned_tool_ttl_override
                     .or(config_value.provisioned_tool_ttl_override)
-                    .unwrap_or_else(|| {
-                        pick_lifecycle(
-                            override_value.conductor.provisioned_tools.ttl_seconds,
-                            config_value.conductor.provisioned_tools.ttl_seconds,
-                            mediapm_conductor::defaults::default_provisioned_tool_ttl_seconds(),
-                        )
-                    }),
+                    .map_or_else(
+                        || {
+                            pick_resolved(
+                                &override_value.conductor.provisioned_tools.ttl_seconds,
+                                &config_value.conductor.provisioned_tools.ttl_seconds,
+                            )
+                        },
+                        mediapm_utils::Value::Resolved::Explicit,
+                    ),
             },
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                enabled: pick_unless_default(
-                    override_value.conductor.step_outputs.enabled,
-                    config_value.conductor.step_outputs.enabled,
-                    &mediapm_conductor::defaults::default_step_outputs_enabled(),
+                enabled: pick_resolved(
+                    &override_value.conductor.step_outputs.enabled,
+                    &config_value.conductor.step_outputs.enabled,
                 ),
-                retention_seconds: pick_unless_default(
-                    override_value.conductor.step_outputs.retention_seconds,
-                    config_value.conductor.step_outputs.retention_seconds,
-                    &mediapm_conductor::defaults::default_step_output_retention_seconds(),
+                retention_seconds: pick_resolved(
+                    &override_value.conductor.step_outputs.retention_seconds,
+                    &config_value.conductor.step_outputs.retention_seconds,
                 ),
             },
         },
         cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
-            config_value.cas
+            config_value.cas.clone()
         } else {
-            override_value.cas
+            override_value.cas.clone()
         },
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         user_cache_dir_override: override_value.user_cache_dir_override.clone(),
@@ -1283,51 +1319,20 @@ fn pick_resolved<T: Clone>(
     if override_value.is_explicit() { override_value.clone() } else { config_value.clone() }
 }
 
-/// Picks the service override for a lifecycle scalar unless it equals the
-/// built-in default, in which case the `mediapm.ncl` value applies.
-///
-/// The default is the "not stated" sentinel, mirroring `pick_path`'s empty
-/// buffer: every production override source constructs lifecycle through
-/// `RuntimeLifecycleConfig::default()`, so an override equal to the default
-/// carries no intent. The one expression this cannot make is forcing exactly
-/// the built-in default over a document that states something else; no
-/// caller does, and the resolved model may not grow an `Option` here.
-#[must_use]
-fn pick_lifecycle(override_value: u64, config_value: u64, default_value: u64) -> u64 {
-    if override_value == default_value { config_value } else { override_value }
-}
-
-/// Picks the service override for a knob unless it equals the built-in
-/// default, in which case the `mediapm.ncl` value applies.
-///
-/// Same "default means not stated" rule as [`pick_lifecycle`]: every override
-/// source constructs these groups through their `Default`, so an override
-/// equal to the default carries no intent. Used for step outputs, staging,
-/// verify-materialization, the preference order, and auth auto-refresh. The
-/// one expression it cannot make is forcing exactly the built-in default over
-/// a document that states something else; no caller does.
-#[must_use]
-fn pick_unless_default<T: PartialEq>(override_value: T, config_value: T, default_value: &T) -> T {
-    if override_value == *default_value { config_value } else { override_value }
-}
-
 /// Merges two platform-grouped inherited env-var configurations.
 ///
-/// The conductor's model has no per-platform "not stated" state once resolved:
-/// an absent platform already reads as its default list. So the override is
-/// taken only when it differs from the default group, the same
-/// default-means-unstated sentinel `pick_lifecycle` uses; otherwise the
-/// document's group applies.
+/// Origin is the merge signal: an explicitly stated override wins, and a
+/// defaulted override defers to the config-layer value.
 #[must_use]
 pub fn merge_platform_inherited_env_vars(
-    config_value: &mediapm_conductor::config::PlatformInheritedEnvVars,
-    override_value: &mediapm_conductor::config::PlatformInheritedEnvVars,
-) -> mediapm_conductor::config::PlatformInheritedEnvVars {
-    if *override_value == mediapm_conductor::config::PlatformInheritedEnvVars::default() {
-        config_value.clone()
-    } else {
-        override_value.clone()
-    }
+    config_value: &mediapm_utils::Value::Resolved<
+        mediapm_conductor::config::PlatformInheritedEnvVars,
+    >,
+    override_value: &mediapm_utils::Value::Resolved<
+        mediapm_conductor::config::PlatformInheritedEnvVars,
+    >,
+) -> mediapm_utils::Value::Resolved<mediapm_conductor::config::PlatformInheritedEnvVars> {
+    pick_resolved(override_value, config_value)
 }
 
 /// Builds the conductor runtime options every mediapm run starts with.

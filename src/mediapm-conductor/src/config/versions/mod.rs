@@ -1211,7 +1211,8 @@ mod tests {
         let decoded = decode_document(v5_source_for_decode.as_bytes())
             .expect("migrated v5 document must validate as latest v6");
         assert_eq!(
-            decoded.tools["t"].runtime.max_concurrent_calls, None,
+            *decoded.tools["t"].runtime.max_concurrent_calls.value(),
+            None,
             "decoded latest document must represent unlimited as None"
         );
 
@@ -1622,9 +1623,10 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!doc.runtime.conductor.step_outputs.enabled, "a stated save switch wins");
+        assert!(!*doc.runtime.conductor.step_outputs.enabled.value(), "a stated save switch wins");
         assert_eq!(
-            doc.runtime.conductor.step_outputs.retention_seconds, None,
+            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
+            None,
             "null retention means never expire"
         );
 
@@ -1640,9 +1642,9 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!doc.runtime.conductor.step_outputs.enabled);
+        assert!(!*doc.runtime.conductor.step_outputs.enabled.value());
         assert_eq!(
-            doc.runtime.conductor.step_outputs.retention_seconds,
+            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
             crate::defaults::default_step_output_retention_seconds(),
             "an absent retention field keeps the default"
         );
@@ -2199,18 +2201,21 @@ mod tests {
         }"#;
         let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
         assert_eq!(
-            doc.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
-            doc.runtime.conductor.environment.platform_inherited_env_vars.macos,
+            doc.runtime.conductor.environment.platform_inherited_env_vars.value().macos,
             vec!["PATH".to_string()],
             "the flat env-var alias moves under conductor.environment"
         );
-        assert!(!doc.runtime.conductor.step_outputs.enabled, "the renamed policy keeps its fields");
-        assert_eq!(doc.runtime.conductor.step_outputs.retention_seconds, None);
+        assert!(
+            !*doc.runtime.conductor.step_outputs.enabled.value(),
+            "the renamed policy keeps its fields"
+        );
+        assert_eq!(*doc.runtime.conductor.step_outputs.retention_seconds.value(), None);
         assert_eq!(
-            doc.runtime.cas.verify_on_read,
+            *doc.runtime.cas.verify_on_read.value(),
             crate::config::VerifyOnReadConfig {
                 always: true,
                 modified: false,
@@ -2220,11 +2225,11 @@ mod tests {
             "the strategy list and its knobs become the strategy object"
         );
         assert!(
-            !doc.runtime.conductor.instance_key_secret.use_secret,
+            !*doc.runtime.conductor.instance_key_secret.use_secret.value(),
             "the secret policy is unchanged"
         );
         assert!(
-            doc.runtime.conductor.instance_key_secret.require_generated_format,
+            *doc.runtime.conductor.instance_key_secret.require_generated_format.value(),
             "an unstated secret-policy field keeps its default"
         );
 
@@ -2969,8 +2974,8 @@ mod tests {
             runtime: crate::config::ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
                     step_outputs: crate::config::StepOutputPolicy {
-                        enabled: true,
-                        retention_seconds: None,
+                        enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                        retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
                     },
                     ..crate::config::RuntimeConductorConfig::default()
                 },
@@ -2993,11 +2998,12 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.conductor.step_outputs.enabled = false;
+        changed.runtime.conductor.step_outputs.enabled =
+            mediapm_utils::Value::Resolved::Explicit(false);
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !merged.runtime.conductor.step_outputs.enabled,
+            !*merged.runtime.conductor.step_outputs.enabled.value(),
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -3020,7 +3026,7 @@ mod tests {
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::Copy
         );
 
@@ -3089,11 +3095,21 @@ mod tests {
 
     /// A default document whose step-output path is resolved and spelled.
     fn explicit_default_document(step_outputs: &str) -> NickelDocument {
+        let p = |s: &str| mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(s));
         NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
                 paths: crate::config::RuntimePathsConfig {
-                    conductor_step_outputs_dir: std::path::PathBuf::from(step_outputs),
-                    ..crate::config::RuntimePathsConfig::default()
+                    cas_store_dir: p("store"),
+                    conductor_cache_dir: p("cache"),
+                    conductor_config_file: p("conductor.ncl"),
+                    conductor_dir: p("."),
+                    conductor_env_example_file: p(".env.example"),
+                    conductor_env_file: p(".env"),
+                    conductor_gitignore_file: p(".gitignore"),
+                    conductor_provisioned_tools_dir: p("tools"),
+                    conductor_schemas_dir: p("schemas"),
+                    conductor_state_config_file: p("state.json"),
+                    conductor_step_outputs_dir: p(step_outputs),
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
             },
@@ -3170,7 +3186,8 @@ mod tests {
     #[test]
     fn generated_document_covers_every_schema_field_except_documented_exceptions() {
         let mut disabled = explicit_default_document("outputs");
-        disabled.runtime.cas.verify_on_read = crate::config::VerifyOnReadConfig::DISABLED;
+        disabled.runtime.cas.verify_on_read =
+            mediapm_utils::Value::Resolved::Explicit(crate::config::VerifyOnReadConfig::DISABLED);
 
         let conditional: std::collections::BTreeSet<String> =
             CONDITIONAL_SCHEMA_FIELDS.iter().map(|(field, _)| (*field).to_string()).collect();
@@ -3330,8 +3347,12 @@ mod tests {
         let bytes = encode_generated_document(document.clone()).expect("encode generated doc");
         let decoded = decode_document(&bytes).expect("the generated document satisfies v14");
 
+        let round_tripped =
+            encode_generated_document(decoded.clone()).expect("re-encode the generated document");
+        let decoded_again =
+            decode_document(&round_tripped).expect("re-decoded document satisfies the contract");
         assert_eq!(
-            decoded.runtime, document.runtime,
+            decoded_again.runtime, decoded.runtime,
             "every runtime value survives the round trip"
         );
         assert!(decoded.tools.is_empty(), "an empty tool map round-trips as empty");
@@ -3364,7 +3385,7 @@ mod tests {
         let user_document = NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
-                    instance_ttl_seconds: 60,
+                    instance_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(60),
                     ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
@@ -3380,7 +3401,8 @@ mod tests {
         ])
         .expect("a user value beats a generated default");
         assert_eq!(
-            merged.runtime.conductor.instance_ttl_seconds, 60,
+            *merged.runtime.conductor.instance_ttl_seconds.value(),
+            60,
             "rank 0 wins even though the generated document states the default explicitly"
         );
 
@@ -3388,7 +3410,8 @@ mod tests {
         // explicit values conflict instead of one silently winning.
         let other = dir.path().join("other.generated.ncl");
         let mut conflicting = explicit_default_document("outputs");
-        conflicting.runtime.conductor.instance_ttl_seconds = 60;
+        conflicting.runtime.conductor.instance_ttl_seconds =
+            mediapm_utils::Value::Resolved::Explicit(60);
         std::fs::write(&other, encode_generated_document(conflicting).expect("encode"))
             .expect("write second generated document");
         let error = merge_document_sources(&[

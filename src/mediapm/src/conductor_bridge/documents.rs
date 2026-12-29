@@ -487,7 +487,9 @@ mod tests {
             runtime: ConductorRuntimeConfig {
                 conductor: RuntimeConductorConfig {
                     environment: RuntimePlatformEnvConfig {
-                        platform_inherited_env_vars: generated_platforms.clone(),
+                        platform_inherited_env_vars: mediapm_utils::Value::Resolved::Explicit(
+                            generated_platforms.clone(),
+                        ),
                     },
                     ..Default::default()
                 },
@@ -500,7 +502,8 @@ mod tests {
         let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
             .expect("the user and generated documents merge");
         assert_eq!(
-            merged.runtime.conductor.environment.platform_inherited_env_vars, generated_platforms,
+            *merged.runtime.conductor.environment.platform_inherited_env_vars.value(),
+            generated_platforms,
             "the minimal user document must not shadow the generated platform list"
         );
     }
