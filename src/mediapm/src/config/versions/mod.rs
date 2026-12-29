@@ -2183,8 +2183,9 @@ mod tests {
         );
     }
 
-    /// V15 drops the unused profiler knob, and the down migration restores
-    /// its documented default without disturbing the rest of the group.
+    /// V15 drops the unused profiler knob, and the down migration does not
+    /// re-inject it. Presence carries across: a field absent in v15 stays
+    /// absent after the down hop, even if the original v14 stated it.
     #[test]
     fn v15_drops_the_unused_profiler_setting() {
         let source = r#"{
@@ -2208,14 +2209,37 @@ mod tests {
             "shared.migrate_to 14 (shared.migrate_to 15 ({source}))"
         ))
         .expect("the v15 document migrates down");
-        assert_eq!(
-            downgraded["runtime"]["environment"]["profiler_enabled"], false,
-            "the down migration restores the old default"
+        assert!(
+            downgraded["runtime"]["environment"].get("profiler_enabled").is_none(),
+            "down migration must not re-inject profiler_enabled (presence carries across): {downgraded}"
         );
         assert_eq!(
             downgraded["runtime"]["environment"]["platform_inherited_env_vars"],
             serde_json::json!({ "windows": ["PATH"] }),
             "the down migration keeps the rest of the group"
+        );
+
+        // Absence also carries across when the v14 source never stated it.
+        let source_without = r#"{
+          version = 14,
+          runtime = {
+            environment = {
+              platform_inherited_env_vars = { windows = ["PATH"] },
+            },
+          },
+        }"#;
+        let round_tripped = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 14 (shared.migrate_to 15 ({source_without}))"
+        ))
+        .expect("a v14 document without profiler_enabled migrates round trip");
+        assert!(
+            round_tripped["runtime"]["environment"].get("profiler_enabled").is_none(),
+            "down migration must not inject profiler_enabled when it was never stated: {round_tripped}"
+        );
+        assert_eq!(
+            round_tripped["runtime"]["environment"]["platform_inherited_env_vars"],
+            serde_json::json!({ "windows": ["PATH"] }),
+            "the round trip keeps the rest of the group"
         );
     }
 
@@ -2288,6 +2312,92 @@ mod tests {
         assert_eq!(policy["stale"]["timeout_seconds"], 2_592_000);
     }
 
+    /// v13<->v14 preserves verify_on_read knob presence: an unstated
+    /// denominator/stale-timeout stays unstated across the list/object reshape.
+    #[test]
+    fn v13_v14_round_trip_preserves_verify_on_read_flag_presence() {
+        // List stated, but no denominator and no stale_timeout scalars.
+        let source = r#"{
+          version = 13,
+          runtime = {
+            verification = {
+              verify_on_read = ["always", "sample", "stale"],
+            },
+          },
+        }"#;
+        let up = evaluate_mod_ncl_expression(&format!("shared.migrate_to 14 ({source})"))
+            .expect("v13 migrates up");
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["always"], true);
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["modified"], false);
+        // sample/stale are enabled but no knob was stated: keep as booleans.
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["sample"], true);
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["stale"], true);
+
+        let down = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 13 (shared.migrate_to 14 ({source}))"
+        ))
+        .expect("round trip");
+        assert_eq!(
+            down["runtime"]["verification"]["verify_on_read"],
+            serde_json::json!(["always", "sample", "stale"])
+        );
+        assert!(
+            down["runtime"]["verification"].get("verify_on_read_sample_denominator").is_none(),
+            "unstated denominator must not be injected: {down}"
+        );
+        assert!(
+            down["runtime"]["verification"].get("verify_on_read_stale_timeout_secs").is_none(),
+            "unstated stale timeout must not be injected: {down}"
+        );
+
+        // Explicit knobs are preserved.
+        let with_knobs = r#"{
+          version = 13,
+          runtime = {
+            verification = {
+              verify_on_read = ["sample"],
+              verify_on_read_sample_denominator = 7,
+            },
+          },
+        }"#;
+        let up_knobs = evaluate_mod_ncl_expression(&format!("shared.migrate_to 14 ({with_knobs})"))
+            .expect("v13 migrates up");
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["sample"]["denominator"], 7);
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["stale"], false);
+        let down_knobs = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 13 (shared.migrate_to 14 ({with_knobs}))"
+        ))
+        .expect("round trip");
+        assert_eq!(down_knobs["runtime"]["verification"]["verify_on_read_sample_denominator"], 7);
+        assert!(
+            down_knobs["runtime"]["verification"]
+                .get("verify_on_read_stale_timeout_secs")
+                .is_none(),
+            "unstated stale timeout must stay absent: {down_knobs}"
+        );
+
+        // v14 explicit bool strategy (enabled, no knob) down-migrates without
+        // injecting the knob.
+        let v14_bool = r#"{
+          version = 14,
+          runtime = {
+            cas = {
+              verify_on_read = { always = false, modified = false, sample = true, stale = false },
+            },
+          },
+        }"#;
+        let down_bool = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({v14_bool})"))
+            .expect("v14 migrates down");
+        assert_eq!(
+            down_bool["runtime"]["verification"]["verify_on_read"],
+            serde_json::json!(["sample"])
+        );
+        assert!(
+            down_bool["runtime"]["verification"].get("verify_on_read_sample_denominator").is_none(),
+            "bool-true sample must not inject denominator: {down_bool}"
+        );
+    }
+
     /// `validate_v14_document` still accepts a minimal V14 document: the
     /// migration chain keeps every supported version as a fixed point.
     #[test]
@@ -2343,6 +2453,88 @@ mod tests {
         assert_eq!(down["runtime"]["conductor"]["step_outputs"]["save"], true);
         assert_eq!(down["runtime"]["conductor"]["step_outputs"]["retention_seconds"], 30);
         assert!(down["runtime"]["conductor"]["step_outputs"].get("enabled").is_none());
+    }
+
+    /// v17<->v18 preserves empty runtime/paths group presence without injecting
+    /// fields that were absent inside the group.
+    #[test]
+    fn v17_v18_round_trip_preserves_empty_runtime_and_paths_groups() {
+        // Empty runtime: stated, but no paths/cas/conductor/mediapm inside.
+        let empty_runtime = r#"{ version = 17, runtime = {} }"#;
+        let up = evaluate_mod_ncl_expression(&format!("shared.migrate_to 18 ({empty_runtime})"))
+            .expect("empty v17 runtime migrates up");
+        assert_eq!(up["version"], 18);
+        assert_eq!(
+            up["runtime"],
+            serde_json::json!({}),
+            "v17->v18 must not inject paths/groups into an empty runtime: {up}"
+        );
+
+        let down = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 17 (shared.migrate_to 18 ({empty_runtime}))"
+        ))
+        .expect("empty runtime round trips");
+        assert_eq!(
+            down["runtime"],
+            serde_json::json!({}),
+            "v17->v18->v17 must preserve an empty runtime: {down}"
+        );
+
+        // Empty paths: group is stated but has no fields.
+        let empty_paths = r#"{ version = 17, runtime = { paths = {} } }"#;
+        let up_paths =
+            evaluate_mod_ncl_expression(&format!("shared.migrate_to 18 ({empty_paths})"))
+                .expect("empty v17 paths migrate up");
+        assert_eq!(
+            up_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v17->v18 must keep an empty paths group empty: {up_paths}"
+        );
+        assert!(up_paths["runtime"].get("cas").is_none(), "no cas injected: {up_paths}");
+        assert!(
+            up_paths["runtime"].get("conductor").is_none(),
+            "no conductor injected: {up_paths}"
+        );
+        assert!(up_paths["runtime"].get("mediapm").is_none(), "no mediapm injected: {up_paths}");
+
+        let down_paths = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 17 (shared.migrate_to 18 ({empty_paths}))"
+        ))
+        .expect("empty paths round trips");
+        assert_eq!(
+            down_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v17->v18->v17 must keep an empty paths group empty: {down_paths}"
+        );
+        assert!(
+            down_paths["runtime"].get("cas").is_none(),
+            "no cas injected on round trip: {down_paths}"
+        );
+        assert!(
+            down_paths["runtime"].get("conductor").is_none(),
+            "no conductor injected on round trip: {down_paths}"
+        );
+
+        // Down direction: v18 empty runtime/paths must not gain v17 fields.
+        let v18_empty_runtime = r#"{ version = 18, runtime = {} }"#;
+        let down_empty =
+            evaluate_mod_ncl_expression(&format!("shared.migrate_to 17 ({v18_empty_runtime})"))
+                .expect("empty v18 runtime migrates down");
+        assert_eq!(
+            down_empty["runtime"],
+            serde_json::json!({}),
+            "v18->v17 must not inject paths/groups into an empty runtime: {down_empty}"
+        );
+
+        let v18_empty_paths = r#"{ version = 18, runtime = { paths = {} } }"#;
+        let down_empty_paths =
+            evaluate_mod_ncl_expression(&format!("shared.migrate_to 17 ({v18_empty_paths})"))
+                .expect("empty v18 paths migrate down");
+        assert_eq!(
+            down_empty_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v18->v17 must keep an empty paths group empty: {down_empty_paths}"
+        );
     }
 
     /// v18 -> v19 renames tool runtime `impure` to `pure` (inverted) and v19 -> v18

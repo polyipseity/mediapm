@@ -2256,6 +2256,96 @@ mod tests {
         assert_eq!(runtime["instance_key_secret"]["use_secret"], false);
     }
 
+    /// v11<->v12 verify-on-read knob presence carries across the list/object reshape.
+    #[test]
+    fn v11_v12_round_trip_preserves_verify_on_read_knob_presence() {
+        let source = r#"{
+            version = 11,
+            runtime = {
+                verify_on_read = ["always", "sample", "stale"],
+            },
+        }"#;
+        let up = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+            source,
+            12,
+            "configuration document",
+        )
+        .expect("v11 migrates up");
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["sample"], true);
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["stale"], true);
+
+        let down =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r#"{
+                version = 12,
+                runtime = {
+                    cas = {
+                        verify_on_read = {
+                            always = true,
+                            modified = false,
+                            sample = true,
+                            stale = true,
+                        },
+                    },
+                },
+            }"#,
+                11,
+                "configuration document",
+            )
+            .expect("v12 migrates down");
+        assert_eq!(
+            down["runtime"]["verify_on_read"],
+            serde_json::json!(["always", "sample", "stale"])
+        );
+        assert!(
+            down["runtime"].get("verify_on_read_sample_denominator").is_none(),
+            "unstated denominator must not be injected: {down}"
+        );
+        assert!(
+            down["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
+            "unstated stale timeout must not be injected: {down}"
+        );
+
+        // Explicit knobs are preserved.
+        let with_knobs = r#"{
+            version = 11,
+            runtime = {
+                verify_on_read = ["sample"],
+                verify_on_read_sample_denominator = 7,
+            },
+        }"#;
+        let up_knobs = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(with_knobs, 12, "configuration document")
+        .expect("v11 migrates up");
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["sample"]["denominator"], 7.0);
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["stale"], false);
+        let down_knobs =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r#"{
+                version = 12,
+                runtime = {
+                    cas = {
+                        verify_on_read = {
+                            always = false,
+                            modified = false,
+                            sample = { denominator = 7 },
+                            stale = false,
+                        },
+                    },
+                },
+            }"#,
+                11,
+                "configuration document",
+            )
+            .expect("v12 migrates down");
+        assert_eq!(down_knobs["runtime"]["verify_on_read_sample_denominator"], 7.0);
+        assert!(
+            down_knobs["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
+            "unstated stale timeout must stay absent: {down_knobs}"
+        );
+    }
+
     /// The v13 contract refuses unknown fields inside every runtime group.
     #[test]
     fn v13_rejects_unknown_runtime_group_fields() {

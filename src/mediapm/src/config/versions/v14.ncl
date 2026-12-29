@@ -695,6 +695,12 @@ in
 let verify_on_read_to_object_v14 = fun verification =>
   let strategies = field_or_v14 "verify_on_read" ["modified", "sample"] verification in
   let has = fun name => std.array.any (fun strategy => strategy == name) strategies in
+  let has_sample_denominator =
+    std.record.has_field "verify_on_read_sample_denominator" verification
+  in
+  let has_stale_timeout =
+    std.record.has_field "verify_on_read_stale_timeout_secs" verification
+  in
   let sample_denominator =
     field_or_v14 "verify_on_read_sample_denominator" 100 verification
   in
@@ -702,8 +708,16 @@ let verify_on_read_to_object_v14 = fun verification =>
   {
     always = has "always",
     modified = has "modified",
-    sample = if has "sample" then { denominator = sample_denominator } else false,
-    stale = if has "stale" then { timeout_seconds = stale_timeout } else false,
+    sample =
+      if has "sample" || has_sample_denominator then
+        if has_sample_denominator then { denominator = sample_denominator } else true
+      else
+        false,
+    stale =
+      if has "stale" || has_stale_timeout then
+        if has_stale_timeout then { timeout_seconds = stale_timeout } else true
+      else
+        false,
   }
 in
 
@@ -785,18 +799,18 @@ let migrate_v13_to_v14_fn = fun data =>
 in
 
 # ||| Migration edge DOWN from V15: V15 removed `environment.profiler_enabled`
-# ||| as dead configuration, so the V14 contract gets its documented default
-# ||| back. The value was never read, so restoring the default loses nothing.
+# ||| as dead configuration. The field is not re-injected on down migration so
+# ||| an absent value stays absent (presence carries across); a v14 document
+# ||| that stated it loses that now-dead field when it crosses v15.
 let migrate_v15_to_v14_fn = fun data =>
   let runtime = field_or_v14 "runtime" {} data in
   let runtime_v14 =
     if std.record.has_field "environment" runtime then
-      (drop_field_v14 "environment" runtime)
-      & {
-        environment =
-          (drop_field_v14 "profiler_enabled" runtime.environment)
-          & { profiler_enabled = false },
-      }
+      if std.record.has_field "profiler_enabled" runtime.environment then
+        (drop_field_v14 "environment" runtime)
+        & { environment = drop_field_v14 "profiler_enabled" runtime.environment }
+      else
+        runtime
     else runtime
   in
   (drop_field_v14 "version" (drop_field_v14 "runtime" data)) & { version = 14, runtime = runtime_v14 }

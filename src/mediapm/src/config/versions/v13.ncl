@@ -654,6 +654,7 @@ in
 # ||| boundary would turn verification on for a document that turned it off.
 # ||| That loss is unavoidable in a down migration.
 let verify_on_read_to_list_v13 = fun policy =>
+  let whole_policy_is_bool_true = std.is_bool policy && policy == true in
   let policy =
     if std.is_bool policy then
       if policy then
@@ -662,18 +663,47 @@ let verify_on_read_to_list_v13 = fun policy =>
         { always = false, modified = false, sample = false, stale = false }
     else policy
   in
+  let sample_stated = std.record.has_field "sample" policy in
+  let stale_stated = std.record.has_field "stale" policy in
   let sample = field_or_v13 "sample" true policy in
   let stale = field_or_v13 "stale" true policy in
+  let sample_record = std.is_record sample in
+  let stale_record = std.is_record stale in
+  let sample_enabled = if std.is_bool sample then sample else sample_record in
+  let stale_enabled = if std.is_bool stale then stale else stale_record in
+  let has_sample_denominator = sample_record && std.record.has_field "denominator" sample in
+  let has_stale_timeout = stale_record && std.record.has_field "timeout_seconds" stale in
+  # A whole-policy `true` carries the v14 default knob values. An absent
+  # strategy inside a partial object also keeps the v14 default (the existing
+  # round-trip contract). Only an explicit per-strategy boolean `true`/`false`
+  # or a record without the knob states "no knob".
+  let emit_sample_denominator =
+    has_sample_denominator
+    || ((whole_policy_is_bool_true || !sample_stated) && sample_enabled)
+  in
+  let emit_stale_timeout =
+    has_stale_timeout
+    || ((whole_policy_is_bool_true || !stale_stated) && stale_enabled)
+  in
   {
     strategies =
       (if is_disabled_v13 (field_or_v13 "always" false policy) then [] else ["always"])
       @ (if is_disabled_v13 (field_or_v13 "modified" true policy) then [] else ["modified"])
-      @ (if is_disabled_v13 sample then [] else ["sample"])
-      @ (if is_disabled_v13 stale then [] else ["stale"]),
-    denominator = if std.is_record sample then field_or_v13 "denominator" 1024 sample else 1024,
-    stale_timeout =
-      if std.is_record stale then field_or_v13 "timeout_seconds" 2592000 stale else 2592000,
+      @ (if sample_enabled then ["sample"] else [])
+      @ (if stale_enabled then ["stale"] else []),
   }
+  & (if emit_sample_denominator then
+      {
+        denominator =
+          if sample_record then field_or_v13 "denominator" 1024 sample else 1024,
+      }
+    else {})
+  & (if emit_stale_timeout then
+      {
+        stale_timeout =
+          if stale_record then field_or_v13 "timeout_seconds" 2592000 stale else 2592000,
+      }
+    else {})
 in
 
 # ||| Migration edge INTO V13 from V14 (the down hop lives in the lower
@@ -688,11 +718,13 @@ let migrate_v14_to_v13_fn = fun data =>
   let verification_v13 =
     if std.record.has_field "verify_on_read" cas then
       let folded = verify_on_read_to_list_v13 cas.verify_on_read in
-      {
-        verify_on_read = folded.strategies,
-        verify_on_read_sample_denominator = folded.denominator,
-        verify_on_read_stale_timeout_secs = folded.stale_timeout,
-      }
+      { verify_on_read = folded.strategies }
+      & (if std.record.has_field "denominator" folded then
+          { verify_on_read_sample_denominator = folded.denominator }
+        else {})
+      & (if std.record.has_field "stale_timeout" folded then
+          { verify_on_read_stale_timeout_secs = folded.stale_timeout }
+        else {})
     else {}
   in
   let caching_v13 =

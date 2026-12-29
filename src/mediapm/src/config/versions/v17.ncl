@@ -806,7 +806,7 @@ let migrate_v18_to_v17_fn = fun data =>
   in
 
   let runtime_v17 =
-    { paths = paths_v17 }
+    (if std.record.has_field "paths" runtime then { paths = paths_v17 } else {})
     & (if std.record.has_field "materialization" mediapm then { materialization = mediapm_materialization } else {})
     & (if lifecycle_v17 != {} then { lifecycle = lifecycle_v17 } else {})
     & (if std.record.has_field "environment" conductor then { environment = conductor.environment } else {})
