@@ -193,7 +193,7 @@ mod tests {
         assert!(!text.contains("\"$schema\""), "CAS metadata must not emit $schema: {text}");
 
         let legacy = serde_json::json!({
-            "$schema": "../../config/conductor/cas-metadata/v3.schema.json",
+            "$schema": "../../schemas/conductor/cas-metadata/v3.schema.json",
             "delta_bases": {},
             "lengths": { Hash::from_content(b"entry").to_string(): 1 },
             "corrupted": []

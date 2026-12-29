@@ -567,7 +567,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             "      conductor_env_file = \".mediapm/.env\",\n",
             "      conductor_gitignore_file = \".mediapm/.gitignore\",\n",
             "      conductor_provisioned_tools_dir = \".mediapm/tools\",\n",
-            "      conductor_schema_dir = \".mediapm/config/conductor\",\n",
+            "      conductor_schemas_dir = \".mediapm/schemas/conductor\",\n",
             "      conductor_state_config_file = \".mediapm/state.conductor.json\",\n",
             "      conductor_step_outputs_dir = \".mediapm/outputs\",\n",
             "    }},\n",
@@ -588,7 +588,7 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         "mediapm_dir",
         "hierarchy_root_dir",
         "mediapm_state_config",
-        "mediapm_schema_dir",
+        "mediapm_schemas_dir",
         "auth",
         "42",
         "/custom/",
@@ -615,8 +615,8 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         std::path::PathBuf::from(".mediapm/state.conductor.json")
     );
     assert_eq!(
-        decoded.runtime.paths.conductor_schema_dir,
-        std::path::PathBuf::from(".mediapm/config/conductor")
+        decoded.runtime.paths.conductor_schemas_dir,
+        std::path::PathBuf::from(".mediapm/schemas/conductor")
     );
     assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from(".mediapm/.env"));
     assert_eq!(decoded.runtime.cas, runtime.cas);
@@ -785,7 +785,7 @@ fn generated_runtime_block_states_every_conductor_runtime_field() {
         "conductor_env_file",
         "conductor_gitignore_file",
         "conductor_provisioned_tools_dir",
-        "conductor_schema_dir",
+        "conductor_schemas_dir",
         "conductor_state_config_file",
         "conductor_step_outputs_dir",
     ] {
@@ -808,14 +808,14 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
     let mut paths = MediaPmPaths::from_root(tmp.path());
     // Effective paths differ from the stated config values; stamping must keep
     // the stated values when they are non-empty.
-    paths.conductor_schema_dir = tmp.path().join("effective-schemas");
+    paths.conductor_schemas_dir = tmp.path().join("effective-schemas");
 
     let runtime = MediaRuntimeStorage {
         paths: crate::config::RuntimePathsConfig {
             conductor_step_outputs_dir: std::path::PathBuf::from("custom-outputs"),
             conductor_config_file: std::path::PathBuf::from("cfg/conductor.ncl"),
             conductor_state_config_file: std::path::PathBuf::from("state/conductor.json"),
-            conductor_schema_dir: std::path::PathBuf::from("cfg/schemas"),
+            conductor_schemas_dir: std::path::PathBuf::from("cfg/schemas"),
             conductor_env_file: std::path::PathBuf::from("cfg/.env"),
             ..Default::default()
         },
@@ -839,7 +839,10 @@ fn stamped_runtime_preserves_stated_conductor_paths() {
         decoded.runtime.paths.conductor_state_config_file,
         std::path::PathBuf::from("state/conductor.json")
     );
-    assert_eq!(decoded.runtime.paths.conductor_schema_dir, std::path::PathBuf::from("cfg/schemas"));
+    assert_eq!(
+        decoded.runtime.paths.conductor_schemas_dir,
+        std::path::PathBuf::from("cfg/schemas")
+    );
     assert_eq!(decoded.runtime.paths.conductor_env_file, std::path::PathBuf::from("cfg/.env"));
 }
 

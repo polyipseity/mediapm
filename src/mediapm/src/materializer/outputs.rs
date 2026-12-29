@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(
             parsed["$schema"],
             serde_json::json!(
-                "../../config/mediapm/cache-workspace-materialization/v2.schema.json"
+                "../../schemas/mediapm/cache-workspace-materialization/v2.schema.json"
             ),
             "the cache emits a relative schema ref: {text}"
         );

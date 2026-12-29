@@ -31,8 +31,8 @@ pub mod names {
     pub const MEDIAPM_CONDUCTOR_DIR: &str = "MEDIAPM_CONDUCTOR_DIR";
     /// `MEDIAPM_CAS_STORE_DIR`.
     pub const MEDIAPM_CAS_STORE_DIR: &str = "MEDIAPM_CAS_STORE_DIR";
-    /// `MEDIAPM_CONDUCTOR_SCHEMA_DIR`.
-    pub const MEDIAPM_CONDUCTOR_SCHEMA_DIR: &str = "MEDIAPM_CONDUCTOR_SCHEMA_DIR";
+    /// `MEDIAPM_CONDUCTOR_SCHEMAS_DIR`.
+    pub const MEDIAPM_CONDUCTOR_SCHEMAS_DIR: &str = "MEDIAPM_CONDUCTOR_SCHEMAS_DIR";
     /// `MEDIAPM_CONDUCTOR_TMP_DIR`.
     pub const MEDIAPM_CONDUCTOR_TMP_DIR: &str = "MEDIAPM_CONDUCTOR_TMP_DIR";
     /// `MEDIAPM_CONDUCTOR_TOOLS_DIR`.
@@ -94,7 +94,7 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
-            name: names::MEDIAPM_CONDUCTOR_SCHEMA_DIR,
+            name: names::MEDIAPM_CONDUCTOR_SCHEMAS_DIR,
             default: "",
             doc: "conductor contract-source export directory.",
             group: EnvVarGroup::CliPaths,
@@ -150,7 +150,7 @@ mod tests {
         for expected in [
             "MEDIAPM_CONDUCTOR_DIR",
             "MEDIAPM_CAS_STORE_DIR",
-            "MEDIAPM_CONDUCTOR_SCHEMA_DIR",
+            "MEDIAPM_CONDUCTOR_SCHEMAS_DIR",
             "MEDIAPM_CONDUCTOR_TMP_DIR",
             "MEDIAPM_CONDUCTOR_TOOLS_DIR",
         ] {

@@ -214,7 +214,7 @@ pub struct RuntimePathsConfig {
     #[serde(default)]
     pub conductor_provisioned_tools_dir: PathBuf,
     #[serde(default)]
-    pub conductor_schema_dir: PathBuf,
+    pub conductor_schemas_dir: PathBuf,
     #[serde(default)]
     pub conductor_state_config_file: PathBuf,
     #[serde(default)]
@@ -230,7 +230,7 @@ pub struct RuntimePathsConfig {
     #[serde(default)]
     pub mediapm_hierarchy_root_dir: PathBuf,
     #[serde(default)]
-    pub mediapm_schema_dir: PathBuf,
+    pub mediapm_schemas_dir: PathBuf,
     #[serde(default)]
     pub mediapm_state_config_file: PathBuf,
 }

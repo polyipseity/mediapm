@@ -33,7 +33,7 @@ pub struct RuntimeStoragePaths {
     /// Temporary files subdirectory.
     pub conductor_tmp_dir: PathBuf,
     /// Schema export subdirectory.
-    pub conductor_schema_dir: PathBuf,
+    pub conductor_schemas_dir: PathBuf,
     /// Tool materialization subdirectory.
     pub conductor_tools_dir: PathBuf,
     /// Explicit ranked config-document sources in the order given. Empty
@@ -56,7 +56,7 @@ impl RuntimeStoragePaths {
             conductor_dir: conductor_dir.to_path_buf(),
             cas_store_dir: conductor_dir.join(defaults::DEFAULT_CAS_STORE_DIR_NAME),
             conductor_tmp_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_TMP_DIR_NAME),
-            conductor_schema_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_SCHEMA_DIR_NAME),
+            conductor_schemas_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME),
             conductor_tools_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_TOOLS_DIR_NAME),
             config_doc_paths: Vec::new(),
             state_file_path: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_STATE_FILE_NAME),
@@ -88,10 +88,10 @@ impl RuntimeStoragePaths {
                 &overrides.tmp,
                 defaults::DEFAULT_CONDUCTOR_TMP_DIR_NAME,
             ),
-            conductor_schema_dir: resolve(
+            conductor_schemas_dir: resolve(
                 conductor_dir,
                 &overrides.schemas,
-                defaults::DEFAULT_CONDUCTOR_SCHEMA_DIR_NAME,
+                defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME,
             ),
             conductor_tools_dir: resolve(
                 conductor_dir,
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(paths.conductor_dir, Path::new("/tmp/conductor"));
         assert_eq!(paths.cas_store_dir, Path::new("/tmp/conductor/store"));
         assert_eq!(paths.conductor_tmp_dir, Path::new("/tmp/conductor/tmp"));
-        assert_eq!(paths.conductor_schema_dir, Path::new("/tmp/conductor/schemas"));
+        assert_eq!(paths.conductor_schemas_dir, Path::new("/tmp/conductor/schemas"));
         assert_eq!(paths.conductor_tools_dir, Path::new("/tmp/conductor/tools"));
     }
 

@@ -1295,7 +1295,7 @@ fn regression_export_contains_only_contracts_and_json_schemas() {
 }
 
 /// A partial export writes only the requested side and leaves the omitted side
-/// untouched. This is the path used when `runtime.paths.mediapm_schema_dir`
+/// untouched. This is the path used when `runtime.paths.mediapm_schemas_dir`
 /// is disabled (`null`) but the conductor schema export still runs.
 #[test]
 fn partial_export_writes_only_the_requested_contract_set() {
@@ -2493,11 +2493,11 @@ fn v17_to_v18_migration_preserves_explicit_values() {
             mediapm_dir = ".m",
             hierarchy_root_dir = "library",
             mediapm_state_config = ".m/state.json",
-            mediapm_schema_dir = ".m/schema",
+            mediapm_schemas_dir = ".m/schema",
             conductor_config = "mediapm.conductor.ncl",
             conductor_generated_config = "mediapm.conductor.generated.ncl",
             conductor_state_config = ".m/state.conductor.json",
-            conductor_schema_dir = ".m/config/conductor",
+            conductor_schemas_dir = ".m/config/conductor",
             env_file = ".m/.env",
             env_generated_file = ".m/.env.generated",
             step_outputs = ".m/outputs",
@@ -2537,7 +2537,7 @@ fn v17_to_v18_migration_preserves_explicit_values() {
     assert_eq!(paths["mediapm_dir"].as_str(), Some(".m"));
     assert_eq!(paths["mediapm_hierarchy_root_dir"].as_str(), Some("library"));
     assert_eq!(paths["mediapm_state_config_file"].as_str(), Some(".m/state.json"));
-    assert_eq!(paths["mediapm_schema_dir"].as_str(), Some(".m/schema"));
+    assert_eq!(paths["mediapm_schemas_dir"].as_str(), Some(".m/schema"));
     assert_eq!(paths["mediapm_auth_file"].as_str(), Some("/tmp/auth.json"));
     assert_eq!(paths["mediapm_env_generated_file"].as_str(), Some(".m/.env.generated"));
     assert_eq!(
@@ -2546,7 +2546,7 @@ fn v17_to_v18_migration_preserves_explicit_values() {
     );
     assert_eq!(paths["conductor_config_file"].as_str(), Some("mediapm.conductor.ncl"));
     assert_eq!(paths["conductor_state_config_file"].as_str(), Some(".m/state.conductor.json"));
-    assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".m/config/conductor"));
+    assert_eq!(paths["conductor_schemas_dir"].as_str(), Some(".m/config/conductor"));
     assert_eq!(paths["conductor_env_file"].as_str(), Some(".m/.env"));
     assert_eq!(paths["conductor_step_outputs_dir"].as_str(), Some(".m/outputs"));
 
@@ -2594,13 +2594,13 @@ fn v18_to_v17_migration_is_lossy_only_for_new_path_fields() {
             mediapm_dir = ".m",
             mediapm_hierarchy_root_dir = "library",
             mediapm_state_config_file = ".m/state.json",
-            mediapm_schema_dir = ".m/schema",
+            mediapm_schemas_dir = ".m/schema",
             mediapm_auth_file = ".m/auth.json",
             mediapm_env_generated_file = ".m/.env.generated",
             mediapm_generated_conductor_config_file = "mediapm.conductor.generated.ncl",
             conductor_config_file = "mediapm.conductor.ncl",
             conductor_state_config_file = ".m/state.conductor.json",
-            conductor_schema_dir = ".m/config/conductor",
+            conductor_schemas_dir = ".m/config/conductor",
             conductor_env_file = ".m/.env",
             conductor_step_outputs_dir = ".m/outputs",
             conductor_cache_dir = ".m/cache",

@@ -463,15 +463,99 @@ pub fn load_runtime_dotenv(env_file: &Path, env_generated_file: &Path) {
 /// Returns [`MediaPmError::Io`] when a directory or file cannot be written.
 pub fn export_config_contracts(
     schema_export_dir: Option<&Path>,
-    conductor_schema_dir: Option<&Path>,
+    conductor_schemas_dir: Option<&Path>,
 ) -> Result<(), MediaPmError> {
     if let Some(export_dir) = schema_export_dir {
         write_contract_schema_tree(export_dir, crate::config::versions::CONTRACT_SOURCES)?;
         export_mediapm_json_schemas(export_dir)?;
+        cleanup_legacy_workspace_schema_root(export_dir, "mediapm")?;
     }
-    if let Some(export_dir) = conductor_schema_dir {
+    if let Some(export_dir) = conductor_schemas_dir {
         mediapm_conductor::schema_export::export_config_contracts(export_dir)
             .map_err(MediaPmError::Conductor)?;
+        cleanup_legacy_workspace_schema_root(export_dir, "conductor")?;
+    }
+    Ok(())
+}
+
+/// Removes known generated schema files from the legacy workspace schema root.
+///
+/// When the new schema dir is `<runtime_root>/schemas/<name>`, the legacy root is
+/// `<runtime_root>/config/<name>`. Only known generated files (`mod.ncl`,
+/// `v*.ncl`, `v*.schema.json`) are removed; unknown files are preserved. Empty
+/// legacy directories are removed.
+fn cleanup_legacy_workspace_schema_root(new_dir: &Path, name: &str) -> Result<(), MediaPmError> {
+    let Some(parent) = new_dir.parent() else {
+        return Ok(());
+    };
+    if parent.file_name().and_then(|n| n.to_str()) != Some("schemas") {
+        return Ok(());
+    }
+    if new_dir.file_name().and_then(|n| n.to_str()) != Some(name) {
+        return Ok(());
+    }
+    let Some(runtime_root) = parent.parent() else {
+        return Ok(());
+    };
+    let legacy = runtime_root.join("config").join(name);
+    cleanup_legacy_schema_root(&legacy)
+}
+
+fn cleanup_legacy_schema_root(legacy: &Path) -> Result<(), MediaPmError> {
+    let entries = match std::fs::read_dir(legacy) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(MediaPmError::Io {
+                operation: "read legacy schema export dir".to_string(),
+                path: legacy.to_path_buf(),
+                source,
+            });
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|source| MediaPmError::Io {
+            operation: "read legacy schema export dir entry".to_string(),
+            path: legacy.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|source| MediaPmError::Io {
+            operation: "read legacy schema export entry type".to_string(),
+            path: path.clone(),
+            source,
+        })?;
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file_type.is_file() {
+            if is_generated_ncl_schema_name(file_name) || is_generated_json_schema_name(file_name) {
+                remove_stale_schema_file(&path)?;
+            }
+            continue;
+        }
+        if file_type.is_dir() {
+            // Remove only known generated schema files inside known/unknown subdirs; preserve unknown files.
+            remove_stale_generated_schema_files_in_dir(&path, &std::collections::BTreeSet::new())?;
+            if let Ok(children) = std::fs::read_dir(&path) {
+                for child in children.flatten() {
+                    let child_path = child.path();
+                    if child.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        remove_stale_generated_schema_files_in_dir(
+                            &child_path,
+                            &std::collections::BTreeSet::new(),
+                        )?;
+                        remove_empty_dir_if_present(&child_path)?;
+                    }
+                }
+            }
+            remove_empty_dir_if_present(&path)?;
+        }
+    }
+    remove_empty_dir_if_present(legacy)?;
+    // also remove parent config dir if now empty
+    if let Some(config_dir) = legacy.parent() {
+        remove_empty_dir_if_present(config_dir)?;
     }
     Ok(())
 }
@@ -523,6 +607,18 @@ fn export_mediapm_json_schemas(dir: &Path) -> Result<(), MediaPmError> {
     }
     remove_stale_mediapm_json_schema_paths(dir, &files)?;
     Ok(())
+}
+
+fn is_generated_ncl_schema_name(name: &str) -> bool {
+    if name == "mod.ncl" {
+        return true;
+    }
+    let has_ncl_ext =
+        std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ncl"));
+    name.starts_with('v')
+        && has_ncl_ext
+        && name.len() > "v.ncl".len()
+        && name[1..name.len() - 4].chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn is_generated_json_schema_name(name: &str) -> bool {
@@ -1025,9 +1121,9 @@ pub fn merge_runtime_storage(
                 &override_value.paths.conductor_provisioned_tools_dir,
                 &config_value.paths.conductor_provisioned_tools_dir,
             ),
-            conductor_schema_dir: pick_path(
-                &override_value.paths.conductor_schema_dir,
-                &config_value.paths.conductor_schema_dir,
+            conductor_schemas_dir: pick_path(
+                &override_value.paths.conductor_schemas_dir,
+                &config_value.paths.conductor_schemas_dir,
             ),
             conductor_state_config_file: pick_path(
                 &override_value.paths.conductor_state_config_file,
@@ -1057,9 +1153,9 @@ pub fn merge_runtime_storage(
                 &override_value.paths.mediapm_hierarchy_root_dir,
                 &config_value.paths.mediapm_hierarchy_root_dir,
             ),
-            mediapm_schema_dir: pick_path(
-                &override_value.paths.mediapm_schema_dir,
-                &config_value.paths.mediapm_schema_dir,
+            mediapm_schemas_dir: pick_path(
+                &override_value.paths.mediapm_schemas_dir,
+                &config_value.paths.mediapm_schemas_dir,
             ),
             mediapm_state_config_file: pick_path(
                 &override_value.paths.mediapm_state_config_file,
@@ -2041,10 +2137,10 @@ mod tests {
         };
         let value = crate::state::ser::to_json_value_with_schema(
             &state,
-            Some("config/mediapm/mediapm-state/v5.schema.json".to_owned()),
+            Some("schemas/mediapm/mediapm-state/v5.schema.json".to_owned()),
         )
         .expect("state to json");
-        assert_eq!(value["$schema"], "config/mediapm/mediapm-state/v5.schema.json");
+        assert_eq!(value["$schema"], "schemas/mediapm/mediapm-state/v5.schema.json");
         let decoded = crate::state::ser::from_json_value(value).expect("state round trip");
         assert_eq!(decoded.version, crate::config::defaults::MEDIAPM_STATE_VERSION);
 
@@ -2065,11 +2161,11 @@ mod tests {
         let cstate = mediapm_conductor::state::ConductorState::new_empty();
         let bytes = mediapm_conductor::state::versions::encode_state_json(
             &cstate,
-            Some("config/conductor/conductor-state/v7.schema.json".to_owned()),
+            Some("schemas/conductor/conductor-state/v7.schema.json".to_owned()),
         )
         .expect("encode conductor state");
         let cjson: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(cjson["$schema"], "config/conductor/conductor-state/v7.schema.json");
+        assert_eq!(cjson["$schema"], "schemas/conductor/conductor-state/v7.schema.json");
         let decoded = mediapm_conductor::state::versions::decode_state_json(&bytes)
             .expect("decode conductor state");
         assert_eq!(decoded.version, cstate.version);

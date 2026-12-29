@@ -4,7 +4,7 @@
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
 //! versioned contracts are `v1.ncl` through `v<N>.ncl`, where `N` is
-//! `mod.ncl`'s `current_version` (20 today); `mod.ncl` is the registry that
+//! `mod.ncl`'s `current_version` (21 today); `mod.ncl` is the registry that
 //! owns `current_version`, `supported_versions`, and the `migrate_to`
 //! dispatch. Each version file owns the migrations that touch it: `vN.ncl`
 //! exports `migrate_v(N-1)_to_vN` for `N > 1`, and `migrate_v(N+1)_to_vN`
@@ -63,7 +63,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::MediaPmError;
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemasDirOverride};
 
 pub use document::MediaPmDocument;
 pub use v_latest::MediaRuntimeStorageLatest;
@@ -129,9 +129,12 @@ pub(crate) const V18_NCL_SOURCE: &str = include_str!("v18.ncl");
 /// The `v19.ncl` contract, which owns the migrations up from `v18` and down
 /// from `v20`.
 pub(crate) const V19_NCL_SOURCE: &str = include_str!("v19.ncl");
-/// The `v20.ncl` contract, the active version, which owns the migration up
-/// from `v19`.
+/// The `v20.ncl` contract, which owns the migrations up from `v19` and down
+/// from `v21`.
 pub(crate) const V20_NCL_SOURCE: &str = include_str!("v20.ncl");
+/// The `v21.ncl` contract, the active version, which owns the migration up
+/// from `v20`.
+pub(crate) const V21_NCL_SOURCE: &str = include_str!("v21.ncl");
 
 /// Every contract source above, under the relative path used by scratch
 /// evaluation and schema export.
@@ -161,6 +164,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("config/v18.ncl", V18_NCL_SOURCE),
     ("config/v19.ncl", V19_NCL_SOURCE),
     ("config/v20.ncl", V20_NCL_SOURCE),
+    ("config/v21.ncl", V21_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -296,7 +300,7 @@ mod spelled_path_layout {
         ("conductor_env_file", ".mediapm/.env"),
         ("conductor_gitignore_file", ".mediapm/.gitignore"),
         ("conductor_provisioned_tools_dir", ".mediapm/tools"),
-        ("conductor_schema_dir", ".mediapm/config/conductor"),
+        ("conductor_schemas_dir", ".mediapm/schemas/conductor"),
         ("conductor_state_config_file", ".mediapm/state.conductor.json"),
         ("conductor_step_outputs_dir", ".mediapm/outputs"),
         ("mediapm_cache_dir", ".mediapm/cache"),
@@ -304,7 +308,7 @@ mod spelled_path_layout {
         ("mediapm_env_generated_file", ".mediapm/.env.generated"),
         ("mediapm_generated_conductor_config_file", "mediapm.conductor.generated.ncl"),
         ("mediapm_hierarchy_root_dir", "."),
-        ("mediapm_schema_dir", ".mediapm/config/mediapm"),
+        ("mediapm_schemas_dir", ".mediapm/schemas/mediapm"),
         ("mediapm_state_config_file", ".mediapm/state.json"),
     ];
 }
@@ -361,7 +365,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             conductor_env_file: Some(spelled_path("conductor_env_file")),
             conductor_gitignore_file: Some(spelled_path("conductor_gitignore_file")),
             conductor_provisioned_tools_dir: Some(spelled_path("conductor_provisioned_tools_dir")),
-            conductor_schema_dir: Some(spelled_path("conductor_schema_dir")),
+            conductor_schemas_dir: Some(spelled_path("conductor_schemas_dir")),
             conductor_state_config_file: Some(spelled_path("conductor_state_config_file")),
             conductor_step_outputs_dir: Some(spelled_path("conductor_step_outputs_dir")),
             mediapm_auth_file: Some(".mediapm/auth.json".to_string()),
@@ -374,7 +378,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             mediapm_hierarchy_root_dir: Some(
                 hierarchy_root_dir.unwrap_or_else(|| spelled_path("mediapm_hierarchy_root_dir")),
             ),
-            mediapm_schema_dir: Some(spelled_path("mediapm_schema_dir")),
+            mediapm_schemas_dir: Some(spelled_path("mediapm_schemas_dir")),
             mediapm_state_config_file: mediapm_state_config
                 .unwrap_or_else(|| Some(spelled_path("mediapm_state_config_file"))),
         },
@@ -469,8 +473,8 @@ pub fn explicit_document(
                 &layout.tools_dir,
                 config_dir_s,
             )?),
-            conductor_schema_dir: Some(document_path_string(
-                &layout.conductor_schema_dir,
+            conductor_schemas_dir: Some(document_path_string(
+                &layout.conductor_schemas_dir,
                 config_dir_s,
             )?),
             conductor_state_config_file: Some(document_path_string(
@@ -496,7 +500,7 @@ pub fn explicit_document(
                 &layout.hierarchy_root_dir,
                 config_dir_s,
             )?),
-            mediapm_schema_dir: layout
+            mediapm_schemas_dir: layout
                 .schema_export_dir
                 .as_ref()
                 .map(|p| document_path_string(p, config_dir_s))
@@ -533,7 +537,7 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
         conductor_env_file: stated(&resolved.paths.conductor_env_file),
         conductor_gitignore_file: stated(&resolved.paths.conductor_gitignore_file),
         conductor_provisioned_tools_dir: stated(&resolved.paths.conductor_provisioned_tools_dir),
-        conductor_schema_dir: stated(&resolved.paths.conductor_schema_dir),
+        conductor_schemas_dir: stated(&resolved.paths.conductor_schemas_dir),
         conductor_state_config_file: stated(&resolved.paths.conductor_state_config_file),
         conductor_step_outputs_dir: stated(&resolved.paths.conductor_step_outputs_dir),
         mediapm_cache_dir: stated(&resolved.paths.mediapm_cache_dir),
@@ -543,8 +547,8 @@ fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
             &resolved.paths.mediapm_generated_conductor_config_file,
         ),
         mediapm_hierarchy_root_dir: stated(&resolved.paths.mediapm_hierarchy_root_dir),
-        mediapm_schema_dir: stated(&resolved.paths.mediapm_schema_dir)
-            .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
+        mediapm_schemas_dir: stated(&resolved.paths.mediapm_schemas_dir)
+            .map_or(MediapmSchemasDirOverride::Default, MediapmSchemasDirOverride::Path),
         mediapm_state_config_file: stated(&resolved.paths.mediapm_state_config_file),
         mediapm_auth_file: stated(&resolved.auth.file),
     }
@@ -1107,7 +1111,7 @@ mod tests {
 
     use super::v_latest::{MediaRuntimeStorageLatest, RuntimePathsConfigLatest};
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V20_NCL_SOURCE,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V21_NCL_SOURCE,
         apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
         explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
         spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
@@ -1137,8 +1141,8 @@ mod tests {
             &resolved.paths.conductor_config_file,
             &resolved.paths.mediapm_generated_conductor_config_file,
             &resolved.paths.conductor_state_config_file,
-            &resolved.paths.conductor_schema_dir,
-            &resolved.paths.mediapm_schema_dir,
+            &resolved.paths.conductor_schemas_dir,
+            &resolved.paths.mediapm_schemas_dir,
             &resolved.paths.conductor_env_file,
             &resolved.paths.mediapm_env_generated_file,
         ] {
@@ -1465,9 +1469,9 @@ mod tests {
             ("conductor_config_file", &paths.conductor_user_ncl),
             ("mediapm_generated_conductor_config_file", &paths.conductor_generated_ncl),
             ("conductor_state_config_file", &paths.conductor_state_config),
-            ("conductor_schema_dir", &paths.conductor_schema_dir),
+            ("conductor_schemas_dir", &paths.conductor_schemas_dir),
             (
-                "mediapm_schema_dir",
+                "mediapm_schemas_dir",
                 paths
                     .schema_export_dir
                     .as_ref()
@@ -2205,15 +2209,15 @@ mod tests {
         assert_eq!(value["version"], 14);
     }
 
-    /// The unversioned registry aliases resolve to the active V20 contract.
+    /// The unversioned registry aliases resolve to the active V21 contract.
     #[test]
-    fn active_registry_aliases_resolve_to_v20() {
+    fn active_registry_aliases_resolve_to_v21() {
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 20);
-        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 20 }")
-            .expect("the active alias validates a v20 document");
-        assert_eq!(validated["version"], 20);
+        assert_eq!(current, 21);
+        let validated = evaluate_mod_ncl_expression("shared.validate_document { version = 21 }")
+            .expect("the active alias validates a v21 document");
+        assert_eq!(validated["version"], 21);
     }
 
     /// v19 -> v20 renames step-output policy `save` to `enabled` and migrates
@@ -2337,7 +2341,7 @@ mod tests {
     /// leaves listed here. The contract's optional-only leaf records cannot be
     /// enumerated through Nickel (`std.record.fields` does not see an optional
     /// field with no value), so this list is the schema's readable form and
-    /// [`schema_field_list_matches_the_v20_contract`] derives the same surface
+    /// [`schema_field_list_matches_the_v21_contract`] derives the same surface
     /// from the contract source and fails when the two drift.
     const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
         "version",
@@ -2388,7 +2392,7 @@ mod tests {
         "runtime.paths.conductor_env_file",
         "runtime.paths.conductor_gitignore_file",
         "runtime.paths.conductor_provisioned_tools_dir",
-        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_schemas_dir",
         "runtime.paths.conductor_state_config_file",
         "runtime.paths.conductor_step_outputs_dir",
         "runtime.paths.mediapm_auth_file",
@@ -2397,7 +2401,7 @@ mod tests {
         "runtime.paths.mediapm_env_generated_file",
         "runtime.paths.mediapm_generated_conductor_config_file",
         "runtime.paths.mediapm_hierarchy_root_dir",
-        "runtime.paths.mediapm_schema_dir",
+        "runtime.paths.mediapm_schemas_dir",
         "runtime.paths.mediapm_state_config_file",
     ];
 
@@ -2411,22 +2415,22 @@ mod tests {
         }
     }
 
-    /// The field paths the V20 document contract declares, derived from its
+    /// The field paths the V21 document contract declares, derived from its
     /// source.
     ///
-    /// The walk starts at `MediaPmDocumentV20` and follows only what the
+    /// The walk starts at `MediaPmDocumentV21` and follows only what the
     /// document can hold as a value: a named record contract is expanded, an
     /// array or an open record (`{ _ : T }`) stops at the group, and an inline
     /// closed record (or a union alias reaching one) contributes its own
     /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
     /// user-content tree, not runtime schema.
-    fn v20_document_field_paths() -> BTreeSet<String> {
+    fn v21_document_field_paths() -> BTreeSet<String> {
         let mut definitions = BTreeMap::new();
-        for (name, body) in nickel_definitions(V20_NCL_SOURCE) {
+        for (name, body) in nickel_definitions(V21_NCL_SOURCE) {
             definitions.entry(name).or_insert(body);
         }
         let mut paths = BTreeSet::new();
-        expand_contract(&definitions, "MediaPmDocumentV20", "", &mut paths, &mut Vec::new());
+        expand_contract(&definitions, "MediaPmDocumentV21", "", &mut paths, &mut Vec::new());
         paths
     }
 
@@ -2656,16 +2660,16 @@ mod tests {
     }
 
     /// The hand list is the readable schema, but the contract is the source of
-    /// truth: a field added to `v20.ncl` fails this guard instead of silently
+    /// truth: a field added to `v21.ncl` fails this guard instead of silently
     /// escaping the coverage test.
     #[test]
-    fn schema_field_list_matches_the_v20_contract() {
+    fn schema_field_list_matches_the_v21_contract() {
         let listed: BTreeSet<String> =
             MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
         assert_eq!(
             listed,
-            v20_document_field_paths(),
-            "the hand list and the V20 document contract must declare the same surface"
+            v21_document_field_paths(),
+            "the hand list and the V21 document contract must declare the same surface"
         );
     }
 
@@ -2748,8 +2752,8 @@ mod tests {
             paths.conductor_state_config_file.as_deref(),
             Some(".mediapm/state.conductor.json")
         );
-        assert_eq!(paths.conductor_schema_dir.as_deref(), Some(".mediapm/config/conductor"));
-        assert_eq!(paths.mediapm_schema_dir.as_deref(), Some(".mediapm/config/mediapm"));
+        assert_eq!(paths.conductor_schemas_dir.as_deref(), Some(".mediapm/schemas/conductor"));
+        assert_eq!(paths.mediapm_schemas_dir.as_deref(), Some(".mediapm/schemas/mediapm"));
         assert_eq!(paths.conductor_env_file.as_deref(), Some(".mediapm/.env"));
         assert_eq!(paths.mediapm_env_generated_file.as_deref(), Some(".mediapm/.env.generated"));
         assert_eq!(

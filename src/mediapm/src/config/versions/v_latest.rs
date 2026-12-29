@@ -50,7 +50,7 @@ pub struct RuntimePathsConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conductor_provisioned_tools_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conductor_schema_dir: Option<String>,
+    pub conductor_schemas_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conductor_state_config_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ pub struct RuntimePathsConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mediapm_hierarchy_root_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mediapm_schema_dir: Option<String>,
+    pub mediapm_schemas_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mediapm_state_config_file: Option<String>,
 }
@@ -229,7 +229,7 @@ pub fn resolve_runtime_storage(
             conductor_env_file: to_path(&p.conductor_env_file),
             conductor_gitignore_file: to_path(&p.conductor_gitignore_file),
             conductor_provisioned_tools_dir: to_path(&p.conductor_provisioned_tools_dir),
-            conductor_schema_dir: to_path(&p.conductor_schema_dir),
+            conductor_schemas_dir: to_path(&p.conductor_schemas_dir),
             conductor_state_config_file: to_path(&p.conductor_state_config_file),
             conductor_step_outputs_dir: to_path(&p.conductor_step_outputs_dir),
             mediapm_cache_dir: to_path(&p.mediapm_cache_dir),
@@ -239,7 +239,7 @@ pub fn resolve_runtime_storage(
                 &p.mediapm_generated_conductor_config_file,
             ),
             mediapm_hierarchy_root_dir: to_path(&p.mediapm_hierarchy_root_dir),
-            mediapm_schema_dir: to_path(&p.mediapm_schema_dir),
+            mediapm_schemas_dir: to_path(&p.mediapm_schemas_dir),
             mediapm_state_config_file: to_path(&p.mediapm_state_config_file),
         },
         materialization: super::super::RuntimeMaterializationConfig {

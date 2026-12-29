@@ -322,7 +322,7 @@ struct MergeState {
     runtime_path_conductor_env_file: Option<Ranked<String>>,
     runtime_path_conductor_gitignore_file: Option<Ranked<String>>,
     runtime_path_conductor_provisioned_tools_dir: Option<Ranked<String>>,
-    runtime_path_conductor_schema_dir: Option<Ranked<String>>,
+    runtime_path_conductor_schemas_dir: Option<Ranked<String>>,
     runtime_path_conductor_state_config_file: Option<Ranked<String>>,
     runtime_path_conductor_step_outputs_dir: Option<Ranked<String>>,
 
@@ -363,7 +363,7 @@ impl MergeState {
             runtime_path_conductor_env_file: None,
             runtime_path_conductor_gitignore_file: None,
             runtime_path_conductor_provisioned_tools_dir: None,
-            runtime_path_conductor_schema_dir: None,
+            runtime_path_conductor_schemas_dir: None,
             runtime_path_conductor_state_config_file: None,
             runtime_path_conductor_step_outputs_dir: None,
 
@@ -658,9 +658,9 @@ impl MergeState {
                 &rt.paths.conductor_provisioned_tools_dir,
             ),
             (
-                "paths.conductor_schema_dir",
-                &mut self.runtime_path_conductor_schema_dir,
-                &rt.paths.conductor_schema_dir,
+                "paths.conductor_schemas_dir",
+                &mut self.runtime_path_conductor_schemas_dir,
+                &rt.paths.conductor_schemas_dir,
             ),
             (
                 "paths.conductor_state_config_file",
@@ -762,8 +762,8 @@ impl MergeState {
             runtime_value(self.runtime_path_conductor_gitignore_file);
         self.merged.runtime.paths.conductor_provisioned_tools_dir =
             runtime_value(self.runtime_path_conductor_provisioned_tools_dir);
-        self.merged.runtime.paths.conductor_schema_dir =
-            runtime_value(self.runtime_path_conductor_schema_dir);
+        self.merged.runtime.paths.conductor_schemas_dir =
+            runtime_value(self.runtime_path_conductor_schemas_dir);
         self.merged.runtime.paths.conductor_state_config_file =
             runtime_value(self.runtime_path_conductor_state_config_file);
         self.merged.runtime.paths.conductor_step_outputs_dir =

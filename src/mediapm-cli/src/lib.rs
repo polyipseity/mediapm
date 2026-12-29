@@ -144,9 +144,9 @@ pub struct Cli {
     /// override for `runtime.auth_file`.
     #[arg(long, env = crate::env_registry::names::MEDIAPM_AUTH_FILE)]
     pub auth_file: Option<PathBuf>,
-    /// override for `runtime.mediapm_schema_dir`.
-    #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIAPM_SCHEMA_DIR)]
-    pub mediapm_schema_dir: Option<PathBuf>,
+    /// override for `runtime.mediapm_schemas_dir`.
+    #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIAPM_SCHEMAS_DIR)]
+    pub mediapm_schemas_dir: Option<PathBuf>,
     /// override for `runtime.media_state_config`.
     #[arg(long, env = crate::env_registry::names::MEDIAPM_MEDIA_STATE_CONFIG)]
     pub media_state_config: Option<PathBuf>,

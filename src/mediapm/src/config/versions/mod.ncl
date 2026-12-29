@@ -34,6 +34,7 @@ let v17_migration = import "v17.ncl" in
 let v18_migration = import "v18.ncl" in
 let v19_migration = import "v19.ncl" in
 let v20_migration = import "v20.ncl" in
+let v21_migration = import "v21.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
@@ -58,7 +59,7 @@ in
 # contract label instead of the value).
 let SupportedVersion_pred =
   std.contract.from_predicate (
-    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13 || version == 14 || version == 15 || version == 16 || version == 17 || version == 18 || version == 19 || version == 20
+    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13 || version == 14 || version == 15 || version == 16 || version == 17 || version == 18 || version == 19 || version == 20 || version == 21
   )
 in
 
@@ -487,7 +488,7 @@ in
 
 # ||| Migration edge over the whole supported set: the V20 hops wrap the
 # ||| V19 registry, so every pair keeps one implementation.
-let migrate_to_fn = fun target_version data =>
+let migrate_to_through_v20_fn = fun target_version data =>
   let version = data.version | SupportedVersion_pred in
   let target = target_version | SupportedVersion_pred in
   if version == 20 && target == 20 then
@@ -498,6 +499,21 @@ let migrate_to_fn = fun target_version data =>
     v20_migration.migrate_v19_to_v20 (migrate_to_through_v19_fn 19 data)
   else
     migrate_to_through_v19_fn target data
+in
+
+# ||| Migration edge over the whole supported set: the V21 hops wrap the
+# ||| V20 registry, so every pair keeps one implementation.
+let migrate_to_fn = fun target_version data =>
+  let version = data.version | SupportedVersion_pred in
+  let target = target_version | SupportedVersion_pred in
+  if version == 21 && target == 21 then
+    data
+  else if version == 21 then
+    migrate_to_through_v20_fn target (v21_migration.migrate_v21_to_v20 data)
+  else if target == 21 then
+    v21_migration.migrate_v20_to_v21 (migrate_to_through_v20_fn 20 data)
+  else
+    migrate_to_through_v20_fn target data
 in
 
 # Record-field shorthand (`{ VersionContract, }`) self-references the field
@@ -512,12 +528,12 @@ let _document_envelope_contract = DocumentEnvelopeContract in
   DocumentEnvelopeContract = _document_envelope_contract,
 
   SupportedVersion = SupportedVersion_pred,
-  current_version = (20 | SupportedVersion_pred),
-  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+  current_version = (21 | SupportedVersion_pred),
+  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
 
   migrate_to = migrate_to_fn,
 
-  # ||| Unversioned aliases resolve to the active (V20) module.
-  validate_document = v20_migration.validate_document_v20,
-  envelope_contract = v20_migration.envelope_contract_v20,
+  # ||| Unversioned aliases resolve to the active (V21) module.
+  validate_document = v21_migration.validate_document_v21,
+  envelope_contract = v21_migration.envelope_contract_v21,
 }

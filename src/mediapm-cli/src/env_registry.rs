@@ -30,8 +30,8 @@ pub mod names {
     pub const MEDIAPM_ENV_GENERATED_FILE: &str = "MEDIAPM_ENV_GENERATED_FILE";
     /// `MEDIAPM_AUTH_FILE`.
     pub const MEDIAPM_AUTH_FILE: &str = "MEDIAPM_AUTH_FILE";
-    /// `MEDIAPM_MEDIAPM_SCHEMA_DIR`.
-    pub const MEDIAPM_MEDIAPM_SCHEMA_DIR: &str = "MEDIAPM_MEDIAPM_SCHEMA_DIR";
+    /// `MEDIAPM_MEDIAPM_SCHEMAS_DIR`.
+    pub const MEDIAPM_MEDIAPM_SCHEMAS_DIR: &str = "MEDIAPM_MEDIAPM_SCHEMAS_DIR";
     /// `MEDIAPM_MEDIA_STATE_CONFIG`.
     pub const MEDIAPM_MEDIA_STATE_CONFIG: &str = "MEDIAPM_MEDIA_STATE_CONFIG";
     /// `MEDIAPM_USER_CACHE_DIR`.
@@ -143,9 +143,9 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
-            name: names::MEDIAPM_MEDIAPM_SCHEMA_DIR,
+            name: names::MEDIAPM_MEDIAPM_SCHEMAS_DIR,
             default: "",
-            doc: "Directory where mediapm exports Nickel contract sources (`runtime.mediapm_schema_dir`). Default: `.mediapm/config/mediapm/`.",
+            doc: "Directory where mediapm exports Nickel contract sources (`runtime.mediapm_schemas_dir`). Default: `.mediapm/schemas/mediapm/`.",
             group: EnvVarGroup::CliPaths,
             scope: EnvVarScope::Runtime,
         },
@@ -270,7 +270,7 @@ mod tests {
             "MEDIAPM_ENV_FILE",
             "MEDIAPM_ENV_GENERATED_FILE",
             "MEDIAPM_AUTH_FILE",
-            "MEDIAPM_MEDIAPM_SCHEMA_DIR",
+            "MEDIAPM_MEDIAPM_SCHEMAS_DIR",
             "MEDIAPM_MEDIA_STATE_CONFIG",
             "MEDIAPM_USER_CACHE_DIR",
             "MEDIAPM_USER_CONFIG_DIR",

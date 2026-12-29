@@ -47,7 +47,7 @@ use crate::hierarchy::{
 use crate::materializer;
 use crate::metadata_cache::MetadataCache;
 use crate::output::{ProgressBarApi, ProgressScreenApi, ProgressTerminal};
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemasDirOverride};
 pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
 use crate::sync_report::PhaseDeadline;
@@ -609,8 +609,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_dir: pathbuf_to_opt(p.mediapm_dir.clone()),
             mediapm_hierarchy_root_dir: pathbuf_to_opt(p.mediapm_hierarchy_root_dir.clone()),
             mediapm_state_config_file: pathbuf_to_opt(p.mediapm_state_config_file.clone()),
-            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone())
-                .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
+            mediapm_schemas_dir: pathbuf_to_opt(p.mediapm_schemas_dir.clone())
+                .map_or(MediapmSchemasDirOverride::Default, MediapmSchemasDirOverride::Path),
             mediapm_env_generated_file: pathbuf_to_opt(p.mediapm_env_generated_file.clone()),
             mediapm_generated_conductor_config_file: pathbuf_to_opt(
                 p.mediapm_generated_conductor_config_file.clone(),
@@ -618,7 +618,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_auth_file: pathbuf_to_opt(merged.auth.file.clone()),
             mediapm_cache_dir: pathbuf_to_opt(p.mediapm_cache_dir.clone()),
             conductor_config_file: pathbuf_to_opt(p.conductor_config_file.clone()),
-            conductor_schema_dir: pathbuf_to_opt(p.conductor_schema_dir.clone()),
+            conductor_schemas_dir: pathbuf_to_opt(p.conductor_schemas_dir.clone()),
             conductor_state_config_file: pathbuf_to_opt(p.conductor_state_config_file.clone()),
             conductor_env_file: pathbuf_to_opt(p.conductor_env_file.clone()),
             conductor_env_example_file: pathbuf_to_opt(p.conductor_env_example_file.clone()),
@@ -1526,7 +1526,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Export the contract sources this document is validated against.
         export_config_contracts(
             effective_paths.schema_export_dir.as_deref(),
-            Some(&effective_paths.conductor_schema_dir),
+            Some(&effective_paths.conductor_schemas_dir),
         )?;
 
         Ok(())
@@ -1972,7 +1972,7 @@ impl MediaPmService<FileSystemCas> {
         })?;
         let mut cas_options = merged_runtime.cas_open_options();
         cas_options.maintenance_cursor_schema_file = Some(
-            effective_paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+            effective_paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
         );
         // CAS metadata snapshots omit `$schema` by design (conductor exports the
         // CAS-owned schema; CAS remains the semantic owner of the format).
@@ -1991,7 +1991,7 @@ impl MediaPmService<FileSystemCas> {
             &effective_paths.runtime_root,
             &PathOverrides {
                 tmp: Some(effective_paths.conductor_tmp_dir.clone()),
-                schemas: Some(effective_paths.conductor_schema_dir.clone()),
+                schemas: Some(effective_paths.conductor_schemas_dir.clone()),
                 config_docs: Some(conductor_config_sources(&effective_paths)),
                 state_file: Some(effective_paths.conductor_state_config.clone()),
                 ..PathOverrides::default()
@@ -2827,7 +2827,7 @@ impl MediaPmService<InMemoryCas> {
             &paths.runtime_root,
             &PathOverrides {
                 tmp: Some(paths.conductor_tmp_dir.clone()),
-                schemas: Some(paths.conductor_schema_dir.clone()),
+                schemas: Some(paths.conductor_schemas_dir.clone()),
                 config_docs: Some(config_paths.clone()),
                 state_file: Some(paths.conductor_state_config.clone()),
                 ..PathOverrides::default()

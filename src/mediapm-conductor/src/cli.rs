@@ -172,7 +172,7 @@ async fn run(cli: Cli) -> Result<(), ConductorError> {
         PathOverrides {
             store: cli.cas_store_dir,
             tmp: cli.conductor_tmp_dir,
-            schemas: cli.conductor_schema_dir,
+            schemas: cli.conductor_schemas_dir,
             tools: cli.conductor_tools_dir,
             config_docs: (!config_docs.is_empty()).then_some(config_docs),
             state_file: None,
@@ -310,7 +310,7 @@ fn cas_open_options(
             runtime.cas.maintenance_interval_seconds,
         ),
         maintenance_cursor_schema_file: Some(
-            paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+            paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
         ),
     }
 }

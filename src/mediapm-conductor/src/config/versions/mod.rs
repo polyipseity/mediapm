@@ -71,6 +71,9 @@ pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
 /// Source of the v16 Nickel contract.
 pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
 
+/// Source of the v17 Nickel contract.
+pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
+
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 
@@ -103,6 +106,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("config/v14.ncl", V14_NCL_SOURCE),
         ("config/v15.ncl", V15_NCL_SOURCE),
         ("config/v16.ncl", V16_NCL_SOURCE),
+        ("config/v17.ncl", V17_NCL_SOURCE),
     ]
 }
 
@@ -113,7 +117,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// reach a document while staying out of the message that says which versions
 /// exist.
 pub(crate) const SUPPORTED_VERSIONS: &[u32] =
-    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file
 /// relative path within the scratch/export layout.
@@ -138,6 +142,7 @@ pub(super) fn resolve_version_contract(
         14 => Ok("config/v14.ncl"),
         15 => Ok("config/v15.ncl"),
         16 => Ok("config/v16.ncl"),
+        17 => Ok("config/v17.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -700,12 +705,12 @@ mod tests {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
         let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
-            .chain((1..=16).map(|version| format!("config/v{version}.ncl")))
+            .chain((1..=17).map(|version| format!("config/v{version}.ncl")))
             .collect();
         expected.sort();
         let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(actual, expected, "contract sources must be flat config/ version files");
-        for version in 1..=16 {
+        for version in 1..=17 {
             let name = format!("config/v{version}.ncl");
             let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
@@ -3077,7 +3082,7 @@ mod tests {
         "runtime.paths.conductor_env_file",
         "runtime.paths.conductor_gitignore_file",
         "runtime.paths.conductor_provisioned_tools_dir",
-        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_schemas_dir",
         "runtime.paths.conductor_state_config_file",
         "runtime.paths.conductor_step_outputs_dir",
     ];

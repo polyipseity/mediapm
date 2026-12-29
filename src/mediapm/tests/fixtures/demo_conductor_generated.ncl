@@ -273,7 +273,7 @@ managed tool content root for sd
       conductor_env_file = "",
       conductor_gitignore_file = "",
       conductor_provisioned_tools_dir = "",
-      conductor_schema_dir = "",
+      conductor_schemas_dir = "",
       conductor_state_config_file = "",
       conductor_step_outputs_dir = "",
     },

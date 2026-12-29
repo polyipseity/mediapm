@@ -285,7 +285,7 @@ mod tests {
         let path = cursor_path(dir.path());
         let gate = Arc::new(DirGate::new());
         let schema_ref =
-            Some("../../config/conductor/conductor-maintenance/v1.schema.json".to_owned());
+            Some("../../schemas/conductor/conductor-maintenance/v1.schema.json".to_owned());
 
         save_cursor(
             &path,
@@ -298,7 +298,10 @@ mod tests {
 
         let bytes = std::fs::read(&path).expect("read cursor");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(value["$schema"], "../../config/conductor/conductor-maintenance/v1.schema.json");
+        assert_eq!(
+            value["$schema"],
+            "../../schemas/conductor/conductor-maintenance/v1.schema.json"
+        );
         assert_eq!(value["version"], 1);
 
         let loaded = load_cursor(&path).expect("load cursor");

@@ -127,7 +127,7 @@ const CONSUMERS: &[(&str, &str)] = &[
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
     (
-        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_schemas_dir",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
     (
@@ -153,7 +153,7 @@ const CONSUMERS: &[(&str, &str)] = &[
         "runtime.paths.mediapm_hierarchy_root_dir",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
-    ("runtime.paths.mediapm_schema_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    ("runtime.paths.mediapm_schemas_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
     (
         "runtime.paths.mediapm_state_config_file",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",

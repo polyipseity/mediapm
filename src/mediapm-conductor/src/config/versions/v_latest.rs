@@ -26,7 +26,7 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 16;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 17;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -566,7 +566,7 @@ pub(crate) struct RuntimePathsConfigLatest {
     pub(crate) conductor_provisioned_tools_dir: Option<String>,
     /// Conductor schema directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_schema_dir: Option<String>,
+    pub(crate) conductor_schemas_dir: Option<String>,
     /// Conductor state config path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) conductor_state_config_file: Option<String>,
@@ -1156,7 +1156,7 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
                 conductor_env_file: to_path(rt.paths.conductor_env_file),
                 conductor_gitignore_file: to_path(rt.paths.conductor_gitignore_file),
                 conductor_provisioned_tools_dir: to_path(rt.paths.conductor_provisioned_tools_dir),
-                conductor_schema_dir: to_path(rt.paths.conductor_schema_dir),
+                conductor_schemas_dir: to_path(rt.paths.conductor_schemas_dir),
                 conductor_state_config_file: to_path(rt.paths.conductor_state_config_file),
                 conductor_step_outputs_dir: to_path(rt.paths.conductor_step_outputs_dir),
             },
@@ -1237,7 +1237,7 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                 conductor_provisioned_tools_dir: path_string(
                     &rt.paths.conductor_provisioned_tools_dir,
                 ),
-                conductor_schema_dir: path_string(&rt.paths.conductor_schema_dir),
+                conductor_schemas_dir: path_string(&rt.paths.conductor_schemas_dir),
                 conductor_state_config_file: path_string(&rt.paths.conductor_state_config_file),
                 conductor_step_outputs_dir: path_string(&rt.paths.conductor_step_outputs_dir),
             },
@@ -1318,9 +1318,9 @@ impl ConductorRuntimeConfigLatest {
                     "conductor provisioned tools dir",
                     &rt.paths.conductor_provisioned_tools_dir,
                 )?),
-                conductor_schema_dir: Some(path_string(
+                conductor_schemas_dir: Some(path_string(
                     "conductor schema dir",
-                    &rt.paths.conductor_schema_dir,
+                    &rt.paths.conductor_schemas_dir,
                 )?),
                 conductor_state_config_file: Some(path_string(
                     "conductor state config file",

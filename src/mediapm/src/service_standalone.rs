@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{MediaPmDocument, MediaRuntimeStorage, load_mediapm_document};
 use crate::error::MediaPmError;
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemasDirOverride};
 
 /// Returns the builtin tool ids a generated document may carry.
 ///
@@ -82,10 +82,10 @@ pub fn resolve_effective_paths_for_root(
         mediapm_dir: opt_path(&p.mediapm_dir),
         mediapm_hierarchy_root_dir: opt_path(&p.mediapm_hierarchy_root_dir),
         mediapm_state_config_file: opt_path(&p.mediapm_state_config_file),
-        mediapm_schema_dir: if p.mediapm_schema_dir.as_os_str().is_empty() {
-            MediapmSchemaDirOverride::Default
+        mediapm_schemas_dir: if p.mediapm_schemas_dir.as_os_str().is_empty() {
+            MediapmSchemasDirOverride::Default
         } else {
-            MediapmSchemaDirOverride::Path(p.mediapm_schema_dir.clone())
+            MediapmSchemasDirOverride::Path(p.mediapm_schemas_dir.clone())
         },
         mediapm_env_generated_file: opt_path(&p.mediapm_env_generated_file),
         mediapm_generated_conductor_config_file: opt_path(
@@ -94,7 +94,7 @@ pub fn resolve_effective_paths_for_root(
         mediapm_auth_file: opt_path(&runtime_storage_overrides.auth.file),
         mediapm_cache_dir: opt_path(&p.mediapm_cache_dir),
         conductor_config_file: opt_path(&p.conductor_config_file),
-        conductor_schema_dir: opt_path(&p.conductor_schema_dir),
+        conductor_schemas_dir: opt_path(&p.conductor_schemas_dir),
         conductor_state_config_file: opt_path(&p.conductor_state_config_file),
         conductor_env_file: opt_path(&p.conductor_env_file),
         conductor_env_example_file: opt_path(&p.conductor_env_example_file),

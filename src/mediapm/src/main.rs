@@ -462,14 +462,14 @@ async fn main_cli() -> anyhow::Result<()> {
             mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
             mediapm_hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
             mediapm_state_config_file: cli.media_state_config.clone().unwrap_or_default(),
-            mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
+            mediapm_schemas_dir: cli.mediapm_schemas_dir.clone().unwrap_or_default(),
             conductor_config_file: cli.conductor_config.clone().unwrap_or_default(),
             mediapm_generated_conductor_config_file: cli
                 .conductor_generated_config
                 .clone()
                 .unwrap_or_default(),
             conductor_state_config_file: cli.conductor_state_config.clone().unwrap_or_default(),
-            conductor_schema_dir: PathBuf::new(),
+            conductor_schemas_dir: PathBuf::new(),
             conductor_env_file: cli.env_file.clone().unwrap_or_default(),
             mediapm_env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
             ..RuntimePathsConfig::default()
@@ -1607,7 +1607,7 @@ fn inject_conductor_passthrough_defaults(
         &mut injected,
         args,
         "--conductor-schema-dir",
-        effective_paths.conductor_schema_dir.to_string_lossy().to_string(),
+        effective_paths.conductor_schemas_dir.to_string_lossy().to_string(),
     );
     append_passthrough_option_if_missing(
         &mut injected,

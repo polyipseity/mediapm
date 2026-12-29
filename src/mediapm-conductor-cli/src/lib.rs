@@ -39,8 +39,8 @@ pub struct Cli {
     #[arg(long, env = "MEDIAPM_CAS_STORE_DIR")]
     pub cas_store_dir: Option<PathBuf>,
     /// override the schema export directory.
-    #[arg(long, env = "MEDIAPM_CONDUCTOR_SCHEMA_DIR")]
-    pub conductor_schema_dir: Option<PathBuf>,
+    #[arg(long, env = "MEDIAPM_CONDUCTOR_SCHEMAS_DIR")]
+    pub conductor_schemas_dir: Option<PathBuf>,
     /// override the temporary directory.
     #[arg(long, env = "MEDIAPM_CONDUCTOR_TMP_DIR")]
     pub conductor_tmp_dir: Option<PathBuf>,
@@ -472,7 +472,7 @@ mod tests {
         for (flag, variable) in [
             ("conductor_dir", "MEDIAPM_CONDUCTOR_DIR"),
             ("cas_store_dir", "MEDIAPM_CAS_STORE_DIR"),
-            ("conductor_schema_dir", "MEDIAPM_CONDUCTOR_SCHEMA_DIR"),
+            ("conductor_schemas_dir", "MEDIAPM_CONDUCTOR_SCHEMAS_DIR"),
             ("conductor_tmp_dir", "MEDIAPM_CONDUCTOR_TMP_DIR"),
             ("conductor_tools_dir", "MEDIAPM_CONDUCTOR_TOOLS_DIR"),
         ] {

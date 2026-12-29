@@ -2376,7 +2376,7 @@ pub(crate) async fn open_workspace_cas_store(
         &workspace_cas_root,
         &mediapm_cas::CasOpenOptions {
             maintenance_cursor_schema_file: Some(
-                paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+                paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
             ),
             ..mediapm_cas::CasOpenOptions::default()
         },
@@ -2540,10 +2540,10 @@ pub(crate) fn stamp_conductor_runtime(
                 &config_dir,
                 &paths.tools_dir,
             ),
-            conductor_schema_dir: effective_config_path(
-                &p.conductor_schema_dir,
+            conductor_schemas_dir: effective_config_path(
+                &p.conductor_schemas_dir,
                 &config_dir,
-                &paths.conductor_schema_dir,
+                &paths.conductor_schemas_dir,
             ),
             conductor_state_config_file: effective_config_path(
                 &p.conductor_state_config_file,

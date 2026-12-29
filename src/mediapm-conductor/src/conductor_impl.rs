@@ -393,7 +393,7 @@ where
                 };
                 let provisioned_tool_metadata_schema = self
                     .storage_paths
-                    .conductor_schema_dir
+                    .conductor_schemas_dir
                     .join("provisioned-tool-metadata")
                     .join(format!("v{}.schema.json", crate::provision::VERSION));
                 crate::orchestration::node::spawn_conductor_actor(
@@ -553,7 +553,7 @@ where
         crate::outputs::prepare_step_outputs_run(
             &self.step_outputs_root()?,
             Some(&crate::outputs::step_output_manifest_schema_file(
-                &self.storage_paths.conductor_schema_dir,
+                &self.storage_paths.conductor_schemas_dir,
             )),
         )
     }
@@ -578,7 +578,7 @@ where
         crate::outputs::prepare_step_outputs_run(
             &root,
             Some(&crate::outputs::step_output_manifest_schema_file(
-                &self.storage_paths.conductor_schema_dir,
+                &self.storage_paths.conductor_schemas_dir,
             )),
         )
     }
@@ -608,7 +608,7 @@ where
                 match crate::outputs::prepare_step_outputs_run(
                     &root,
                     Some(&crate::outputs::step_output_manifest_schema_file(
-                        &self.storage_paths.conductor_schema_dir,
+                        &self.storage_paths.conductor_schemas_dir,
                     )),
                 ) {
                     Ok(run) => (Some(run), None),
@@ -1744,7 +1744,7 @@ where
         crate::gc::StateGcOutcome::Paused { cursor } => {
             let schema_ref = Some(mediapm_utils::path::relative_json_ref(
                 cursor_path,
-                &paths.conductor_schema_dir.join("conductor-maintenance").join("v1.schema.json"),
+                &paths.conductor_schemas_dir.join("conductor-maintenance").join("v1.schema.json"),
             ));
             if let Err(error) =
                 crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)
@@ -1989,7 +1989,7 @@ fn save_state_file(
     state: &ConductorState,
 ) -> Result<(), ConductorError> {
     let schema_file =
-        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
+        storage_paths.conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
@@ -2012,7 +2012,7 @@ async fn save_state_file_gated(
     gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
     let schema_file =
-        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
+        storage_paths.conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
@@ -2359,8 +2359,10 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
         path_relative_to(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME), &config_dir);
     let default_conductor_state_config =
         path_relative_to(&conductor_dir.join("state.json"), &config_dir);
-    let default_conductor_schema_dir =
-        path_relative_to(&conductor_dir.join("config").join("conductor"), &config_dir);
+    let default_conductor_schemas_dir = path_relative_to(
+        &conductor_dir.join(crate::defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME),
+        &config_dir,
+    );
     let default_env_file = path_relative_to(&conductor_dir.join(".env"), &config_dir);
     let default_gitignore = path_relative_to(&conductor_dir.join(".gitignore"), &config_dir);
     let default_env_example = path_relative_to(&conductor_dir.join(".env.example"), &config_dir);
@@ -2384,8 +2386,8 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     if policy.runtime.paths.conductor_config_file.as_os_str().is_empty() {
         policy.runtime.paths.conductor_config_file = default_conductor_config;
     }
-    if policy.runtime.paths.conductor_schema_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_schema_dir = default_conductor_schema_dir;
+    if policy.runtime.paths.conductor_schemas_dir.as_os_str().is_empty() {
+        policy.runtime.paths.conductor_schemas_dir = default_conductor_schemas_dir;
     }
     if policy.runtime.paths.conductor_state_config_file.as_os_str().is_empty() {
         policy.runtime.paths.conductor_state_config_file = default_conductor_state_config;
@@ -5314,9 +5316,9 @@ mod tests {
             "omitted conductor_state_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_schema_dir,
-            PathBuf::from("config/conductor"),
-            "omitted conductor_schema_dir is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_schemas_dir,
+            PathBuf::from("schemas"),
+            "omitted conductor_schemas_dir is resolved to the standalone default"
         );
         assert_eq!(
             generated_document.runtime.paths.conductor_env_file,

@@ -1194,7 +1194,7 @@ pub struct RuntimePathsConfig {
     pub conductor_provisioned_tools_dir: std::path::PathBuf,
     /// Conductor schema directory.
     #[serde(default)]
-    pub conductor_schema_dir: std::path::PathBuf,
+    pub conductor_schemas_dir: std::path::PathBuf,
     /// Conductor state config path.
     #[serde(default)]
     pub conductor_state_config_file: std::path::PathBuf,
