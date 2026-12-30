@@ -220,6 +220,7 @@ async fn persist_boot_verifier<C: CasApi>(
     path: &std::path::Path,
     cas: &C,
     verifier: Option<KeyedHash>,
+    conductor_schemas_dir: &std::path::Path,
 ) -> Result<(), MediaPmError> {
     let mut state = match std::fs::read(path) {
         Ok(bytes) => {
@@ -235,13 +236,7 @@ async fn persist_boot_verifier<C: CasApi>(
         }
     };
     state.instance_key_secret_verifier = verifier;
-    let schema_file = path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("config")
-        .join("conductor")
-        .join("conductor-state")
-        .join("v7.schema.json");
+    let schema_file = conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
     mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| MediaPmError::Io {
@@ -2004,7 +1999,13 @@ impl MediaPmService<FileSystemCas> {
             .filter(|config_source| config_source.path().exists())
             .collect::<Vec<_>>();
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
-        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        persist_boot_verifier(
+            &runtime_storage.state_file_path,
+            &cas,
+            boot.verifier,
+            &effective_paths.conductor_schemas_dir,
+        )
+        .await?;
         // Lifecycle, provisioned-tool TTL, and step-outputs root are read by the
         // conductor from the merged runtime config document (stamped above), so no
         // programmatic transport duplicates them here.
@@ -2871,7 +2872,13 @@ impl MediaPmService<InMemoryCas> {
             },
         );
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
-        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        persist_boot_verifier(
+            &runtime_storage.state_file_path,
+            &cas,
+            boot.verifier,
+            &paths.conductor_schemas_dir,
+        )
+        .await?;
 
         // Lifecycle/provisioned TTL come from the merged runtime config (defaults
         // when no document exists).
@@ -3066,10 +3073,18 @@ mod tests {
             format!("blake3-keyed:{}", "0".repeat(64)).parse().expect("verifier");
 
         let cas = InMemoryCas::new();
-        persist_boot_verifier(&path, &cas, Some(verifier))
+        let conductor_schemas_dir = dir.path().join("schemas").join("conductor");
+        persist_boot_verifier(&path, &cas, Some(verifier), &conductor_schemas_dir)
             .await
             .expect("the boot verifier write must migrate V1 state");
         let bytes = std::fs::read(&path).expect("read state");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("state is json");
+        let schema_ref = value["$schema"].as_str().expect("$schema is a string");
+        assert_eq!(schema_ref, "schemas/conductor/conductor-state/v7.schema.json");
+        assert!(
+            !schema_ref.contains("config/conductor"),
+            "schema ref must not use legacy config/conductor path: {schema_ref}"
+        );
         assert_eq!(
             decode_state_json(&bytes).expect("decode migrated state").instance_key_secret_verifier,
             Some(verifier)

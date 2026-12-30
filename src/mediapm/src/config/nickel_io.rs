@@ -257,7 +257,7 @@ pub fn load_mediapm_state_document(
         let schema_path = path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
-            .join("config")
+            .join("schemas")
             .join("mediapm")
             .join("mediapm-state")
             .join("v5.schema.json");
@@ -832,5 +832,41 @@ mod tests {
                 "the policy must survive the explicit save"
             );
         }
+    }
+
+    /// A legacy `state.ncl` migration writes the JSON state with a `$schema`
+    /// pointing at the schemas layout, not the legacy config layout.
+    #[test]
+    fn legacy_state_ncl_migration_writes_schemas_path() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let json_path = root.path().join("state.json");
+        let ncl_path = root.path().join("state.ncl");
+        std::fs::write(
+            &ncl_path,
+            r#"{
+  version = 1,
+  managed_files = {},
+  tool_registry = {},
+  active_tools = {},
+  workflow_states = {},
+}
+"#,
+        )
+        .expect("write legacy state.ncl");
+
+        let loaded = load_mediapm_state_document(&json_path).expect("migrate legacy state");
+        assert!(loaded.managed_files.is_empty());
+        assert!(!ncl_path.exists(), "legacy state.ncl must be removed after migration");
+        assert!(json_path.exists(), "migrated state.json must be written");
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&json_path).expect("read migrated state"))
+                .expect("migrated state is json");
+        let schema_ref = written["$schema"].as_str().expect("$schema is a string");
+        assert_eq!(schema_ref, "schemas/mediapm/mediapm-state/v5.schema.json");
+        assert!(
+            !schema_ref.contains("config/mediapm"),
+            "schema ref must not use legacy config/mediapm path: {schema_ref}"
+        );
     }
 }

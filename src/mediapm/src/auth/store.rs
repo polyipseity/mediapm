@@ -241,7 +241,7 @@ impl fmt::Debug for AcoustIdCredential {
 /// rename, or permission setting fails.
 fn default_auth_schema_ref(auth_file: &Path) -> Option<String> {
     let schema =
-        auth_file.parent()?.join("config").join("mediapm").join("auth").join("v6.schema.json");
+        auth_file.parent()?.join("schemas").join("mediapm").join("auth").join("v6.schema.json");
     Some(mediapm_utils::path::relative_json_ref(auth_file, &schema))
 }
 
@@ -659,5 +659,17 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["auth.json".to_string()], "unchanged save must leave no temp file");
+    }
+
+    #[test]
+    fn default_auth_schema_ref_uses_schemas_layout() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join(".mediapm").join("auth.json");
+        let schema_ref = default_auth_schema_ref(&auth_file).expect("schema ref");
+        assert_eq!(schema_ref, "schemas/mediapm/auth/v6.schema.json");
+        assert!(
+            !schema_ref.contains("config/mediapm"),
+            "schema ref must not use legacy config/mediapm path: {schema_ref}"
+        );
     }
 }

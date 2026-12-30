@@ -872,7 +872,7 @@ mod tests {
     fn metadata_cache_writes_relative_schema_ref_and_resolves_exported_schema() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let cache_dir = dir.path().join("cache/mediapm");
-        let schema_root = dir.path().join("config/mediapm");
+        let schema_root = dir.path().join("schemas/mediapm");
         std::fs::create_dir_all(&schema_root).expect("create schema root");
         crate::export_config_contracts(Some(&schema_root), None).expect("export schemas");
 
