@@ -466,6 +466,9 @@ pub fn encode_user_document() -> Result<Vec<u8>, ConductorError> {
 /// content: they are written as the document records them, and the ordinary
 /// contract round trip validates their shape.
 ///
+/// The exact encoded bytes are primed into the decode caches, so a following
+/// decode of the same generated document performs no Nickel evaluation.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError`] when the document cannot be converted to the
@@ -480,11 +483,18 @@ pub fn encode_generated_document(
     envelope.runtime = v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)
         .map_err(ConductorError::Serialization)?;
     let bytes = mediapm_utils::nickel::render_document_as_nickel(
-        &v_latest::NickelEnvelopeExplicit(envelope),
+        &v_latest::NickelEnvelopeExplicit(envelope.clone()),
         "configuration document",
     )
     .map_err(ConductorError::Serialization)?;
-    Ok(mediapm_utils::generated::prepend_banner(&bytes))
+    let bytes = mediapm_utils::generated::prepend_banner(&bytes);
+    let source = std::str::from_utf8(&bytes).map_err(|err| {
+        ConductorError::Serialization(format!(
+            "generated conductor document is not valid UTF-8: {err}"
+        ))
+    })?;
+    super::nickel_io::prime_decode_caches(source, latest_version(), &envelope)?;
+    Ok(bytes)
 }
 
 /// Shared body of [`encode_document`] and [`encode_document_explicit`].

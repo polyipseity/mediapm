@@ -274,6 +274,33 @@ document.version
     Ok(version)
 }
 
+/// Primes the decode caches for a generated-document source so a following
+/// decode of these exact bytes performs no Nickel evaluation.
+///
+/// The source's declared version and its migrated latest-schema envelope are
+/// stored under the source's content hash, matching what
+/// [`evaluate_source_version`] and [`migrate_document_source_to_version`]
+/// would record. The caches are pure memoization: priming a source that was
+/// never written, or writing it later, changes no observable result.
+pub(super) fn prime_decode_caches<T>(
+    source: &str,
+    version: u32,
+    envelope: &T,
+) -> Result<(), ConductorError>
+where
+    T: Serialize,
+{
+    let json_value = serde_json::to_value(envelope).map_err(|err| {
+        ConductorError::Serialization(format!(
+            "failed serializing conductor envelope for decode-cache priming: {err}"
+        ))
+    })?;
+    let source_hash = blake3::hash(source.as_bytes());
+    version_cache().lock().unwrap().insert(source_hash, version);
+    eval_cache().lock().unwrap().insert((source_hash, version), json_value);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +512,78 @@ mod tests {
         assert_eq!(
             after_second, after_first,
             "the second probe is served from the version cache, not evaluated again"
+        );
+    }
+
+    /// A decode after priming performs no Nickel evaluation and returns the same
+    /// document as a cold decode.
+    #[test]
+    fn primed_decode_performs_no_nickel_evaluation_and_matches_cold_decode() {
+        let _root = WorkspaceRootOverride::new();
+        let evaluations = || NICKEL_EVALUATIONS.with(std::cell::Cell::get);
+        let version = super::super::versions::latest_version();
+
+        // Cold decode of a unique source establishes the expected envelope.
+        let cold_source = format!("{{ version = {version} }} # prime-decode-cold");
+        let before_cold = evaluations();
+        let cold_version =
+            evaluate_source_version(&cold_source).expect("cold version probe must succeed");
+        let cold: Value =
+            migrate_document_source_to_version(&cold_source, version, "configuration document")
+                .expect("cold decode must succeed");
+        let cold_evaluations = evaluations() - before_cold;
+        assert_eq!(cold_version, version, "cold probe reads the source version");
+        assert!(
+            cold_evaluations >= 2,
+            "cold decode must evaluate Nickel for the version probe and migration: {cold_evaluations}"
+        );
+
+        // Prime a different unique source with the cold envelope, then decode it.
+        let primed_source = format!("{{ version = {version} }} # prime-decode-primed");
+        prime_decode_caches(&primed_source, version, &cold).expect("priming must succeed");
+
+        let before_primed = evaluations();
+        let primed_version =
+            evaluate_source_version(&primed_source).expect("primed version probe must succeed");
+        let primed: Value =
+            migrate_document_source_to_version(&primed_source, version, "configuration document")
+                .expect("primed decode must succeed");
+        let primed_evaluations = evaluations() - before_primed;
+
+        assert_eq!(primed_version, version, "primed probe returns the source version");
+        assert_eq!(primed, cold, "primed decode must equal the cold decode");
+        assert_eq!(primed_evaluations, 0, "a primed decode must perform no Nickel evaluation");
+    }
+
+    /// The generated-document encode path primes the decode caches for the exact
+    /// bytes it returns.
+    #[test]
+    fn encode_generated_document_primes_decode_caches_for_exact_bytes() {
+        let evaluations = || NICKEL_EVALUATIONS.with(std::cell::Cell::get);
+        let document = crate::config::NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                paths: crate::config::RuntimePathsConfig {
+                    conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
+                        std::path::PathBuf::from("outputs-prime-test"),
+                    ),
+                    ..crate::config::RuntimePathsConfig::default()
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..crate::config::NickelDocument::default()
+        };
+
+        let bytes =
+            super::super::versions::encode_generated_document(document).expect("encode generated");
+        let before = evaluations();
+        let decoded = super::super::versions::decode_document(&bytes).expect("decode primed bytes");
+        let evals = evaluations() - before;
+
+        assert_eq!(evals, 0, "decode after generated-doc encode must perform no Nickel evaluation");
+        assert_eq!(
+            *decoded.runtime.paths.conductor_step_outputs_dir.value(),
+            std::path::PathBuf::from("outputs-prime-test"),
+            "primed decode must return the encoded document"
         );
     }
 }
