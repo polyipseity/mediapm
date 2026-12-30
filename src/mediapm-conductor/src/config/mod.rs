@@ -787,6 +787,7 @@ where
 /// sub-record so the top-level [`ConductorRuntimeConfig`] stays flat for
 /// scalar flags while platform-specific data is namespaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimePlatformEnvConfig {
     /// Platform-keyed inherited env var names.
     ///
@@ -816,6 +817,7 @@ impl Default for RuntimePlatformEnvConfig {
 /// file and never enter a config document. Each field carries default/explicit
 /// origin so user-document saves preserve omission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstanceKeySecretConfig {
     /// Whether keyed derivation is enabled.
     pub use_secret: mediapm_utils::Value::Resolved<bool>,
@@ -1097,7 +1099,7 @@ impl Serialize for VerifyOnReadConfig {
 /// which applies to output-capture and `external_data` save settings.
 /// Fields carry default/explicit origin so user-document saves preserve omission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StepOutputPolicy {
     /// Whether a successful run's captured outputs are written.
     pub enabled: mediapm_utils::Value::Resolved<bool>,
@@ -1122,7 +1124,7 @@ impl Default for StepOutputPolicy {
 
 /// Conductor-owned provisioned-tool settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RuntimeConductorProvisionedToolsConfig {
     /// How a step stages a tool's provisioned payload when the tool names no strategy of
     /// its own.
@@ -1146,6 +1148,7 @@ impl Default for RuntimeConductorProvisionedToolsConfig {
 
 /// Conductor-owned runtime settings shared by conductor consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConductorConfig {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
@@ -1196,7 +1199,7 @@ impl Default for RuntimeConductorConfig {
 /// Each field carries default/explicit origin so user-document saves preserve
 /// omission and explicit values keep their exact spelling.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RuntimePathsConfig {
     /// CAS store directory.
     pub cas_store_dir: mediapm_utils::Value::Resolved<std::path::PathBuf>,
@@ -1243,7 +1246,7 @@ impl Default for RuntimePathsConfig {
 
 /// CAS read-verification and maintenance settings shared by conductor consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RuntimeCasConfig {
     /// How cache reads are verified.
     pub verify_on_read: mediapm_utils::Value::Resolved<VerifyOnReadConfig>,
@@ -1269,6 +1272,7 @@ impl Default for RuntimeCasConfig {
 
 /// Runtime configuration for the conductor itself (not per-tool).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConductorRuntimeConfig {
     /// CAS read-verification and maintenance settings.
     #[serde(default)]

@@ -2608,9 +2608,9 @@ mod tests {
     fn step_outputs_root_reads_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom_root = dir.path().join("custom-outputs");
+        let custom_root_ncl = custom_root.display().to_string().replace('\\', "/");
         let content = format!(
-            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{}\" }} }} }}\n",
-            custom_root.display()
+            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{custom_root_ncl}\" }} }} }}\n"
         );
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
         std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
@@ -4167,21 +4167,40 @@ mod tests {
         conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after_stopping = loop {
+            let ran_at = conductor.get_state().expect("state").conductor_gc_ran_at;
+            if ran_at > mediapm_utils::Timestamp::from_unix_nanos(0) {
+                break ran_at;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first loop must have run a pass before it stopped: {ran_at:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
 
         drop(dir);
+        // The loop checks for a missing runtime root at the top of each
+        // iteration and after its next wake; give it an interval to observe the
+        // removal before starting a replacement loop.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let after_stopping = conductor.get_state().expect("state").conductor_gc_ran_at;
-        assert!(
-            after_stopping > mediapm_utils::Timestamp::from_unix_nanos(0),
-            "the first loop must have run a pass before it stopped: {after_stopping:?}",
-        );
 
         std::fs::create_dir_all(&root).expect("recreate the runtime root");
         write_single_workflow_config(&root, "default");
         conductor.start_background_maintenance();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let after_restarting = conductor.get_state().expect("state").conductor_gc_ran_at;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after_restarting = loop {
+            let ran_at = conductor.get_state().expect("state").conductor_gc_ran_at;
+            if ran_at > after_stopping {
+                break ran_at;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a guard whose task has ended must not block a new loop: {after_stopping:?} then {ran_at:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         conductor.shutdown().await.expect("shutdown");
 
         // Removed before the assertion, not after: the tempdir that owned this
@@ -4249,14 +4268,20 @@ mod tests {
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
 
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after = loop {
+            let after = conductor.get_state().expect("state");
+            if after.conductor_gc_ran_at > mediapm_utils::Timestamp::from_unix_nanos(0) {
+                break after;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "at least one pass must have completed: {:?}",
+                after.conductor_gc_ran_at,
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         conductor.shutdown().await.expect("shutdown");
-        let after = conductor.get_state().expect("state");
-        assert!(
-            after.conductor_gc_ran_at > mediapm_utils::Timestamp::from_unix_nanos(0),
-            "at least one pass must have completed: {:?}",
-            after.conductor_gc_ran_at,
-        );
         let on_disk = load_state_file(conductor.storage_paths())
             .expect("load state file")
             .expect("state file must exist");
@@ -5491,9 +5516,10 @@ mod tests {
             path_relative_to(Path::new(".conductor/outputs"), Path::new(".conductor")),
             PathBuf::from("outputs")
         );
+        let outside = cwd.parent().unwrap_or(&cwd).join("elsewhere").join("outputs");
         assert_eq!(
-            path_relative_to(Path::new("/elsewhere/outputs"), Path::new(".conductor")),
-            PathBuf::from("/elsewhere/outputs"),
+            path_relative_to(&outside, Path::new(".conductor")),
+            outside,
             "a target outside the base keeps its absolute spelling"
         );
     }

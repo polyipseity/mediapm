@@ -375,14 +375,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (20 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 20"
+        mod_source.contains("current_version = (21 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 21"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]"
         ),
-        "mod.ncl must export supported_versions through 20"
+        "mod.ncl must export supported_versions through 21"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -390,11 +390,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v20_migration.validate_document_v20"),
+        mod_source.contains("validate_document = v21_migration.validate_document_v21"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v20_migration.envelope_contract_v20"),
+        mod_source.contains("envelope_contract = v21_migration.envelope_contract_v21"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
@@ -2492,11 +2492,11 @@ fn v17_to_v18_migration_preserves_explicit_values() {
             mediapm_dir = ".m",
             hierarchy_root_dir = "library",
             mediapm_state_config = ".m/state.json",
-            mediapm_schemas_dir = ".m/schema",
+            mediapm_schema_dir = ".m/schema",
             conductor_config = "mediapm.conductor.ncl",
             conductor_generated_config = "mediapm.conductor.generated.ncl",
             conductor_state_config = ".m/state.conductor.json",
-            conductor_schemas_dir = ".m/config/conductor",
+            conductor_schema_dir = ".m/config/conductor",
             env_file = ".m/.env",
             env_generated_file = ".m/.env.generated",
             step_outputs = ".m/outputs",
@@ -2536,7 +2536,7 @@ fn v17_to_v18_migration_preserves_explicit_values() {
     assert_eq!(paths["mediapm_dir"].as_str(), Some(".m"));
     assert_eq!(paths["mediapm_hierarchy_root_dir"].as_str(), Some("library"));
     assert_eq!(paths["mediapm_state_config_file"].as_str(), Some(".m/state.json"));
-    assert_eq!(paths["mediapm_schemas_dir"].as_str(), Some(".m/schema"));
+    assert_eq!(paths["mediapm_schema_dir"].as_str(), Some(".m/schema"));
     assert_eq!(paths["mediapm_auth_file"].as_str(), Some("/tmp/auth.json"));
     assert_eq!(paths["mediapm_env_generated_file"].as_str(), Some(".m/.env.generated"));
     assert_eq!(
@@ -2545,7 +2545,7 @@ fn v17_to_v18_migration_preserves_explicit_values() {
     );
     assert_eq!(paths["conductor_config_file"].as_str(), Some("mediapm.conductor.ncl"));
     assert_eq!(paths["conductor_state_config_file"].as_str(), Some(".m/state.conductor.json"));
-    assert_eq!(paths["conductor_schemas_dir"].as_str(), Some(".m/config/conductor"));
+    assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".m/config/conductor"));
     assert_eq!(paths["conductor_env_file"].as_str(), Some(".m/.env"));
     assert_eq!(paths["conductor_step_outputs_dir"].as_str(), Some(".m/outputs"));
 
@@ -2593,13 +2593,13 @@ fn v18_to_v17_migration_is_lossy_only_for_new_path_fields() {
             mediapm_dir = ".m",
             mediapm_hierarchy_root_dir = "library",
             mediapm_state_config_file = ".m/state.json",
-            mediapm_schemas_dir = ".m/schema",
+            mediapm_schema_dir = ".m/schema",
             mediapm_auth_file = ".m/auth.json",
             mediapm_env_generated_file = ".m/.env.generated",
             mediapm_generated_conductor_config_file = "mediapm.conductor.generated.ncl",
             conductor_config_file = "mediapm.conductor.ncl",
             conductor_state_config_file = ".m/state.conductor.json",
-            conductor_schemas_dir = ".m/config/conductor",
+            conductor_schema_dir = ".m/config/conductor",
             conductor_env_file = ".m/.env",
             conductor_step_outputs_dir = ".m/outputs",
             conductor_cache_dir = ".m/cache",

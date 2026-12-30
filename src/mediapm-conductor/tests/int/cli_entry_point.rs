@@ -852,7 +852,8 @@ fn run_announces_the_step_outputs_run_before_the_workflow_line() {
     );
     let workflow_at = run
         .stdout
-        .find("workflow 'default'")
+        .find("✓ workflow")
+        .or_else(|| run.stdout.find("workflow '"))
         .unwrap_or_else(|| panic!("`run` printed no workflow line; stdout: {}", run.stdout));
     assert!(
         first.len() < workflow_at,

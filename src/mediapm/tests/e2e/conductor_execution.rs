@@ -699,8 +699,11 @@ async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory(
     let generated = read_generated_doc(&service);
     assert_eq!(
         generated.runtime.conductor.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy::default(),
-        "the first written generated document must carry the default policy"
+        mediapm_conductor::config::StepOutputPolicy {
+            enabled: mediapm_utils::Value::Resolved::Explicit(true),
+            retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(604_800)),
+        },
+        "the first written generated document must carry the default policy values, explicitized"
     );
     let dirs = run_output_dirs(&paths);
     assert_eq!(dirs.len(), 1, "the default policy writes exactly one run directory: {summary:?}");

@@ -1621,7 +1621,7 @@ fn inject_conductor_passthrough_defaults(
     append_passthrough_option_if_missing(
         &mut injected,
         args,
-        "--conductor-schema-dir",
+        "--conductor-schemas-dir",
         effective_paths.conductor_schemas_dir.to_string_lossy().to_string(),
     );
     append_passthrough_option_if_missing(

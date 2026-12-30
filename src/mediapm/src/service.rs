@@ -2624,6 +2624,14 @@ impl MediaPmService<FileSystemCas> {
             for diagnostic in &secondary_diagnostics {
                 let _ = write!(message, "\n- {}", diagnostic.headline);
             }
+            if let Some(report) = &tools_report {
+                for warning in &report.warnings {
+                    let _ = write!(message, "\n- tool-sync warning: {warning}");
+                }
+            }
+            for warning in &hint_warnings {
+                let _ = write!(message, "\n- tool-sync warning: {warning}");
+            }
             return Err(MediaPmError::WorkflowFailureReported {
                 message,
                 diagnostics: secondary_diagnostics,

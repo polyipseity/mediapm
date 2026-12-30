@@ -461,7 +461,7 @@ mod tests {
 
         let text = String::from_utf8(out).expect("utf8");
         assert_eq!(
-            text,
+            text.replace('\\', "/"),
             "Add the Homebrew LLVM bin directory to PATH: /opt/homebrew/opt/llvm/bin\n"
         );
     }

@@ -154,7 +154,13 @@ mod tests {
         let mut expected_runtime = NickelDocument::default().runtime;
         expected_runtime.paths.conductor_step_outputs_dir =
             decoded.runtime.paths.conductor_step_outputs_dir.clone();
-        assert_eq!(decoded.runtime, expected_runtime, "every other runtime value is the default");
+        // Generated documents explicitize every effective value, so decoded origins
+        // are Explicit while the default is Default; compare the effective values.
+        assert_eq!(
+            serde_json::to_value(&decoded.runtime).expect("serialize decoded runtime"),
+            serde_json::to_value(&expected_runtime).expect("serialize expected runtime"),
+            "every other runtime value is the default",
+        );
 
         assert_eq!(
             encode_generated_document(decoded).expect("re-encode"),

@@ -655,6 +655,7 @@ in
 # ||| That loss is unavoidable in a down migration.
 let verify_on_read_to_list_v13 = fun policy =>
   let whole_policy_is_bool_true = std.is_bool policy && policy == true in
+  let whole_policy_is_bool_false = std.is_bool policy && policy == false in
   let policy =
     if std.is_bool policy then
       if policy then
@@ -675,15 +676,19 @@ let verify_on_read_to_list_v13 = fun policy =>
   let has_stale_timeout = stale_record && std.record.has_field "timeout_seconds" stale in
   # A whole-policy `true` carries the v14 default knob values. An absent
   # strategy inside a partial object also keeps the v14 default (the existing
-  # round-trip contract). Only an explicit per-strategy boolean `true`/`false`
-  # or a record without the knob states "no knob".
+  # round-trip contract). A whole-policy `false` keeps the default knobs too,
+  # because disabling verification does not erase the knob values. Only an
+  # explicit per-strategy boolean `true`/`false` or a record without the knob
+  # states "no knob".
   let emit_sample_denominator =
     has_sample_denominator
     || ((whole_policy_is_bool_true || !sample_stated) && sample_enabled)
+    || whole_policy_is_bool_false
   in
   let emit_stale_timeout =
     has_stale_timeout
     || ((whole_policy_is_bool_true || !stale_stated) && stale_enabled)
+    || whole_policy_is_bool_false
   in
   {
     strategies =

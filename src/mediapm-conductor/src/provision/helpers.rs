@@ -198,6 +198,13 @@ pub(crate) fn persist_cache_metadata(
     let mut document = rendered;
     document.push('\n');
 
+    if let Some(parent) = metadata_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| ConductorError::Io {
+            operation: "creating tool-content cache metadata parent directory".to_string(),
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
     mediapm_utils::fs::write_bytes_if_changed(metadata_path, document.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "publishing tool-content cache metadata".to_string(),

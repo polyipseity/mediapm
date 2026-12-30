@@ -786,7 +786,7 @@ let migrate_v17_to_v18_fn = fun data =>
   in
 
   let runtime_v18 =
-    (if std.record.has_field "paths" runtime then { paths = paths_v18 } else {})
+    (if std.record.has_field "paths" runtime || paths_v18 != {} then { paths = paths_v18 } else {})
     & (if cas_v18 != {} || std.record.has_field "cas" runtime then { cas = cas_v18 } else {})
     & (if conductor_v18 != {} || std.record.has_field "conductor" runtime || std.record.has_field "environment" runtime || std.record.has_field "lifecycle" runtime || std.record.has_field "step_outputs" runtime || std.record.has_field "instance_key_secret" runtime then { conductor = conductor_v18 } else {})
     & (if mediapm_v18 != {} || std.record.has_field "materialization" runtime || std.record.has_field "auth" data || std.record.has_field "mediapm_metadata_cache_ttl_seconds" lifecycle then { mediapm = mediapm_v18 } else {})
