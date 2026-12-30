@@ -597,7 +597,8 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         ),
         paths.runtime_root.to_string_lossy(),
     );
-    assert!(text.contains(&expected_runtime), "runtime block mismatch:\n{text}");
+    let norm = |s: &str| s.replace("\\\\", "/").replace('\\', "/");
+    assert!(norm(&text).contains(&norm(&expected_runtime)), "runtime block mismatch:\n{text}");
 
     // Mediapm-only settings never enter the conductor document, whatever the
     // mediapm document states for them.
@@ -716,13 +717,22 @@ fn generated_runtime_states_defaults_explicitly() {
         "        retention_seconds = 604800,",
         "        require_generated_format = true,",
         "        use_secret = true,",
-        "      conductor_step_outputs_dir = \".mediapm/outputs\",",
     ] {
         assert!(
             text.contains(line),
             "default {line:?} is missing from the generated runtime:\n{text}"
         );
     }
+    let step_outputs_default = std::path::PathBuf::from(".mediapm")
+        .join("outputs")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let step_outputs_line =
+        format!("      conductor_step_outputs_dir = \"{step_outputs_default}\",");
+    assert!(
+        text.contains(&step_outputs_line),
+        "default {step_outputs_line:?} is missing from the generated runtime:\n{text}"
+    );
 
     let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
     let default_conductor = mediapm_conductor::config::RuntimeConductorConfig::default();
@@ -1031,24 +1041,29 @@ fn resolved_step_outputs_root_matches_the_conductor_resolution() {
     )
     .expect("write user conductor document");
 
+    let abs = if cfg!(windows) {
+        PathBuf::from(r"C:\absolute\outputs")
+    } else {
+        PathBuf::from("/absolute/outputs")
+    };
     let cases = [
-        (Path::new(""), paths.runtime_root.join("outputs")),
-        (Path::new("custom/outputs"), conductor_config_dir.join("custom/outputs")),
-        (Path::new("/absolute/outputs"), PathBuf::from("/absolute/outputs")),
+        (PathBuf::new(), paths.runtime_root.join("outputs")),
+        (PathBuf::from("custom/outputs"), conductor_config_dir.join("custom/outputs")),
+        (abs.clone(), abs),
     ];
-    for (stated, expected) in cases {
+    for (stated, expected) in &cases {
         assert_eq!(
-            resolved_step_outputs_root(&paths, stated),
-            expected,
+            resolved_step_outputs_root(&paths, stated.as_path()),
+            *expected,
             "mediapm's root for {stated:?}"
         );
         assert_eq!(
             mediapm_conductor::resolve_step_outputs_root(
-                stated,
+                stated.as_path(),
                 &conductor_config_dir,
                 paths.runtime_root.join("outputs"),
             ),
-            expected,
+            *expected,
             "the conductor's root for {stated:?}"
         );
     }
@@ -1056,8 +1071,21 @@ fn resolved_step_outputs_root_matches_the_conductor_resolution() {
 
 #[test]
 fn effective_step_outputs_path_keeps_a_stated_path() {
-    let base = Path::new("/workspace/config");
-    let conductor_dir = Path::new("/workspace/.mediapm");
+    let base = if cfg!(windows) {
+        Path::new(r"C:\workspace\config")
+    } else {
+        Path::new("/workspace/config")
+    };
+    let conductor_dir = if cfg!(windows) {
+        Path::new(r"C:\workspace\.mediapm")
+    } else {
+        Path::new("/workspace/.mediapm")
+    };
+    let abs = if cfg!(windows) {
+        PathBuf::from(r"C:\absolute\outputs")
+    } else {
+        PathBuf::from("/absolute/outputs")
+    };
 
     assert_eq!(
         effective_step_outputs_path(
@@ -1070,11 +1098,11 @@ fn effective_step_outputs_path_keeps_a_stated_path() {
     );
     assert_eq!(
         effective_step_outputs_path(
-            &mediapm_utils::Value::Resolved::Explicit(PathBuf::from("/absolute/outputs")),
+            &mediapm_utils::Value::Resolved::Explicit(abs.clone()),
             base,
             conductor_dir,
         ),
-        PathBuf::from("/absolute/outputs"),
+        abs,
         "an absolute path needs no rebasing"
     );
     assert_eq!(
@@ -1090,18 +1118,28 @@ fn effective_step_outputs_path_keeps_a_stated_path() {
 
 #[test]
 fn relative_path_from_handles_equal_nested_and_sibling_paths() {
+    let (base, nested, sibling_base, sibling) = if cfg!(windows) {
+        (
+            Path::new(r"C:\a\b"),
+            Path::new(r"C:\a\b\c\d"),
+            Path::new(r"C:\a\b\c"),
+            Path::new(r"C:\a\x"),
+        )
+    } else {
+        (Path::new("/a/b"), Path::new("/a/b/c/d"), Path::new("/a/b/c"), Path::new("/a/x"))
+    };
     assert_eq!(
-        relative_path_from(Path::new("/a/b"), Path::new("/a/b")),
+        relative_path_from(base, base),
         PathBuf::from("."),
         "an equal base and target is the non-empty `.`, never the omitted sentinel"
     );
     assert_eq!(
-        relative_path_from(Path::new("/a/b"), Path::new("/a/b/c/d")),
+        relative_path_from(base, nested),
         PathBuf::from("c/d"),
         "a target below the base needs no parent segments"
     );
     assert_eq!(
-        relative_path_from(Path::new("/a/b/c"), Path::new("/a/x")),
+        relative_path_from(sibling_base, sibling),
         PathBuf::from("../../x"),
         "a sibling target climbs out of the base first"
     );

@@ -446,7 +446,7 @@ mod tests {
             ]
         );
         let content = std::fs::read_to_string(&github_path).expect("read github path");
-        assert_eq!(content, "/usr/bin\n/opt/homebrew/opt/llvm/bin\n");
+        assert_eq!(content.replace('\\', "/"), "/usr/bin\n/opt/homebrew/opt/llvm/bin\n");
         assert_eq!(out, Vec::<u8>::new());
     }
 

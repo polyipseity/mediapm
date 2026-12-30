@@ -622,14 +622,16 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
     // Generated doc bytes must be identical except for workspace-specific
     // absolute paths (conductor_dir and the explicitized runtime paths).
     let normalize = |doc: String, root: &std::path::Path| -> String {
-        let root_str = root.to_string_lossy();
+        let root_str = root.to_string_lossy().to_string();
         let root_fwd = root_str.replace('\\', "/");
+        let root_escaped = root_str.replace('\\', "\\\\");
         let mut lines: Vec<String> = Vec::new();
         for line in doc.lines() {
             if line.trim_start().starts_with("conductor_dir = \"") {
                 lines.push("      conductor_dir = \"<conductor_dir>\",".to_string());
             } else {
-                let line = line.replace(root_str.as_ref(), "<workspace_root>");
+                let line = line.replace(&root_escaped, "<workspace_root>");
+                let line = line.replace(&root_str, "<workspace_root>");
                 let line = line.replace(&root_fwd, "<workspace_root>");
                 lines.push(line);
             }

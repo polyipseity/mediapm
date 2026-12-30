@@ -714,9 +714,11 @@ async fn sync_parallel_fetch_is_deterministic() {
     let normalize_workspace_paths = |doc: &str, paths: &crate::paths::MediaPmPaths| {
         let mut doc = doc.to_string();
         for root in [&paths.root_dir, &paths.runtime_root] {
-            let root_str = root.to_string_lossy();
+            let root_str = root.to_string_lossy().to_string();
             let root_fwd = root_str.replace('\\', "/");
-            doc = doc.replace(root_str.as_ref(), "<WORKSPACE_ROOT>");
+            let root_escaped = root_str.replace('\\', "\\\\");
+            doc = doc.replace(&root_escaped, "<WORKSPACE_ROOT>");
+            doc = doc.replace(&root_str, "<WORKSPACE_ROOT>");
             doc = doc.replace(&root_fwd, "<WORKSPACE_ROOT>");
         }
         doc
