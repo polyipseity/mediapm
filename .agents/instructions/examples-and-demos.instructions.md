@@ -28,6 +28,10 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 
 Unset temp roots are removed on exit unless `--keep`; supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. `mediapm auth login musicbrainz|acoustid` writes `<repo>/.mediapm/auth.json`, read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring auth inputs.
 
+## Independent invocations
+
+An example/demo that runs sync or workflow work twice behaves like two independent `mediapm sync` invocations on the same root: fresh service/`Conductor` lifecycle per run, no in-memory carrier across runs, and each run uses the public/CLI-reachable surface. Verification reads persisted outputs through public loaders after the runs; lightweight on-disk snapshots may bracket a run, but cross-run assertions do not read live service internals. Content-keyed caches are allowed; in-process cooldowns are not evidence of second-run behavior.
+
 ## Network-bound tests
 
 Shared assertion + hermetic mock for CI. Real upstream only via manual `-- --online`; no ignored twin.
