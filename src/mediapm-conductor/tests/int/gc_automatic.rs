@@ -172,8 +172,10 @@ async fn complicated(background_interval_secs: u64) -> AutomaticGc {
         declared,
         ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
     );
-    document.runtime.conductor.instance_ttl_seconds = TTL_SECONDS;
-    document.runtime.conductor.maintenance_interval_seconds = background_interval_secs;
+    document.runtime.conductor.instance_ttl_seconds =
+        mediapm_utils::value::Resolved::Explicit(TTL_SECONDS);
+    document.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(background_interval_secs);
     write_conductor_config(dir.path(), document);
 
     let conductor = Conductor::new(

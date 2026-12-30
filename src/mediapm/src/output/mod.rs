@@ -27,11 +27,12 @@ pub use progress::{
     ProgressTerminal, TestDimensionSource, TestTimeSource,
 };
 
+use std::fmt::Write;
+
 use crate::auth::error::AuthError;
 use crate::auth::service::{AuthReportEntry, AuthServiceId, AuthSessionState, normalize_account};
 use crate::auth::store::{AuthFile, load_auth_file};
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
-use std::fmt::Write;
 use std::path::Path;
 
 /// One `name=value` counter on a summary line.
@@ -407,49 +408,60 @@ pub(crate) fn materialize_step_counters(step: &MaterializeStep) -> [SummaryCount
     ]
 }
 
-/// Renders one step line: icon, label, measured phase duration, then every counter as `k=v`.
-fn render_step_line(
-    icon: StatusIcon,
-    label: &str,
-    elapsed: std::time::Duration,
-    counters: &[(&str, usize)],
-) -> String {
-    let duration = mediapm_utils::report::format_phase_duration(elapsed);
-    let mut line = format!("{} {label} {duration}", icon.styled_glyph());
-    for (name, value) in counters {
-        line.push(' ');
-        write!(line, "{name}={value}").expect("writing to a String cannot fail");
-    }
-    line.push('\n');
-    line
-}
-
-/// Renders one step's line, or the skipped line when `--only` excluded it.
-///
-/// `selected` is the summary's selection, where empty means every step.
-fn render_step(
-    step: SyncStep,
-    selected: &[SyncStep],
-    icon: StatusIcon,
-    label: &str,
-    elapsed: std::time::Duration,
-    counters: &[(&str, usize)],
-) -> String {
-    if step.is_selected(selected) {
-        render_step_line(icon, label, elapsed, counters)
-    } else {
-        render_skipped_step_line(label)
-    }
-}
-
 /// Renders a step `--only` excluded: the no-change glyph, the label, and no
 /// counters.
 ///
 /// Nothing ran, so no counter is rendered, not even the always-shown buckets:
 /// every counter would read zero, and a row of zeros would claim the step ran
 /// and found nothing to do.
-fn render_skipped_step_line(label: &str) -> String {
-    format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
+#[must_use]
+pub fn render_skipped_step_line(label: &str) -> String {
+    mediapm_utils::report::format_skipped_summary_step_line(label)
+}
+
+/// Renders the tools step summary line from a [`crate::ToolsSyncSummary`].
+#[must_use]
+pub fn render_tools_sync_step_line(summary: &crate::ToolsSyncSummary) -> String {
+    let counters = tool_sync_counters(summary);
+    mediapm_utils::report::format_summary_step_line(
+        tool_sync_icon(summary),
+        "tools",
+        summary.elapsed,
+        &counters,
+    )
+}
+
+/// Renders the tools step summary line from a [`ToolsStep`].
+#[must_use]
+pub fn render_tools_step_line(step: &ToolsStep) -> String {
+    mediapm_utils::report::format_summary_step_line(
+        tools_step_icon(step),
+        "tools",
+        step.elapsed,
+        &tools_step_counters(step),
+    )
+}
+
+/// Renders the workflow step summary line from a [`WorkflowStep`].
+#[must_use]
+pub fn render_workflow_step_line(step: &WorkflowStep) -> String {
+    mediapm_utils::report::format_summary_step_line(
+        workflow_step_icon(step),
+        "workflow",
+        step.elapsed,
+        &workflow_step_counters(step),
+    )
+}
+
+/// Renders the materialization step summary line from a [`MaterializeStep`].
+#[must_use]
+pub fn render_materialize_step_line(step: &MaterializeStep) -> String {
+    mediapm_utils::report::format_summary_step_line(
+        materialize_step_icon(step),
+        "materialize",
+        step.elapsed,
+        &materialize_step_counters(step),
+    )
 }
 
 /// Renders the note line naming the run folder the conductor allocated.
@@ -555,87 +567,61 @@ pub fn print_auth_in_use(auth_file: &Path) -> Result<(), AuthError> {
     Ok(())
 }
 
-/// Renders the whole-run sync report: one line per step, the compact outcome
-/// buckets shown for the steps that ran.
+/// Renders one sync step line or its skipped shape from `SyncSummary` state.
 ///
-/// The buckets are the ones `tools_step_counters`, `workflow_step_counters`,
-/// and `materialize_step_counters` map the raw fields into; the raw fields
-/// stay on [`SyncSummary`] for JSON and library consumers. Every bucket is
-/// rendered even at zero, so the shape of the report does not depend on the
-/// run's counts. The one exception is a step `--only` excluded:
-/// it prints `- <step>  skipped` with no counters, because nothing ran. The
-/// glyph of each line is its step's icon rule, not one icon for the whole run: a
-/// failed workflow and a clean tool pass must not share a glyph. A warning-only
-/// run shows no whole-run `Δ` glyph on the report: the step icons are only
-/// success, no-change, or error, and each warning appears on its own `Δ` line
-/// below the report.
+/// This keeps the owner-specific counter mapping in one place. Callers emit the
+/// returned line through a [`mediapm_utils::report::SummarySink`].
 #[must_use]
-pub fn render_sync_report(summary: &SyncSummary) -> String {
-    let selected = &summary.steps;
-    let tools = &summary.tools;
-    let workflow = &summary.workflow;
-    let materialize = &summary.materialize;
-    let mut rendered = String::new();
-    rendered.push_str(&render_step(
-        SyncStep::Tools,
-        selected,
-        tools_step_icon(tools),
-        "tools",
-        tools.elapsed,
-        &tools_step_counters(tools),
-    ));
-    rendered.push_str(&render_step(
-        SyncStep::Workflow,
-        selected,
-        workflow_step_icon(workflow),
-        "workflow",
-        workflow.elapsed,
-        &workflow_step_counters(workflow),
-    ));
-    rendered.push_str(&render_step(
-        SyncStep::Materialize,
-        selected,
-        materialize_step_icon(materialize),
-        "materialize",
-        materialize.elapsed,
-        &materialize_step_counters(materialize),
-    ));
-    rendered
-}
-
-/// Prints the sync report and then its mediapm-owned diagnostics.
-///
-/// The three step lines go to stdout; mediapm-owned `Δ` and `✗` lines are
-/// emitted through the supplied diagnostic sink.
-pub fn print_sync_summary(
-    summary: &SyncSummary,
-    diagnostic_sink: &dyn mediapm_utils::report::DiagnosticSink,
-) {
-    print!("{}", render_sync_report(summary));
-    emit_summary_diagnostics(&summary.warnings, &[], diagnostic_sink);
+pub fn render_sync_step_line(step: SyncStep, summary: &SyncSummary) -> String {
+    match step {
+        SyncStep::Tools => {
+            if step.is_selected(&summary.steps) {
+                render_tools_step_line(&summary.tools)
+            } else {
+                render_skipped_step_line("tools")
+            }
+        }
+        SyncStep::Workflow => {
+            if step.is_selected(&summary.steps) {
+                render_workflow_step_line(&summary.workflow)
+            } else {
+                render_skipped_step_line("workflow")
+            }
+        }
+        SyncStep::Materialize => {
+            if step.is_selected(&summary.steps) {
+                render_materialize_step_line(&summary.materialize)
+            } else {
+                render_skipped_step_line("materialize")
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        MaterializeStep, SyncSummary, ToolsStep, WorkflowStep,
+        MaterializeStep, SyncStep, SyncSummary, ToolsStep, WorkflowStep,
         auth::store::{
             AcoustIdCredential, AuthCache, AuthFile, AuthServices, CacheEntry, GitHubCredential,
             MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken,
         },
-        output::{materialize_step_icon, render_sync_report, tools_step_icon, workflow_step_icon},
+        output::{
+            materialize_step_icon, render_materialize_step_line, render_skipped_step_line,
+            render_sync_step_line, render_tools_step_line, render_workflow_step_line,
+            tools_step_icon, workflow_step_icon,
+        },
     };
     use mediapm_utils::report::StatusIcon;
 
-    /// The whole-run report is one line per step, every bucket shown, and no
-    /// closing `sync complete` line.
+    /// Each step owns one summary line, every bucket shown.
     ///
-    /// The buckets are always rendered, zero included, so a reader of the
-    /// persisted report never has to guess whether an absent field was zero or
-    /// not collected. The glyphs are the ones each phase already used: tools
-    /// with a change is done, and a step with nothing to do is the dash.
+    /// The buckets are always rendered, zero included, so a reader never has
+    /// to guess whether an absent field was zero or not collected. The glyphs
+    /// are the ones each phase already used: tools with a change is done, and a
+    /// step with nothing to do is the dash.
     #[test]
-    fn sync_report_renders_one_line_per_step() {
+    fn step_summary_lines_render_one_line_per_step() {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             tools: ToolsStep {
@@ -650,50 +636,46 @@ mod tests {
             ..SyncSummary::default()
         };
 
-        let rendered = render_sync_report(&summary);
+        let lines = [
+            render_tools_step_line(&summary.tools),
+            render_workflow_step_line(&summary.workflow),
+            render_materialize_step_line(&summary.materialize),
+        ];
 
         assert_eq!(
-            rendered,
-            concat!(
-                "\u{2713} tools 12.3s added=2 updated=0 unchanged=6 removed=0\n",
-                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
-            ),
-            "the report is three lines with phase durations and every bucket"
+            lines,
+            [
+                "\u{2713} tools 12.3s added=2 updated=0 unchanged=6 removed=0",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0",
+            ],
+            "each step owns one line with phase duration and every bucket"
         );
-        assert!(
-            !rendered.contains("sync complete"),
-            "the closing line is gone; the three step lines are the report: {rendered}"
-        );
+        assert!(lines.iter().all(|line| !line.contains("sync complete")));
     }
 
-    /// A summary with nothing in it still renders all three lines at zero.
-    ///
-    /// The zero case is the one a reader sees on a fresh library, and it pins
-    /// that a line's shape does not depend on its counts: every bucket is
-    /// present, and every glyph is the no-change dash.
+    /// A zero summary still renders all three step lines at zero.
     #[test]
-    fn sync_report_renders_a_zero_summary() {
+    fn step_summary_lines_render_a_zero_summary() {
+        let summary = SyncSummary::default();
         assert_eq!(
-            render_sync_report(&SyncSummary::default()),
-            concat!(
-                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
-            ),
+            [
+                render_tools_step_line(&summary.tools),
+                render_workflow_step_line(&summary.workflow),
+                render_materialize_step_line(&summary.materialize),
+            ],
+            [
+                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0",
+                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0",
+                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0",
+            ],
             "an empty summary is three zero lines, not an empty report"
         );
     }
 
-    /// The conductor-written step-output directories are one line each, and
-    /// only when they exist.
-    ///
-    /// Many steps still yield one line per run folder: the report names the
-    /// directories, and each manifest inside indexes every output. A run that
-    /// captured nothing adds no line at all, which is why the empty case is
-    /// asserted on the whole rendered report rather than on a substring.
+    /// Step output directories are reported as data, not appended to step lines.
     #[test]
-    fn sync_report_renders_no_step_output_lines() {
+    fn step_summary_lines_do_not_include_step_output_paths() {
         let summary = SyncSummary {
             step_outputs_dirs: vec![
                 std::path::PathBuf::from("/tmp/mediapm-outputs/1000"),
@@ -701,20 +683,13 @@ mod tests {
             ],
             ..SyncSummary::default()
         };
-        assert_eq!(
-            render_sync_report(&summary),
-            concat!(
-                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
-            ),
-            "the run folders are announced before their runs, never at the end of the report"
-        );
-        assert_eq!(
-            summary.step_outputs_dirs.len(),
-            2,
-            "the summary still carries every run folder for JSON and library consumers"
-        );
+        let lines = [
+            render_tools_step_line(&summary.tools),
+            render_workflow_step_line(&summary.workflow),
+            render_materialize_step_line(&summary.materialize),
+        ];
+        assert!(lines.iter().all(|line| !line.contains("step outputs:")));
+        assert_eq!(summary.step_outputs_dirs.len(), 2);
     }
 
     /// The per-run note line renders one literal line at column 0.
@@ -730,16 +705,9 @@ mod tests {
         );
     }
 
-    /// Pins the owner's preview for two consecutive syncs.
-    ///
-    /// The first sync does work: eight tools added, eighteen workflow steps
-    /// executed, sixteen paths written, and every line is `✓`. The second sync
-    /// finds all of it already right: eight tools unchanged, eighteen steps
-    /// served from the cache, sixteen paths skipped, and every line is `–`.
-    /// The cached workflow line is why the workflow glyph reads `executed` and
-    /// not `cached`: nothing ran, so there is no change to claim.
+    /// Pins the owner-visible step lines for two consecutive syncs.
     #[test]
-    fn sync_report_pins_the_owner_preview() {
+    fn step_summary_lines_pin_the_owner_preview() {
         let first = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             tools: ToolsStep {
@@ -760,13 +728,16 @@ mod tests {
             ..SyncSummary::default()
         };
         assert_eq!(
-            render_sync_report(&first),
-            concat!(
-                "\u{2713} tools 12.3s added=8 updated=0 unchanged=0 removed=0\n",
-                "\u{2713} workflow 45.0s executed=18 cached=0 failed=0\n",
-                "\u{2713} materialize 1.5s written=16 unchanged=0 removed=0\n",
-            ),
-            "a sync that did work shows success on every line"
+            [
+                render_tools_step_line(&first.tools),
+                render_workflow_step_line(&first.workflow),
+                render_materialize_step_line(&first.materialize),
+            ],
+            [
+                "\u{2713} tools 12.3s added=8 updated=0 unchanged=0 removed=0",
+                "\u{2713} workflow 45.0s executed=18 cached=0 failed=0",
+                "\u{2713} materialize 1.5s written=16 unchanged=0 removed=0",
+            ]
         );
 
         let second = SyncSummary {
@@ -789,25 +760,22 @@ mod tests {
             ..SyncSummary::default()
         };
         assert_eq!(
-            render_sync_report(&second),
-            concat!(
-                "\u{2013} tools 0.2s added=0 updated=0 unchanged=8 removed=0\n",
-                "\u{2013} workflow 0.1s executed=0 cached=18 failed=0\n",
-                "\u{2013} materialize 0.0s written=0 unchanged=16 removed=0\n",
-            ),
-            "a sync that changed nothing is the dash, cache hits included"
+            [
+                render_tools_step_line(&second.tools),
+                render_workflow_step_line(&second.workflow),
+                render_materialize_step_line(&second.materialize),
+            ],
+            [
+                "\u{2013} tools 0.2s added=0 updated=0 unchanged=8 removed=0",
+                "\u{2013} workflow 0.1s executed=0 cached=18 failed=0",
+                "\u{2013} materialize 0.0s written=0 unchanged=16 removed=0",
+            ]
         );
     }
 
     /// Counters that are detail in the raw fields appear as one outcome each.
-    ///
-    /// `pruned` is hidden rather than folded into the printed `updated`: it is
-    /// the retirement half of an update and still counts as work for the glyph.
-    /// `blocked` folds into the failure that stranded it, and `removed_empty`
-    /// into the removal that emptied the directory. The icons agree with the
-    /// buckets: an update is done, a failure is an error, a removal is done.
     #[test]
-    fn sync_report_folds_detail_counters_into_their_outcome() {
+    fn step_summary_lines_fold_detail_counters_into_their_outcome() {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             tools: ToolsStep { updated: 1, pruned: 2, ..ToolsStep::default() },
@@ -821,13 +789,16 @@ mod tests {
         };
 
         assert_eq!(
-            render_sync_report(&summary),
-            concat!(
-                "\u{2713} tools 0.0s added=0 updated=1 unchanged=0 removed=0\n",
-                "\u{2717} workflow 0.0s executed=0 cached=0 failed=3\n",
-                "\u{2713} materialize 0.0s written=0 unchanged=0 removed=3\n",
-            ),
-            "each folded bucket is one number and the glyphs follow them"
+            [
+                render_tools_step_line(&summary.tools),
+                render_workflow_step_line(&summary.workflow),
+                render_materialize_step_line(&summary.materialize),
+            ],
+            [
+                "\u{2713} tools 0.0s added=0 updated=1 unchanged=0 removed=0",
+                "\u{2717} workflow 0.0s executed=0 cached=0 failed=3",
+                "\u{2713} materialize 0.0s written=0 unchanged=0 removed=3",
+            ]
         );
         assert_eq!(tools_step_icon(&summary.tools), StatusIcon::Success);
         assert_eq!(workflow_step_icon(&summary.workflow), StatusIcon::Error);
@@ -835,11 +806,6 @@ mod tests {
     }
 
     /// A prune-only pass is work, while its line still hides `pruned`.
-    ///
-    /// Pruning retires entries, so the tools glyph is `✓` even when no update
-    /// is shown beside it. The printed line keeps the four outcome buckets,
-    /// `updated=0` included: the raw count is a detail of the retirement, not
-    /// a fifth outcome.
     #[test]
     fn tools_step_icon_counts_a_prune_only_pass_as_work() {
         let summary = SyncSummary {
@@ -849,12 +815,9 @@ mod tests {
         };
 
         assert_eq!(tools_step_icon(&summary.tools), StatusIcon::Success);
-        let rendered = render_sync_report(&summary);
-        assert!(
-            rendered.starts_with("\u{2713} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n"),
-            "the prune-only line keeps the four buckets: {rendered}"
-        );
-        assert!(!rendered.contains("pruned="), "pruning has no column of its own: {rendered}");
+        let line = render_tools_step_line(&summary.tools);
+        assert_eq!(line, "\u{2713} tools 0.0s added=0 updated=0 unchanged=0 removed=0");
+        assert!(!line.contains("pruned="));
     }
 
     /// Every step classifies into the same three meanings.
@@ -931,29 +894,17 @@ mod tests {
         };
         let warned = SyncSummary { warnings: vec!["a note".to_string()], ..base.clone() };
         assert_eq!(
-            render_sync_report(&warned),
-            render_sync_report(&base),
-            "a warning is a Δ line below the report, never a different step glyph"
-        );
-    }
-
-    /// An authenticated run names no account below the step lines: the
-    /// start banner is the only place auth is announced.
-    ///
-    /// The exact three-line report, warning included, is the assertion: a
-    /// substring check would also pass if the line were merely reworded.
-    #[test]
-    fn sync_report_has_no_github_account_line() {
-        let summary =
-            SyncSummary { warnings: vec!["a note".to_string()], ..SyncSummary::default() };
-        assert_eq!(
-            render_sync_report(&summary),
-            concat!(
-                "\u{2013} tools 0.0s added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow 0.0s executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize 0.0s written=0 unchanged=0 removed=0\n",
-            ),
-            "the report is the three step lines and nothing else"
+            [
+                render_tools_step_line(&warned.tools),
+                render_workflow_step_line(&warned.workflow),
+                render_materialize_step_line(&warned.materialize),
+            ],
+            [
+                render_tools_step_line(&base.tools),
+                render_workflow_step_line(&base.workflow),
+                render_materialize_step_line(&base.materialize),
+            ],
+            "a warning is a Δ line elsewhere, never a different step glyph"
         );
     }
 
@@ -1297,13 +1248,9 @@ mod tests {
         assert_eq!(summary.workflow.executed, 2);
     }
 
-    /// A step `--only` excluded renders as a skipped line with no counters,
-    /// while the steps that ran keep their full counter lines.
-    ///
-    /// Nothing ran, so no counter is rendered: every counter would read zero,
-    /// and a zero line would claim the step ran and found nothing to do.
+    /// A step `--only` excluded renders as a skipped line with no counters.
     #[test]
-    fn sync_report_marks_excluded_steps_as_skipped() {
+    fn sync_step_lines_mark_excluded_steps_as_skipped() {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             steps: vec![crate::SyncStep::Workflow],
@@ -1317,15 +1264,16 @@ mod tests {
             ..SyncSummary::default()
         };
 
+        assert_eq!(render_sync_step_line(SyncStep::Tools, &summary), "\u{2013} tools  skipped");
         assert_eq!(
-            render_sync_report(&summary),
-            concat!(
-                "\u{2013} tools  skipped\n",
-                "\u{2713} workflow 1.2s executed=2 cached=1 failed=0\n",
-                "\u{2013} materialize  skipped\n",
-            ),
-            "only the selected step carries counters"
+            render_sync_step_line(SyncStep::Workflow, &summary),
+            "\u{2713} workflow 1.2s executed=2 cached=1 failed=0"
         );
+        assert_eq!(
+            render_sync_step_line(SyncStep::Materialize, &summary),
+            "\u{2013} materialize  skipped"
+        );
+        assert_eq!(render_skipped_step_line("workflow"), "\u{2013} workflow  skipped");
     }
 
     /// The tool-sync result line uses the same three step meanings as the
@@ -1447,46 +1395,16 @@ mod tests {
         );
     }
 
-    /// `print_sync_summary` emits mediapm-owned warnings through the sink once
-    /// and never emits conductor-owned warnings.
+    /// `render_sync_summary` keeps only mediapm-owned warnings for rendering.
     #[test]
-    fn print_sync_summary_emits_only_mediapm_owned_warnings_once() {
-        use crate::output::print_sync_summary;
-        use mediapm_utils::report::DiagnosticSink;
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct RecordingSink {
-            warnings: Mutex<Vec<String>>,
-            errors: Mutex<Vec<String>>,
-        }
-
-        impl DiagnosticSink for RecordingSink {
-            fn emit_warning(&self, line: &str) {
-                self.warnings.lock().unwrap().push(line.to_owned());
-            }
-
-            fn emit_error(&self, block: &str) {
-                self.errors.lock().unwrap().push(block.to_owned());
-            }
-        }
-
+    fn sync_summary_diagnostics_ignore_conductor_owned_warnings() {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
             warnings: vec!["mediapm tool sync notice".to_string()],
             conductor_warnings: vec!["conductor step output warning".to_string()],
             ..SyncSummary::default()
         };
-        let sink = RecordingSink::default();
-        print_sync_summary(&summary, &sink);
-
-        let warnings = sink.warnings.lock().unwrap().clone();
-        let errors = sink.errors.lock().unwrap().clone();
-        assert_eq!(warnings, vec!["Δ mediapm tool sync notice".to_string()]);
-        assert!(errors.is_empty(), "no mediapm errors expected: {errors:?}");
-        assert!(
-            !warnings.iter().any(|line| line.contains("conductor step output warning")),
-            "conductor warning must not be emitted by mediapm sink: {warnings:?}"
-        );
+        let rendered = super::render_sync_summary(&summary);
+        assert_eq!(rendered, "Δ mediapm tool sync notice\n");
     }
 }

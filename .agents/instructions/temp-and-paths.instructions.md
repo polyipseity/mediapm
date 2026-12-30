@@ -10,7 +10,7 @@ Use these rules for temp-dir allocation and path selection.
 
 ## Ownership boundary
 
-`mediapm_utils::temp` is the only temp owner. `ManagedTempDir` + `temp_path`/`temp_dir`/`fallback_temp_dir`; constructors take `prefix` (+ optional `root` for role roots). `create_unique_dir` takes `(root, prefix, delete_on_drop) -> (PathBuf, Option<ManagedTempDir>)`; cleanup failures are best-effort warn.
+`mediapm_utils::temp` is the only temp owner. `ManagedTempDir` wraps a `tempfile::TempDir` and removes it with retries; role constructors are `output_dir()` and `cache_dir()`. `runtime_dir_for_workspace()` returns the deterministic workspace runtime root path (caller removes it). `remove_managed_temp_root()` / `remove_dir_all_with_retry()` are the cleanup helpers; cleanup failures are reported (survivor log/stderr) and best-effort where callers choose.
 
 ## Runtime config dir rule
 
@@ -21,15 +21,15 @@ Use these rules for temp-dir allocation and path selection.
 - `global clear --yes` removes mediapm-owned cache data, recreates empty cache layout + cache schema files, preserves `<user config dir>/config.json`.
 - Sync creates config dirs only for selected/enabled tools and phases that can produce them.
 - Provisioned-tool layout: one deterministic leaf path, required dirs `[tool_dir]` (`config/<tool-id>/`), no extra roots. `FfmpegLayout` -> `config/tools/ffmpeg/bin/`; `MediainfoLayout` -> `config/tools/mediainfo/bin/` on Unix else flat package dir; `MediaTaggerLayout` -> `config/tools/media-tagger/`.
-- Exported JSON Schemas live under `src/mediapm/.mediapm/config/` via `mediapm::export_config_contracts` (conductor export + mediapm-owned artifacts). `cargo --locked test*` exports by default unless `MEDIAPM_SKIP_CONFIG_EXPORT=1`; non-`test*` nextest flows run `cargo --locked export-config` first. Deterministic, banner preserved, write only on byte change. User-dir schema export/cleanup is separate (config-schema-catalog).
+- Exported JSON Schemas are written by `mediapm::export_config_contracts` (mediapm-owned + conductor-owned). `cargo --locked test*` exports by default unless `MEDIAPM_SKIP_CONFIG_EXPORT=1`; non-`test*` nextest flows run `cargo --locked export-config` first. Deterministic, banner preserved, write only on byte change. User-dir schema export/cleanup is separate (config-schema-catalog).
 
 ## Helper and allocation rules
 
-- Temp dir/file: `temp_dir`/`temp_path`/`fallback_temp_dir`. Config/cache/dir paths: no temp helper. Helpers only inside `mediapm_utils::temp`/`mediapm_utils::fs`.
-- OS-backed dir: `fallback_temp_dir(role)`. Unique owned dir: `create_unique_dir(root,prefix,delete_on_drop)`. Persistent non-temp: `PathBuf`/`ensure_dir_exists`.
+- Temp dirs: `output_dir()` / `cache_dir()` (OS-backed, role-prefixed, RAII). Config/cache/dir paths: no temp helper. Helpers only inside `mediapm_utils::temp`/`mediapm_utils::fs`.
+- Workspace runtime root: `runtime_dir_for_workspace(workspace_root)` returns a deterministic `PathBuf`; removal uses `remove_managed_temp_root()` / `remove_dir_all_with_retry()`. Persistent non-temp: `PathBuf` and `create_dir_all` at point of use.
 - Role prefixes: `mediapm-conductor-runtime-`, `mediapm-conductor-output-<id>-`, `mediapm-conductor-payload-<id>-`, `mediapm-conductor-generated-<step-id>-`, `mediapm-materialization-*`, `mediapm-tool-fs-`, `mediapm-tool-download-`, `mediapm-tool-archive-`, `mediapm-tool-image-`, `mediapm-cas-*`, `mediapm-import-*`, `mediapm-export-*`.
-- `mediapm-output-<id>` is a boundary: durable until consumer finishes. `workspace_output_roots()` classifies durable workspace output roots (`examples/outputs/*`) and excludes ignored scratch.
-- No `into_path`/`keep` leaks; no raw temp remove. `ensure_safe_path` before delete. No second temp implementation.
+- `mediapm-output-<id>` is a boundary: durable until consumer finishes.
+- No `into_path`/`keep` leaks; no raw temp remove. `is_managed_path()` guards managed-root checks; no second temp implementation.
 
 Roots are RAII `ManagedTempDir` bound to scope. Conductor runtime roots are lazy and removed on every `run_workflow` exit; SIGKILL/crash leaves janitor cleanup.
 

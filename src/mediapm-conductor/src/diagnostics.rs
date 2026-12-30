@@ -432,6 +432,7 @@ mod tests {
             }],
             step_outputs_dir: None,
             warnings: Vec::new(),
+            elapsed: std::time::Duration::from_secs(0),
         };
         let block = render_workflow_failure_block("wf", &summary, None);
         assert_eq!(mediapm_utils::report::format_error_line("workflow 'wf' failed"), {

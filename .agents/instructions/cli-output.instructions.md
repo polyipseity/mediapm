@@ -11,22 +11,14 @@ applyTo: "src/**/main.rs,src/**/args.rs,src/mediapm-conductor/src/cli.rs,src/**/
 - Success: `✓ ...` / `ok ...` (`ok ...` for low-level status only). Failure: `✗ ...` / `error: ...`. Warning: `Δ ...` / `warning: ...`. Progress: `· ...`. Also allowed: `Error:`, `Warning:`, `Usage:`.
 - No emoji/unicode pictographs. Keep low-level phase/transport labels unchanged unless the contract requires.
 
-## Shared rendering
+## Rendering and ownership
 
-- `mediapm-utils::report` owns plain rendering primitives and `DiagnosticSink` (injected `warning`/`error` blocks). No direct `eprintln!` in library code; CLI/demo entrypoints render.
-- Warnings: one line `Δ {headline}`. Errors: `✗ {headline}` + indented detail lines (two spaces per depth). Preserve actionable context (step/phase/tool/ids/paths/stderr excerpts) in details.
-
-## Ownership
-
-- Conductor owns workflow/step diagnostics (step-output allocation warnings, step process failure/blocking chains) and renders them through injected sink.
-- Mediapm owns tool-sync/materialization/config/service diagnostics and renders them.
-- Shared utility is formatting/sink/types only; ownership stays separate.
-- `SyncSummary.warnings` = mediapm-owned; `SyncSummary.conductor_warnings` = conductor-owned (retained, rendered by conductor). Sync report `version` is 10.
-
-## Emission rules
-
-- Emit one primary diagnostic block for one failure. Conductor step failure is rendered once; mediapm must not duplicate the same block (for `WorkflowFailureReported`, keep library error chain + mediapm-owned secondary diagnostics only).
-- Process-exit failures keep headline + preserved stderr/details (trimmed; no fake chain). Warning/failure channel follows severity (not stream origin).
+- `mediapm-utils::report` owns rendering primitives, `DiagnosticSink`, and `SummarySink`. No direct `eprintln!` in library code; CLI/demo entrypoints render. Narrow `Drop` exception: `Conductor::drop` temp-survivor cleanup may write best-effort stderr + `tracing::debug!`.
+- Warnings: `Δ {headline}`. Errors: `✗ {headline}` + indented details (step/phase/tool/ids/paths/stderr).
+- Conductor owns workflow/step diagnostics; mediapm owns tool-sync/materialization/config/service diagnostics. Shared utility is formatting/sink/types only.
+- Summary lines are step-owned via injected summary sink (tools, one line per workflow run, materialize). No overall step-summary renderer.
+- `SyncSummary.warnings` mediapm-owned; `conductor_warnings` conductor-owned. Sync report v10.
+- Emit one primary diagnostic block per failure. Conductor step failure renders once; mediapm must not duplicate it (`WorkflowFailureReported` keeps library chain + mediapm secondary diagnostics).
 
 ## Exit/status
 

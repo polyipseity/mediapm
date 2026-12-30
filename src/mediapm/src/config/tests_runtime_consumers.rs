@@ -127,7 +127,7 @@ const CONSUMERS: &[(&str, &str)] = &[
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
     (
-        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_schemas_dir",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
     (
@@ -153,7 +153,7 @@ const CONSUMERS: &[(&str, &str)] = &[
         "runtime.paths.mediapm_hierarchy_root_dir",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
     ),
-    ("runtime.paths.mediapm_schema_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
+    ("runtime.paths.mediapm_schemas_dir", "MediaPmPaths::with_overrides / resolve_runtime_storage"),
     (
         "runtime.paths.mediapm_state_config_file",
         "MediaPmPaths::with_overrides / resolve_runtime_storage",
@@ -181,17 +181,20 @@ fn leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String
 /// a `skip_serializing_if` when the enumeration runs.
 fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     let mut boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    boundary.paths.conductor_step_outputs_dir = Some("outputs".to_string());
+    boundary.paths.conductor_step_outputs_dir =
+        mediapm_utils::Value::Raw::Stated("outputs".to_string());
     boundary.conductor.provisioned_tools.payload_staging_strategy =
-        mediapm_conductor::PayloadStaging::InPlace;
+        mediapm_utils::value::Resolved::Explicit(mediapm_conductor::PayloadStaging::InPlace);
     boundary.mediapm.materialization.sanitize_paths =
-        Some(crate::config::SanitizePathsConfig::Default);
+        mediapm_utils::Value::Raw::Stated(crate::config::SanitizePathsConfig::Default);
     boundary.conductor.environment.platform_inherited_env_vars =
-        mediapm_conductor::config::PlatformInheritedEnvVars {
-            windows: vec!["PATH".to_string()],
-            linux: vec!["PATH".to_string()],
-            macos: vec!["PATH".to_string()],
-        };
+        mediapm_utils::value::Resolved::Explicit(
+            mediapm_conductor::config::PlatformInheritedEnvVars {
+                windows: vec!["PATH".to_string()],
+                linux: vec!["PATH".to_string()],
+                macos: vec!["PATH".to_string()],
+            },
+        );
     boundary
 }
 

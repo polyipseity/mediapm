@@ -170,9 +170,10 @@ pub fn secret_path_for_state(state_path: &Path) -> PathBuf {
 
 /// Publishes secret bytes through a sibling temporary file and rename.
 ///
-/// The temporary is created with `0600` on Unix, and its mode survives the
-/// rename. A failed write or rename removes the temporary so a rejected save
-/// leaves no half-written secret behind.
+/// When the bytes are already identical, the file is left untouched and its
+/// permissions are reasserted on Unix. Otherwise the temporary is created with
+/// `0600` on Unix, and its mode survives the rename. A failed write or rename
+/// removes the temporary so a rejected save leaves no half-written secret behind.
 ///
 /// # Errors
 ///
@@ -181,7 +182,21 @@ pub fn secret_path_for_state(state_path: &Path) -> PathBuf {
 fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), ConductorError> {
     use std::io::Write;
     #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |err| {
+                    ConductorError::Internal(format!(
+                        "setting instance key secret permissions failed: {err}"
+                    ))
+                },
+            )?;
+        }
+        return Ok(());
+    }
 
     let sequence = SECRET_TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut temporary = path.to_path_buf();

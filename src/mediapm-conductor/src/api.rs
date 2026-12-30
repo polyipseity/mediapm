@@ -33,7 +33,7 @@ pub struct RuntimeStoragePaths {
     /// Temporary files subdirectory.
     pub conductor_tmp_dir: PathBuf,
     /// Schema export subdirectory.
-    pub conductor_schema_dir: PathBuf,
+    pub conductor_schemas_dir: PathBuf,
     /// Tool materialization subdirectory.
     pub conductor_tools_dir: PathBuf,
     /// Explicit ranked config-document sources in the order given. Empty
@@ -56,7 +56,7 @@ impl RuntimeStoragePaths {
             conductor_dir: conductor_dir.to_path_buf(),
             cas_store_dir: conductor_dir.join(defaults::DEFAULT_CAS_STORE_DIR_NAME),
             conductor_tmp_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_TMP_DIR_NAME),
-            conductor_schema_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_SCHEMA_DIR_NAME),
+            conductor_schemas_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME),
             conductor_tools_dir: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_TOOLS_DIR_NAME),
             config_doc_paths: Vec::new(),
             state_file_path: conductor_dir.join(defaults::DEFAULT_CONDUCTOR_STATE_FILE_NAME),
@@ -88,10 +88,10 @@ impl RuntimeStoragePaths {
                 &overrides.tmp,
                 defaults::DEFAULT_CONDUCTOR_TMP_DIR_NAME,
             ),
-            conductor_schema_dir: resolve(
+            conductor_schemas_dir: resolve(
                 conductor_dir,
                 &overrides.schemas,
-                defaults::DEFAULT_CONDUCTOR_SCHEMA_DIR_NAME,
+                defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME,
             ),
             conductor_tools_dir: resolve(
                 conductor_dir,
@@ -198,6 +198,42 @@ impl std::fmt::Display for BlockedStepDetail {
     }
 }
 
+/// Renders the workflow summary line for one finished run.
+///
+/// The line is step-owned by conductor and uses the shared summary-step shape:
+/// icon, `workflow`, elapsed duration, then `executed/cached/failed` counters.
+#[must_use]
+pub fn render_workflow_run_summary_line(summary: &RunSummary) -> String {
+    let failed = summary.failed_steps.saturating_add(summary.blocked_steps);
+    let icon = if failed > 0 {
+        mediapm_utils::report::StatusIcon::Error
+    } else if summary.executed_steps > 0 {
+        mediapm_utils::report::StatusIcon::Success
+    } else {
+        mediapm_utils::report::StatusIcon::NoChange
+    };
+    mediapm_utils::report::format_summary_step_line(
+        icon,
+        "workflow",
+        summary.elapsed,
+        &[
+            ("executed", summary.executed_steps),
+            ("cached", summary.cached_steps),
+            ("failed", failed),
+        ],
+    )
+}
+
+/// Emits the workflow summary line for one finished run when a sink is present.
+pub fn emit_workflow_run_summary_line(
+    summary_sink: Option<&Arc<dyn mediapm_utils::report::SummarySink + Send + Sync>>,
+    summary: &RunSummary,
+) {
+    if let Some(sink) = summary_sink {
+        sink.emit_line(&render_workflow_run_summary_line(summary));
+    }
+}
+
 /// Aggregated counters for one workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunSummary {
@@ -238,6 +274,9 @@ pub struct RunSummary {
     /// that reports warnings prints these instead of swallowing them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Wall-clock time the workflow run took.
+    #[serde(default)]
+    pub elapsed: std::time::Duration,
 }
 
 /// Counts of recorded instances one marker request touched.
@@ -445,6 +484,8 @@ pub struct RunWorkflowOptions {
     pub overall_bar: Option<Arc<dyn ProgressBarApi>>,
     /// Optional sink receiving rendered diagnostics owned by the conductor.
     pub diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
+    /// Optional sink receiving rendered summary lines owned by the conductor.
+    pub summary_sink: Option<Arc<dyn mediapm_utils::report::SummarySink + Send + Sync>>,
     /// Optional workflow-failure context rendered into diagnostics.
     pub failure_context: Option<crate::diagnostics::WorkflowFailureContext>,
 }
@@ -470,6 +511,7 @@ impl std::fmt::Debug for RunWorkflowOptions {
             dbg.field("overall_bar", &self.overall_bar.as_ref().map(|_| "…"));
         }
         dbg.field("diagnostic_sink", &self.diagnostic_sink.as_ref().map(|_| "…"))
+            .field("summary_sink", &self.summary_sink.as_ref().map(|_| "…"))
             .field("failure_context", &self.failure_context);
         dbg.finish()
     }
@@ -617,7 +659,7 @@ mod tests {
         assert_eq!(paths.conductor_dir, Path::new("/tmp/conductor"));
         assert_eq!(paths.cas_store_dir, Path::new("/tmp/conductor/store"));
         assert_eq!(paths.conductor_tmp_dir, Path::new("/tmp/conductor/tmp"));
-        assert_eq!(paths.conductor_schema_dir, Path::new("/tmp/conductor/schemas"));
+        assert_eq!(paths.conductor_schemas_dir, Path::new("/tmp/conductor/schemas"));
         assert_eq!(paths.conductor_tools_dir, Path::new("/tmp/conductor/tools"));
     }
 

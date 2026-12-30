@@ -26,11 +26,11 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 16;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 17;
 
 // ---------------------------------------------------------------------------
-// Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
-// and are what `serde_json` deserializes after Nickel evaluation.
+// Persisted envelope types — these match the current latest Nickel contract
+// exactly and are what `serde_json` deserializes after Nickel evaluation.
 // ---------------------------------------------------------------------------
 
 /// Latest persisted save mode: a boolean, or `"full"`.
@@ -50,7 +50,7 @@ pub(crate) enum SaveModeLatest {
 }
 
 impl Serialize for SaveModeLatest {
-    /// Writes a boolean or `"full"`, matching the v11 Nickel contract.
+    /// Writes a boolean or `"full"`, matching the Nickel contract.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -225,8 +225,8 @@ impl From<super::super::InputBinding> for InputBindingLatest {
 
 /// Latest persisted payload staging strategy.
 ///
-/// This is the document-level default, and its names mirror the
-/// `PayloadStagingV4` contract in `v4.ncl`: `in_place`, `hard_link`, `copy`. An
+/// This is the document-level default, and its names mirror the payload-staging
+/// contract in the latest Nickel contract: `in_place`, `hard_link`, `copy`. An
 /// absent field means the document states no default, which resolves to
 /// `in_place`. A tool's own field is a [`ConfigPayloadStagingLatest`], whose
 /// absent value means `inherit`.
@@ -264,8 +264,8 @@ impl From<PayloadStaging> for PayloadStagingLatest {
 
 /// Latest persisted per-tool staging choice.
 ///
-/// The names mirror the `ConfigPayloadStagingV4` contract in `v4.ncl`: the three
-/// strategies `PayloadStagingV4` accepts, plus `inherit` for the document's
+/// The names mirror the config payload-staging contract in the latest Nickel
+/// contract: the three staging strategies plus `inherit` for the document's
 /// default. An absent field means `inherit`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,20 +321,23 @@ pub(crate) struct ToolRuntimeLatest {
     pub(crate) inherited_env_vars: Vec<String>,
     /// Maximum concurrent calls allowed for this tool.
     ///
-    /// `None` means unlimited, which is also the default. `0` is refused at
-    /// load by the contract.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) max_concurrent_calls: Option<usize>,
+    /// Absent/unlimited by default. Explicit `null` means unlimited.
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) max_concurrent_calls: mediapm_utils::Value::Raw<Option<usize>>,
     /// Maximum retry attempts after the first failed attempt.
     ///
-    /// `None` means the document states no override, which resolves to the
-    /// documented default of three retries.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) max_retries: Option<usize>,
+    /// Absent means the documented default of three retries. Explicit `null`
+    /// is accepted as an explicit statement of the default.
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) max_retries: mediapm_utils::Value::Raw<Option<usize>>,
     /// How this tool asks for its payload to be staged, when the document
-    /// states it. `None` means `inherit`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) payload_staging: Option<ConfigPayloadStagingLatest>,
+    /// states it. Absent means `inherit`.
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_config_payload_staging"
+    )]
+    pub(crate) payload_staging: mediapm_utils::Value::Raw<ConfigPayloadStagingLatest>,
 }
 
 /// Platform environment configuration for the conductor runtime (boundary).
@@ -344,104 +347,51 @@ pub(crate) struct RuntimePlatformEnvConfigLatest {
     /// Platform-keyed inherited env var names (typed; keys closed to
     /// windows/linux/macos, S-D3).
     ///
-    /// `None` means the document did not state `platform_inherited_env_vars`,
-    /// so the resolved runtime falls back to the platform defaults. `Some`
+    /// `Missing` means the document did not state `platform_inherited_env_vars`,
+    /// so the resolved runtime falls back to the platform defaults. `Stated`
     /// means the document stated it explicitly and the stated per-platform
     /// lists win (absent platform fields inside the stated value resolve to
     /// their platform defaults).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) platform_inherited_env_vars: Option<super::super::PlatformInheritedEnvVars>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) platform_inherited_env_vars:
+        mediapm_utils::Value::Raw<super::super::PlatformInheritedEnvVars>,
 }
 
 /// Latest persisted conductor-owned secret policy (no secret material).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstanceKeySecretConfigLatest {
     /// Whether keyed derivation is enabled.
-    #[serde(default = "default_instance_key_secret_use_latest")]
-    pub(crate) use_secret: bool,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) use_secret: mediapm_utils::Value::Raw<bool>,
     /// Whether generated-format and entropy checks apply.
-    #[serde(default = "default_instance_key_secret_require_generated_latest")]
-    pub(crate) require_generated_format: bool,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) require_generated_format: mediapm_utils::Value::Raw<bool>,
 }
 
-const fn default_instance_key_secret_use_latest() -> bool {
-    true
-}
-
-const fn default_instance_key_secret_require_generated_latest() -> bool {
-    true
-}
-
-impl Default for InstanceKeySecretConfigLatest {
-    fn default() -> Self {
-        Self { use_secret: true, require_generated_format: true }
+impl InstanceKeySecretConfigLatest {
+    /// Resolves this wire policy with typed defaults.
+    pub(crate) fn resolve(self) -> InstanceKeySecretConfig {
+        InstanceKeySecretConfig {
+            use_secret: self.use_secret.resolve(|| true),
+            require_generated_format: self.require_generated_format.resolve(|| true),
+        }
     }
 }
 
 impl From<InstanceKeySecretConfigLatest> for InstanceKeySecretConfig {
     fn from(value: InstanceKeySecretConfigLatest) -> Self {
-        Self {
-            use_secret: value.use_secret,
-            require_generated_format: value.require_generated_format,
-        }
+        value.resolve()
     }
 }
 
 impl From<InstanceKeySecretConfig> for InstanceKeySecretConfigLatest {
     fn from(value: InstanceKeySecretConfig) -> Self {
         Self {
-            use_secret: value.use_secret,
-            require_generated_format: value.require_generated_format,
-        }
-    }
-}
-
-/// Latest persisted retention for step-output run directories.
-///
-/// The three states are distinct on the wire: an absent field keeps the
-/// default, `null` means "never expire", and a number is a count of seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum RetentionSecondsLatest {
-    /// The document states no retention, so the default applies.
-    #[default]
-    Unstated,
-    /// The document states `null`: written directories never expire.
-    Never,
-    /// The document states a number of seconds.
-    Seconds(u64),
-}
-
-impl RetentionSecondsLatest {
-    const fn is_unstated(&self) -> bool {
-        matches!(self, Self::Unstated)
-    }
-}
-
-impl<'de> Deserialize<'de> for RetentionSecondsLatest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        // `Option<u64>` maps `null` to `None`; absence never reaches here
-        // because the field is `#[serde(default)]`.
-        Ok(match Option::<u64>::deserialize(deserializer)? {
-            None => RetentionSecondsLatest::Never,
-            Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
-        })
-    }
-}
-
-impl Serialize for RetentionSecondsLatest {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            RetentionSecondsLatest::Unstated | RetentionSecondsLatest::Never => {
-                serializer.serialize_none()
-            }
-            RetentionSecondsLatest::Seconds(seconds) => serializer.serialize_u64(*seconds),
+            use_secret: mediapm_utils::Value::Raw::from(value.use_secret),
+            require_generated_format: mediapm_utils::Value::Raw::from(
+                value.require_generated_format,
+            ),
         }
     }
 }
@@ -451,65 +401,80 @@ impl Serialize for RetentionSecondsLatest {
 /// `enabled` controls whether a successful run's captured outputs are written.
 /// It is boolean enablement, not [`SaveModeLatest`] (`true | false | "full"`),
 /// which applies to output-capture and `external_data` save settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `retention_seconds` is nullable: absent = default, explicit null = never
+/// expire, explicit number = that many seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepOutputPolicyLatest {
     /// Whether a successful run's captured outputs are written.
-    #[serde(default = "default_step_outputs_enabled_latest")]
-    pub(crate) enabled: bool,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) enabled: mediapm_utils::Value::Raw<bool>,
     /// Retention for written run directories.
-    #[serde(default, skip_serializing_if = "RetentionSecondsLatest::is_unstated")]
-    pub(crate) retention_seconds: RetentionSecondsLatest,
-}
-
-const fn default_step_outputs_enabled_latest() -> bool {
-    crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED
-}
-
-impl Default for StepOutputPolicyLatest {
-    fn default() -> Self {
-        Self {
-            enabled: crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED,
-            retention_seconds: RetentionSecondsLatest::Unstated,
-        }
-    }
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) retention_seconds: mediapm_utils::Value::Raw<Option<u64>>,
 }
 
 impl StepOutputPolicyLatest {
-    /// The policy this entry resolves to, with an unstated retention replaced
-    /// by the documented default.
-    ///
-    /// Two documents can state the same effective policy differently
-    /// (`{ enabled }` versus `{ enabled, retention_seconds = 604800 }`), so
-    /// merge and resolution compare this value rather than the wire shape.
-    pub(crate) fn resolved(self) -> StepOutputPolicy {
+    /// Resolves this wire policy with typed defaults.
+    pub(crate) fn resolve(self) -> StepOutputPolicy {
         StepOutputPolicy {
-            enabled: self.enabled,
-            retention_seconds: match self.retention_seconds {
-                RetentionSecondsLatest::Unstated => {
-                    crate::defaults::default_step_output_retention_seconds()
-                }
-                RetentionSecondsLatest::Never => None,
-                RetentionSecondsLatest::Seconds(seconds) => Some(seconds),
-            },
+            enabled: self.enabled.resolve(|| crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED),
+            retention_seconds: self
+                .retention_seconds
+                .resolve(crate::defaults::default_step_output_retention_seconds),
         }
     }
 }
 
+fn deserialize_raw_path_string<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("path must not be empty"));
+    }
+    Ok(mediapm_utils::Value::Raw::Stated(value))
+}
+
+fn deserialize_raw_payload_staging<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<PayloadStagingLatest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_via_json::<D, PayloadStagingLatest>(deserializer).map(|value| {
+        value.map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated)
+    })
+}
+
+fn deserialize_raw_config_payload_staging<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<ConfigPayloadStagingLatest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_optional_via_json::<D, ConfigPayloadStagingLatest>(deserializer).map(|value| {
+        value.map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated)
+    })
+}
+
 /// Latest persisted provisioned-tool settings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeConductorProvisionedToolsConfigLatest {
     /// How a step stages a tool's provisioned payload when the tool names no strategy.
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_optional_via_json"
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_payload_staging"
     )]
-    pub(crate) payload_staging_strategy: Option<PayloadStagingLatest>,
+    pub(crate) payload_staging_strategy: mediapm_utils::Value::Raw<PayloadStagingLatest>,
     /// How long an unused provisioned tool entry survives, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) ttl_seconds: mediapm_utils::Value::Raw<u64>,
 }
 
 /// Latest persisted conductor-owned runtime settings.
@@ -520,20 +485,20 @@ pub(crate) struct RuntimeConductorConfigLatest {
     #[serde(default)]
     pub(crate) environment: RuntimePlatformEnvConfigLatest,
     /// Conductor-owned secret policy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) instance_key_secret: mediapm_utils::Value::Raw<InstanceKeySecretConfigLatest>,
     /// How long an unreferenced instance survives, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) instance_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) instance_ttl_seconds: mediapm_utils::Value::Raw<u64>,
     /// Interval between conductor maintenance passes, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) maintenance_interval_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) maintenance_interval_seconds: mediapm_utils::Value::Raw<u64>,
     /// Provisioned-tool settings.
     #[serde(default)]
     pub(crate) provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest,
     /// Step-output policy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) step_outputs: Option<StepOutputPolicyLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) step_outputs: mediapm_utils::Value::Raw<StepOutputPolicyLatest>,
 }
 
 /// Latest persisted path settings.
@@ -541,53 +506,97 @@ pub(crate) struct RuntimeConductorConfigLatest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimePathsConfigLatest {
     /// CAS store directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cas_store_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) cas_store_dir: mediapm_utils::Value::Raw<String>,
     /// Conductor-owned cache directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_cache_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_cache_dir: mediapm_utils::Value::Raw<String>,
     /// User conductor config path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_config_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_config_file: mediapm_utils::Value::Raw<String>,
     /// Conductor base directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_dir: mediapm_utils::Value::Raw<String>,
     /// Generated env example file path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_env_example_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_env_example_file: mediapm_utils::Value::Raw<String>,
     /// User env file path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_env_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_env_file: mediapm_utils::Value::Raw<String>,
     /// Generated gitignore file path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_gitignore_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_gitignore_file: mediapm_utils::Value::Raw<String>,
     /// Provisioned tools directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_provisioned_tools_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_provisioned_tools_dir: mediapm_utils::Value::Raw<String>,
     /// Conductor schema directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_schema_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_schemas_dir: mediapm_utils::Value::Raw<String>,
     /// Conductor state config path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_state_config_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_state_config_file: mediapm_utils::Value::Raw<String>,
     /// Step-output directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) conductor_step_outputs_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "deserialize_raw_path_string"
+    )]
+    pub(crate) conductor_step_outputs_dir: mediapm_utils::Value::Raw<String>,
 }
 
 /// Latest persisted CAS settings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeCasConfigLatest {
     /// How cache reads are verified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) verify_on_read: Option<VerifyOnReadConfig>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) verify_on_read: mediapm_utils::Value::Raw<VerifyOnReadConfig>,
     /// Interval between CAS maintenance passes, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) maintenance_interval_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) maintenance_interval_seconds: mediapm_utils::Value::Raw<u64>,
     /// TTL of the CAS reconstructed-bytes cache, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reconstructed_cache_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) reconstructed_cache_ttl_seconds: mediapm_utils::Value::Raw<u64>,
 }
 
 /// Deserializes an enum-typed field through JSON.
@@ -1049,7 +1058,7 @@ impl TryFrom<NickelEnvelopeLatest> for NickelDocument {
                     )
                 })
                 .collect(),
-            runtime: envelope.runtime.into(),
+            runtime: envelope.runtime.try_into()?,
         })
     }
 }
@@ -1059,7 +1068,8 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
         // Read the default before moving the document: every tool's staging
         // choice is resolved against it, and the encoder omits the choices that
         // repeat it.
-        let document_default = doc.runtime.conductor.provisioned_tools.payload_staging_strategy;
+        let document_default =
+            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value();
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
             tools: doc
@@ -1091,22 +1101,33 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
 // Conversion helpers
 // ---------------------------------------------------------------------------
 
-impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig {
-    fn from(rt: ConductorRuntimeConfigLatest) -> Self {
-        let to_path = |value: Option<String>| {
-            value.map_or_else(std::path::PathBuf::new, std::path::PathBuf::from)
-        };
-        super::super::ConductorRuntimeConfig {
+fn resolve_raw_path(
+    field: &'static str,
+    raw: mediapm_utils::Value::Raw<String>,
+) -> Result<mediapm_utils::Value::Resolved<std::path::PathBuf>, ConductorError> {
+    let validated = raw.try_map_stated(|value| {
+        mediapm_utils::Value::reject_empty_required_string(field, value)
+            .map(std::path::PathBuf::from)
+            .map_err(|error| ConductorError::Workflow(format!("{error} (field: {field})")))
+    })?;
+    Ok(validated.resolve(std::path::PathBuf::new))
+}
+
+impl TryFrom<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig {
+    type Error = ConductorError;
+
+    fn try_from(rt: ConductorRuntimeConfigLatest) -> Result<Self, Self::Error> {
+        Ok(super::super::ConductorRuntimeConfig {
             cas: RuntimeCasConfig {
-                verify_on_read: rt.cas.verify_on_read.unwrap_or_default(),
+                verify_on_read: rt.cas.verify_on_read.resolve(VerifyOnReadConfig::default),
                 maintenance_interval_seconds: rt
                     .cas
                     .maintenance_interval_seconds
-                    .unwrap_or_else(crate::defaults::default_cas_maintenance_interval_seconds),
+                    .resolve(crate::defaults::default_cas_maintenance_interval_seconds),
                 reconstructed_cache_ttl_seconds: rt
                     .cas
                     .reconstructed_cache_ttl_seconds
-                    .unwrap_or_else(crate::defaults::default_cas_reconstructed_cache_ttl_seconds),
+                    .resolve(crate::defaults::default_cas_reconstructed_cache_ttl_seconds),
             },
             conductor: RuntimeConductorConfig {
                 environment: super::super::RuntimePlatformEnvConfig {
@@ -1114,132 +1135,197 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
                         .conductor
                         .environment
                         .platform_inherited_env_vars
-                        .unwrap_or_default(),
+                        .resolve(super::super::PlatformInheritedEnvVars::default),
                 },
-                instance_key_secret: rt
-                    .conductor
-                    .instance_key_secret
-                    .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
+                instance_key_secret: match rt.conductor.instance_key_secret {
+                    mediapm_utils::Value::Raw::Missing => InstanceKeySecretConfig::default(),
+                    mediapm_utils::Value::Raw::Stated(v) => InstanceKeySecretConfig::from(v),
+                },
                 instance_ttl_seconds: rt
                     .conductor
                     .instance_ttl_seconds
-                    .unwrap_or_else(crate::defaults::default_instance_ttl_seconds),
+                    .resolve(crate::defaults::default_instance_ttl_seconds),
                 maintenance_interval_seconds: rt
                     .conductor
                     .maintenance_interval_seconds
-                    .unwrap_or_else(
-                        crate::defaults::default_conductor_maintenance_interval_seconds,
-                    ),
+                    .resolve(crate::defaults::default_conductor_maintenance_interval_seconds),
                 provisioned_tools: super::super::RuntimeConductorProvisionedToolsConfig {
                     payload_staging_strategy: rt
                         .conductor
                         .provisioned_tools
                         .payload_staging_strategy
-                        .map_or(PayloadStaging::default(), PayloadStaging::from),
+                        .map_stated(PayloadStaging::from)
+                        .resolve(PayloadStaging::default),
                     ttl_seconds: rt
                         .conductor
                         .provisioned_tools
                         .ttl_seconds
-                        .unwrap_or_else(crate::defaults::default_provisioned_tool_ttl_seconds),
+                        .resolve(crate::defaults::default_provisioned_tool_ttl_seconds),
                 },
-                step_outputs: rt
-                    .conductor
-                    .step_outputs
-                    .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
+                step_outputs: match rt.conductor.step_outputs {
+                    mediapm_utils::Value::Raw::Missing => StepOutputPolicy::default(),
+                    mediapm_utils::Value::Raw::Stated(v) => v.resolve(),
+                },
             },
             paths: RuntimePathsConfig {
-                cas_store_dir: to_path(rt.paths.cas_store_dir),
-                conductor_cache_dir: to_path(rt.paths.conductor_cache_dir),
-                conductor_config_file: to_path(rt.paths.conductor_config_file),
-                conductor_dir: to_path(rt.paths.conductor_dir),
-                conductor_env_example_file: to_path(rt.paths.conductor_env_example_file),
-                conductor_env_file: to_path(rt.paths.conductor_env_file),
-                conductor_gitignore_file: to_path(rt.paths.conductor_gitignore_file),
-                conductor_provisioned_tools_dir: to_path(rt.paths.conductor_provisioned_tools_dir),
-                conductor_schema_dir: to_path(rt.paths.conductor_schema_dir),
-                conductor_state_config_file: to_path(rt.paths.conductor_state_config_file),
-                conductor_step_outputs_dir: to_path(rt.paths.conductor_step_outputs_dir),
+                cas_store_dir: resolve_raw_path(
+                    "runtime.paths.cas_store_dir",
+                    rt.paths.cas_store_dir,
+                )?,
+                conductor_cache_dir: resolve_raw_path(
+                    "runtime.paths.conductor_cache_dir",
+                    rt.paths.conductor_cache_dir,
+                )?,
+                conductor_config_file: resolve_raw_path(
+                    "runtime.paths.conductor_config_file",
+                    rt.paths.conductor_config_file,
+                )?,
+                conductor_dir: resolve_raw_path(
+                    "runtime.paths.conductor_dir",
+                    rt.paths.conductor_dir,
+                )?,
+                conductor_env_example_file: resolve_raw_path(
+                    "runtime.paths.conductor_env_example_file",
+                    rt.paths.conductor_env_example_file,
+                )?,
+                conductor_env_file: resolve_raw_path(
+                    "runtime.paths.conductor_env_file",
+                    rt.paths.conductor_env_file,
+                )?,
+                conductor_gitignore_file: resolve_raw_path(
+                    "runtime.paths.conductor_gitignore_file",
+                    rt.paths.conductor_gitignore_file,
+                )?,
+                conductor_provisioned_tools_dir: resolve_raw_path(
+                    "runtime.paths.conductor_provisioned_tools_dir",
+                    rt.paths.conductor_provisioned_tools_dir,
+                )?,
+                conductor_schemas_dir: resolve_raw_path(
+                    "runtime.paths.conductor_schemas_dir",
+                    rt.paths.conductor_schemas_dir,
+                )?,
+                conductor_state_config_file: resolve_raw_path(
+                    "runtime.paths.conductor_state_config_file",
+                    rt.paths.conductor_state_config_file,
+                )?,
+                conductor_step_outputs_dir: resolve_raw_path(
+                    "runtime.paths.conductor_step_outputs_dir",
+                    rt.paths.conductor_step_outputs_dir,
+                )?,
             },
+        })
+    }
+}
+
+fn path_to_raw(
+    resolved: mediapm_utils::Value::Resolved<std::path::PathBuf>,
+) -> mediapm_utils::Value::Raw<String> {
+    match resolved {
+        mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+        mediapm_utils::Value::Resolved::Explicit(path) => {
+            mediapm_utils::Value::Raw::Stated(path.to_string_lossy().into_owned())
         }
     }
 }
 
+fn secret_to_raw(
+    secret: &InstanceKeySecretConfig,
+) -> mediapm_utils::Value::Raw<InstanceKeySecretConfigLatest> {
+    if secret.use_secret.is_default() && secret.require_generated_format.is_default() {
+        return mediapm_utils::Value::Raw::Missing;
+    }
+    mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
+        use_secret: mediapm_utils::Value::Raw::from(secret.use_secret),
+        require_generated_format: mediapm_utils::Value::Raw::from(secret.require_generated_format),
+    })
+}
+
+fn secret_to_raw_explicit(
+    secret: &InstanceKeySecretConfig,
+) -> mediapm_utils::Value::Raw<InstanceKeySecretConfigLatest> {
+    mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
+        use_secret: mediapm_utils::Value::Raw::Stated(secret.use_secret.into_value()),
+        require_generated_format: mediapm_utils::Value::Raw::Stated(
+            secret.require_generated_format.into_value(),
+        ),
+    })
+}
+
+fn step_outputs_to_raw(
+    policy: &StepOutputPolicy,
+) -> mediapm_utils::Value::Raw<StepOutputPolicyLatest> {
+    let enabled_default = policy.enabled.is_default();
+    let retention_default = policy.retention_seconds.is_default();
+    if enabled_default && retention_default {
+        return mediapm_utils::Value::Raw::Missing;
+    }
+    mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
+        enabled: mediapm_utils::Value::Raw::from(policy.enabled),
+        retention_seconds: mediapm_utils::Value::Raw::from(policy.retention_seconds),
+    })
+}
+
+fn step_outputs_to_raw_explicit(
+    policy: &StepOutputPolicy,
+) -> mediapm_utils::Value::Raw<StepOutputPolicyLatest> {
+    mediapm_utils::Value::Raw::Stated(StepOutputPolicyLatest {
+        enabled: mediapm_utils::Value::Raw::Stated(policy.enabled.into_value()),
+        retention_seconds: mediapm_utils::Value::Raw::Stated(policy.retention_seconds.into_value()),
+    })
+}
+
 impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest {
     fn from(rt: super::super::ConductorRuntimeConfig) -> Self {
-        let path_string = |path: &std::path::Path| {
-            path.to_str().and_then(|value| (!value.is_empty()).then(|| value.to_string()))
-        };
         ConductorRuntimeConfigLatest {
             cas: RuntimeCasConfigLatest {
-                verify_on_read: (rt.cas.verify_on_read != VerifyOnReadConfig::default())
-                    .then_some(rt.cas.verify_on_read),
-                maintenance_interval_seconds: (rt.cas.maintenance_interval_seconds
-                    != crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS)
-                    .then_some(rt.cas.maintenance_interval_seconds),
-                reconstructed_cache_ttl_seconds: (rt.cas.reconstructed_cache_ttl_seconds
-                    != crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS)
-                    .then_some(rt.cas.reconstructed_cache_ttl_seconds),
+                verify_on_read: mediapm_utils::Value::Raw::from(rt.cas.verify_on_read),
+                maintenance_interval_seconds: mediapm_utils::Value::Raw::from(
+                    rt.cas.maintenance_interval_seconds,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Raw::from(
+                    rt.cas.reconstructed_cache_ttl_seconds,
+                ),
             },
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
-                    platform_inherited_env_vars: Some(
+                    platform_inherited_env_vars: mediapm_utils::Value::Raw::from(
                         rt.conductor.environment.platform_inherited_env_vars,
                     ),
                 },
-                instance_key_secret: (rt.conductor.instance_key_secret
-                    != InstanceKeySecretConfig::default())
-                .then(|| InstanceKeySecretConfigLatest::from(rt.conductor.instance_key_secret)),
-                instance_ttl_seconds: (rt.conductor.instance_ttl_seconds
-                    != crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
-                    .then_some(rt.conductor.instance_ttl_seconds),
-                maintenance_interval_seconds: (rt.conductor.maintenance_interval_seconds
-                    != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
-                    .then_some(rt.conductor.maintenance_interval_seconds),
-                provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest {
-                    payload_staging_strategy: (rt
-                        .conductor
-                        .provisioned_tools
-                        .payload_staging_strategy
-                        != PayloadStaging::InPlace)
-                        .then(|| {
-                            PayloadStagingLatest::from(
-                                rt.conductor.provisioned_tools.payload_staging_strategy,
-                            )
-                        }),
-                    ttl_seconds: (rt.conductor.provisioned_tools.ttl_seconds
-                        != crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS)
-                        .then_some(rt.conductor.provisioned_tools.ttl_seconds),
-                },
-                step_outputs: (rt.conductor.step_outputs != StepOutputPolicy::default()).then_some(
-                    StepOutputPolicyLatest {
-                        enabled: rt.conductor.step_outputs.enabled,
-                        retention_seconds: match rt.conductor.step_outputs.retention_seconds {
-                            None => RetentionSecondsLatest::Never,
-                            Some(seconds)
-                                if Some(seconds)
-                                    == crate::defaults::default_step_output_retention_seconds() =>
-                            {
-                                RetentionSecondsLatest::Unstated
-                            }
-                            Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
-                        },
-                    },
+                instance_key_secret: secret_to_raw(&rt.conductor.instance_key_secret),
+                instance_ttl_seconds: mediapm_utils::Value::Raw::from(
+                    rt.conductor.instance_ttl_seconds,
                 ),
+                maintenance_interval_seconds: mediapm_utils::Value::Raw::from(
+                    rt.conductor.maintenance_interval_seconds,
+                ),
+                provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest {
+                    payload_staging_strategy: mediapm_utils::Value::Raw::from(
+                        rt.conductor
+                            .provisioned_tools
+                            .payload_staging_strategy
+                            .map(PayloadStagingLatest::from),
+                    ),
+                    ttl_seconds: mediapm_utils::Value::Raw::from(
+                        rt.conductor.provisioned_tools.ttl_seconds,
+                    ),
+                },
+                step_outputs: step_outputs_to_raw(&rt.conductor.step_outputs),
             },
             paths: RuntimePathsConfigLatest {
-                cas_store_dir: path_string(&rt.paths.cas_store_dir),
-                conductor_cache_dir: path_string(&rt.paths.conductor_cache_dir),
-                conductor_config_file: path_string(&rt.paths.conductor_config_file),
-                conductor_dir: path_string(&rt.paths.conductor_dir),
-                conductor_env_example_file: path_string(&rt.paths.conductor_env_example_file),
-                conductor_env_file: path_string(&rt.paths.conductor_env_file),
-                conductor_gitignore_file: path_string(&rt.paths.conductor_gitignore_file),
-                conductor_provisioned_tools_dir: path_string(
-                    &rt.paths.conductor_provisioned_tools_dir,
+                cas_store_dir: path_to_raw(rt.paths.cas_store_dir),
+                conductor_cache_dir: path_to_raw(rt.paths.conductor_cache_dir),
+                conductor_config_file: path_to_raw(rt.paths.conductor_config_file),
+                conductor_dir: path_to_raw(rt.paths.conductor_dir),
+                conductor_env_example_file: path_to_raw(rt.paths.conductor_env_example_file),
+                conductor_env_file: path_to_raw(rt.paths.conductor_env_file),
+                conductor_gitignore_file: path_to_raw(rt.paths.conductor_gitignore_file),
+                conductor_provisioned_tools_dir: path_to_raw(
+                    rt.paths.conductor_provisioned_tools_dir,
                 ),
-                conductor_schema_dir: path_string(&rt.paths.conductor_schema_dir),
-                conductor_state_config_file: path_string(&rt.paths.conductor_state_config_file),
-                conductor_step_outputs_dir: path_string(&rt.paths.conductor_step_outputs_dir),
+                conductor_schemas_dir: path_to_raw(rt.paths.conductor_schemas_dir),
+                conductor_state_config_file: path_to_raw(rt.paths.conductor_state_config_file),
+                conductor_step_outputs_dir: path_to_raw(rt.paths.conductor_step_outputs_dir),
             },
         }
     }
@@ -1252,84 +1338,118 @@ impl ConductorRuntimeConfigLatest {
     /// # Errors
     ///
     /// Returns a message when a path is not valid UTF-8.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "explicit materialization enumerates every runtime field"
+    )]
     pub(crate) fn from_runtime_explicit(
         rt: super::super::ConductorRuntimeConfig,
     ) -> Result<Self, String> {
         let path_string = |name: &str, path: &std::path::Path| -> Result<String, String> {
-            path.to_str()
-                .ok_or_else(|| format!("{name} path {} is not valid UTF-8", path.display()))
-                .map(str::to_string)
+            let value = path
+                .to_str()
+                .ok_or_else(|| format!("{name} path {} is not valid UTF-8", path.display()))?;
+            if value.trim().is_empty() {
+                return Err(format!("{name} must not be empty; omit the field to use the default"));
+            }
+            Ok(value.to_string())
+        };
+        let explicit_path = |name: &str,
+                             value: mediapm_utils::Value::Resolved<std::path::PathBuf>|
+         -> Result<mediapm_utils::Value::Raw<String>, String> {
+            match value {
+                mediapm_utils::Value::Resolved::Explicit(path) => {
+                    Ok(mediapm_utils::Value::Raw::Stated(path_string(name, &path)?))
+                }
+                mediapm_utils::Value::Resolved::Default(path) => {
+                    if path.as_os_str().is_empty() {
+                        // Derived runtime paths default to "compute from conductor_dir".
+                        // There is no stable concrete string to explicitize before
+                        // resolution, so the default stays omitted rather than encoded
+                        // as an empty-string sentinel.
+                        Ok(mediapm_utils::Value::Raw::Missing)
+                    } else {
+                        Ok(mediapm_utils::Value::Raw::Stated(path_string(name, &path)?))
+                    }
+                }
+            }
         };
         Ok(Self {
             cas: RuntimeCasConfigLatest {
-                verify_on_read: Some(rt.cas.verify_on_read),
-                maintenance_interval_seconds: Some(rt.cas.maintenance_interval_seconds),
-                reconstructed_cache_ttl_seconds: Some(rt.cas.reconstructed_cache_ttl_seconds),
+                verify_on_read: mediapm_utils::Value::Raw::Stated(
+                    rt.cas.verify_on_read.into_value(),
+                ),
+                maintenance_interval_seconds: mediapm_utils::Value::Raw::Stated(
+                    rt.cas.maintenance_interval_seconds.into_value(),
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                    rt.cas.reconstructed_cache_ttl_seconds.into_value(),
+                ),
             },
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
-                    platform_inherited_env_vars: Some(
-                        rt.conductor.environment.platform_inherited_env_vars,
+                    platform_inherited_env_vars: mediapm_utils::Value::Raw::Stated(
+                        rt.conductor.environment.platform_inherited_env_vars.into_value(),
                     ),
                 },
-                instance_key_secret: Some(InstanceKeySecretConfigLatest::from(
-                    rt.conductor.instance_key_secret,
-                )),
-                instance_ttl_seconds: Some(rt.conductor.instance_ttl_seconds),
-                maintenance_interval_seconds: Some(rt.conductor.maintenance_interval_seconds),
+                instance_key_secret: secret_to_raw_explicit(&rt.conductor.instance_key_secret),
+                instance_ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                    rt.conductor.instance_ttl_seconds.into_value(),
+                ),
+                maintenance_interval_seconds: mediapm_utils::Value::Raw::Stated(
+                    rt.conductor.maintenance_interval_seconds.into_value(),
+                ),
                 provisioned_tools: RuntimeConductorProvisionedToolsConfigLatest {
-                    payload_staging_strategy: Some(PayloadStagingLatest::from(
-                        rt.conductor.provisioned_tools.payload_staging_strategy,
-                    )),
-                    ttl_seconds: Some(rt.conductor.provisioned_tools.ttl_seconds),
+                    payload_staging_strategy: mediapm_utils::Value::Raw::Stated(
+                        PayloadStagingLatest::from(
+                            rt.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+                        ),
+                    ),
+                    ttl_seconds: mediapm_utils::Value::Raw::Stated(
+                        rt.conductor.provisioned_tools.ttl_seconds.into_value(),
+                    ),
                 },
-                step_outputs: Some(StepOutputPolicyLatest {
-                    enabled: rt.conductor.step_outputs.enabled,
-                    retention_seconds: match rt.conductor.step_outputs.retention_seconds {
-                        None => RetentionSecondsLatest::Never,
-                        Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
-                    },
-                }),
+                step_outputs: step_outputs_to_raw_explicit(&rt.conductor.step_outputs),
             },
             paths: RuntimePathsConfigLatest {
-                cas_store_dir: Some(path_string("cas store dir", &rt.paths.cas_store_dir)?),
-                conductor_cache_dir: Some(path_string(
+                cas_store_dir: explicit_path("cas store dir", rt.paths.cas_store_dir)?,
+                conductor_cache_dir: explicit_path(
                     "conductor cache dir",
-                    &rt.paths.conductor_cache_dir,
-                )?),
-                conductor_config_file: Some(path_string(
+                    rt.paths.conductor_cache_dir,
+                )?,
+                conductor_config_file: explicit_path(
                     "conductor config file",
-                    &rt.paths.conductor_config_file,
-                )?),
-                conductor_dir: Some(path_string("conductor dir", &rt.paths.conductor_dir)?),
-                conductor_env_example_file: Some(path_string(
+                    rt.paths.conductor_config_file,
+                )?,
+                conductor_dir: explicit_path("conductor dir", rt.paths.conductor_dir)?,
+                conductor_env_example_file: explicit_path(
                     "conductor env example file",
-                    &rt.paths.conductor_env_example_file,
-                )?),
-                conductor_env_file: Some(path_string(
+                    rt.paths.conductor_env_example_file,
+                )?,
+                conductor_env_file: explicit_path(
                     "conductor env file",
-                    &rt.paths.conductor_env_file,
-                )?),
-                conductor_gitignore_file: Some(path_string(
+                    rt.paths.conductor_env_file,
+                )?,
+                conductor_gitignore_file: explicit_path(
                     "conductor gitignore file",
-                    &rt.paths.conductor_gitignore_file,
-                )?),
-                conductor_provisioned_tools_dir: Some(path_string(
+                    rt.paths.conductor_gitignore_file,
+                )?,
+                conductor_provisioned_tools_dir: explicit_path(
                     "conductor provisioned tools dir",
-                    &rt.paths.conductor_provisioned_tools_dir,
-                )?),
-                conductor_schema_dir: Some(path_string(
+                    rt.paths.conductor_provisioned_tools_dir,
+                )?,
+                conductor_schemas_dir: explicit_path(
                     "conductor schema dir",
-                    &rt.paths.conductor_schema_dir,
-                )?),
-                conductor_state_config_file: Some(path_string(
+                    rt.paths.conductor_schemas_dir,
+                )?,
+                conductor_state_config_file: explicit_path(
                     "conductor state config file",
-                    &rt.paths.conductor_state_config_file,
-                )?),
-                conductor_step_outputs_dir: Some(path_string(
+                    rt.paths.conductor_state_config_file,
+                )?,
+                conductor_step_outputs_dir: explicit_path(
                     "conductor step outputs dir",
-                    &rt.paths.conductor_step_outputs_dir,
-                )?),
+                    rt.paths.conductor_step_outputs_dir,
+                )?,
             },
         })
     }
@@ -1458,43 +1578,46 @@ fn tool_runtime_from_latest(rt: ToolRuntimeLatest) -> ToolRuntime {
         content_map: rt.content_map,
         pure: rt.pure,
         inherited_env_vars: rt.inherited_env_vars,
-        max_concurrent_calls: rt.max_concurrent_calls,
-        max_retries: rt.max_retries.unwrap_or(DEFAULT_TOOL_MAX_RETRIES),
+        max_concurrent_calls: rt.max_concurrent_calls.resolve(|| None),
+        max_retries: rt
+            .max_retries
+            .resolve_with(
+                |value| {
+                    Ok::<usize, std::convert::Infallible>(value.unwrap_or(DEFAULT_TOOL_MAX_RETRIES))
+                },
+                || DEFAULT_TOOL_MAX_RETRIES,
+            )
+            .unwrap_or_else(|never: std::convert::Infallible| match never {}),
         payload_staging: rt
             .payload_staging
-            .map_or(ConfigPayloadStaging::Inherit, ConfigPayloadStaging::from),
+            .map_stated(ConfigPayloadStaging::from)
+            .resolve(|| ConfigPayloadStaging::Inherit),
     }
 }
 
-/// Writes a tool's runtime, omitting a staging choice that repeats the
-/// document's default.
-///
-/// A generated document states the default once, on
-/// [`ConductorRuntimeConfigLatest`], and a tool's strategy only when it differs
-/// from that default, so a tool that inherits and a tool that asks for exactly
-/// what the default already gives it both serialize as absent. Decoding either
-/// absence yields `inherit`, which resolves back to the same strategy: the
-/// omission loses nothing and an encode → decode → encode round trip is a fixed
-/// point.
-///
-/// The document-level half of the rule, in the `From` impl below, is what keeps
-/// a user document loadable. mediapm merges the user's document over the
-/// generated one, the merge rejects a field set to two different values, and a
-/// generated document that stated `in_place` every time would collide with a
-/// user document that legally states `copy`.
-/// Writes a tool runtime, omitting the two policy values that restate the
-/// defaults so a generated document cannot collide with a user document that
-/// legally states them.
+/// Writes a tool's runtime, preserving origin for user-document encoding.
+/// Generated explicit encoding is handled separately.
 fn tool_runtime_to_latest(rt: ToolRuntime, document_default: PayloadStaging) -> ToolRuntimeLatest {
-    let resolved = rt.payload_staging.resolve(document_default);
+    let resolved_staging = rt.payload_staging.value().resolve(document_default);
     ToolRuntimeLatest {
         content_map: rt.content_map,
         pure: rt.pure,
         inherited_env_vars: rt.inherited_env_vars,
-        max_concurrent_calls: rt.max_concurrent_calls,
-        max_retries: (rt.max_retries != DEFAULT_TOOL_MAX_RETRIES).then_some(rt.max_retries),
-        payload_staging: (resolved != document_default)
-            .then(|| ConfigPayloadStagingLatest::from(resolved)),
+        max_concurrent_calls: mediapm_utils::Value::Raw::from(rt.max_concurrent_calls),
+        max_retries: match rt.max_retries {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(v) => {
+                mediapm_utils::Value::Raw::Stated(Some(v))
+            }
+        },
+        // Keep the documented merge-safe omission: omit when the resolved
+        // strategy equals the document default so a generated document does not
+        // conflict with a user document that states another default.
+        payload_staging: if resolved_staging == document_default {
+            mediapm_utils::Value::Raw::Missing
+        } else {
+            mediapm_utils::Value::Raw::Stated(ConfigPayloadStagingLatest::from(resolved_staging))
+        },
     }
 }
 
@@ -1617,7 +1740,8 @@ mod tests {
         }))
         .expect("the strategy object must decode at the boundary");
 
-        let resolved: crate::config::ConductorRuntimeConfig = latest.clone().into();
+        let resolved: crate::config::ConductorRuntimeConfig =
+            latest.clone().try_into().expect("runtime resolves");
         assert_eq!(
             resolved.to_verify_strategies(),
             vec![
@@ -1649,8 +1773,12 @@ mod tests {
     fn verify_on_read_absent_resolves_to_the_defaults() {
         let latest: ConductorRuntimeConfigLatest =
             serde_json::from_value(serde_json::json!({})).expect("empty runtime decodes");
-        let resolved: crate::config::ConductorRuntimeConfig = latest.into();
-        assert_eq!(resolved.cas.verify_on_read, crate::config::VerifyOnReadConfig::default());
+        let resolved: crate::config::ConductorRuntimeConfig =
+            latest.try_into().expect("runtime resolves");
+        assert_eq!(
+            *resolved.cas.verify_on_read.value(),
+            crate::config::VerifyOnReadConfig::default()
+        );
         assert_eq!(
             resolved.to_verify_strategies(),
             vec![
@@ -1671,15 +1799,20 @@ mod tests {
             "cas": { "verify_on_read": false },
         }))
         .expect("false decodes");
-        let resolved: crate::config::ConductorRuntimeConfig = disabled.into();
+        let resolved: crate::config::ConductorRuntimeConfig =
+            disabled.try_into().expect("runtime resolves");
         assert!(resolved.to_verify_strategies().is_empty(), "false disables every strategy");
 
         let defaults: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
             "cas": { "verify_on_read": true },
         }))
         .expect("true decodes");
-        let resolved: crate::config::ConductorRuntimeConfig = defaults.into();
-        assert_eq!(resolved.cas.verify_on_read, crate::config::VerifyOnReadConfig::default());
+        let resolved: crate::config::ConductorRuntimeConfig =
+            defaults.try_into().expect("runtime resolves");
+        assert_eq!(
+            *resolved.cas.verify_on_read.value(),
+            crate::config::VerifyOnReadConfig::default()
+        );
     }
 
     /// A misspelled strategy name fails at the boundary instead of silently
@@ -1738,8 +1871,8 @@ mod tests {
         assert_eq!(mode, SaveModeLatest::Full);
     }
 
-    /// The latest save mode writes the v11 Nickel shapes: a boolean for
-    /// `true`/`false` and the string `"full"`, never the legacy words.
+    /// The latest save mode writes the Nickel shapes: a boolean for
+    /// `true`/`false` and the string `"full"`.
     #[test]
     fn save_mode_latest_uses_the_boolean_and_full_shapes() {
         for (mode, wire) in [
@@ -1816,7 +1949,7 @@ mod tests {
     }
 
     /// Every save mode survives `encode_document` → `decode_document` through
-    /// the Nickel rendering and v11 contract.
+    /// the Nickel rendering and the current contract.
     #[test]
     fn every_save_mode_survives_a_nickel_encode_decode_round_trip() {
         for save in [SaveMode::False, SaveMode::True, SaveMode::Full] {
@@ -1987,8 +2120,8 @@ mod tests {
                             content_map: BTreeMap::new(),
                             pure: Some(false),
                             inherited_env_vars: Vec::new(),
-                            max_concurrent_calls: Some(2),
-                            max_retries: 1,
+                            max_concurrent_calls: mediapm_utils::Value::Resolved::Explicit(Some(2)),
+                            max_retries: mediapm_utils::Value::Resolved::Explicit(1),
                             ..ToolRuntime::default()
                         },
                     },
@@ -2117,14 +2250,18 @@ mod tests {
             "conductor": { "instance_key_secret": { "use_secret": false } }
         }))
         .expect("partial instance_key_secret decodes at the boundary");
-        let secret =
-            latest.conductor.instance_key_secret.expect("stated secret config survives decode");
-        assert!(!secret.use_secret);
-        assert!(secret.require_generated_format);
+        let secret = latest
+            .conductor
+            .instance_key_secret
+            .as_stated()
+            .expect("stated secret config survives decode");
+        assert_eq!(secret.use_secret, mediapm_utils::Value::Raw::Stated(false));
+        assert!(secret.require_generated_format.is_missing());
 
-        let resolved: crate::config::ConductorRuntimeConfig = latest.into();
-        assert!(!resolved.conductor.instance_key_secret.use_secret);
-        assert!(resolved.conductor.instance_key_secret.require_generated_format);
+        let resolved: crate::config::ConductorRuntimeConfig =
+            latest.try_into().expect("runtime resolves");
+        assert!(!*resolved.conductor.instance_key_secret.use_secret.value());
+        assert!(*resolved.conductor.instance_key_secret.require_generated_format.value());
     }
 
     /// The three retention states stay distinct on the wire and resolve to
@@ -2137,43 +2274,43 @@ mod tests {
         };
 
         let unstated = StepOutputPolicyLatest {
-            enabled: true,
-            retention_seconds: RetentionSecondsLatest::Unstated,
+            enabled: mediapm_utils::Value::Raw::Stated(true),
+            retention_seconds: mediapm_utils::Value::Raw::Missing,
         };
-        assert_eq!(encode(unstated), serde_json::json!({ "enabled": true }));
+        assert_eq!(encode(unstated.clone()), serde_json::json!({ "enabled": true }));
         assert_eq!(
-            unstated.resolved().retention_seconds,
+            *unstated.clone().resolve().retention_seconds.value(),
             crate::defaults::default_step_output_retention_seconds(),
             "an unstated retention resolves to the default"
         );
 
         let never = StepOutputPolicyLatest {
-            enabled: true,
-            retention_seconds: RetentionSecondsLatest::Never,
+            enabled: mediapm_utils::Value::Raw::Stated(true),
+            retention_seconds: mediapm_utils::Value::Raw::Stated(None),
         };
         assert_eq!(
-            encode(never),
+            encode(never.clone()),
             serde_json::json!({ "enabled": true, "retention_seconds": null })
         );
-        assert_eq!(never.resolved().retention_seconds, None, "null never expires");
+        assert_eq!(*never.clone().resolve().retention_seconds.value(), None, "null never expires");
 
         let seconds = StepOutputPolicyLatest {
-            enabled: false,
-            retention_seconds: RetentionSecondsLatest::Seconds(60),
+            enabled: mediapm_utils::Value::Raw::Stated(false),
+            retention_seconds: mediapm_utils::Value::Raw::Stated(Some(60)),
         };
         assert_eq!(
-            encode(seconds),
+            encode(seconds.clone()),
             serde_json::json!({ "enabled": false, "retention_seconds": 60 })
         );
-        assert_eq!(seconds.resolved().retention_seconds, Some(60));
+        assert_eq!(*seconds.resolve().retention_seconds.value(), Some(60));
 
         let decoded: StepOutputPolicyLatest =
             serde_json::from_value(encode(never)).expect("a null retention decodes back to never");
-        assert_eq!(decoded.retention_seconds, RetentionSecondsLatest::Never);
+        assert!(matches!(decoded.retention_seconds, mediapm_utils::Value::Raw::Stated(None)));
     }
 
-    /// The v11 flat keys are not part of the v12 boundary: each one is
-    /// rejected by name instead of being silently dropped.
+    /// Flat runtime keys are not part of the nested runtime boundary: each one
+    /// is rejected by name instead of being silently dropped.
     #[test]
     fn runtime_boundary_rejects_the_old_flat_keys() {
         for value in [
@@ -2183,8 +2320,9 @@ mod tests {
             serde_json::json!({ "verify_on_read_sample_denominator": 7 }),
             serde_json::json!({ "verify_on_read_stale_timeout_secs": 42 }),
         ] {
-            serde_json::from_value::<ConductorRuntimeConfigLatest>(value)
-                .expect_err("a v11 flat key must not be accepted at the v12 boundary");
+            serde_json::from_value::<ConductorRuntimeConfigLatest>(value).expect_err(
+                "a flat runtime key must not be accepted at the nested runtime boundary",
+            );
         }
     }
 
@@ -2194,60 +2332,67 @@ mod tests {
     #[test]
     fn conductor_runtime_config_from_latest_absent_resolves_defaults() {
         let latest = ConductorRuntimeConfigLatest::default();
-        let cfg: crate::config::ConductorRuntimeConfig = latest.into();
+        let cfg: crate::config::ConductorRuntimeConfig =
+            latest.try_into().expect("runtime resolves");
         assert_eq!(
-            cfg.conductor.provisioned_tools.payload_staging_strategy,
+            *cfg.conductor.provisioned_tools.payload_staging_strategy.value(),
             PayloadStaging::InPlace,
             "a document naming no default stages in place",
         );
         assert!(
-            cfg.paths.conductor_step_outputs_dir.as_os_str().is_empty(),
-            "an omitted step-output path stays the empty sentinel",
+            cfg.paths.conductor_step_outputs_dir.value().as_os_str().is_empty(),
+            "an omitted step-output path stays the empty placeholder until resolved",
         );
         assert_eq!(
-            cfg.conductor.instance_ttl_seconds,
+            *cfg.conductor.instance_ttl_seconds.value(),
             crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "an absent lifecycle group keeps the documented defaults",
         );
+        let platform = cfg.conductor.environment.platform_inherited_env_vars.value();
         assert_eq!(
-            cfg.conductor.environment.platform_inherited_env_vars.windows.len(),
+            platform.windows.len(),
             46,
             "absent platform_inherited_env_vars resolves to the Windows defaults"
         );
         assert_eq!(
-            cfg.conductor.environment.platform_inherited_env_vars.linux.len(),
+            platform.linux.len(),
             51,
             "absent platform_inherited_env_vars resolves to the Linux defaults"
         );
         assert_eq!(
-            cfg.conductor.environment.platform_inherited_env_vars.macos.len(),
+            platform.macos.len(),
             40,
             "absent platform_inherited_env_vars resolves to the macOS defaults"
         );
     }
 
     /// An explicit step-output path survives the boundary round trip, while
-    /// the omitted sentinel is never written back.
+    /// an omitted path stays omitted.
     #[test]
     fn step_outputs_path_round_trips_at_boundary() {
         let stated: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
             "paths": { "conductor_step_outputs_dir": "custom/outputs" },
         }))
         .expect("an explicit step-output path decodes");
-        let resolved: crate::config::ConductorRuntimeConfig = stated.into();
+        let resolved: crate::config::ConductorRuntimeConfig =
+            stated.try_into().expect("runtime resolves");
         assert_eq!(
-            resolved.paths.conductor_step_outputs_dir,
-            std::path::PathBuf::from("custom/outputs")
+            resolved.paths.conductor_step_outputs_dir.value(),
+            &std::path::PathBuf::from("custom/outputs")
         );
+        assert!(resolved.paths.conductor_step_outputs_dir.is_explicit());
 
         let back: ConductorRuntimeConfigLatest = resolved.into();
-        assert_eq!(back.paths.conductor_step_outputs_dir, Some("custom/outputs".to_string()));
+        assert_eq!(
+            back.paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+            Some("custom/outputs")
+        );
 
         let omitted: ConductorRuntimeConfigLatest =
             crate::config::ConductorRuntimeConfig::default().into();
-        assert_eq!(
-            omitted.paths.conductor_step_outputs_dir, None,
-            "the empty sentinel is not written"
+        assert!(
+            omitted.paths.conductor_step_outputs_dir.is_missing(),
+            "a defaulted path is not written"
         );
     }
 

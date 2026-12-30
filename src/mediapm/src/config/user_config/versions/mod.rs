@@ -52,7 +52,7 @@ pub(super) fn json_schema_value() -> serde_json::Value {
         object.insert(
             "description".to_owned(),
             serde_json::Value::String(
-                "User-scope mediapm configuration. Generated alongside the config file; edit config.json, not this schema."
+                "User-scope mediapm configuration. Generated under `schemas/user-config/`; edit `config.json`, not this schema."
                     .to_owned(),
             ),
         );

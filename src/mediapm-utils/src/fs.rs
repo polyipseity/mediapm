@@ -856,4 +856,123 @@ mod tests {
             "the write recreated the directory its owner removed",
         );
     }
+
+    /// An unchanged document keeps its bytes, inode, and modification time.
+    ///
+    /// This is the no-op case `write_bytes_if_changed` exists for: a schema or
+    /// state file that is already current must not be republished, because
+    /// replacing it would bump mtimes and wake watchers for no content change.
+    #[test]
+    fn unchanged_bytes_keep_the_document_untouched() {
+        let content = b"{\"version\": 1}\n";
+        let (root, path) = document_with(content);
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open for mtime")
+            .set_modified(old)
+            .expect("set old mtime");
+        let before = std::fs::metadata(&path).expect("read metadata before");
+        let before_modified = before.modified().expect("modified time");
+        #[cfg(unix)]
+        let before_inode = std::os::unix::fs::MetadataExt::ino(&before);
+
+        write_bytes_if_changed(&path, content).expect("skip unchanged write");
+
+        let after = std::fs::metadata(&path).expect("read metadata after");
+        assert_eq!(
+            after.modified().expect("modified time"),
+            before_modified,
+            "an unchanged write must not bump mtime",
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&after),
+            before_inode,
+            "an unchanged write must not replace the inode",
+        );
+        let names: Vec<String> = std::fs::read_dir(root.path())
+            .expect("read the document directory")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["state.json".to_string()],
+            "an unchanged write must not leave a temporary",
+        );
+        drop(root);
+    }
+
+    /// Changed bytes are published atomically and leave no temporary.
+    #[test]
+    fn changed_bytes_publish_atomically() {
+        let (root, path) = document_with(b"old");
+
+        write_bytes_if_changed(&path, b"new").expect("publish changed bytes");
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"new");
+        let names: Vec<String> = std::fs::read_dir(root.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["state.json".to_string()], "changed write leaves no temporary");
+        drop(root);
+    }
+
+    /// A changed write keeps the permissions the target already had.
+    #[cfg(unix)]
+    #[test]
+    fn write_bytes_if_changed_keeps_permissions_when_content_changes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, path) = document_with(b"previous");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("restrict the document");
+
+        write_bytes_if_changed(&path, b"fresh").expect("publish the document");
+
+        let mode =
+            std::fs::metadata(&path).expect("read the document").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the changed write widened the document's permissions");
+        drop(root);
+    }
+
+    /// An unchanged write leaves a permission-restricted file readable as before.
+    #[cfg(unix)]
+    #[test]
+    fn write_bytes_if_changed_preserves_restricted_mode_when_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, path) = document_with(b"same");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("restrict the document");
+
+        write_bytes_if_changed(&path, b"same").expect("skip unchanged write");
+
+        let mode =
+            std::fs::metadata(&path).expect("read the document").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the unchanged write changed the document's permissions");
+        assert_eq!(std::fs::read(&path).expect("read"), b"same");
+        drop(root);
+    }
+
+    /// A write error surfaces instead of being reported as success.
+    #[test]
+    fn write_bytes_if_changed_surfaces_write_errors() {
+        let root = crate::temp::output_dir().expect("artifact dir");
+        let path = root.path().join("state.json");
+        std::fs::create_dir(&path).expect("make a directory where the file should be");
+
+        let error = write_bytes_if_changed(&path, b"new").expect_err("write must fail");
+
+        assert!(error.kind() != io::ErrorKind::NotFound, "unexpected error: {error}");
+        let names: Vec<String> = std::fs::read_dir(root.path())
+            .expect("read the artifact root")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "state.json")
+            .collect();
+        assert!(names.is_empty(), "a failed changed write left {names:?} behind");
+        drop(root);
+    }
 }

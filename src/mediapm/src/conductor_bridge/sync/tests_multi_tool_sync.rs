@@ -699,10 +699,10 @@ async fn sync_parallel_fetch_is_deterministic() {
 
     // --- Assert identical generated-doc bytes ---
     //
-    // The document records workspace-specific runtime paths. `conductor_dir`
-    // is the runtime root for each workspace, so it differs between the two
-    // temp workspaces by construction. Normalize only that one value, then
-    // compare the full document strictly.
+    // The document records workspace-specific runtime paths. The generated
+    // document explicitizes effective values, so every resolved path under the
+    // workspace differs between the two temp workspaces by construction.
+    // Normalize workspace-specific paths, then compare the full document strictly.
     let doc1 = String::from_utf8(
         std::fs::read(&paths1.conductor_generated_ncl).expect("read generated doc 1"),
     )
@@ -711,21 +711,23 @@ async fn sync_parallel_fetch_is_deterministic() {
         std::fs::read(&paths2.conductor_generated_ncl).expect("read generated doc 2"),
     )
     .expect("generated doc 2 is UTF-8");
-    let normalize_workspace_conductor_dir = |doc: &str, runtime_root: &std::path::Path| {
-        let expected = format!("      conductor_dir = \"{}\",", runtime_root.to_string_lossy());
-        let placeholder = "      conductor_dir = \"<WORKSPACE_CONDUCTOR_DIR>\",";
-        assert_eq!(
-            doc.matches(expected.as_str()).count(),
-            1,
-            "expected exactly one workspace-specific conductor_dir line"
-        );
-        doc.replacen(expected.as_str(), placeholder, 1)
+    let normalize_workspace_paths = |doc: &str, paths: &crate::paths::MediaPmPaths| {
+        let mut doc = doc.to_string();
+        for root in [&paths.root_dir, &paths.runtime_root] {
+            let root_str = root.to_string_lossy().to_string();
+            let root_fwd = root_str.replace('\\', "/");
+            let root_escaped = root_str.replace('\\', "\\\\");
+            doc = doc.replace(&root_escaped, "<WORKSPACE_ROOT>");
+            doc = doc.replace(&root_str, "<WORKSPACE_ROOT>");
+            doc = doc.replace(&root_fwd, "<WORKSPACE_ROOT>");
+        }
+        doc
     };
-    let doc1 = normalize_workspace_conductor_dir(&doc1, &paths1.runtime_root);
-    let doc2 = normalize_workspace_conductor_dir(&doc2, &paths2.runtime_root);
+    let doc1 = normalize_workspace_paths(&doc1, &paths1);
+    let doc2 = normalize_workspace_paths(&doc2, &paths2);
     assert_eq!(
         doc1, doc2,
-        "generated-doc content differs between runs after normalizing workspace conductor_dir"
+        "generated-doc content differs between runs after normalizing workspace paths"
     );
 
     // --- Assert identical bar-operation multisets ---

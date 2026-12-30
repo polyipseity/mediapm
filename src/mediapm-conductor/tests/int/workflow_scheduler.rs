@@ -115,7 +115,10 @@ fn slow_step(
 /// `None` means unlimited, mirroring [`slow_tool`].
 fn capped_slow_tool(name: &str, cap: Option<usize>) -> ToolSpec {
     ToolSpec {
-        runtime: ToolRuntime { max_concurrent_calls: cap, ..ToolRuntime::default() },
+        runtime: ToolRuntime {
+            max_concurrent_calls: mediapm_utils::value::Resolved::Explicit(cap),
+            ..ToolRuntime::default()
+        },
         ..slow_tool(name)
     }
 }
@@ -524,7 +527,10 @@ impl FailAlwaysHarness {
             inputs: BTreeMap::new(),
             default_inputs: BTreeMap::new(),
             outputs: BTreeMap::new(),
-            runtime: ToolRuntime { max_retries: tool_retries, ..Default::default() },
+            runtime: ToolRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(tool_retries),
+                ..Default::default()
+            },
         };
         // `pure: true` so retries are permitted by policy.
         broken.runtime.pure = Some(true);

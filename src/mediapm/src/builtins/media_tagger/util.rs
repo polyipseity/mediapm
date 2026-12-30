@@ -243,7 +243,7 @@ pub(super) fn write_tag_payload_document(
         })?;
     }
     let bytes = serde_json::to_vec_pretty(&payload).context("serializing tag-payload document")?;
-    fs::write(output_path, bytes)
+    mediapm_utils::fs::write_bytes_if_changed(output_path, &bytes)
         .with_context(|| format!("writing tag-payload file '{}'", output_path.display()))?;
     Ok(())
 }

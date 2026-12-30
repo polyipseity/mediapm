@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 /// Three-state override for the mediapm schema export directory.
 ///
-/// `Default` keeps the resolved default (`{runtime_root}/config/mediapm/`),
+/// `Default` keeps the resolved default (`{runtime_root}/schemas/mediapm/`),
 /// `Disabled` skips export, and `Path` exports to an explicit directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum MediapmSchemaDirOverride {
-    /// Use the default `{runtime_root}/config/mediapm/`.
+pub enum MediapmSchemasDirOverride {
+    /// Use the default `{runtime_root}/schemas/mediapm/`.
     #[default]
     Default,
     /// Disable mediapm schema export.
@@ -23,14 +23,14 @@ pub struct MediaPmPathOverrides {
     pub mediapm_dir: Option<PathBuf>,
     pub mediapm_hierarchy_root_dir: Option<PathBuf>,
     pub mediapm_state_config_file: Option<PathBuf>,
-    pub mediapm_schema_dir: MediapmSchemaDirOverride,
+    pub mediapm_schemas_dir: MediapmSchemasDirOverride,
     pub mediapm_env_generated_file: Option<PathBuf>,
     pub mediapm_generated_conductor_config_file: Option<PathBuf>,
     pub mediapm_auth_file: Option<PathBuf>,
     pub mediapm_cache_dir: Option<PathBuf>,
 
     pub conductor_config_file: Option<PathBuf>,
-    pub conductor_schema_dir: Option<PathBuf>,
+    pub conductor_schemas_dir: Option<PathBuf>,
     pub conductor_state_config_file: Option<PathBuf>,
     pub conductor_env_file: Option<PathBuf>,
     pub conductor_env_example_file: Option<PathBuf>,
@@ -50,7 +50,7 @@ pub struct MediaPmPaths {
     pub conductor_generated_ncl: PathBuf,
     pub conductor_state_config: PathBuf,
     pub conductor_tmp_dir: PathBuf,
-    pub conductor_schema_dir: PathBuf,
+    pub conductor_schemas_dir: PathBuf,
     pub mediapm_state_json: PathBuf,
     pub env_file: PathBuf,
     pub env_generated_file: PathBuf,
@@ -81,13 +81,13 @@ impl MediaPmPaths {
             conductor_generated_ncl: root_dir.join("mediapm.conductor.generated.ncl"),
             conductor_state_config: runtime_root.join("state.conductor.json"),
             conductor_tmp_dir,
-            conductor_schema_dir: runtime_root.join("config").join("conductor"),
+            conductor_schemas_dir: runtime_root.join("schemas").join("conductor"),
             mediapm_state_json: runtime_root.join("state.json"),
             env_file: runtime_root.join(".env"),
             env_generated_file: runtime_root.join(".env.generated"),
             env_example_file: runtime_root.join(".env.example"),
             gitignore_file: runtime_root.join(".gitignore"),
-            schema_export_dir: Some(runtime_root.join("config").join("mediapm")),
+            schema_export_dir: Some(runtime_root.join("schemas").join("mediapm")),
             hierarchy_root_dir: root_dir.clone(),
             tools_dir: runtime_root.join("tools"),
             mediapm_cache_dir: cache_root.clone(),
@@ -151,10 +151,12 @@ impl MediaPmPaths {
             overrides.mediapm_cache_dir.clone(),
             &runtime_root.join("cache"),
         );
-        let schema_export_dir = match &overrides.mediapm_schema_dir {
-            MediapmSchemaDirOverride::Default => Some(runtime_root.join("config").join("mediapm")),
-            MediapmSchemaDirOverride::Disabled => None,
-            MediapmSchemaDirOverride::Path(raw) => Some(resolve_path(config_dir, raw)),
+        let schema_export_dir = match &overrides.mediapm_schemas_dir {
+            MediapmSchemasDirOverride::Default => {
+                Some(runtime_root.join("schemas").join("mediapm"))
+            }
+            MediapmSchemasDirOverride::Disabled => None,
+            MediapmSchemasDirOverride::Path(raw) => Some(resolve_path(config_dir, raw)),
         };
         Self {
             root_dir: self.root_dir.clone(),
@@ -175,10 +177,10 @@ impl MediaPmPaths {
                 &runtime_root.join("state.conductor.json"),
             ),
             conductor_tmp_dir,
-            conductor_schema_dir: resolve_override(
+            conductor_schemas_dir: resolve_override(
                 config_dir,
-                overrides.conductor_schema_dir.clone(),
-                &runtime_root.join("config").join("conductor"),
+                overrides.conductor_schemas_dir.clone(),
+                &runtime_root.join("schemas").join("conductor"),
             ),
             mediapm_state_json: resolve_override(
                 config_dir,
@@ -252,4 +254,20 @@ fn resolve_path(base_dir: &Path, raw: impl AsRef<Path>) -> PathBuf {
 #[must_use]
 fn normalize_path(path: &Path) -> PathBuf {
     path.components().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Disabled` is a programmatic override that skips mediapm schema export.
+    #[test]
+    fn mediapm_schemas_dir_disabled_skips_export() {
+        let paths = MediaPmPaths::from_root("/repo");
+        let resolved = paths.with_overrides(&MediaPmPathOverrides {
+            mediapm_schemas_dir: MediapmSchemasDirOverride::Disabled,
+            ..MediaPmPathOverrides::default()
+        });
+        assert_eq!(resolved.schema_export_dir, None);
+    }
 }

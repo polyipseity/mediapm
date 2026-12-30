@@ -1,9 +1,8 @@
 //! CLI-side observer at the [`SyncPhaseReport`] boundary.
 //!
-//! The progress screens own the bars, and
-//! [`print_sync_summary`](crate::output::print_sync_summary) owns the text
-//! lines, so this observer renders only what has no summary to ride on: the
-//! pre-run step-outputs note. It stays as the CLI's observer so the phase
+//! The progress screens own the bars, and step-owned summary sinks own step
+//! summary lines. This observer renders only what has no summary to ride on:
+//! the pre-run step-outputs note. It stays as the CLI's observer so phase
 //! reports keep a CLI-side recipient without a second print site.
 
 use std::path::Path;

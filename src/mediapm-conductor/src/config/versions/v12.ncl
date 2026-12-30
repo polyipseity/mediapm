@@ -1441,12 +1441,12 @@ let migrate_verify_on_read_v11_to_v12 = fun runtime =>
           modified = named "modified",
           sample =
             if named "sample" || has_denominator then
-              { denominator = sample_denominator }
+              if has_denominator then { denominator = sample_denominator } else true
             else
               false,
           stale =
             if named "stale" || has_timeout then
-              { timeout_seconds = stale_timeout }
+              if has_timeout then { timeout_seconds = stale_timeout } else true
             else
               false,
         },
@@ -1566,7 +1566,9 @@ let migrate_verify_on_read_v12_to_v11 = fun runtime =>
   then
     {}
   else
-    let policy = resolved_verify_on_read runtime.cas.verify_on_read in
+    let raw = runtime.cas.verify_on_read in
+    let whole_policy_is_bool_true = std.is_bool raw && raw == true in
+    let policy = resolved_verify_on_read raw in
     let sample = verify_sample policy.sample in
     let stale = verify_stale policy.stale in
     let strategies =
@@ -1578,11 +1580,46 @@ let migrate_verify_on_read_v12_to_v11 = fun runtime =>
     if std.array.length strategies == 0 then
       {}
     else
-      {
-        verify_on_read = strategies,
-        verify_on_read_sample_denominator = if sample == null then 100 else sample.denominator,
-        verify_on_read_stale_timeout_secs = if stale == null then 604800 else stale.timeout_seconds,
-      }
+      let raw_is_record = std.is_record raw in
+      let sample_stated = raw_is_record && std.record.has_field "sample" raw in
+      let stale_stated = raw_is_record && std.record.has_field "stale" raw in
+      let raw_sample = if sample_stated then raw.sample else null in
+      let raw_stale = if stale_stated then raw.stale else null in
+      let sample_record = std.is_record raw_sample in
+      let stale_record = std.is_record raw_stale in
+      let has_sample_denominator =
+        sample_record && std.record.has_field "denominator" raw_sample
+      in
+      let has_stale_timeout =
+        stale_record && std.record.has_field "timeout_seconds" raw_stale
+      in
+      # A whole-policy `true` carries the v14 default knob values. An absent
+      # strategy inside a partial object also keeps the v14 default (the
+      # existing round-trip contract). Only an explicit per-strategy boolean
+      # `true`/`false` or a record without the knob states "no knob".
+      let emit_sample_denominator =
+        sample != null
+        && (has_sample_denominator
+          || ((whole_policy_is_bool_true || !sample_stated) && sample != null))
+      in
+      let emit_stale_timeout =
+        stale != null
+        && (has_stale_timeout
+          || ((whole_policy_is_bool_true || !stale_stated) && stale != null))
+      in
+      { verify_on_read = strategies }
+      & (if emit_sample_denominator then
+          {
+            verify_on_read_sample_denominator =
+              if sample == null then 100 else sample.denominator,
+          }
+        else {})
+      & (if emit_stale_timeout then
+          {
+            verify_on_read_stale_timeout_secs =
+              if stale == null then 604800 else stale.timeout_seconds,
+          }
+        else {})
 in
 
 # ||| v12 → v11 runtime: restores the flat settings.

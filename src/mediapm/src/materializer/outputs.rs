@@ -504,11 +504,10 @@ impl OutputCache {
         Self::write_file(&self.file, &confirmed, self.schema_ref.clone())
     }
 
-    /// Writes `records` to `file`, through the shared atomic publish.
+    /// Writes `records` to `file` only when the bytes change.
     ///
     /// A run killed mid-write leaves the previous records rather than half of
-    /// this run's. The parent is created here, because the publish creates
-    /// nothing.
+    /// this run's. Identical bytes keep the file's inode and modification time.
     ///
     /// # Errors
     ///
@@ -536,10 +535,7 @@ impl OutputCache {
             MediaPmError::Workflow(format!("encoding the materialization cache failed: {error}"))
         })?;
 
-        if std::fs::read(file).ok().as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
-        }
-        mediapm_utils::fs::write_bytes_atomically(file, &bytes).map_err(|source| MediaPmError::Io {
+        mediapm_utils::fs::write_bytes_if_changed(file, &bytes).map_err(|source| MediaPmError::Io {
             operation: "publishing the materialization cache".to_string(),
             path: file.to_path_buf(),
             source,
@@ -722,7 +718,7 @@ mod tests {
         assert_eq!(
             parsed["$schema"],
             serde_json::json!(
-                "../../config/mediapm/cache-workspace-materialization/v2.schema.json"
+                "../../schemas/mediapm/cache-workspace-materialization/v2.schema.json"
             ),
             "the cache emits a relative schema ref: {text}"
         );

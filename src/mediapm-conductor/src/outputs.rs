@@ -376,13 +376,13 @@ impl ExportWork {
 /// read is a warning, not a failure; the export that follows repairs it.
 fn resolve_export_work(
     work: ExportWork,
-    policy: StepOutputPolicy,
+    policy: &StepOutputPolicy,
     outputs_root: &Path,
     captured: &[CapturedStepOutput],
     exclude_dir: Option<&Path>,
     warnings: &mut Vec<String>,
 ) -> ExportWork {
-    if work != ExportWork::AllCached || !policy.enabled || captured.is_empty() {
+    if work != ExportWork::AllCached || !*policy.enabled.value() || captured.is_empty() {
         return work;
     }
     match newest_recorded_outputs(outputs_root, exclude_dir, warnings) {
@@ -506,7 +506,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     let captured = collect_captured_outputs(state, workflow_names);
     let work = resolve_export_work(
         work,
-        policy,
+        &policy,
         outputs_root,
         &captured,
         run.map(|run| run.dir.as_path()),
@@ -514,7 +514,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     );
 
     if work == ExportWork::Executed
-        && policy.enabled
+        && *policy.enabled.value()
         && !captured.is_empty()
         && let Some(run) = run
         && let Err(error) = write_run_outputs(
@@ -534,7 +534,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
             .push(format!("step outputs: writing '{}' failed: {error}", run.dir.display()));
     }
 
-    if let Some(retention_seconds) = policy.retention_seconds {
+    if let Some(retention_seconds) = *policy.retention_seconds.value() {
         prune_run_dirs(
             outputs_root,
             // The prepared directory carries the allocation clock; the
@@ -688,7 +688,7 @@ fn write_manifest_file(
             source: std::io::Error::other(source),
         })?;
     encoded.push(b'\n');
-    mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded).map_err(|source| {
+    mediapm_utils::fs::write_bytes_if_changed(&manifest_path, &encoded).map_err(|source| {
         StepOutputError::Io {
             operation: "write the step-output manifest",
             path: manifest_path,
@@ -727,7 +727,7 @@ async fn write_one_output<Cas: CasApi + ?Sized>(
             source,
         })?;
     }
-    mediapm_utils::fs::write_bytes_atomically(&path, text.as_bytes()).map_err(|source| {
+    mediapm_utils::fs::write_bytes_if_changed(&path, text.as_bytes()).map_err(|source| {
         StepOutputError::Io { operation: "write a step output", path: path.clone(), source }
     })?;
     Ok(Some(path_to_manifest_name(&relative)))
@@ -1144,7 +1144,10 @@ mod tests {
             &run_state,
             &names("w"),
             ExportWork::FailedOrBlocked,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&run),
         )
         .await;
@@ -1181,7 +1184,10 @@ mod tests {
             &captured_state,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: false, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&unsaved_run),
         )
         .await;
@@ -1265,7 +1271,10 @@ mod tests {
             &cached_state,
             &names("w"),
             ExportWork::AllCached,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&cached_run),
         )
         .await;
@@ -1381,7 +1390,10 @@ mod tests {
             &empty,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: true, retention_seconds: None },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
+            },
             Some(&prepared(&outputs_root, 500_000)),
         )
         .await;
@@ -1394,7 +1406,10 @@ mod tests {
             &empty,
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&prepared(&outputs_root, 2_000)),
         )
         .await;
@@ -1420,7 +1435,10 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&prepared(&outputs_root, 10_000)),
         )
         .await;
@@ -1490,7 +1508,10 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             Some(&run),
         )
         .await;
@@ -1519,7 +1540,10 @@ mod tests {
             &ConductorState::new_empty(),
             &names("w"),
             ExportWork::Executed,
-            StepOutputPolicy { enabled: true, retention_seconds: Some(1) },
+            StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+            },
             None,
         )
         .await;

@@ -32,8 +32,10 @@ fn write_retention_doc(path: &Path, retention_seconds: u64) {
         runtime: ConductorRuntimeConfig {
             conductor: RuntimeConductorConfig {
                 step_outputs: StepOutputPolicy {
-                    enabled: true,
-                    retention_seconds: Some(retention_seconds),
+                    enabled: mediapm_utils::value::Resolved::Explicit(true),
+                    retention_seconds: mediapm_utils::value::Resolved::Explicit(Some(
+                        retention_seconds,
+                    )),
                 },
                 ..RuntimeConductorConfig::default()
             },

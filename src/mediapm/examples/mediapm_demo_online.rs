@@ -549,7 +549,7 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
 fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> MediaRuntimeStorage {
     let mut storage = example_runtime_storage(roots);
     if let Some(path) = auth_file {
-        storage.auth.file = path.to_path_buf();
+        storage.auth.file = mediapm_utils::Value::Resolved::Explicit(path.to_path_buf());
     }
     storage
 }
@@ -818,6 +818,7 @@ fn demo_sync_options(timeouts: DemoTimeouts, no_progress: bool) -> mediapm::Sync
         },
         observer: Some(demo_observer()),
         diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
+        summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
         ..Default::default()
     }
 }
@@ -2024,7 +2025,7 @@ fn configure_document_for_online_demo(
         hierarchy_root_dir: Some("media".to_string()),
         // Machine-managed mediapm state path relative to workspace root.
         // Default: `.mediapm/state.json` (JSON always-write).
-        mediapm_state_config: Some(Some(".mediapm/state.json".to_string())),
+        mediapm_state_config: Some(".mediapm/state.json".to_string()),
         // Write every platform so the document can be synced from any host; the
         // stub env names are present on all platforms for offline runs.
         platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
@@ -2149,7 +2150,7 @@ fn assert_yt_dlp_concurrency_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id).map_or(-1, |t| {
-        t.runtime.max_concurrent_calls.map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
+        t.runtime.max_concurrent_calls.value().map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
     });
 
     if observed == 1 {
@@ -2178,7 +2179,7 @@ fn assert_yt_dlp_retry_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id)
-        .map_or(-1, |t| t.runtime.max_retries as i32);
+        .map_or(-1, |t| *t.runtime.max_retries.value() as i32);
 
     if observed != 0 {
         return Err(format!(
@@ -4539,8 +4540,6 @@ async fn run_online_demo(
             .await
             .map_err(|error| demo_sync_error("online demo sync failed", error))?;
 
-        mediapm::output::print_sync_summary(&summary, &mediapm_utils::report::StderrDiagnosticSink);
-
         let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
         let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
         configure_demo_ffprobe_command(&machine, &tool_binaries)?;
@@ -4610,7 +4609,6 @@ async fn run_online_demo(
             &materialized_before,
             &materialized_after,
         )?;
-        mediapm::output::print_sync_summary(&second, &mediapm_utils::report::StderrDiagnosticSink);
 
         let store_size_bytes =
             summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;
@@ -6434,6 +6432,7 @@ mod tests {
             mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {
             let names = envs
+                .value()
                 .env_names_for(platform)
                 .unwrap_or_else(|| panic!("mediapm.ncl missing platform {platform}"));
             let mut expected =
@@ -7351,7 +7350,9 @@ mod tests {
                             "./".to_string(),
                             format!("blake3:{logical_id}-payload"),
                         )]),
-                        payload_staging: ConfigPayloadStaging::Copy,
+                        payload_staging: mediapm_utils::Value::Resolved::Explicit(
+                            ConfigPayloadStaging::Copy,
+                        ),
                         ..ToolRuntime::default()
                     },
                     ..ToolSpec::default()

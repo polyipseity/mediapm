@@ -1,14 +1,18 @@
-//! `cargo platforms`: report and build the mediapm self-binary matrix.
+//! `cargo platforms`: report, build, provision, and verify the mediapm
+//! self-binary matrix.
 //!
 //! The provisioner resolves one sibling binary per matrix platform under
 //! `libexec/mediapm/` beside the running executable, named
-//! `mediapm-<os>-<arch>[.exe]`. This tool reports which of those siblings exist
-//! and which toolchain is missing, and builds them into the same layout. It never installs a toolchain: a missing tool is
-//! reported with its exact install command and the build exits non-zero.
+//! `mediapm-<os>-<arch>[.exe]`. This tool reports which of those siblings
+//! exist and which toolchain is missing, builds them into the same layout, and
+//! verifies a staged release bundle. It installs host prerequisites only when
+//! the explicit `provision` command is run.
 
 mod build;
 mod cli;
+mod provision;
 mod tools;
+mod verify;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,7 +22,7 @@ use clap::Parser;
 use mediapm_platforms::PLATFORMS;
 
 use crate::build::{DEFAULT_PROFILE, Host};
-use crate::cli::{BuildArgs, Cli, Command, StatusArgs};
+use crate::cli::{BuildArgs, Cli, Command, StatusArgs, VerifyArgs};
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -36,6 +40,8 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Status(args) => status(&args, &target_dir),
         Command::Build(args) => build(&args, &target_dir),
+        Command::Provision(_args) => provision(),
+        Command::Verify(args) => verify(&args, &target_dir),
     }
 }
 
@@ -67,6 +73,23 @@ fn build(args: &BuildArgs, target_dir: &Path) -> Result<()> {
     for path in staged {
         println!("staged {}", path.display());
     }
+    Ok(())
+}
+
+/// Installs the host prerequisites needed by CI.
+fn provision() -> Result<()> {
+    let github_path = std::env::var_os("GITHUB_PATH").map(PathBuf::from);
+    let mut out = std::io::stdout().lock();
+    provision::provision(github_path.as_deref(), &mut out)
+}
+
+/// Verifies the staged bundle and writes checksums.
+fn verify(args: &VerifyArgs, target_dir: &Path) -> Result<()> {
+    let bundle_dir = target_dir.join(&args.profile).join("libexec").join("mediapm");
+    let checksums_path = verify::verify_bundle(&bundle_dir)?;
+    let contents = std::fs::read_to_string(&checksums_path)
+        .with_context(|| format!("reading {}", checksums_path.display()))?;
+    print!("{contents}");
     Ok(())
 }
 

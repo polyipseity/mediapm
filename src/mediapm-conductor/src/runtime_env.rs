@@ -151,8 +151,7 @@ pub fn write_env_example(
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError`] when directory creation, the change-detection
-/// read, or the atomic write fails.
+/// Returns [`ConductorError`] when directory creation or the atomic write fails.
 pub fn write_env_example_at(
     example_path: &Path,
     registry: &[EnvVarEntry],
@@ -165,19 +164,7 @@ pub fn write_env_example_at(
         })?;
     }
     let content = render_env_example(registry);
-    match fs::read(example_path) {
-        Ok(existing) if existing == content.as_bytes() => return Ok(()),
-        Ok(_) => {}
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(ConductorError::Io {
-                operation: "reading conductor runtime .env.example".to_string(),
-                path: example_path.to_path_buf(),
-                source,
-            });
-        }
-    }
-    mediapm_utils::fs::write_bytes_atomically(example_path, content.as_bytes()).map_err(
+    mediapm_utils::fs::write_bytes_if_changed(example_path, content.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "writing conductor runtime .env.example".to_string(),
             path: example_path.to_path_buf(),
@@ -551,10 +538,7 @@ pub fn write_generated_dotenv(
         }
     }
 
-    if std::fs::read(&generated_path).ok().as_deref() == Some(content.as_bytes()) {
-        return Ok(());
-    }
-    mediapm_utils::fs::write_bytes_atomically(&generated_path, content.as_bytes()).map_err(
+    mediapm_utils::fs::write_bytes_if_changed(&generated_path, content.as_bytes()).map_err(
         |source| ConductorError::Io {
             operation: "writing generated runtime dotenv values".to_string(),
             path: generated_path,

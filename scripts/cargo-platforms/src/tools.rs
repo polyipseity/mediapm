@@ -108,7 +108,7 @@ pub const fn provisioning_command(tool: Tool, manager: PackageManager) -> &'stat
 const TOOLS: [Tool; 4] = [Tool::Zigbuild, Tool::Zig, Tool::Xwin, Tool::Clang];
 
 /// Whether `name` resolves to an executable file in one of `path`'s entries.
-fn executable_in(path: &OsStr, name: &str) -> bool {
+pub(crate) fn executable_in(path: &OsStr, name: &str) -> bool {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(path).any(|dir| is_executable(&dir.join(&file)))
 }

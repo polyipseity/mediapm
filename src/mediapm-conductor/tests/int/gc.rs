@@ -362,8 +362,9 @@ async fn an_unreferenced_instance_is_recoverable_until_its_ttl_passes() {
         BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
         vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload")])],
     );
-    doc.runtime.conductor.instance_ttl_seconds = 86_400;
-    doc.runtime.conductor.maintenance_interval_seconds = 86_400;
+    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(86_400);
+    doc.runtime.conductor.maintenance_interval_seconds =
+        mediapm_utils::value::Resolved::Explicit(86_400);
     write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());
 

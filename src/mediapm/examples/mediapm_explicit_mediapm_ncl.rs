@@ -47,7 +47,12 @@ fn reset_output_root(roots: &ExampleRoots) -> ExampleResult<()> {
 fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
     reset_output_root(roots)?;
     let path = roots.workspace_root.join(DOCUMENT_NAME);
-    save_mediapm_document(&path, &MediaPmDocument::default())?;
+    let document = mediapm::config::versions::explicit_document(
+        &MediaPmDocument::default(),
+        &roots.workspace_root,
+    )
+    .map_err(|e| format!("explicitize default document: {e}"))?;
+    save_mediapm_document(&path, &document)?;
     Ok(fs::read_to_string(path)?)
 }
 

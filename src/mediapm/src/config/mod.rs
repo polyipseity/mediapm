@@ -197,88 +197,95 @@ pub struct PlatformInheritedEnvVars {
 }
 
 /// Resolved runtime path layout (mediapm context defaults).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+///
+/// Each field carries the effective value and its origin (`Default` vs
+/// `Explicit`) so user-document saves can preserve omission.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuntimePathsConfig {
-    #[serde(default)]
-    pub cas_store_dir: PathBuf,
-    #[serde(default)]
-    pub conductor_cache_dir: PathBuf,
-    #[serde(default)]
-    pub conductor_config_file: PathBuf,
-    #[serde(default)]
-    pub conductor_env_example_file: PathBuf,
-    #[serde(default)]
-    pub conductor_env_file: PathBuf,
-    #[serde(default)]
-    pub conductor_gitignore_file: PathBuf,
-    #[serde(default)]
-    pub conductor_provisioned_tools_dir: PathBuf,
-    #[serde(default)]
-    pub conductor_schema_dir: PathBuf,
-    #[serde(default)]
-    pub conductor_state_config_file: PathBuf,
-    #[serde(default)]
-    pub conductor_step_outputs_dir: PathBuf,
-    #[serde(default)]
-    pub mediapm_cache_dir: PathBuf,
-    #[serde(default)]
-    pub mediapm_dir: PathBuf,
-    #[serde(default)]
-    pub mediapm_env_generated_file: PathBuf,
-    #[serde(default)]
-    pub mediapm_generated_conductor_config_file: PathBuf,
-    #[serde(default)]
-    pub mediapm_hierarchy_root_dir: PathBuf,
-    #[serde(default)]
-    pub mediapm_schema_dir: PathBuf,
-    #[serde(default)]
-    pub mediapm_state_config_file: PathBuf,
+    pub cas_store_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_cache_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_config_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_env_example_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_env_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_gitignore_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_provisioned_tools_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_schemas_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_state_config_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub conductor_step_outputs_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_cache_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_env_generated_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_generated_conductor_config_file: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_hierarchy_root_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_schemas_dir: mediapm_utils::Value::Resolved<PathBuf>,
+    pub mediapm_state_config_file: mediapm_utils::Value::Resolved<PathBuf>,
+}
+
+impl Default for RuntimePathsConfig {
+    fn default() -> Self {
+        use mediapm_utils::Value::Resolved;
+        let p = |s: &str| Resolved::Default(PathBuf::from(s));
+        Self {
+            cas_store_dir: p(".mediapm/store"),
+            conductor_cache_dir: p(".mediapm/cache"),
+            conductor_config_file: p("mediapm.conductor.ncl"),
+            conductor_env_example_file: p(".mediapm/.env.example"),
+            conductor_env_file: p(".mediapm/.env"),
+            conductor_gitignore_file: p(".mediapm/.gitignore"),
+            conductor_provisioned_tools_dir: p(".mediapm/tools"),
+            conductor_schemas_dir: p(".mediapm/schemas/conductor"),
+            conductor_state_config_file: p(".mediapm/state.conductor.json"),
+            conductor_step_outputs_dir: p(".mediapm/outputs"),
+            mediapm_cache_dir: p(".mediapm/cache"),
+            mediapm_dir: p(".mediapm"),
+            mediapm_env_generated_file: p(".mediapm/.env.generated"),
+            mediapm_generated_conductor_config_file: p("mediapm.conductor.generated.ncl"),
+            mediapm_hierarchy_root_dir: p("."),
+            mediapm_schemas_dir: p(".mediapm/schemas/mediapm"),
+            mediapm_state_config_file: p(".mediapm/state.json"),
+        }
+    }
 }
 
 /// Resolved auth configuration (`runtime.mediapm.auth` in v18).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
     /// Full path to the versioned credential store.
-    #[serde(default)]
-    pub file: PathBuf,
+    pub file: mediapm_utils::Value::Resolved<PathBuf>,
     /// Refresh an expired login/credential before a credential-using action.
-    #[serde(default = "defaults::default_auth_refresh_expired_login")]
-    pub refresh_expired_login: bool,
+    pub refresh_expired_login: mediapm_utils::Value::Resolved<bool>,
     /// Cache TTL in seconds for any service that caches auth/identity data.
-    #[serde(default = "defaults::default_auth_cache_ttl_seconds")]
-    pub cache_ttl_seconds: u64,
+    pub cache_ttl_seconds: mediapm_utils::Value::Resolved<u64>,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
+        use mediapm_utils::Value::Resolved;
         Self {
-            file: PathBuf::new(),
-            refresh_expired_login: defaults::default_auth_refresh_expired_login(),
-            cache_ttl_seconds: defaults::default_auth_cache_ttl_seconds(),
+            file: Resolved::Default(PathBuf::from(".mediapm/auth.json")),
+            refresh_expired_login: Resolved::Default(defaults::default_auth_refresh_expired_login()),
+            cache_ttl_seconds: Resolved::Default(defaults::default_auth_cache_ttl_seconds()),
         }
     }
 }
 
 /// Mediapm materialization settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct RuntimeMaterializationConfig {
     /// Fallback order for filesystem materialization methods.
-    #[serde(
-        default = "defaults::default_strategy_order",
-        deserialize_with = "deserialize_strategy_order"
-    )]
-    pub strategy_order: Vec<MaterializationMethod>,
+    pub strategy_order: mediapm_utils::Value::Resolved<Vec<MaterializationMethod>>,
     /// Global path sanitization (`"default"` | `false` | object).
-    #[serde(default = "defaults::default_sanitize_paths")]
-    pub sanitize_paths: SanitizePathsConfig,
+    pub sanitize_paths: mediapm_utils::Value::Resolved<SanitizePathsConfig>,
 }
 
 impl Default for RuntimeMaterializationConfig {
     fn default() -> Self {
+        use mediapm_utils::Value::Resolved;
         Self {
-            strategy_order: defaults::default_strategy_order(),
-            sanitize_paths: defaults::default_sanitize_paths(),
+            strategy_order: Resolved::Default(defaults::default_strategy_order()),
+            sanitize_paths: Resolved::Default(defaults::default_sanitize_paths()),
         }
     }
 }
@@ -287,53 +294,43 @@ pub use mediapm_conductor::config::InstanceKeySecretConfig;
 pub type RuntimeStepOutputConfig = mediapm_conductor::config::StepOutputPolicy;
 
 /// Mediapm-owned runtime settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct RuntimeMediapmConfig {
-    #[serde(default = "defaults::default_mediapm_metadata_cache_ttl_seconds")]
-    pub metadata_cache_ttl_seconds: u64,
+    pub metadata_cache_ttl_seconds: mediapm_utils::Value::Resolved<u64>,
 }
 
 impl Default for RuntimeMediapmConfig {
     fn default() -> Self {
-        Self { metadata_cache_ttl_seconds: defaults::default_mediapm_metadata_cache_ttl_seconds() }
+        Self {
+            metadata_cache_ttl_seconds: mediapm_utils::Value::Resolved::Default(
+                defaults::default_mediapm_metadata_cache_ttl_seconds(),
+            ),
+        }
     }
 }
 
 /// Resolved runtime config for mediapm (v18 model).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct MediaRuntimeStorage {
-    #[serde(default)]
     pub paths: RuntimePathsConfig,
-    #[serde(default)]
     pub materialization: RuntimeMaterializationConfig,
-    #[serde(default)]
     pub mediapm: RuntimeMediapmConfig,
-    #[serde(default)]
     pub auth: AuthConfig,
-    #[serde(default)]
     pub cas: mediapm_conductor::config::RuntimeCasConfig,
-    #[serde(default)]
     pub conductor: mediapm_conductor::config::RuntimeConductorConfig,
 
-    #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
     /// Host-fact override for the user cache root directory (CLI/env/test).
     #[doc(hidden)]
-    #[serde(skip)]
     pub user_cache_dir_override: Option<PathBuf>,
     /// Host-fact override for the user config root directory (CLI/env/test).
     #[doc(hidden)]
-    #[serde(skip)]
     pub user_config_dir_override: Option<PathBuf>,
     /// Explicit provisioned-tool TTL override (CLI/env).
     #[doc(hidden)]
-    #[serde(skip)]
     pub provisioned_tool_ttl_override: Option<u64>,
     /// Directory containing per-platform self-binary siblings (test/host fact).
     #[doc(hidden)]
-    #[serde(default, skip)]
     pub self_binary_dir_override: Option<PathBuf>,
 }
 
@@ -341,21 +338,23 @@ impl MediaRuntimeStorage {
     /// Maps the typed verify-on-read policy to CAS trigger strategies.
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
-        self.cas.verify_on_read.to_verify_strategies()
+        self.cas.verify_on_read.value().to_verify_strategies()
     }
 
     /// Full CAS open options derived from merged runtime config.
     #[must_use]
     pub fn cas_open_options(&self) -> mediapm_cas::CasOpenOptions {
         let mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale } =
-            self.cas.verify_on_read;
+            *self.cas.verify_on_read.value();
         let stated =
             mediapm_conductor::config::VerifyOnReadConfig { always, modified, sample, stale };
         mediapm_cas::CasOpenOptions {
             verify_strategies: stated.to_verify_strategies(),
-            cache_ttl: std::time::Duration::from_secs(self.cas.reconstructed_cache_ttl_seconds),
+            cache_ttl: std::time::Duration::from_secs(
+                *self.cas.reconstructed_cache_ttl_seconds.value(),
+            ),
             maintenance_interval: std::time::Duration::from_secs(
-                self.cas.maintenance_interval_seconds,
+                *self.cas.maintenance_interval_seconds.value(),
             ),
             maintenance_cursor_schema_file: None,
         }
@@ -843,7 +842,9 @@ mod tests {
     #[test]
     fn config_to_verify_strategies_disabled_policy_yields_nothing() {
         let mut storage = MediaRuntimeStorage::default();
-        storage.cas.verify_on_read = mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
+        storage.cas.verify_on_read = mediapm_utils::value::Resolved::Explicit(
+            mediapm_conductor::config::VerifyOnReadConfig::DISABLED,
+        );
 
         assert_eq!(storage.to_verify_strategies(), Vec::<VerifyTriggerStrategy>::new());
     }
@@ -920,17 +921,22 @@ mod tests {
     fn cas_open_policy_keeps_strategy_parameters_and_the_ttl() {
         let storage = MediaRuntimeStorage {
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    modified: false,
-                    sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
-                    stale: Some(mediapm_conductor::config::StaleVerifyConfig {
-                        timeout_seconds: 42,
-                    }),
-                },
-                maintenance_interval_seconds:
+                verify_on_read: mediapm_utils::value::Resolved::Explicit(
+                    mediapm_conductor::config::VerifyOnReadConfig {
+                        always: true,
+                        modified: false,
+                        sample: Some(mediapm_conductor::config::SampleVerifyConfig {
+                            denominator: 7,
+                        }),
+                        stale: Some(mediapm_conductor::config::StaleVerifyConfig {
+                            timeout_seconds: 42,
+                        }),
+                    },
+                ),
+                maintenance_interval_seconds: mediapm_utils::value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-                reconstructed_cache_ttl_seconds: 123,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::value::Resolved::Explicit(123),
             },
             ..MediaRuntimeStorage::default()
         };

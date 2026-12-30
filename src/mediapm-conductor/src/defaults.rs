@@ -17,7 +17,7 @@ pub const DEFAULT_CAS_STORE_DIR_NAME: &str = "store";
 pub const DEFAULT_CONDUCTOR_TMP_DIR_NAME: &str = "tmp";
 
 /// Default schema export directory inside `conductor_dir`.
-pub const DEFAULT_CONDUCTOR_SCHEMA_DIR_NAME: &str = "schemas";
+pub const DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME: &str = "schemas";
 
 /// Default tools materialization directory inside `conductor_dir`.
 pub const DEFAULT_CONDUCTOR_TOOLS_DIR_NAME: &str = "tools";

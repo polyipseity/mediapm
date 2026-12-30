@@ -125,7 +125,7 @@ pub(crate) fn load_cursor(path: &Path) -> Option<MaintenanceCursor> {
     Some(cursor)
 }
 
-/// Publishes the cursor atomically under the runtime gate.
+/// Publishes the cursor atomically under the runtime gate when the bytes change.
 ///
 /// The gate is the same lease the state save takes: cursor writes are
 /// serialized with the state save, and once shutdown closes the gate they are
@@ -143,13 +143,7 @@ pub(crate) async fn save_cursor(
     cursor.schema = schema_ref;
     let bytes = serde_json::to_vec_pretty(&cursor).map_err(io::Error::other)?;
     let target = path.to_path_buf();
-    gate.run(move || {
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        mediapm_utils::fs::write_bytes_atomically(&target, &bytes)
-    })
-    .await
+    gate.run(move || mediapm_utils::fs::write_bytes_if_changed(&target, &bytes)).await
 }
 
 /// Removes the cursor after a completed pass.
@@ -285,7 +279,7 @@ mod tests {
         let path = cursor_path(dir.path());
         let gate = Arc::new(DirGate::new());
         let schema_ref =
-            Some("../../config/conductor/conductor-maintenance/v1.schema.json".to_owned());
+            Some("../../schemas/conductor/conductor-maintenance/v1.schema.json".to_owned());
 
         save_cursor(
             &path,
@@ -298,12 +292,47 @@ mod tests {
 
         let bytes = std::fs::read(&path).expect("read cursor");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(value["$schema"], "../../config/conductor/conductor-maintenance/v1.schema.json");
+        assert_eq!(
+            value["$schema"],
+            "../../schemas/conductor/conductor-maintenance/v1.schema.json"
+        );
         assert_eq!(value["version"], 1);
 
         let loaded = load_cursor(&path).expect("load cursor");
         assert_eq!(loaded.schema, schema_ref);
         assert_eq!(loaded.phase, MaintenancePhase::Instances);
         assert_eq!(loaded.after.as_deref(), Some("k"));
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_cursor_save_keeps_mtime_and_inode() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = cursor_path(dir.path());
+        let gate = Arc::new(DirGate::new());
+        let cursor = MaintenanceCursor::new(MaintenancePhase::Orphans, "ab".into());
+
+        save_cursor(&path, &gate, &cursor, None).await.expect("save cursor");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open for mtime")
+            .set_modified(old)
+            .expect("set old mtime");
+        let before = std::fs::metadata(&path).expect("metadata");
+        let mtime = before.modified().expect("mtime");
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&before);
+
+        save_cursor(&path, &gate, &cursor, None).await.expect("save unchanged cursor");
+
+        let after = std::fs::metadata(&path).expect("metadata after");
+        assert_eq!(after.modified().expect("mtime"), mtime, "unchanged cursor must keep mtime");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&after),
+            inode,
+            "unchanged cursor must keep inode"
+        );
     }
 }

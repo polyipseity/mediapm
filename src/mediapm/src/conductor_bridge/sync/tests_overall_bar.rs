@@ -396,7 +396,7 @@ async fn reconcile_desired_tools_finish_prune_bar_red_when_tail_fails() {
             content_map,
             // `in_place` staging requires a payload root the seeded spec does
             // not have; the candidate is pruned either way.
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -776,7 +776,9 @@ impl BlockedTailSync {
             name: "user_script".to_string(),
             runtime: ToolRuntime {
                 content_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()

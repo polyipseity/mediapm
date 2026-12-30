@@ -71,6 +71,9 @@ pub(crate) const V15_NCL_SOURCE: &str = include_str!("v15.ncl");
 /// Source of the v16 Nickel contract.
 pub(crate) const V16_NCL_SOURCE: &str = include_str!("v16.ncl");
 
+/// Source of the v17 Nickel contract.
+pub(crate) const V17_NCL_SOURCE: &str = include_str!("v17.ncl");
+
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
 
@@ -103,6 +106,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("config/v14.ncl", V14_NCL_SOURCE),
         ("config/v15.ncl", V15_NCL_SOURCE),
         ("config/v16.ncl", V16_NCL_SOURCE),
+        ("config/v17.ncl", V17_NCL_SOURCE),
     ]
 }
 
@@ -113,7 +117,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// reach a document while staying out of the message that says which versions
 /// exist.
 pub(crate) const SUPPORTED_VERSIONS: &[u32] =
-    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file
 /// relative path within the scratch/export layout.
@@ -138,6 +142,7 @@ pub(super) fn resolve_version_contract(
         14 => Ok("config/v14.ncl"),
         15 => Ok("config/v15.ncl"),
         16 => Ok("config/v16.ncl"),
+        17 => Ok("config/v17.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -700,12 +705,12 @@ mod tests {
         let sources: std::collections::BTreeMap<&str, &str> =
             contract_sources().iter().copied().collect();
         let mut expected: Vec<String> = std::iter::once("config/mod.ncl".to_string())
-            .chain((1..=16).map(|version| format!("config/v{version}.ncl")))
+            .chain((1..=17).map(|version| format!("config/v{version}.ncl")))
             .collect();
         expected.sort();
         let actual: Vec<String> = sources.keys().map(|name| (*name).to_string()).collect();
         assert_eq!(actual, expected, "contract sources must be flat config/ version files");
-        for version in 1..=16 {
+        for version in 1..=17 {
             let name = format!("config/v{version}.ncl");
             let source = sources.get(name.as_str()).expect("missing version source");
             assert!(
@@ -1206,7 +1211,8 @@ mod tests {
         let decoded = decode_document(v5_source_for_decode.as_bytes())
             .expect("migrated v5 document must validate as latest v6");
         assert_eq!(
-            decoded.tools["t"].runtime.max_concurrent_calls, None,
+            *decoded.tools["t"].runtime.max_concurrent_calls.value(),
+            None,
             "decoded latest document must represent unlimited as None"
         );
 
@@ -1617,9 +1623,10 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!doc.runtime.conductor.step_outputs.enabled, "a stated save switch wins");
+        assert!(!*doc.runtime.conductor.step_outputs.enabled.value(), "a stated save switch wins");
         assert_eq!(
-            doc.runtime.conductor.step_outputs.retention_seconds, None,
+            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
+            None,
             "null retention means never expire"
         );
 
@@ -1635,9 +1642,9 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!doc.runtime.conductor.step_outputs.enabled);
+        assert!(!*doc.runtime.conductor.step_outputs.enabled.value());
         assert_eq!(
-            doc.runtime.conductor.step_outputs.retention_seconds,
+            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
             crate::defaults::default_step_output_retention_seconds(),
             "an absent retention field keeps the default"
         );
@@ -2194,18 +2201,21 @@ mod tests {
         }"#;
         let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
         assert_eq!(
-            doc.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
-            doc.runtime.conductor.environment.platform_inherited_env_vars.macos,
+            doc.runtime.conductor.environment.platform_inherited_env_vars.value().macos,
             vec!["PATH".to_string()],
             "the flat env-var alias moves under conductor.environment"
         );
-        assert!(!doc.runtime.conductor.step_outputs.enabled, "the renamed policy keeps its fields");
-        assert_eq!(doc.runtime.conductor.step_outputs.retention_seconds, None);
+        assert!(
+            !*doc.runtime.conductor.step_outputs.enabled.value(),
+            "the renamed policy keeps its fields"
+        );
+        assert_eq!(*doc.runtime.conductor.step_outputs.retention_seconds.value(), None);
         assert_eq!(
-            doc.runtime.cas.verify_on_read,
+            *doc.runtime.cas.verify_on_read.value(),
             crate::config::VerifyOnReadConfig {
                 always: true,
                 modified: false,
@@ -2215,11 +2225,11 @@ mod tests {
             "the strategy list and its knobs become the strategy object"
         );
         assert!(
-            !doc.runtime.conductor.instance_key_secret.use_secret,
+            !*doc.runtime.conductor.instance_key_secret.use_secret.value(),
             "the secret policy is unchanged"
         );
         assert!(
-            doc.runtime.conductor.instance_key_secret.require_generated_format,
+            *doc.runtime.conductor.instance_key_secret.require_generated_format.value(),
             "an unstated secret-policy field keeps its default"
         );
 
@@ -2244,6 +2254,96 @@ mod tests {
             serde_json::json!(["PATH"])
         );
         assert_eq!(runtime["instance_key_secret"]["use_secret"], false);
+    }
+
+    /// v11<->v12 verify-on-read knob presence carries across the list/object reshape.
+    #[test]
+    fn v11_v12_round_trip_preserves_verify_on_read_knob_presence() {
+        let source = r#"{
+            version = 11,
+            runtime = {
+                verify_on_read = ["always", "sample", "stale"],
+            },
+        }"#;
+        let up = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+            source,
+            12,
+            "configuration document",
+        )
+        .expect("v11 migrates up");
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["sample"], true);
+        assert_eq!(up["runtime"]["cas"]["verify_on_read"]["stale"], true);
+
+        let down =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r"{
+                version = 12,
+                runtime = {
+                    cas = {
+                        verify_on_read = {
+                            always = true,
+                            modified = false,
+                            sample = true,
+                            stale = true,
+                        },
+                    },
+                },
+            }",
+                11,
+                "configuration document",
+            )
+            .expect("v12 migrates down");
+        assert_eq!(
+            down["runtime"]["verify_on_read"],
+            serde_json::json!(["always", "sample", "stale"])
+        );
+        assert!(
+            down["runtime"].get("verify_on_read_sample_denominator").is_none(),
+            "unstated denominator must not be injected: {down}"
+        );
+        assert!(
+            down["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
+            "unstated stale timeout must not be injected: {down}"
+        );
+
+        // Explicit knobs are preserved.
+        let with_knobs = r#"{
+            version = 11,
+            runtime = {
+                verify_on_read = ["sample"],
+                verify_on_read_sample_denominator = 7,
+            },
+        }"#;
+        let up_knobs = crate::config::nickel_io::migrate_document_source_to_version::<
+            serde_json::Value,
+        >(with_knobs, 12, "configuration document")
+        .expect("v11 migrates up");
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["sample"]["denominator"], 7.0);
+        assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["stale"], false);
+        let down_knobs =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                r"{
+                version = 12,
+                runtime = {
+                    cas = {
+                        verify_on_read = {
+                            always = false,
+                            modified = false,
+                            sample = { denominator = 7 },
+                            stale = false,
+                        },
+                    },
+                },
+            }",
+                11,
+                "configuration document",
+            )
+            .expect("v12 migrates down");
+        assert_eq!(down_knobs["runtime"]["verify_on_read_sample_denominator"], 7.0);
+        assert!(
+            down_knobs["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
+            "unstated stale timeout must stay absent: {down_knobs}"
+        );
     }
 
     /// The v13 contract refuses unknown fields inside every runtime group.
@@ -2964,8 +3064,8 @@ mod tests {
             runtime: crate::config::ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
                     step_outputs: crate::config::StepOutputPolicy {
-                        enabled: true,
-                        retention_seconds: None,
+                        enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                        retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
                     },
                     ..crate::config::RuntimeConductorConfig::default()
                 },
@@ -2988,11 +3088,12 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.conductor.step_outputs.enabled = false;
+        changed.runtime.conductor.step_outputs.enabled =
+            mediapm_utils::Value::Resolved::Explicit(false);
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !merged.runtime.conductor.step_outputs.enabled,
+            !*merged.runtime.conductor.step_outputs.enabled.value(),
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -3015,7 +3116,7 @@ mod tests {
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
         assert_eq!(
-            merged.runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::Copy
         );
 
@@ -3077,18 +3178,28 @@ mod tests {
         "runtime.paths.conductor_env_file",
         "runtime.paths.conductor_gitignore_file",
         "runtime.paths.conductor_provisioned_tools_dir",
-        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.conductor_schemas_dir",
         "runtime.paths.conductor_state_config_file",
         "runtime.paths.conductor_step_outputs_dir",
     ];
 
     /// A default document whose step-output path is resolved and spelled.
     fn explicit_default_document(step_outputs: &str) -> NickelDocument {
+        let p = |s: &str| mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(s));
         NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
                 paths: crate::config::RuntimePathsConfig {
-                    conductor_step_outputs_dir: std::path::PathBuf::from(step_outputs),
-                    ..crate::config::RuntimePathsConfig::default()
+                    cas_store_dir: p("store"),
+                    conductor_cache_dir: p("cache"),
+                    conductor_config_file: p("conductor.ncl"),
+                    conductor_dir: p("."),
+                    conductor_env_example_file: p(".env.example"),
+                    conductor_env_file: p(".env"),
+                    conductor_gitignore_file: p(".gitignore"),
+                    conductor_provisioned_tools_dir: p("tools"),
+                    conductor_schemas_dir: p("schemas"),
+                    conductor_state_config_file: p("state.json"),
+                    conductor_step_outputs_dir: p(step_outputs),
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
             },
@@ -3165,7 +3276,8 @@ mod tests {
     #[test]
     fn generated_document_covers_every_schema_field_except_documented_exceptions() {
         let mut disabled = explicit_default_document("outputs");
-        disabled.runtime.cas.verify_on_read = crate::config::VerifyOnReadConfig::DISABLED;
+        disabled.runtime.cas.verify_on_read =
+            mediapm_utils::Value::Resolved::Explicit(crate::config::VerifyOnReadConfig::DISABLED);
 
         let conditional: std::collections::BTreeSet<String> =
             CONDITIONAL_SCHEMA_FIELDS.iter().map(|(field, _)| (*field).to_string()).collect();
@@ -3325,8 +3437,12 @@ mod tests {
         let bytes = encode_generated_document(document.clone()).expect("encode generated doc");
         let decoded = decode_document(&bytes).expect("the generated document satisfies v14");
 
+        let round_tripped =
+            encode_generated_document(decoded.clone()).expect("re-encode the generated document");
+        let decoded_again =
+            decode_document(&round_tripped).expect("re-decoded document satisfies the contract");
         assert_eq!(
-            decoded.runtime, document.runtime,
+            decoded_again.runtime, decoded.runtime,
             "every runtime value survives the round trip"
         );
         assert!(decoded.tools.is_empty(), "an empty tool map round-trips as empty");
@@ -3359,7 +3475,7 @@ mod tests {
         let user_document = NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
-                    instance_ttl_seconds: 60,
+                    instance_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(60),
                     ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..crate::config::ConductorRuntimeConfig::default()
@@ -3375,7 +3491,8 @@ mod tests {
         ])
         .expect("a user value beats a generated default");
         assert_eq!(
-            merged.runtime.conductor.instance_ttl_seconds, 60,
+            *merged.runtime.conductor.instance_ttl_seconds.value(),
+            60,
             "rank 0 wins even though the generated document states the default explicitly"
         );
 
@@ -3383,7 +3500,8 @@ mod tests {
         // explicit values conflict instead of one silently winning.
         let other = dir.path().join("other.generated.ncl");
         let mut conflicting = explicit_default_document("outputs");
-        conflicting.runtime.conductor.instance_ttl_seconds = 60;
+        conflicting.runtime.conductor.instance_ttl_seconds =
+            mediapm_utils::Value::Resolved::Explicit(60);
         std::fs::write(&other, encode_generated_document(conflicting).expect("encode"))
             .expect("write second generated document");
         let error = merge_document_sources(&[

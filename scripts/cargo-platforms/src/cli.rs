@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand};
     name = "cargo-platforms",
     bin_name = "cargo platforms",
     version,
-    about = "Report and build the mediapm self-binary platform matrix."
+    about = "Report, build, provision, and verify the mediapm self-binary platform matrix."
 )]
 pub struct Cli {
     /// The subcommand to run.
@@ -20,13 +20,17 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The two things this tool can do.
+/// The things this tool can do.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Report each matrix platform's staged binary and build toolchain.
     Status(StatusArgs),
     /// Build the mediapm binary for each platform and stage its sibling name.
     Build(BuildArgs),
+    /// Install the host prerequisites needed by CI.
+    Provision(ProvisionArgs),
+    /// Verify the staged release bundle and write checksums.
+    Verify(VerifyArgs),
 }
 
 /// Arguments of `cargo platforms status`.
@@ -53,6 +57,18 @@ pub struct BuildArgs {
     /// Build without copying each result to its sibling name.
     #[arg(long)]
     pub no_stage: bool,
+}
+
+/// Arguments of `cargo platforms provision`.
+#[derive(Debug, Args)]
+pub struct ProvisionArgs {}
+
+/// Arguments of `cargo platforms verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// Cargo profile whose staged bundle directory is verified.
+    #[arg(long, default_value = "release", value_name = "NAME")]
+    pub profile: String,
 }
 
 #[cfg(test)]
@@ -107,5 +123,32 @@ mod tests {
         assert_eq!(args.profile, "debug");
         assert_eq!(args.targets, ["linux", "windows"]);
         assert!(args.no_stage);
+    }
+
+    #[test]
+    fn provision_accepts_no_arguments() {
+        let cli = Cli::try_parse_from(["cargo-platforms", "provision"]).expect("parses");
+        assert!(matches!(cli.command, Command::Provision(_)));
+    }
+
+    #[test]
+    fn verify_defaults_to_the_release_profile() {
+        let Cli { command: Command::Verify(args) } =
+            Cli::try_parse_from(["cargo-platforms", "verify"]).expect("parses")
+        else {
+            panic!("verify subcommand");
+        };
+        assert_eq!(args.profile, "release");
+    }
+
+    #[test]
+    fn verify_accepts_an_explicit_profile() {
+        let Cli { command: Command::Verify(args) } =
+            Cli::try_parse_from(["cargo-platforms", "verify", "--profile", "debug"])
+                .expect("parses")
+        else {
+            panic!("verify subcommand");
+        };
+        assert_eq!(args.profile, "debug");
     }
 }

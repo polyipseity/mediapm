@@ -24,8 +24,8 @@ fn parse_document(source: &str) -> Result<MediaPmDocument, mediapm::MediaPmError
 #[test]
 fn mediapm_v6_secret_policy_defaults_are_true() {
     let doc = parse_document("{}").expect("parse document");
-    assert!(doc.runtime.conductor.instance_key_secret.use_secret);
-    assert!(doc.runtime.conductor.instance_key_secret.require_generated_format);
+    assert!(*doc.runtime.conductor.instance_key_secret.use_secret.value());
+    assert!(*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
 }
 
 /// Both policy booleans survive a strict v6 document as written.
@@ -38,8 +38,8 @@ fn mediapm_v6_secret_policy_false_survives_load() {
         }",
     )
     .expect("parse v6 document");
-    assert!(!doc.runtime.conductor.instance_key_secret.use_secret);
-    assert!(!doc.runtime.conductor.instance_key_secret.require_generated_format);
+    assert!(!*doc.runtime.conductor.instance_key_secret.use_secret.value());
+    assert!(!*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
 }
 
 /// The v6 boundary is closed: a misspelt policy field is an error, not a field
@@ -69,13 +69,13 @@ fn mediapm_v5_document_migrates_to_active_with_secret_defaults() {
     )
     .expect("v5 document migrates");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
-    assert!(doc.runtime.conductor.instance_key_secret.use_secret);
-    assert!(doc.runtime.conductor.instance_key_secret.require_generated_format);
+    assert!(*doc.runtime.conductor.instance_key_secret.use_secret.value());
+    assert!(*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
     let resolved = resolve_runtime_storage(
         &doc.runtime,
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
-    assert_eq!(resolved.conductor.instance_ttl_seconds, 17);
+    assert_eq!(*resolved.conductor.instance_ttl_seconds.value(), 17);
 }
 
 /// The reverse edge drops the v6-only policy record and restores the v5 marker.
@@ -107,8 +107,8 @@ fn mediapm_v6_contract_rejects_non_boolean_secret_policy() {
 #[test]
 fn mediapm_runtime_boundary_spells_out_secret_policy() {
     let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    assert!(boundary.conductor.instance_key_secret.use_secret);
-    assert!(boundary.conductor.instance_key_secret.require_generated_format);
+    assert!(*boundary.conductor.instance_key_secret.use_secret.value());
+    assert!(*boundary.conductor.instance_key_secret.require_generated_format.value());
 }
 
 /// The resolved model mirrors the boundary and its defaults.
@@ -119,8 +119,8 @@ fn mediapm_v6_secret_policy_resolves_into_runtime_storage() {
         &doc.runtime,
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
-    assert!(resolved.conductor.instance_key_secret.use_secret);
-    assert!(resolved.conductor.instance_key_secret.require_generated_format);
+    assert!(*resolved.conductor.instance_key_secret.use_secret.value());
+    assert!(*resolved.conductor.instance_key_secret.require_generated_format.value());
 }
 
 /// A service override cannot widen what the document restricts: a `false`
@@ -130,8 +130,8 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
     let off = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: false,
-                require_generated_format: true,
+                use_secret: mediapm_utils::value::Resolved::Explicit(false),
+                require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
             },
             ..Default::default()
         },
@@ -139,11 +139,11 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
     };
     let on = MediaRuntimeStorage::default();
     let merged = merge_runtime_storage(&off, &on);
-    assert!(!merged.conductor.instance_key_secret.use_secret);
-    assert!(merged.conductor.instance_key_secret.require_generated_format);
+    assert!(!*merged.conductor.instance_key_secret.use_secret.value());
+    assert!(*merged.conductor.instance_key_secret.require_generated_format.value());
 
     let merged_reverse = merge_runtime_storage(&on, &off);
-    assert!(!merged_reverse.conductor.instance_key_secret.use_secret);
+    assert!(!*merged_reverse.conductor.instance_key_secret.use_secret.value());
 }
 
 /// The provisioned-tool TTL precedence is document < env/CLI override, and
@@ -155,7 +155,7 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
     let document = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
-                ttl_seconds: 3_600,
+                ttl_seconds: mediapm_utils::value::Resolved::Explicit(3_600),
                 ..Default::default()
             },
             ..Default::default()
@@ -165,7 +165,8 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
 
     let no_override = merge_runtime_storage(&document, &MediaRuntimeStorage::default());
     assert_eq!(
-        no_override.conductor.provisioned_tools.ttl_seconds, 3_600,
+        *no_override.conductor.provisioned_tools.ttl_seconds.value(),
+        3_600,
         "the document's value applies when nothing overrides it"
     );
 
@@ -175,10 +176,11 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
             ..MediaRuntimeStorage::default()
         };
         assert_eq!(
-            merge_runtime_storage(&document, &override_value)
+            *merge_runtime_storage(&document, &override_value)
                 .conductor
                 .provisioned_tools
-                .ttl_seconds,
+                .ttl_seconds
+                .value(),
             stated,
             "an explicit {stated} wins over the document's 3600"
         );
@@ -192,11 +194,15 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
 fn document_values_survive_an_empty_override() {
     let document = MediaRuntimeStorage {
         paths: mediapm::config::RuntimePathsConfig {
-            mediapm_state_config_file: PathBuf::from("state/custom.json"),
+            mediapm_state_config_file: mediapm_utils::value::Resolved::Explicit(PathBuf::from(
+                "state/custom.json",
+            )),
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm::config::SanitizePathsConfig::Disabled,
+            sanitize_paths: mediapm_utils::value::Resolved::Explicit(
+                mediapm::config::SanitizePathsConfig::Disabled,
+            ),
             ..Default::default()
         },
         ..MediaRuntimeStorage::default()
@@ -204,24 +210,28 @@ fn document_values_survive_an_empty_override() {
 
     let merged = merge_runtime_storage(&document, &MediaRuntimeStorage::default());
     assert_eq!(
-        merged.paths.mediapm_state_config_file,
-        PathBuf::from("state/custom.json"),
+        merged.paths.mediapm_state_config_file.value(),
+        &PathBuf::from("state/custom.json"),
         "an unset override must not blank the document's state path"
     );
     assert_eq!(
-        merged.materialization.sanitize_paths,
-        mediapm::config::SanitizePathsConfig::Disabled,
+        merged.materialization.sanitize_paths.value(),
+        &mediapm::config::SanitizePathsConfig::Disabled,
         "an unset override must not drop the document's sanitization policy"
     );
 
     let override_value = MediaRuntimeStorage {
         paths: mediapm::config::RuntimePathsConfig {
-            mediapm_state_config_file: PathBuf::from("cli/state.json"),
+            mediapm_state_config_file: mediapm_utils::value::Resolved::Explicit(PathBuf::from(
+                "cli/state.json",
+            )),
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm::config::SanitizePathsConfig::Custom(
-                std::collections::BTreeMap::from([('/', '_')]),
+            sanitize_paths: mediapm_utils::value::Resolved::Explicit(
+                mediapm::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
+                    '/', '_',
+                )])),
             ),
             ..Default::default()
         },
@@ -229,13 +239,13 @@ fn document_values_survive_an_empty_override() {
     };
     let merged = merge_runtime_storage(&document, &override_value);
     assert_eq!(
-        merged.paths.mediapm_state_config_file,
-        PathBuf::from("cli/state.json"),
+        merged.paths.mediapm_state_config_file.value(),
+        &PathBuf::from("cli/state.json"),
         "a stated override still wins"
     );
     assert_eq!(
-        merged.materialization.sanitize_paths,
-        mediapm::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
+        merged.materialization.sanitize_paths.value(),
+        &mediapm::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
             '/', '_',
         )])),
         "a stated sanitization override still wins"

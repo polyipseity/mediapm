@@ -457,25 +457,30 @@ async fn main_cli() -> anyhow::Result<()> {
     // resolved model is built directly. Every knob the CLI does not expose
     // keeps its `Default` value, which is exactly what resolving a boundary
     // block with only these fields set would have produced.
+    let cli_path = |value: Option<PathBuf>| -> mediapm_utils::Value::Resolved<PathBuf> {
+        match value {
+            Some(path) => mediapm_utils::Value::Resolved::Explicit(path),
+            None => mediapm_utils::Value::Resolved::Default(PathBuf::new()),
+        }
+    };
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
-            mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
-            mediapm_hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
-            mediapm_state_config_file: cli.media_state_config.clone().unwrap_or_default(),
-            mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
-            conductor_config_file: cli.conductor_config.clone().unwrap_or_default(),
-            mediapm_generated_conductor_config_file: cli
-                .conductor_generated_config
-                .clone()
-                .unwrap_or_default(),
-            conductor_state_config_file: cli.conductor_state_config.clone().unwrap_or_default(),
-            conductor_schema_dir: PathBuf::new(),
-            conductor_env_file: cli.env_file.clone().unwrap_or_default(),
-            mediapm_env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
+            mediapm_dir: cli_path(cli_mediapm_dir.clone()),
+            mediapm_hierarchy_root_dir: cli_path(cli.hierarchy_root_dir.clone()),
+            mediapm_state_config_file: cli_path(cli.media_state_config.clone()),
+            mediapm_schemas_dir: cli_path(cli.mediapm_schemas_dir.clone()),
+            conductor_config_file: cli_path(cli.conductor_config.clone()),
+            mediapm_generated_conductor_config_file: cli_path(
+                cli.conductor_generated_config.clone(),
+            ),
+            conductor_state_config_file: cli_path(cli.conductor_state_config.clone()),
+            conductor_schemas_dir: mediapm_utils::Value::Resolved::Default(PathBuf::new()),
+            conductor_env_file: cli_path(cli.env_file.clone()),
+            mediapm_env_generated_file: cli_path(cli.env_generated_file.clone()),
             ..RuntimePathsConfig::default()
         },
         auth: mediapm::config::AuthConfig {
-            file: cli.auth_file.clone().unwrap_or_default(),
+            file: cli_path(cli.auth_file.clone()),
             ..Default::default()
         },
         materialization: RuntimeMaterializationConfig::default(),
@@ -510,11 +515,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
                 let diagnostic_sink = mediapm_utils::report::StderrDiagnosticSink;
                 let summary = service.sync_library_with_options(options).await?;
-                mediapm::output::print_sync_summary(&summary, &diagnostic_sink);
                 let status = match sync_exit_status(&summary) {
                     None => None,
-                    // The `Δ` lines above are the warning, so only the status is
-                    // left to add.
                     Some(EXIT_WARNING) => Some(EXIT_WARNING),
                     Some(status) => {
                         mediapm_utils::report::DiagnosticSink::emit_error(
@@ -855,7 +857,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 let paths = ensure_global_directory_layout_with_overrides(
                     cli_user_cache_dir.as_deref(),
                     cli.user_config_dir.as_deref(),
-                )?;
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 print_result(
                     StatusIcon::Success,
                     "global dir initialized",
@@ -936,7 +939,8 @@ async fn main_cli() -> anyhow::Result<()> {
                     global_tool_cache_clear(
                         cli_user_cache_dir.as_deref(),
                         cli.user_config_dir.as_deref(),
-                    )?;
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                     print_result(StatusIcon::Success, "tool cache cleared", &[], None);
                     Ok(())
                 }
@@ -968,12 +972,20 @@ async fn main_cli() -> anyhow::Result<()> {
                     },
                     |doc| {
                         (
-                            doc.runtime.mediapm.auth.refresh_expired_login.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_refresh_expired_login,
-                            ),
-                            doc.runtime.mediapm.auth.cache_ttl_seconds.unwrap_or_else(
-                                mediapm::config::defaults::default_auth_cache_ttl_seconds,
-                            ),
+                            doc.runtime
+                                .mediapm
+                                .auth
+                                .refresh_expired_login
+                                .resolve(
+                                    mediapm::config::defaults::default_auth_refresh_expired_login,
+                                )
+                                .into_value(),
+                            doc.runtime
+                                .mediapm
+                                .auth
+                                .cache_ttl_seconds
+                                .resolve(mediapm::config::defaults::default_auth_cache_ttl_seconds)
+                                .into_value(),
                         )
                     },
                 );
@@ -1066,6 +1078,7 @@ fn ensure_auth_global_layout(
         user_cache_dir_override,
         user_config_dir_override,
     )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Resolves the user-scope cache timings and maps them onto the cache policy.
@@ -1086,7 +1099,8 @@ fn resolve_cache_ttls(
     let paths = mediapm::ensure_global_directory_layout_with_overrides(
         user_cache_dir_override,
         user_config_dir_override,
-    )?;
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     let document = mediapm::config::user_config::load_user_config_at(&paths.user_config_file())?;
     Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
@@ -1112,6 +1126,7 @@ fn sync_library_options(
         steps: sync_steps(&args.only),
         phase_timeouts: mediapm::SyncPhaseTimeouts::default(),
         diagnostic_sink: Some(std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink)),
+        summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
     }
 }
 
@@ -1606,8 +1621,8 @@ fn inject_conductor_passthrough_defaults(
     append_passthrough_option_if_missing(
         &mut injected,
         args,
-        "--conductor-schema-dir",
-        effective_paths.conductor_schema_dir.to_string_lossy().to_string(),
+        "--conductor-schemas-dir",
+        effective_paths.conductor_schemas_dir.to_string_lossy().to_string(),
     );
     append_passthrough_option_if_missing(
         &mut injected,
@@ -2352,7 +2367,9 @@ mod tests {
 
         let runtime_root_rt = super::MediaRuntimeStorage {
             paths: super::RuntimePathsConfig {
-                mediapm_dir: PathBuf::from("custom-runtime"),
+                mediapm_dir: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
+                    "custom-runtime",
+                )),
                 ..Default::default()
             },
             ..Default::default()
@@ -2372,7 +2389,9 @@ mod tests {
 
         let explicit_rt = super::MediaRuntimeStorage {
             auth: mediapm::config::AuthConfig {
-                file: PathBuf::from("credentials/custom.auth.json"),
+                file: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
+                    "credentials/custom.auth.json",
+                )),
                 ..Default::default()
             },
             ..Default::default()

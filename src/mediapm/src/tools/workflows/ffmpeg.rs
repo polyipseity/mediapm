@@ -882,9 +882,9 @@ mod tests {
             FfmpegSlotLimits { max_input_slots: 2, max_output_slots: 2 },
         )
         .runtime();
-        assert_eq!(runtime.max_concurrent_calls, None);
+        assert_eq!(*runtime.max_concurrent_calls.value(), None);
         assert_eq!(
-            runtime.max_retries,
+            *runtime.max_retries.value(),
             mediapm_conductor::config::DEFAULT_TOOL_MAX_RETRIES,
             "ffmpeg inherits the default retry count"
         );

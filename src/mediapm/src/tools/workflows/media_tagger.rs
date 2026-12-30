@@ -700,7 +700,7 @@ pub(crate) fn build_media_tagger_spec(
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
             pure: Some(false),
-            max_concurrent_calls: Some(1),
+            max_concurrent_calls: mediapm_utils::Value::Resolved::Explicit(Some(1)),
             content_map,
             inherited_env_vars: vec![
                 "MEDIAPM_TAGGER_CACHE_DIR".to_string(),
@@ -724,12 +724,12 @@ mod tests {
     fn media_tagger_caps_concurrency_and_inherits_the_retry_default() {
         let runtime = build_media_tagger_spec(BTreeMap::new(), &BTreeMap::new()).runtime();
         assert_eq!(
-            runtime.max_concurrent_calls,
+            *runtime.max_concurrent_calls.value(),
             Some(1),
             "media-tagger must run one instance at a time, because it writes shared AcoustID state"
         );
         assert_eq!(
-            runtime.max_retries,
+            *runtime.max_retries.value(),
             mediapm_conductor::config::DEFAULT_TOOL_MAX_RETRIES,
             "media-tagger must inherit the document default rather than restating one"
         );
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
         assert_eq!(runtime.pure, Some(false), "tagging reaches the network, so the step is impure");
         assert_eq!(
-            runtime.max_concurrent_calls,
+            *runtime.max_concurrent_calls.value(),
             Some(1),
             "one concurrent call by default (R49): the on-disk cache is single-writer"
         );

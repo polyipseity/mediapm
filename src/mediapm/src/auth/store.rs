@@ -227,11 +227,13 @@ impl fmt::Debug for AcoustIdCredential {
 
 /// Writes an auth file atomically with mode `0600` on Unix.
 ///
-/// The serialized bytes go to `path.with_extension("json.tmp")` first; on
-/// Unix that file is restricted to mode `0600` before any bytes are written,
-/// including when it already exists, then chmodded, then renamed over `path`,
-/// and the mode is reasserted on the destination. A failed write, chmod, or
-/// rename removes the temporary sibling so a retry starts clean.
+/// When the bytes are already identical, the file is left untouched and its
+/// permissions are reasserted on Unix. Otherwise the serialized bytes go to
+/// `path.with_extension("json.tmp")` first; on Unix that file is restricted to
+/// mode `0600` before any bytes are written, including when it already exists,
+/// then chmodded, then renamed over `path`, and the mode is reasserted on the
+/// destination. A failed write, chmod, or rename removes the temporary sibling so
+/// a retry starts clean.
 ///
 /// # Errors
 ///
@@ -273,6 +275,14 @@ pub fn save_auth_file_with_schema(
             .map_err(|source| AuthError::CreateDir { path: parent.to_path_buf(), source })?;
     }
     let bytes = versions::encode(auth, schema_ref)?;
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        #[cfg(unix)]
+        {
+            restrict_permissions(path)
+                .map_err(|source| AuthError::Write { path: path.to_path_buf(), source })?;
+        }
+        return Ok(());
+    }
     let tmp_path = path.with_extension("json.tmp");
     if let Err(source) = write_auth_bytes(&tmp_path, &bytes) {
         let _ = std::fs::remove_file(&tmp_path);
@@ -604,5 +614,50 @@ mod tests {
         let path = dir.path().join("auth.json");
         let error = remove_service(&path, "lastfm").expect_err("unknown service must fail");
         assert!(matches!(error, super::AuthError::Service(_)), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_auth_save_preserves_mtime_inode_and_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let auth = AuthFile {
+            services: AuthServices {
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "k".to_owned(),
+                    user_api_key: "u".to_owned(),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        save_auth_file(&path, &auth).expect("seed");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open for mtime")
+            .set_modified(old)
+            .expect("set old mtime");
+        let before = std::fs::metadata(&path).expect("metadata");
+        let inode = before.ino();
+        let mtime = before.modified().expect("mtime");
+
+        save_auth_file(&path, &auth).expect("unchanged save");
+
+        let after = std::fs::metadata(&path).expect("metadata after");
+        assert_eq!(after.ino(), inode, "unchanged auth save must not replace inode");
+        assert_eq!(
+            after.modified().expect("mtime"),
+            mtime,
+            "unchanged auth save must not bump mtime"
+        );
+        assert_eq!(after.permissions().mode() & 0o777, 0o600, "mode must remain 0600");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["auth.json".to_string()], "unchanged save must leave no temp file");
     }
 }

@@ -51,8 +51,8 @@ pub mod names {
     pub const MEDIAPM_CONDUCTOR_TMP_DIR: &str = "MEDIAPM_CONDUCTOR_TMP_DIR";
     /// `MEDIAPM_CONDUCTOR_TOOLS_DIR`.
     pub const MEDIAPM_CONDUCTOR_TOOLS_DIR: &str = "MEDIAPM_CONDUCTOR_TOOLS_DIR";
-    /// `MEDIAPM_CONDUCTOR_SCHEMA_DIR`.
-    pub const MEDIAPM_CONDUCTOR_SCHEMA_DIR: &str = "MEDIAPM_CONDUCTOR_SCHEMA_DIR";
+    /// `MEDIAPM_CONDUCTOR_SCHEMAS_DIR`.
+    pub const MEDIAPM_CONDUCTOR_SCHEMAS_DIR: &str = "MEDIAPM_CONDUCTOR_SCHEMAS_DIR";
     /// `MEDIAPM_CONDUCTOR_CONFIG`.
     pub const MEDIAPM_CONDUCTOR_CONFIG: &str = "MEDIAPM_CONDUCTOR_CONFIG";
     /// `MEDIAPM_CONDUCTOR_GENERATED_CONFIG`.
@@ -174,7 +174,7 @@ const CONDUCTOR_ENV_ENTRIES: &[EnvVarEntry] = &[
         scope: EnvVarScope::Runtime,
     },
     EnvVarEntry {
-        name: names::MEDIAPM_CONDUCTOR_SCHEMA_DIR,
+        name: names::MEDIAPM_CONDUCTOR_SCHEMAS_DIR,
         default: "",
         doc: "conductor contract-source export directory.",
         group: EnvVarGroup::CliPaths,
@@ -371,7 +371,7 @@ mod tests {
             "MEDIAPM_CONDUCTOR_DIR",
             "MEDIAPM_CONDUCTOR_TMP_DIR",
             "MEDIAPM_CONDUCTOR_TOOLS_DIR",
-            "MEDIAPM_CONDUCTOR_SCHEMA_DIR",
+            "MEDIAPM_CONDUCTOR_SCHEMAS_DIR",
             "MEDIAPM_CONDUCTOR_CONFIG",
             "MEDIAPM_CONDUCTOR_GENERATED_CONFIG",
             "MEDIAPM_CONDUCTOR_STATE_CONFIG",
@@ -456,7 +456,7 @@ mod tests {
             names::MEDIAPM_CONDUCTOR_DIR,
             names::MEDIAPM_CONDUCTOR_TMP_DIR,
             names::MEDIAPM_CONDUCTOR_TOOLS_DIR,
-            names::MEDIAPM_CONDUCTOR_SCHEMA_DIR,
+            names::MEDIAPM_CONDUCTOR_SCHEMAS_DIR,
             names::MEDIAPM_CONDUCTOR_CONFIG,
             names::MEDIAPM_CONDUCTOR_GENERATED_CONFIG,
             names::MEDIAPM_CONDUCTOR_STATE_CONFIG,

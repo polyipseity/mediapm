@@ -47,7 +47,7 @@ use crate::hierarchy::{
 use crate::materializer;
 use crate::metadata_cache::MetadataCache;
 use crate::output::{ProgressBarApi, ProgressScreenApi, ProgressTerminal};
-use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemaDirOverride};
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths, MediapmSchemasDirOverride};
 pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
 use crate::sync_report::PhaseDeadline;
@@ -244,7 +244,7 @@ async fn persist_boot_verifier<C: CasApi>(
         .join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
-    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| MediaPmError::Io {
+    mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| MediaPmError::Io {
         operation: "persisting the boot verifier".to_string(),
         path: path.to_path_buf(),
         source,
@@ -359,10 +359,9 @@ pub struct MediaPmService<Cas: CasApi + CasMaintenanceApi + ConstraintApi + Send
     shutdown_state: ServiceShutdownState,
 }
 
-/// Converts a `PathBuf` into an `Option`, treating empty buffers as `None`
-/// (unset path override).
-fn pathbuf_to_opt(p: PathBuf) -> Option<PathBuf> {
-    if p.as_os_str().is_empty() { None } else { Some(p) }
+/// Converts a resolved path into an explicit override path, if any.
+fn pathbuf_to_opt(p: mediapm_utils::Value::Resolved<PathBuf>) -> Option<PathBuf> {
+    if p.is_explicit() { Some(p.into_value()) } else { None }
 }
 
 /// Turns a caller-supplied phase budget into a deadline.
@@ -514,7 +513,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         paths: MediaPmPaths,
         runtime_storage_overrides: MediaRuntimeStorage,
     ) -> Self {
-        let metadata_ttl = runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds;
+        let metadata_ttl = *runtime_storage_overrides.mediapm.metadata_cache_ttl_seconds.value();
         Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,
             paths,
@@ -609,8 +608,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_dir: pathbuf_to_opt(p.mediapm_dir.clone()),
             mediapm_hierarchy_root_dir: pathbuf_to_opt(p.mediapm_hierarchy_root_dir.clone()),
             mediapm_state_config_file: pathbuf_to_opt(p.mediapm_state_config_file.clone()),
-            mediapm_schema_dir: pathbuf_to_opt(p.mediapm_schema_dir.clone())
-                .map_or(MediapmSchemaDirOverride::Default, MediapmSchemaDirOverride::Path),
+            mediapm_schemas_dir: pathbuf_to_opt(p.mediapm_schemas_dir.clone())
+                .map_or(MediapmSchemasDirOverride::Default, MediapmSchemasDirOverride::Path),
             mediapm_env_generated_file: pathbuf_to_opt(p.mediapm_env_generated_file.clone()),
             mediapm_generated_conductor_config_file: pathbuf_to_opt(
                 p.mediapm_generated_conductor_config_file.clone(),
@@ -618,7 +617,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_auth_file: pathbuf_to_opt(merged.auth.file.clone()),
             mediapm_cache_dir: pathbuf_to_opt(p.mediapm_cache_dir.clone()),
             conductor_config_file: pathbuf_to_opt(p.conductor_config_file.clone()),
-            conductor_schema_dir: pathbuf_to_opt(p.conductor_schema_dir.clone()),
+            conductor_schemas_dir: pathbuf_to_opt(p.conductor_schemas_dir.clone()),
             conductor_state_config_file: pathbuf_to_opt(p.conductor_state_config_file.clone()),
             conductor_env_file: pathbuf_to_opt(p.conductor_env_file.clone()),
             conductor_env_example_file: pathbuf_to_opt(p.conductor_env_example_file.clone()),
@@ -1146,7 +1145,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Fetch metadata via ffprobe (cache hit skips the probe).
         let effective = self.resolve_effective_runtime_storage()?;
         let env_pairs = crate::child_env::host_inherited_env_pairs(
-            &effective.conductor.environment.platform_inherited_env_vars,
+            effective.conductor.environment.platform_inherited_env_vars.value(),
         );
         let metadata = fetch_local_source_metadata(
             path,
@@ -1526,7 +1525,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Export the contract sources this document is validated against.
         export_config_contracts(
             effective_paths.schema_export_dir.as_deref(),
-            Some(&effective_paths.conductor_schema_dir),
+            Some(&effective_paths.conductor_schemas_dir),
         )?;
 
         Ok(())
@@ -1792,7 +1791,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.conductor.step_outputs,
+            &runtime_storage.conductor.step_outputs,
         )?;
 
         Ok(ToolsPhaseOutcome {
@@ -1952,11 +1951,12 @@ impl MediaPmService<FileSystemCas> {
         // those merged values too, which keeps provisioning and the running
         // conductor on one policy.
         let config_policy = MediapmSecretPolicy {
-            use_secret: merged_runtime.conductor.instance_key_secret.use_secret,
-            require_generated_format: merged_runtime
+            use_secret: *merged_runtime.conductor.instance_key_secret.use_secret.value(),
+            require_generated_format: *merged_runtime
                 .conductor
                 .instance_key_secret
-                .require_generated_format,
+                .require_generated_format
+                .value(),
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_runtime_into_generated_document(&effective_paths, &merged_runtime)?;
@@ -1972,7 +1972,7 @@ impl MediaPmService<FileSystemCas> {
         })?;
         let mut cas_options = merged_runtime.cas_open_options();
         cas_options.maintenance_cursor_schema_file = Some(
-            effective_paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+            effective_paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
         );
         // CAS metadata snapshots omit `$schema` by design (conductor exports the
         // CAS-owned schema; CAS remains the semantic owner of the format).
@@ -1991,7 +1991,7 @@ impl MediaPmService<FileSystemCas> {
             &effective_paths.runtime_root,
             &PathOverrides {
                 tmp: Some(effective_paths.conductor_tmp_dir.clone()),
-                schemas: Some(effective_paths.conductor_schema_dir.clone()),
+                schemas: Some(effective_paths.conductor_schemas_dir.clone()),
                 config_docs: Some(conductor_config_sources(&effective_paths)),
                 state_file: Some(effective_paths.conductor_state_config.clone()),
                 ..PathOverrides::default()
@@ -2015,7 +2015,7 @@ impl MediaPmService<FileSystemCas> {
             conductor,
             effective_paths,
             runtime_storage_overrides,
-            merged_runtime.mediapm.metadata_cache_ttl_seconds,
+            *merged_runtime.mediapm.metadata_cache_ttl_seconds.value(),
         ))
     }
 
@@ -2070,6 +2070,7 @@ impl MediaPmService<FileSystemCas> {
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
                 diagnostic_sink: None,
+                summary_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2098,6 +2099,7 @@ impl MediaPmService<FileSystemCas> {
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
                 cache_ttls: CacheTtls::default(),
                 diagnostic_sink: None,
+                summary_sink: None,
             },
             SyncProgressOverrides::default(),
         ))
@@ -2169,6 +2171,7 @@ impl MediaPmService<FileSystemCas> {
             phase_timeouts,
             cache_ttls,
             diagnostic_sink,
+            summary_sink,
         } = options;
         let crate::SyncPhaseTimeouts {
             tools: tools_timeout,
@@ -2262,11 +2265,23 @@ impl MediaPmService<FileSystemCas> {
             // Tool-phase notices lead the list: that phase runs first, so the
             // summary reads in run order.
             warnings.extend(tools_report.warnings.iter().cloned());
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_tools_sync_step_line(tools_report));
+            }
+            if let Some(ref sink) = diagnostic_sink {
+                for warning in &tools_report.warnings {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
+            }
 
             // Notify observer: tool sync phase complete.
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Tools(tools_report.clone()));
             }
+        } else if !run_tools && let Some(ref sink) = summary_sink {
+            sink.emit_line(&crate::output::render_skipped_step_line("tools"));
         }
 
         // Tool sync rewrites `.env.generated`; reload dotenv so workflow
@@ -2411,6 +2426,7 @@ impl MediaPmService<FileSystemCas> {
                     })),
                     resolved_workflow_config.clone().map(Box::new),
                     diagnostic_sink.clone(),
+                    summary_sink.clone(),
                     Some(mediapm_conductor::diagnostics::WorkflowFailureContext::BeforeMaterialization),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
@@ -2475,8 +2491,19 @@ impl MediaPmService<FileSystemCas> {
                 }
             }
 
-            // Notify observer: workflow phase complete.
             workflow_elapsed = workflow_started.elapsed();
+            if workflow_names.is_empty()
+                && let Some(ref sink) = summary_sink
+            {
+                sink.emit_line(&mediapm_utils::report::format_summary_step_line(
+                    mediapm_utils::report::StatusIcon::NoChange,
+                    "workflow",
+                    workflow_elapsed,
+                    &[("executed", 0), ("cached", 0), ("failed", 0)],
+                ));
+            }
+
+            // Notify observer: workflow phase complete.
             if let Some(ref obs) = observer {
                 obs.on_phase(crate::SyncPhaseReport::Workflow(crate::WorkflowSyncSummary {
                     executed_steps,
@@ -2492,6 +2519,8 @@ impl MediaPmService<FileSystemCas> {
             // against the file, because a workflow step can rewrite the generated
             // document; on a mismatch it reloads instead.
             carried_generated_doc = Some(generated_doc);
+        } else if let Some(ref sink) = summary_sink {
+            sink.emit_line(&mediapm_utils::report::format_skipped_summary_step_line("workflow"));
         }
 
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
@@ -2540,32 +2569,15 @@ impl MediaPmService<FileSystemCas> {
             );
 
             let mut secondary_diagnostics: Vec<crate::diagnostics::MediaPmDiagnostic> = Vec::new();
-            // `warnings` contains only mediapm-owned tool-sync warnings here:
-            // tool-sync hint warnings are carried separately, and materialization
-            // has not run on this abort-before-materialization path.
-            for warning in &warnings {
-                secondary_diagnostics.push(
-                    crate::diagnostics::MediaPmDiagnostic::warning(
-                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSync,
-                        warning.clone(),
-                        Vec::new(),
-                    )
-                    .with_context(
-                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
-                    ),
-                );
-            }
+            // Tool-sync phase warnings were already emitted at the tool phase point.
+            // Emit hint warnings now (their owning point) and do not duplicate them
+            // in the returned diagnostics that main.rs will render.
             for warning in &hint_warnings {
-                secondary_diagnostics.push(
-                    crate::diagnostics::MediaPmDiagnostic::warning(
-                        crate::diagnostics::MediaPmDiagnosticSubject::ToolSyncHint,
-                        warning.clone(),
-                        Vec::new(),
-                    )
-                    .with_context(
-                        crate::diagnostics::MediaPmDiagnosticContext::AfterWorkflowFailure,
-                    ),
-                );
+                if let Some(ref sink) = diagnostic_sink {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
             }
             if let Err(err) = &tool_sync_hint_result {
                 secondary_diagnostics.push(
@@ -2612,10 +2624,23 @@ impl MediaPmService<FileSystemCas> {
             for diagnostic in &secondary_diagnostics {
                 let _ = write!(message, "\n- {}", diagnostic.headline);
             }
+            if let Some(report) = &tools_report {
+                for warning in &report.warnings {
+                    let _ = write!(message, "\n- tool-sync warning: {warning}");
+                }
+            }
+            for warning in &hint_warnings {
+                let _ = write!(message, "\n- tool-sync warning: {warning}");
+            }
             return Err(MediaPmError::WorkflowFailureReported {
                 message,
                 diagnostics: secondary_diagnostics,
             });
+        }
+        for warning in &hint_warnings {
+            if let Some(ref sink) = diagnostic_sink {
+                sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(warning));
+            }
         }
         warnings.extend(hint_warnings);
         tool_sync_hint_result?;
@@ -2665,11 +2690,11 @@ impl MediaPmService<FileSystemCas> {
             // and after the fallible lookups below: a screen ends Active when it is
             // joined by Drop, so an early error must not commit a live row.
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
-                &self
-                    .resolve_effective_runtime_storage_from(&document)
+                self.resolve_effective_runtime_storage_from(&document)
                     .conductor
                     .environment
-                    .platform_inherited_env_vars,
+                    .platform_inherited_env_vars
+                    .value(),
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let (materialize_group, materialize_overall_handle) =
@@ -2741,7 +2766,14 @@ impl MediaPmService<FileSystemCas> {
             )?;
 
             // 8. Gather warnings from materializer.
-            warnings.extend(materialize_report.notices);
+            warnings.extend(materialize_report.notices.iter().cloned());
+            if let Some(ref sink) = diagnostic_sink {
+                for warning in &materialize_report.notices {
+                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
+                        warning,
+                    ));
+                }
+            }
             materialize_step = MaterializeStep {
                 paths: materialize_report.materialized_paths,
                 skipped: materialize_report.skipped_paths,
@@ -2750,6 +2782,11 @@ impl MediaPmService<FileSystemCas> {
                 removed_empty: materialize_report.removed_empty_dirs,
                 elapsed: materialize_elapsed,
             };
+            if let Some(ref sink) = summary_sink {
+                sink.emit_line(&crate::output::render_materialize_step_line(&materialize_step));
+            }
+        } else if let Some(ref sink) = summary_sink {
+            sink.emit_line(&crate::output::render_skipped_step_line("materialize"));
         }
 
         let tools_step =
@@ -2803,8 +2840,8 @@ impl MediaPmService<InMemoryCas> {
         })?;
         let default_secret = mediapm_conductor::config::InstanceKeySecretConfig::default();
         let config_policy = MediapmSecretPolicy {
-            use_secret: default_secret.use_secret,
-            require_generated_format: default_secret.require_generated_format,
+            use_secret: *default_secret.use_secret.value(),
+            require_generated_format: *default_secret.require_generated_format.value(),
         };
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
@@ -2827,7 +2864,7 @@ impl MediaPmService<InMemoryCas> {
             &paths.runtime_root,
             &PathOverrides {
                 tmp: Some(paths.conductor_tmp_dir.clone()),
-                schemas: Some(paths.conductor_schema_dir.clone()),
+                schemas: Some(paths.conductor_schemas_dir.clone()),
                 config_docs: Some(config_paths.clone()),
                 state_file: Some(paths.conductor_state_config.clone()),
                 ..PathOverrides::default()
@@ -2972,7 +3009,7 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let mut document = MediaPmDocument::default();
-        document.runtime.mediapm.metadata_cache_ttl_seconds = Some(7);
+        document.runtime.mediapm.metadata_cache_ttl_seconds = mediapm_utils::Value::Raw::Stated(7);
         save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
             .expect("write the mediapm document");
         // Only the cache root is an override; the TTL has to travel from the
@@ -3505,13 +3542,16 @@ mod tests {
             user_config_dir_override: Some(cache_root.path().join("user-config")),
             tools: BTreeMap::from([("yt-dlp".to_string(), ToolRequirement::default())]),
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    ..mediapm_conductor::config::VerifyOnReadConfig::default()
-                },
-                maintenance_interval_seconds:
+                verify_on_read: mediapm_utils::Value::Resolved::Explicit(
+                    mediapm_conductor::config::VerifyOnReadConfig {
+                        always: true,
+                        ..mediapm_conductor::config::VerifyOnReadConfig::default()
+                    },
+                ),
+                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
-                reconstructed_cache_ttl_seconds: 123,
+                ),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(123),
             },
             ..MediaRuntimeStorage::default()
         };

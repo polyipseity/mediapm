@@ -378,7 +378,9 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
                     ("linux/yt-dlp".to_string(), "provisioned".to_string()),
                     ("deps/deno/linux/".to_string(), "provisioned".to_string()),
                 ]),
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -595,7 +597,7 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
     let (_mock, _seams) = mock_all_managed_tools().await;
 
     // Run 1
-    let (mut svc1, _root1, _cache1) = yt_dlp_with_deno_service().await?;
+    let (mut svc1, root1, _cache1) = yt_dlp_with_deno_service().await?;
     let summary1 = svc1
         .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
         .await?;
@@ -603,7 +605,7 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
         .expect("generated doc readable");
 
     // Run 2 (separate workspace, separate cache)
-    let (mut svc2, _root2, _cache2) = yt_dlp_with_deno_service().await?;
+    let (mut svc2, root2, _cache2) = yt_dlp_with_deno_service().await?;
     let summary2 = svc2
         .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
         .await?;
@@ -617,15 +619,21 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
     assert_eq!(summary1.removed_tools, summary2.removed_tools, "removed_tools differ");
     assert_eq!(summary1.warnings, summary2.warnings, "warnings differ");
 
-    // Generated doc bytes must be identical except for the resolved absolute
-    // conductor directory, which is workspace-specific by design.
-    let normalize = |doc: String| -> String {
+    // Generated doc bytes must be identical except for workspace-specific
+    // absolute paths (conductor_dir and the explicitized runtime paths).
+    let normalize = |doc: String, root: &std::path::Path| -> String {
+        let root_str = root.to_string_lossy().to_string();
+        let root_fwd = root_str.replace('\\', "/");
+        let root_escaped = root_str.replace('\\', "\\\\");
         let mut lines: Vec<String> = Vec::new();
         for line in doc.lines() {
             if line.trim_start().starts_with("conductor_dir = \"") {
                 lines.push("      conductor_dir = \"<conductor_dir>\",".to_string());
             } else {
-                lines.push(line.to_string());
+                let line = line.replace(&root_escaped, "<workspace_root>");
+                let line = line.replace(&root_str, "<workspace_root>");
+                let line = line.replace(&root_fwd, "<workspace_root>");
+                lines.push(line);
             }
         }
         let mut out = lines.join("\n");
@@ -634,8 +642,14 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
         }
         out
     };
-    let doc1 = normalize(String::from_utf8(doc1_bytes).expect("the generated document is UTF-8"));
-    let doc2 = normalize(String::from_utf8(doc2_bytes).expect("the generated document is UTF-8"));
+    let doc1 = normalize(
+        String::from_utf8(doc1_bytes).expect("the generated document is UTF-8"),
+        root1.path(),
+    );
+    let doc2 = normalize(
+        String::from_utf8(doc2_bytes).expect("the generated document is UTF-8"),
+        root2.path(),
+    );
     assert_eq!(doc1, doc2, "generated doc bytes differ between runs");
 
     let shutdown1 = svc1.shutdown().await;

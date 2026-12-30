@@ -2597,7 +2597,17 @@ mod tests {
                 .await
                 .expect("payload download should start while prefetch probe is blocked")
                 .expect("download signal");
-            assert!(probe_arrived.load(Ordering::SeqCst), "prefetch probe must have started");
+            // The probe and the download are issued concurrently, but either TCP
+            // connection may reach the server first. The download signal proves the
+            // download started before the blocked probe was released; the probe may
+            // still be in flight when that signal is observed.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !probe_arrived.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("prefetch probe must have started");
             assert!(download_arrived.load(Ordering::SeqCst), "payload download must have started");
             let _ = release_probe_tx.send(());
         };

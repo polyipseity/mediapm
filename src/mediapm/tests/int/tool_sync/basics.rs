@@ -85,27 +85,29 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
     document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_conductor::config::PlatformInheritedEnvVars {
-            linux: vec!["ACOUSTID_API_KEY".to_string()],
-            ..Default::default()
-        };
+        mediapm_utils::Value::Resolved::Explicit(
+            mediapm_conductor::config::PlatformInheritedEnvVars {
+                linux: vec!["ACOUSTID_API_KEY".to_string()],
+                ..Default::default()
+            },
+        );
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.linux,
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().linux,
         vec!["ACOUSTID_API_KEY".to_string()],
         "the generated document must carry the linux names the config declares",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.windows.len(),
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
         46,
         "a platform the config does not name takes the Windows defaults",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.macos.len(),
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().macos.len(),
         40,
         "a platform the config does not name takes the macOS defaults",
     );
@@ -113,21 +115,30 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
     // An explicitly empty platform list wins over the defaults.
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
     document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_conductor::config::PlatformInheritedEnvVars {
-            linux: vec!["ACOUSTID_API_KEY".to_string()],
-            macos: Vec::new(),
-            ..Default::default()
-        };
+        mediapm_utils::Value::Resolved::Explicit(
+            mediapm_conductor::config::PlatformInheritedEnvVars {
+                linux: vec!["ACOUSTID_API_KEY".to_string()],
+                macos: Vec::new(),
+                ..Default::default()
+            },
+        );
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let generated = read_generated_doc(&service);
     assert!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.macos.is_empty(),
+        generated
+            .runtime
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .macos
+            .is_empty(),
         "an explicitly empty platform list in the config must reach the generated document as empty",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.windows.len(),
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
         46,
         "a platform still absent from the config keeps its defaults",
     );
@@ -146,16 +157,24 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
     document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_conductor::config::PlatformInheritedEnvVars::default();
+        mediapm_utils::Value::Resolved::Explicit(
+            mediapm_conductor::config::PlatformInheritedEnvVars::default(),
+        );
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let generated = read_generated_doc(&service);
-    assert_eq!(generated.runtime.conductor.environment.platform_inherited_env_vars.linux.len(), 51);
-    assert_eq!(generated.runtime.conductor.environment.platform_inherited_env_vars.macos.len(), 40);
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.windows.len(),
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().linux.len(),
+        51
+    );
+    assert_eq!(
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().macos.len(),
+        40
+    );
+    assert_eq!(
+        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
         46
     );
     service.shutdown().await.expect("service shutdown");

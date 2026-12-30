@@ -9,11 +9,10 @@
 use serde_json::{Value, json};
 
 use mediapm::{
-    ConfigPayloadStaging, MediaPmDocument, MediaRuntimeStorage, MediaStep, OutputSaveConfig,
-    OutputVariantValue, PayloadStaging, ToolRegistryEntry, apply_v1_contract, apply_v2_contract,
-    apply_v3_contract, apply_v4_contract, apply_v6_contract, evaluate_mod_ncl_expression,
-    validate_v1_document, validate_v2_document, validate_v3_document, validate_v4_document,
-    validate_v6_document,
+    ConfigPayloadStaging, MediaPmDocument, MediaStep, OutputSaveConfig, OutputVariantValue,
+    PayloadStaging, ToolRegistryEntry, apply_v1_contract, apply_v2_contract, apply_v3_contract,
+    apply_v4_contract, apply_v6_contract, evaluate_mod_ncl_expression, validate_v1_document,
+    validate_v2_document, validate_v3_document, validate_v4_document, validate_v6_document,
 };
 
 /// Realistic v1 document exercising every closed contract surface.
@@ -376,14 +375,14 @@ fn strict_mod_ncl_version_contract_rejects_float() {
 fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("current_version = (20 | SupportedVersion_pred)"),
-        "mod.ncl must export current_version 20"
+        mod_source.contains("current_version = (21 | SupportedVersion_pred)"),
+        "mod.ncl must export current_version 21"
     );
     assert!(
         mod_source.contains(
-            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
+            "supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]"
         ),
-        "mod.ncl must export supported_versions through 20"
+        "mod.ncl must export supported_versions through 21"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -391,11 +390,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v20_migration.validate_document_v20"),
+        mod_source.contains("validate_document = v21_migration.validate_document_v21"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v20_migration.envelope_contract_v20"),
+        mod_source.contains("envelope_contract = v21_migration.envelope_contract_v21"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
@@ -1048,7 +1047,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     );
     assert_eq!(
         resolved.conductor.provisioned_tools.payload_staging_strategy,
-        PayloadStaging::HardLink
+        mediapm_utils::value::Resolved::Explicit(PayloadStaging::HardLink)
     );
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
@@ -1295,7 +1294,7 @@ fn regression_export_contains_only_contracts_and_json_schemas() {
 }
 
 /// A partial export writes only the requested side and leaves the omitted side
-/// untouched. This is the path used when `runtime.paths.mediapm_schema_dir`
+/// untouched. This is the path used when `runtime.paths.mediapm_schemas_dir`
 /// is disabled (`null`) but the conductor schema export still runs.
 #[test]
 fn partial_export_writes_only_the_requested_contract_set() {
@@ -1394,11 +1393,11 @@ fn strict_tool_registry_entry_rejects_unknown_field() {
     );
 }
 
-/// S-E1: `MediaRuntimeStorage` must reject unknown fields (was silently
-/// accepted before the strictness overhaul).
+/// S-E1: `MediaRuntimeStorageLatest` (wire runtime storage) must reject unknown fields
+/// (was silently accepted before the strictness overhaul).
 #[test]
 fn strict_media_runtime_rejects_unknown_field() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "modified": true } },
             "bogus_field": 1,
@@ -1479,7 +1478,7 @@ fn strict_output_variants_rejects_free_form_value() {
 /// unknown names were accepted.
 #[test]
 fn strict_verify_strategy_rejects_unknown_name() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "bogus": true } },
         }),
@@ -1492,7 +1491,7 @@ fn strict_verify_strategy_rejects_unknown_name() {
 /// fail fast at decode time instead of being dropped.
 #[test]
 fn regression_verify_on_read_unknown_no_longer_ignored() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "always": true, "bogus": true } },
         }),
@@ -1611,7 +1610,7 @@ fn regression_a_loaded_document_arrives_trimmed() {
 /// (serde number-from-float validation on `u64` fields).
 #[test]
 fn strict_runtime_rejects_fractional_denominator() {
-    serde_reject::<MediaRuntimeStorage>(
+    serde_reject::<mediapm::config::versions::MediaRuntimeStorageLatest>(
         json!({
             "cas": { "verify_on_read": { "sample": { "denominator": 1.5 } } },
         }),

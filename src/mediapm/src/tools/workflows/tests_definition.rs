@@ -56,11 +56,12 @@ fn every_managed_tool_derives_one_runtime() {
 #[test]
 fn a_mutated_definition_still_derives_once() {
     let mut definition = ToolDefinition::new(mediapm_conductor::config::ToolSpec::default());
-    definition.spec_mut().runtime.max_retries = 0;
-    definition.spec_mut().runtime.max_concurrent_calls = Some(1);
+    definition.spec_mut().runtime.max_retries = mediapm_utils::value::Resolved::Explicit(0);
+    definition.spec_mut().runtime.max_concurrent_calls =
+        mediapm_utils::value::Resolved::Explicit(Some(1));
 
     let (spec, runtime) = definition.into_parts();
-    assert_eq!(spec.runtime.max_retries, 0);
-    assert_eq!(runtime.max_retries, 0, "the derived runtime must see the mutation");
-    assert_eq!(runtime.max_concurrent_calls, Some(1));
+    assert_eq!(*spec.runtime.max_retries.value(), 0);
+    assert_eq!(*runtime.max_retries.value(), 0, "the derived runtime must see the mutation");
+    assert_eq!(*runtime.max_concurrent_calls.value(), Some(1));
 }

@@ -736,7 +736,7 @@ fn boot_creates_the_standalone_config_documents() {
     );
     assert_eq!(
         generated_document.runtime.paths.conductor_step_outputs_dir,
-        std::path::PathBuf::from("outputs"),
+        mediapm_utils::value::Resolved::Explicit(std::path::PathBuf::from("outputs")),
         "the generated document states the resolved step-output path"
     );
     assert!(!dir.path().join("config.ncl").exists(), "the legacy name is never created");
@@ -852,7 +852,8 @@ fn run_announces_the_step_outputs_run_before_the_workflow_line() {
     );
     let workflow_at = run
         .stdout
-        .find("workflow 'default'")
+        .find("✓ workflow")
+        .or_else(|| run.stdout.find("workflow '"))
         .unwrap_or_else(|| panic!("`run` printed no workflow line; stdout: {}", run.stdout));
     assert!(
         first.len() < workflow_at,

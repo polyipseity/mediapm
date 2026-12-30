@@ -187,7 +187,7 @@ fn configured_maintenance_interval_seconds(
     };
     unified_config_for_pass(&config_paths, cached_config)
         .map_or(crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS, |(unified, _)| {
-            unified.runtime.conductor.maintenance_interval_seconds
+            *unified.runtime.conductor.maintenance_interval_seconds.value()
         })
 }
 
@@ -380,20 +380,21 @@ where
             .actor_client
             .get_or_try_init(|| async {
                 let ttl_seconds = match runtime {
-                    Some(unified) => unified.runtime.conductor.provisioned_tools.ttl_seconds,
-                    None => {
-                        load_unified_config_from_paths(&discover_config_paths(
-                            &self.storage_paths,
-                        )?)?
-                        .runtime
-                        .conductor
-                        .provisioned_tools
-                        .ttl_seconds
+                    Some(unified) => {
+                        unified.runtime.conductor.provisioned_tools.ttl_seconds.value().to_owned()
                     }
+                    None => load_unified_config_from_paths(&discover_config_paths(
+                        &self.storage_paths,
+                    )?)?
+                    .runtime
+                    .conductor
+                    .provisioned_tools
+                    .ttl_seconds
+                    .into_value(),
                 };
                 let provisioned_tool_metadata_schema = self
                     .storage_paths
-                    .conductor_schema_dir
+                    .conductor_schemas_dir
                     .join("provisioned-tool-metadata")
                     .join(format!("v{}.schema.json", crate::provision::VERSION));
                 crate::orchestration::node::spawn_conductor_actor(
@@ -487,7 +488,7 @@ where
         storage_paths: &RuntimeStoragePaths,
     ) -> PathBuf {
         crate::outputs::resolve_step_outputs_root(
-            &runtime.paths.conductor_step_outputs_dir,
+            runtime.paths.conductor_step_outputs_dir.value().as_path(),
             outermost_dir,
             crate::outputs::step_outputs_root(&storage_paths.conductor_dir),
         )
@@ -553,7 +554,7 @@ where
         crate::outputs::prepare_step_outputs_run(
             &self.step_outputs_root()?,
             Some(&crate::outputs::step_output_manifest_schema_file(
-                &self.storage_paths.conductor_schema_dir,
+                &self.storage_paths.conductor_schemas_dir,
             )),
         )
     }
@@ -578,7 +579,7 @@ where
         crate::outputs::prepare_step_outputs_run(
             &root,
             Some(&crate::outputs::step_output_manifest_schema_file(
-                &self.storage_paths.conductor_schema_dir,
+                &self.storage_paths.conductor_schemas_dir,
             )),
         )
     }
@@ -608,7 +609,7 @@ where
                 match crate::outputs::prepare_step_outputs_run(
                     &root,
                     Some(&crate::outputs::step_output_manifest_schema_file(
-                        &self.storage_paths.conductor_schema_dir,
+                        &self.storage_paths.conductor_schemas_dir,
                     )),
                 ) {
                     Ok(run) => (Some(run), None),
@@ -669,6 +670,7 @@ where
         workflow_name: &str,
         options: RunWorkflowOptions,
     ) -> Result<RunSummary, ConductorError> {
+        let run_started = std::time::Instant::now();
         // The caller's overall bar is finished by this facade, after the state
         // save, never inside the coordinator: the bar stays finalizing through
         // the actor's cleanup and the save, and turns red on any failure,
@@ -689,6 +691,7 @@ where
         let finish_overall = |_failed: bool| {};
         let mut options = options;
         let diagnostic_sink = options.diagnostic_sink.clone();
+        let summary_sink = options.summary_sink.clone();
         let failure_context = options.failure_context;
         let pre_resolved = options.resolved_config.take();
 
@@ -792,7 +795,7 @@ where
         };
         // The resolved policy and export root are read before the config and
         // outermost dir are moved into the actor.
-        let step_output_policy = unified.runtime.conductor.step_outputs;
+        let step_output_policy = unified.runtime.conductor.step_outputs.clone();
         let step_outputs_root = Self::resolve_step_outputs_root_from_runtime(
             &unified.runtime,
             &outermost_dir,
@@ -854,6 +857,7 @@ where
         summary.step_outputs_dir = outcome.dir;
         summary.warnings.extend(outcome.warnings);
         summary.warnings.extend(allocation_warning);
+        summary.elapsed = run_started.elapsed();
         finish_overall(summary.failed_steps > 0);
         for warning in &summary.warnings {
             crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
@@ -866,6 +870,7 @@ where
                 failure_context,
             );
         }
+        crate::api::emit_workflow_run_summary_line(summary_sink.as_ref(), &summary);
         Ok(summary)
     }
 
@@ -1146,7 +1151,9 @@ where
                 // A tool added through the API stages its payload by copying the
                 // content map, which is the strategy that needs no payload
                 // root: this method is given none.
-                payload_staging: crate::config::ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
+                    crate::config::ConfigPayloadStaging::Copy,
+                ),
                 ..crate::config::ToolRuntime::default()
             },
         };
@@ -1289,6 +1296,7 @@ where
             .conductor
             .environment
             .platform_inherited_env_vars
+            .value()
             .env_names_for(platform_key)
             .cloned()
             .unwrap_or_else(|| {
@@ -1381,7 +1389,7 @@ where
         let _gate = gate;
         self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
-        let ttl_seconds = unified.runtime.conductor.instance_ttl_seconds;
+        let ttl_seconds = *unified.runtime.conductor.instance_ttl_seconds.value();
         let (mut new_state, report) = client.run_gc(state, unified, ttl_seconds).await?;
         // A state file written by an earlier boot can carry no verifier. The
         // boot that resolved this facade's key mode is the one whose verifier
@@ -1698,7 +1706,8 @@ where
     let _gate = gate.lock().await;
     let config_paths = discover_config_paths(paths)?;
     let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
-    let maintenance_interval_seconds = unified.runtime.conductor.maintenance_interval_seconds;
+    let maintenance_interval_seconds =
+        *unified.runtime.conductor.maintenance_interval_seconds.value();
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
         && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
@@ -1725,7 +1734,7 @@ where
         cas,
         &mut snapshot,
         &unified,
-        unified.runtime.conductor.instance_ttl_seconds,
+        *unified.runtime.conductor.instance_ttl_seconds.value(),
         cursor.as_ref(),
         stop,
     )
@@ -1744,7 +1753,7 @@ where
         crate::gc::StateGcOutcome::Paused { cursor } => {
             let schema_ref = Some(mediapm_utils::path::relative_json_ref(
                 cursor_path,
-                &paths.conductor_schema_dir.join("conductor-maintenance").join("v1.schema.json"),
+                &paths.conductor_schemas_dir.join("conductor-maintenance").join("v1.schema.json"),
             ));
             if let Err(error) =
                 crate::maintenance::save_cursor(cursor_path, runtime_gate, &cursor, schema_ref)
@@ -1989,7 +1998,7 @@ fn save_state_file(
     state: &ConductorState,
 ) -> Result<(), ConductorError> {
     let schema_file =
-        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
+        storage_paths.conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
@@ -2012,7 +2021,7 @@ async fn save_state_file_gated(
     gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
     let schema_file =
-        storage_paths.conductor_schema_dir.join("conductor-state").join("v7.schema.json");
+        storage_paths.conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref =
         mediapm_utils::path::relative_json_ref(&storage_paths.state_file_path, &schema_file);
     let bytes = crate::state::versions::encode_state_json(state, Some(schema_ref))?;
@@ -2186,12 +2195,12 @@ pub struct SecretBoot {
 #[must_use]
 pub(crate) fn merge_secret_policy(
     policy: InstanceKeySecretPolicy,
-    config: InstanceKeySecretConfig,
+    config: &InstanceKeySecretConfig,
 ) -> InstanceKeySecretPolicy {
     InstanceKeySecretPolicy {
-        use_secret: policy.use_secret && config.use_secret,
+        use_secret: policy.use_secret && *config.use_secret.value(),
         require_generated_format: policy.require_generated_format
-            && config.require_generated_format,
+            && *config.require_generated_format.value(),
         force_generate: policy.force_generate,
         force_disable: policy.force_disable,
     }
@@ -2216,7 +2225,7 @@ pub async fn boot_secret_mode<C: CasApi>(
     policy: InstanceKeySecretPolicy,
 ) -> Result<SecretBoot, ConductorError> {
     let config = versions::merged_instance_key_secret_config(config_paths)?;
-    let merged_policy = merge_secret_policy(policy, config);
+    let merged_policy = merge_secret_policy(policy, &config);
     let stored_verifier = load_state_file_async(cas, storage_paths, None)
         .await?
         .and_then(|state| state.instance_key_secret_verifier);
@@ -2359,8 +2368,10 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
         path_relative_to(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME), &config_dir);
     let default_conductor_state_config =
         path_relative_to(&conductor_dir.join("state.json"), &config_dir);
-    let default_conductor_schema_dir =
-        path_relative_to(&conductor_dir.join("config").join("conductor"), &config_dir);
+    let default_conductor_schemas_dir = path_relative_to(
+        &conductor_dir.join(crate::defaults::DEFAULT_CONDUCTOR_SCHEMAS_DIR_NAME),
+        &config_dir,
+    );
     let default_env_file = path_relative_to(&conductor_dir.join(".env"), &config_dir);
     let default_gitignore = path_relative_to(&conductor_dir.join(".gitignore"), &config_dir);
     let default_env_example = path_relative_to(&conductor_dir.join(".env.example"), &config_dir);
@@ -2375,38 +2386,49 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     // discovered sources, and feeding it back in would resurrect a value the
     // owner just deleted.
     let mut policy = versions::merge_document_sources(&user_sources)?;
-    if policy.runtime.paths.conductor_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_dir = default_conductor_dir;
+    if policy.runtime.paths.conductor_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_dir =
+            mediapm_utils::Value::Resolved::Default(default_conductor_dir);
     }
-    if policy.runtime.paths.conductor_cache_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_cache_dir = default_cache_dir;
+    if policy.runtime.paths.conductor_cache_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_cache_dir =
+            mediapm_utils::Value::Resolved::Default(default_cache_dir);
     }
-    if policy.runtime.paths.conductor_config_file.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_config_file = default_conductor_config;
+    if policy.runtime.paths.conductor_config_file.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_config_file =
+            mediapm_utils::Value::Resolved::Default(default_conductor_config);
     }
-    if policy.runtime.paths.conductor_schema_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_schema_dir = default_conductor_schema_dir;
+    if policy.runtime.paths.conductor_schemas_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_schemas_dir =
+            mediapm_utils::Value::Resolved::Default(default_conductor_schemas_dir);
     }
-    if policy.runtime.paths.conductor_state_config_file.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_state_config_file = default_conductor_state_config;
+    if policy.runtime.paths.conductor_state_config_file.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_state_config_file =
+            mediapm_utils::Value::Resolved::Default(default_conductor_state_config);
     }
-    if policy.runtime.paths.conductor_env_file.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_env_file = default_env_file;
+    if policy.runtime.paths.conductor_env_file.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_file =
+            mediapm_utils::Value::Resolved::Default(default_env_file);
     }
-    if policy.runtime.paths.conductor_step_outputs_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_step_outputs_dir = step_outputs;
+    if policy.runtime.paths.conductor_step_outputs_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_step_outputs_dir =
+            mediapm_utils::Value::Resolved::Default(step_outputs);
     }
-    if policy.runtime.paths.conductor_gitignore_file.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_gitignore_file = default_gitignore;
+    if policy.runtime.paths.conductor_gitignore_file.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_gitignore_file =
+            mediapm_utils::Value::Resolved::Default(default_gitignore);
     }
-    if policy.runtime.paths.conductor_env_example_file.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_env_example_file = default_env_example;
+    if policy.runtime.paths.conductor_env_example_file.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_env_example_file =
+            mediapm_utils::Value::Resolved::Default(default_env_example);
     }
-    if policy.runtime.paths.cas_store_dir.as_os_str().is_empty() {
-        policy.runtime.paths.cas_store_dir = default_cas_store_dir;
+    if policy.runtime.paths.cas_store_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.cas_store_dir =
+            mediapm_utils::Value::Resolved::Default(default_cas_store_dir);
     }
-    if policy.runtime.paths.conductor_provisioned_tools_dir.as_os_str().is_empty() {
-        policy.runtime.paths.conductor_provisioned_tools_dir = default_tools_dir;
+    if policy.runtime.paths.conductor_provisioned_tools_dir.value().as_os_str().is_empty() {
+        policy.runtime.paths.conductor_provisioned_tools_dir =
+            mediapm_utils::Value::Resolved::Default(default_tools_dir);
     }
     let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
     write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
@@ -2456,6 +2478,7 @@ fn path_relative_to(target: &Path, base: &Path) -> PathBuf {
     let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
     let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
     match target.strip_prefix(&base) {
+        Ok(relative) if relative.as_os_str().is_empty() => PathBuf::from("."),
         Ok(relative) => relative.to_path_buf(),
         Err(_) => target,
     }
@@ -2585,9 +2608,9 @@ mod tests {
     fn step_outputs_root_reads_runtime_config() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom_root = dir.path().join("custom-outputs");
+        let custom_root_ncl = custom_root.display().to_string().replace('\\', "/");
         let content = format!(
-            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{}\" }} }} }}\n",
-            custom_root.display()
+            "{{ version = 14, runtime = {{ paths = {{ conductor_step_outputs_dir = \"{custom_root_ncl}\" }} }} }}\n"
         );
         std::fs::create_dir_all(dir.path()).expect("create conductor dir");
         std::fs::write(dir.path().join("conductor.ncl"), content).expect("write config");
@@ -2996,7 +3019,10 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         write_capturing_workflow_config_with_policy(
             dir.path(),
-            crate::config::StepOutputPolicy { enabled: false, retention_seconds: None },
+            crate::config::StepOutputPolicy {
+                enabled: mediapm_utils::Value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
+            },
         );
         let conductor = Conductor::new(
             RuntimeStoragePaths::new(dir.path()),
@@ -3724,7 +3750,9 @@ mod tests {
                             "tool".to_string(),
                             "inline description".to_string(),
                         )]),
-                        payload_staging: ConfigPayloadStaging::InPlace,
+                        payload_staging: mediapm_utils::Value::Resolved::Explicit(
+                            ConfigPayloadStaging::InPlace,
+                        ),
                         ..ToolRuntime::default()
                     },
                     ..ToolSpec::default()
@@ -3796,11 +3824,11 @@ mod tests {
             load_unified_config_from_paths(&discover_config_paths(&paths).expect("paths"))
                 .expect("config")
                 .runtime;
-        assert_eq!(runtime.conductor.instance_ttl_seconds, 7);
-        assert_eq!(runtime.conductor.maintenance_interval_seconds, 9);
-        assert_eq!(runtime.conductor.provisioned_tools.ttl_seconds, 0);
-        assert_eq!(runtime.cas.maintenance_interval_seconds, 11);
-        assert_eq!(runtime.cas.reconstructed_cache_ttl_seconds, 13);
+        assert_eq!(*runtime.conductor.instance_ttl_seconds.value(), 7);
+        assert_eq!(*runtime.conductor.maintenance_interval_seconds.value(), 9);
+        assert_eq!(*runtime.conductor.provisioned_tools.ttl_seconds.value(), 0);
+        assert_eq!(*runtime.cas.maintenance_interval_seconds.value(), 11);
+        assert_eq!(*runtime.cas.reconstructed_cache_ttl_seconds.value(), 13);
     }
 
     /// A save publishes the whole document and leaves no temporary file.
@@ -4139,21 +4167,40 @@ mod tests {
         conductor.maintenance_interval_seconds = 1;
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after_stopping = loop {
+            let ran_at = conductor.get_state().expect("state").conductor_gc_ran_at;
+            if ran_at > mediapm_utils::Timestamp::from_unix_nanos(0) {
+                break ran_at;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first loop must have run a pass before it stopped: {ran_at:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
 
         drop(dir);
+        // The loop checks for a missing runtime root at the top of each
+        // iteration and after its next wake; give it an interval to observe the
+        // removal before starting a replacement loop.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let after_stopping = conductor.get_state().expect("state").conductor_gc_ran_at;
-        assert!(
-            after_stopping > mediapm_utils::Timestamp::from_unix_nanos(0),
-            "the first loop must have run a pass before it stopped: {after_stopping:?}",
-        );
 
         std::fs::create_dir_all(&root).expect("recreate the runtime root");
         write_single_workflow_config(&root, "default");
         conductor.start_background_maintenance();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let after_restarting = conductor.get_state().expect("state").conductor_gc_ran_at;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after_restarting = loop {
+            let ran_at = conductor.get_state().expect("state").conductor_gc_ran_at;
+            if ran_at > after_stopping {
+                break ran_at;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a guard whose task has ended must not block a new loop: {after_stopping:?} then {ran_at:?}",
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         conductor.shutdown().await.expect("shutdown");
 
         // Removed before the assertion, not after: the tempdir that owned this
@@ -4221,14 +4268,20 @@ mod tests {
         conductor.replace_resolved_state(state).expect("replace state");
         conductor.start_background_maintenance();
 
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let after = loop {
+            let after = conductor.get_state().expect("state");
+            if after.conductor_gc_ran_at > mediapm_utils::Timestamp::from_unix_nanos(0) {
+                break after;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "at least one pass must have completed: {:?}",
+                after.conductor_gc_ran_at,
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         conductor.shutdown().await.expect("shutdown");
-        let after = conductor.get_state().expect("state");
-        assert!(
-            after.conductor_gc_ran_at > mediapm_utils::Timestamp::from_unix_nanos(0),
-            "at least one pass must have completed: {:?}",
-            after.conductor_gc_ran_at,
-        );
         let on_disk = load_state_file(conductor.storage_paths())
             .expect("load state file")
             .expect("state file must exist");
@@ -5299,38 +5352,38 @@ mod tests {
         let generated_document = versions::decode_document(&generated_bytes)
             .unwrap_or_else(|error| panic!("generated document must decode: {error}"));
         assert_eq!(
-            generated_document.runtime.paths.conductor_step_outputs_dir,
-            PathBuf::from("outputs"),
+            generated_document.runtime.paths.conductor_step_outputs_dir.value(),
+            &PathBuf::from("outputs"),
             "the omitted step-output path is written resolved, relative to the config dir"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_config_file,
-            PathBuf::from("conductor.ncl"),
+            generated_document.runtime.paths.conductor_config_file.value(),
+            &PathBuf::from("conductor.ncl"),
             "omitted conductor_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_state_config_file,
-            PathBuf::from("state.json"),
+            generated_document.runtime.paths.conductor_state_config_file.value(),
+            &PathBuf::from("state.json"),
             "omitted conductor_state_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_schema_dir,
-            PathBuf::from("config/conductor"),
-            "omitted conductor_schema_dir is resolved to the standalone default"
+            generated_document.runtime.paths.conductor_schemas_dir.value(),
+            &PathBuf::from("schemas"),
+            "omitted conductor_schemas_dir is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_env_file,
-            PathBuf::from(".env"),
+            generated_document.runtime.paths.conductor_env_file.value(),
+            &PathBuf::from(".env"),
             "omitted conductor_env_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_gitignore_file,
-            PathBuf::from(".gitignore"),
+            generated_document.runtime.paths.conductor_gitignore_file.value(),
+            &PathBuf::from(".gitignore"),
             "omitted conductor_gitignore_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.cas_store_dir,
-            PathBuf::from("store"),
+            generated_document.runtime.paths.cas_store_dir.value(),
+            &PathBuf::from("store"),
             "omitted cas_store_dir is resolved to the standalone default"
         );
         let source = String::from_utf8(generated_bytes.clone()).expect("nickel source is utf-8");
@@ -5385,7 +5438,7 @@ mod tests {
         std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
         let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
         let mut runtime = crate::config::ConductorRuntimeConfig::default();
-        runtime.conductor.instance_ttl_seconds = 42;
+        runtime.conductor.instance_ttl_seconds = mediapm_utils::Value::Resolved::Explicit(42);
         let user_document = NickelDocument { runtime, ..NickelDocument::default() };
         std::fs::write(
             &user,
@@ -5402,7 +5455,7 @@ mod tests {
                 .expect("generated document decodes")
         };
         assert_eq!(
-            read_generated().runtime.conductor.instance_ttl_seconds,
+            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
             42,
             "the generated document reflects the user's non-default value"
         );
@@ -5410,7 +5463,8 @@ mod tests {
         // A hand edit to the generated file is replaced by the user policy,
         // not merged back into it.
         let mut tampered_runtime = crate::config::ConductorRuntimeConfig::default();
-        tampered_runtime.conductor.instance_ttl_seconds = 7;
+        tampered_runtime.conductor.instance_ttl_seconds =
+            mediapm_utils::Value::Resolved::Explicit(7);
         let tampered = NickelDocument { runtime: tampered_runtime, ..NickelDocument::default() };
         std::fs::write(
             &generated_path,
@@ -5420,7 +5474,7 @@ mod tests {
 
         ensure_config_documents(&paths).expect("rewrite the generated document");
         assert_eq!(
-            read_generated().runtime.conductor.instance_ttl_seconds,
+            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
             42,
             "the generated file is not an input to its own rewrite"
         );
@@ -5437,7 +5491,7 @@ mod tests {
         .expect("remove the user override");
         ensure_config_documents(&paths).expect("refresh after the user deletion");
         assert_eq!(
-            read_generated().runtime.conductor.instance_ttl_seconds,
+            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
             crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "a value deleted from the user document must fall back to the default, not be resurrected from the generated file"
         );
@@ -5462,9 +5516,10 @@ mod tests {
             path_relative_to(Path::new(".conductor/outputs"), Path::new(".conductor")),
             PathBuf::from("outputs")
         );
+        let outside = cwd.parent().unwrap_or(&cwd).join("elsewhere").join("outputs");
         assert_eq!(
-            path_relative_to(Path::new("/elsewhere/outputs"), Path::new(".conductor")),
-            PathBuf::from("/elsewhere/outputs"),
+            path_relative_to(&outside, Path::new(".conductor")),
+            outside,
             "a target outside the base keeps its absolute spelling"
         );
     }

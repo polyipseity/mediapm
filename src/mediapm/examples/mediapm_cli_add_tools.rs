@@ -179,7 +179,9 @@ async fn run_add_tools_example(roots: &ExampleRoots) -> ExampleResult<()> {
                     )]),
                     // The fabricated payload lives in CAS and no provisioned
                     // directory names it, so the document stages it by copy.
-                    payload_staging: ConfigPayloadStaging::Copy,
+                    payload_staging: mediapm_utils::Value::Resolved::Explicit(
+                        ConfigPayloadStaging::Copy,
+                    ),
                     ..ToolRuntime::default()
                 },
                 ..ToolSpec::default()

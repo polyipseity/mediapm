@@ -1302,11 +1302,15 @@ fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::T
     }
     match o.max_concurrent_calls {
         crate::config::MaxConcurrentCallsOverride::Inherit => {}
-        crate::config::MaxConcurrentCallsOverride::Set(v) => runtime.max_concurrent_calls = v,
+        crate::config::MaxConcurrentCallsOverride::Set(v) => {
+            runtime.max_concurrent_calls = mediapm_utils::Value::Resolved::Explicit(v);
+        }
     }
     match o.max_retries {
         crate::config::MaxRetriesOverride::Inherit => {}
-        crate::config::MaxRetriesOverride::Value(n) => runtime.max_retries = n,
+        crate::config::MaxRetriesOverride::Value(n) => {
+            runtime.max_retries = mediapm_utils::Value::Resolved::Explicit(n);
+        }
     }
 }
 
@@ -2376,7 +2380,7 @@ pub(crate) async fn open_workspace_cas_store(
         &workspace_cas_root,
         &mediapm_cas::CasOpenOptions {
             maintenance_cursor_schema_file: Some(
-                paths.conductor_schema_dir.join("cas-maintenance").join("v1.schema.json"),
+                paths.conductor_schemas_dir.join("cas-maintenance").join("v1.schema.json"),
             ),
             ..mediapm_cas::CasOpenOptions::default()
         },
@@ -2446,15 +2450,19 @@ pub(crate) fn runtime_with(
         materialization: crate::config::RuntimeMaterializationConfig::default(),
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
-                platform_inherited_env_vars,
+                platform_inherited_env_vars: mediapm_utils::Value::Resolved::Explicit(
+                    platform_inherited_env_vars,
+                ),
             },
             provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
-                payload_staging_strategy: payload_staging,
+                payload_staging_strategy: mediapm_utils::Value::Resolved::Explicit(payload_staging),
                 ..Default::default()
             },
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: secret_policy.use_secret,
-                require_generated_format: secret_policy.require_generated_format,
+                use_secret: mediapm_utils::Value::Resolved::Explicit(secret_policy.use_secret),
+                require_generated_format: mediapm_utils::Value::Resolved::Explicit(
+                    secret_policy.require_generated_format,
+                ),
             },
             step_outputs,
             ..Default::default()
@@ -2472,10 +2480,10 @@ pub(crate) fn runtime_with(
 /// purpose -- they belong to `mediapm.ncl`, and this document is the
 /// conductor's own input.
 ///
-/// Conductor-owned runtime paths are stamped explicitly: a stated (non-empty)
-/// value is preserved as-is, and an omitted value is resolved to the effective
-/// path relative to the outermost conductor config directory (portable,
-/// no host-path leak when trees share a root).
+/// Conductor-owned runtime paths are stamped explicitly: an explicit value is
+/// preserved as-is, and a defaulted value is resolved to the effective path
+/// relative to the outermost conductor config directory (portable, no host-path
+/// leak when trees share a root).
 ///
 /// # Errors
 ///
@@ -2501,59 +2509,69 @@ pub(crate) fn stamp_conductor_runtime(
     })?;
     let p = &runtime.paths;
     document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
-        cas: runtime.cas,
+        cas: runtime.cas.clone(),
         conductor: runtime.conductor.clone(),
         paths: mediapm_conductor::config::RuntimePathsConfig {
-            cas_store_dir: effective_config_path(
+            cas_store_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
                 &p.cas_store_dir,
                 &config_dir,
                 &paths.cas_store_dir,
-            ),
-            conductor_cache_dir: effective_config_path(
+            )),
+            conductor_cache_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
                 &p.conductor_cache_dir,
                 &config_dir,
                 &paths.conductor_cache_dir,
-            ),
-            conductor_config_file: effective_config_path(
+            )),
+            conductor_config_file: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
                 &p.conductor_config_file,
                 &config_dir,
                 &paths.conductor_user_ncl,
+            )),
+            conductor_dir: mediapm_utils::Value::Resolved::Explicit(paths.runtime_root.clone()),
+            conductor_env_example_file: mediapm_utils::Value::Resolved::Explicit(
+                effective_config_path(
+                    &p.conductor_env_example_file,
+                    &config_dir,
+                    &paths.env_example_file,
+                ),
             ),
-            conductor_dir: paths.runtime_root.to_string_lossy().into_owned().into(),
-            conductor_env_example_file: effective_config_path(
-                &p.conductor_env_example_file,
-                &config_dir,
-                &paths.env_example_file,
-            ),
-            conductor_env_file: effective_config_path(
+            conductor_env_file: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
                 &p.conductor_env_file,
                 &config_dir,
                 &paths.env_file,
+            )),
+            conductor_gitignore_file: mediapm_utils::Value::Resolved::Explicit(
+                effective_config_path(
+                    &p.conductor_gitignore_file,
+                    &config_dir,
+                    &paths.gitignore_file,
+                ),
             ),
-            conductor_gitignore_file: effective_config_path(
-                &p.conductor_gitignore_file,
-                &config_dir,
-                &paths.gitignore_file,
+            conductor_provisioned_tools_dir: mediapm_utils::Value::Resolved::Explicit(
+                effective_config_path(
+                    &p.conductor_provisioned_tools_dir,
+                    &config_dir,
+                    &paths.tools_dir,
+                ),
             ),
-            conductor_provisioned_tools_dir: effective_config_path(
-                &p.conductor_provisioned_tools_dir,
+            conductor_schemas_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
+                &p.conductor_schemas_dir,
                 &config_dir,
-                &paths.tools_dir,
+                &paths.conductor_schemas_dir,
+            )),
+            conductor_state_config_file: mediapm_utils::Value::Resolved::Explicit(
+                effective_config_path(
+                    &p.conductor_state_config_file,
+                    &config_dir,
+                    &paths.conductor_state_config,
+                ),
             ),
-            conductor_schema_dir: effective_config_path(
-                &p.conductor_schema_dir,
-                &config_dir,
-                &paths.conductor_schema_dir,
-            ),
-            conductor_state_config_file: effective_config_path(
-                &p.conductor_state_config_file,
-                &config_dir,
-                &paths.conductor_state_config,
-            ),
-            conductor_step_outputs_dir: effective_config_path(
-                &p.conductor_step_outputs_dir,
-                &config_dir,
-                &paths.step_outputs_dir,
+            conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
+                effective_config_path(
+                    &p.conductor_step_outputs_dir,
+                    &config_dir,
+                    &paths.step_outputs_dir,
+                ),
             ),
         },
     };
@@ -2562,30 +2580,37 @@ pub(crate) fn stamp_conductor_runtime(
 
 /// Resolves the step-outputs directory a document setting stands for.
 ///
-/// A stated path (relative or absolute) already resolves correctly at run time
-/// against the outermost config file's directory, so it is kept as stated. An
-/// omitted setting means `<conductor dir>/outputs`, which is written relative to
-/// that same config directory so the generated document names no host path
-/// unless the two trees share none.
-fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: &Path) -> PathBuf {
-    if stated.as_os_str().is_empty() {
-        relative_path_from(config_dir, &conductor_dir.join("outputs"))
+/// An explicit path is preserved as-is. A defaulted setting means
+/// `<conductor dir>/outputs`, which is written relative to that same config
+/// directory so the generated document names no host path unless the two trees
+/// share none.
+fn effective_step_outputs_path(
+    stated: &mediapm_utils::Value::Resolved<PathBuf>,
+    config_dir: &Path,
+    conductor_dir: &Path,
+) -> PathBuf {
+    if stated.is_explicit() {
+        stated.value().clone()
     } else {
-        stated.to_path_buf()
+        relative_path_from(config_dir, &conductor_dir.join("outputs"))
     }
 }
 
 /// Resolves a conductor-owned config path for stamping into the generated
 /// document.
 ///
-/// A stated (non-empty) value is preserved as-is. An omitted value is
-/// expressed relative to the outermost conductor config directory so the
-/// generated document stays portable while still naming the effective path.
-fn effective_config_path(stated: &Path, config_dir: &Path, effective: &Path) -> PathBuf {
-    if stated.as_os_str().is_empty() {
-        relative_path_from(config_dir, effective)
+/// An explicit value is preserved as-is. A defaulted value is expressed
+/// relative to the outermost conductor config directory so the generated
+/// document stays portable while still naming the effective path.
+fn effective_config_path(
+    stated: &mediapm_utils::Value::Resolved<PathBuf>,
+    config_dir: &Path,
+    effective: &Path,
+) -> PathBuf {
+    if stated.is_explicit() {
+        stated.value().clone()
     } else {
-        stated.to_path_buf()
+        relative_path_from(config_dir, effective)
     }
 }
 
@@ -2657,7 +2682,7 @@ pub(crate) fn mirror_runtime_into_generated_document(
 /// boot; the user document stays authoritative for its own edits.
 pub(crate) fn stamp_step_output_policy(
     document: &mut NickelDocument,
-    policy: crate::config::RuntimeStepOutputConfig,
+    policy: &crate::config::RuntimeStepOutputConfig,
 ) {
     document.runtime.conductor.step_outputs = mediapm_conductor::config::StepOutputPolicy {
         enabled: policy.enabled,
@@ -2734,10 +2759,10 @@ pub(crate) async fn reconcile_desired_tools(
         library_payload_staging,
         crate::config::RuntimeStepOutputConfig::default(),
     );
-    if runtime.user_config_dir_override.is_none() {
-        if let Some(cache_root) = user_cache_dir_override {
-            runtime.user_config_dir_override = Some(cache_root.join("user-config"));
-        }
+    if runtime.user_config_dir_override.is_none()
+        && let Some(cache_root) = user_cache_dir_override
+    {
+        runtime.user_config_dir_override = Some(cache_root.join("user-config"));
     }
     reconcile_desired_tools_until(
         workspace_cas,
@@ -3339,7 +3364,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             &deployments,
             &live_keys,
             &tool_staging_choices,
-            runtime.conductor.provisioned_tools.payload_staging_strategy,
+            *runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
         );
 
         // 5. Write generated runtime env file from tool runtimes (keyed by
@@ -3475,7 +3500,7 @@ fn stamp_payload_staging(
     library_payload_staging: PayloadStaging,
 ) {
     generated_doc.runtime.conductor.provisioned_tools.payload_staging_strategy =
-        library_payload_staging;
+        mediapm_utils::Value::Resolved::Explicit(library_payload_staging);
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
@@ -3490,7 +3515,7 @@ fn stamp_payload_staging(
             if spec.runtime.content_map.is_empty() {
                 continue;
             }
-            spec.runtime.payload_staging = staging;
+            spec.runtime.payload_staging = mediapm_utils::Value::Resolved::Explicit(staging);
         }
     }
 }

@@ -208,6 +208,10 @@ pub struct SyncLibraryOptions {
     ///
     /// `None` means no printing.
     pub diagnostic_sink: Option<Arc<dyn mediapm_utils::report::DiagnosticSink + Send + Sync>>,
+    /// Receives rendered step summary lines emitted at the owning phase/run.
+    ///
+    /// `None` means no printing.
+    pub summary_sink: Option<Arc<dyn mediapm_utils::report::SummarySink + Send + Sync>>,
 }
 
 /// Progress plumbing overrides for a library sync.

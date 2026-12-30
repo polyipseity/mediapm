@@ -1269,7 +1269,11 @@ async fn impure_retries_like_any_other_tool() {
     let tc = TestConductor::new();
     let impure_broken = {
         let mut t = broken_tool("broken");
-        t.runtime = ToolRuntime { pure: Some(false), max_retries: 2, ..Default::default() };
+        t.runtime = ToolRuntime {
+            pure: Some(false),
+            max_retries: mediapm_utils::value::Resolved::Explicit(2),
+            ..Default::default()
+        };
         t
     };
     tc.write_config(doc_with_workflows(

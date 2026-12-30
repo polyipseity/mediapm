@@ -1658,6 +1658,7 @@ where
                 blocked_step_details,
                 step_outputs_dir: None,
                 warnings: Vec::new(),
+                elapsed: std::time::Duration::default(),
             })
         }
         .await;

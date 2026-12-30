@@ -228,7 +228,9 @@ async fn seeded_three_tool_skip_service() -> Result<
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map: yt_dlp_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -242,7 +244,9 @@ async fn seeded_three_tool_skip_service() -> Result<
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map: ffmpeg_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -256,7 +260,9 @@ async fn seeded_three_tool_skip_service() -> Result<
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map: deno_map,
-                payload_staging: ConfigPayloadStaging::Copy,
+                payload_staging: mediapm_utils::value::Resolved::Explicit(
+                    ConfigPayloadStaging::Copy,
+                ),
                 ..Default::default()
             },
             ..Default::default()

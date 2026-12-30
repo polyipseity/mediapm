@@ -27,7 +27,7 @@ async fn reconcile_desired_tools_skipped_tool_preserves_env_entries() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -127,7 +127,7 @@ async fn reconcile_keys_tool_runtimes_by_conductor_tool_id() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -236,7 +236,7 @@ async fn regression_skip_path_registers_managed_tool() {
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
         },
         ..Default::default()
@@ -337,7 +337,7 @@ async fn reconcile_media_tagger(
         name: conductor_tool_id.clone(),
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
-            payload_staging: ConfigPayloadStaging::Copy,
+            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             content_map: spec_content_map,
             ..Default::default()
         },
