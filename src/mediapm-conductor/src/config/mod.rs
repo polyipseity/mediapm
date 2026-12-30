@@ -1387,43 +1387,58 @@ pub struct ToolSpec {
     /// one document reaches every merged spec. `None` is the wire shape for
     /// an omitted Nickel `| optional` field; an empty string is not
     /// representable.
-    #[serde(default = "default_tool_version_resolved")]
+    #[serde(
+        default = "default_tool_version_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub version: mediapm_utils::Value::Resolved<Option<String>>,
     /// Declared input specifications keyed by input name.
-    #[serde(default = "default_tool_inputs_resolved")]
+    #[serde(
+        default = "default_tool_inputs_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub inputs: mediapm_utils::Value::Resolved<BTreeMap<String, ToolInputSpec>>,
     /// Default input values applied when workflow steps omit matching keys.
-    #[serde(default = "default_tool_default_inputs_resolved")]
+    #[serde(
+        default = "default_tool_default_inputs_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub default_inputs: mediapm_utils::Value::Resolved<BTreeMap<String, InputBinding>>,
     /// Declared output specifications for this tool keyed by output name.
-    #[serde(default = "default_tool_outputs_resolved")]
+    #[serde(
+        default = "default_tool_outputs_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub outputs: mediapm_utils::Value::Resolved<BTreeMap<String, OutputCaptureSpec>>,
     /// Runtime configuration (`content_map`, pure override, concurrency, retry, etc.).
-    #[serde(default = "default_tool_runtime_resolved")]
+    #[serde(
+        default = "default_tool_runtime_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub runtime: mediapm_utils::Value::Resolved<ToolRuntime>,
 }
 
 fn default_tool_version_resolved() -> mediapm_utils::Value::Resolved<Option<String>> {
-    mediapm_utils::Value::Resolved::Default(None)
+    mediapm_utils::Value::Resolved::defaulted(None)
 }
 
 fn default_tool_inputs_resolved() -> mediapm_utils::Value::Resolved<BTreeMap<String, ToolInputSpec>>
 {
-    mediapm_utils::Value::Resolved::Default(BTreeMap::new())
+    mediapm_utils::Value::Resolved::defaulted(BTreeMap::new())
 }
 
 fn default_tool_default_inputs_resolved()
 -> mediapm_utils::Value::Resolved<BTreeMap<String, InputBinding>> {
-    mediapm_utils::Value::Resolved::Default(BTreeMap::new())
+    mediapm_utils::Value::Resolved::defaulted(BTreeMap::new())
 }
 
 fn default_tool_outputs_resolved()
 -> mediapm_utils::Value::Resolved<BTreeMap<String, OutputCaptureSpec>> {
-    mediapm_utils::Value::Resolved::Default(BTreeMap::new())
+    mediapm_utils::Value::Resolved::defaulted(BTreeMap::new())
 }
 
 fn default_tool_runtime_resolved() -> mediapm_utils::Value::Resolved<ToolRuntime> {
-    mediapm_utils::Value::Resolved::Default(ToolRuntime::default())
+    mediapm_utils::Value::Resolved::defaulted(ToolRuntime::default())
 }
 
 impl Default for ToolSpec {
@@ -1477,17 +1492,26 @@ pub struct WorkflowSpec {
     /// Optional: present only when the source config document carries one.
     /// Display labels are never merged or compared across documents; they are
     /// preserved per name at save time from the file being overwritten.
-    #[serde(default = "default_workflow_display_name_resolved")]
+    #[serde(
+        default = "default_workflow_display_name_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub display_name: mediapm_utils::Value::Resolved<Option<String>>,
     /// Human-readable workflow description.
     ///
     /// Optional: present only when the source config document carries one.
     /// Descriptions are never merged or compared across documents; they are
     /// preserved per name at save time from the file being overwritten.
-    #[serde(default = "default_workflow_description_resolved")]
+    #[serde(
+        default = "default_workflow_description_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub description: mediapm_utils::Value::Resolved<Option<String>>,
     /// Ordered list of workflow steps before topological sorting.
-    #[serde(default = "default_workflow_steps_resolved")]
+    #[serde(
+        default = "default_workflow_steps_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub steps: mediapm_utils::Value::Resolved<Vec<WorkflowStepSpec>>,
 }
 
@@ -1546,23 +1570,35 @@ pub struct WorkflowStepSpec {
     /// Referenced tool name (must match a declared `ToolSpec.name`).
     pub tool: String,
     /// Input values keyed by logical tool-input name.
-    #[serde(default = "default_step_inputs_resolved")]
+    #[serde(
+        default = "default_step_inputs_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub inputs: mediapm_utils::Value::Resolved<BTreeMap<String, InputBinding>>,
     /// Capture specs keyed by output name.
     ///
     /// A name the tool declares takes the tool's selector and tolerance with
     /// this step's `save`; a name only this step declares takes this whole
     /// spec. See `merge_output_specs` in the step executor.
-    #[serde(default = "default_step_outputs_resolved")]
+    #[serde(
+        default = "default_step_outputs_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub outputs: mediapm_utils::Value::Resolved<BTreeMap<String, OutputCaptureSpec>>,
     /// Runtime overrides for this step. Absent means inherit everything from the tool.
-    #[serde(default = "default_step_runtime_override_resolved")]
+    #[serde(
+        default = "default_step_runtime_override_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub runtime: mediapm_utils::Value::Resolved<Option<StepRuntime>>,
     /// Explicit execution-order dependencies on prior step ids.
     ///
     /// Every `${step_output.<step_id>...}` reference in `inputs` must have a
     /// matching `depends_on` entry.
-    #[serde(default = "default_step_depends_on_resolved")]
+    #[serde(
+        default = "default_step_depends_on_resolved",
+        skip_serializing_if = "mediapm_utils::Value::Resolved::is_default"
+    )]
     pub depends_on: mediapm_utils::Value::Resolved<Vec<String>>,
 }
 
@@ -1803,7 +1839,7 @@ mod tests {
     #[test]
     fn tool_runtime_defaults() {
         let rt = ToolRuntime::default();
-        assert_eq!(rt.pure, mediapm_utils::value::Resolved::Explicit(None));
+        assert_eq!(rt.pure, mediapm_utils::value::Resolved::Default(None));
         assert_eq!(*rt.max_retries.value(), DEFAULT_TOOL_MAX_RETRIES);
         assert_eq!(*rt.max_concurrent_calls.value(), None);
         assert!(rt.content_map.value().is_empty());
@@ -2235,7 +2271,7 @@ mod tests {
     }
 
     #[test]
-    fn output_capture_spec_default_save_skipped_in_json() {
+    fn output_capture_spec_explicit_default_save_is_present_in_json() {
         let spec = OutputCaptureSpec {
             name: "out".to_string(),
             capture: CaptureKind::Stdout,
@@ -2243,7 +2279,7 @@ mod tests {
             ..Default::default()
         };
         let json = serde_json::to_string(&spec).expect("serialize");
-        assert!(!json.contains("\"save\""), "default save=True should be skipped: {json}");
+        assert!(json.contains("\"save\""), "explicit save=True should be present: {json}");
     }
 
     #[test]

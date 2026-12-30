@@ -1647,7 +1647,18 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
         runtime: match spec.runtime {
             mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
             mediapm_utils::Value::Resolved::Explicit(runtime) => {
-                mediapm_utils::Value::Raw::Stated(tool_runtime_to_latest(runtime, document_default))
+                let latest = tool_runtime_to_latest(runtime, document_default);
+                let empty = latest.content_map.is_missing()
+                    && latest.pure.is_missing()
+                    && latest.inherited_env_vars.is_missing()
+                    && latest.max_concurrent_calls.is_missing()
+                    && latest.max_retries.is_missing()
+                    && latest.payload_staging.is_missing();
+                if empty {
+                    mediapm_utils::Value::Raw::Missing
+                } else {
+                    mediapm_utils::Value::Raw::Stated(latest)
+                }
             }
         },
     }
@@ -2235,13 +2246,9 @@ mod tests {
                 (
                     "echo@v1".to_string(),
                     ToolSpec {
-                        version: mediapm_utils::value::Resolved::Explicit(None),
                         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                         name: "echo".to_string(),
-                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
-                        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
-                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
-                        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
+                        ..ToolSpec::default()
                     },
                 ),
                 (

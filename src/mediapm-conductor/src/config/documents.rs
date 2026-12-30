@@ -2013,7 +2013,7 @@ mod tests {
                 (
                     "echo".to_string(),
                     ToolSpec {
-                        version: mediapm_utils::value::Resolved::Explicit(None),
+                        version: mediapm_utils::value::Resolved::Default(None),
                         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                         name: "echo".to_string(),
                         ..ToolSpec::default()
@@ -2033,7 +2033,7 @@ mod tests {
         );
         assert_eq!(
             decoded.tools.value()["echo"].version,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         let unified = decoded.to_unified();
         assert_eq!(

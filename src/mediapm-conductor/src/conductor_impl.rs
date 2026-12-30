@@ -3630,7 +3630,9 @@ mod tests {
             ..NickelDocument::default()
         };
         let mut doc = doc;
-        doc.runtime.value_mut().conductor.step_outputs = step_outputs;
+        let mut runtime = doc.runtime.clone().into_value();
+        runtime.conductor.step_outputs = step_outputs;
+        doc.runtime = mediapm_utils::value::Resolved::Explicit(runtime);
         std::fs::write(
             dir.join("conductor.ncl"),
             versions::encode_document(doc).expect("encode config"),
