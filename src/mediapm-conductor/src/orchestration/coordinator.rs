@@ -78,7 +78,7 @@ impl DependencyGraph {
 
         for step in steps {
             in_degree.entry(step.id.clone()).or_insert(0);
-            for dep in &step.depends_on {
+            for dep in step.depends_on.value() {
                 if !step_ids.contains(dep) {
                     return Err(ConductorError::Workflow(format!(
                         "step '{}' depends on unknown step '{dep}'",
@@ -188,13 +188,13 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
     let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for step in steps {
         let names = required.entry(step.id.clone()).or_default();
-        names.extend(step.outputs.keys().cloned());
+        names.extend(step.outputs.value().keys().cloned());
     }
 
     // One reference parser serves the resolver and this scan, so the outputs a
     // step is asked to produce are exactly the outputs its dependents read.
     for step in steps {
-        for value in step.inputs.values() {
+        for value in step.inputs.value().values() {
             let strings_to_check: Vec<&str> = match value {
                 crate::config::InputBinding::String(s) => vec![s.as_str()],
                 crate::config::InputBinding::Vec(vs) => {
@@ -247,7 +247,9 @@ fn compute_ancestor_closures(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTr
 
     let direct_deps: BTreeMap<&str, Vec<&str>> = steps
         .iter()
-        .map(|step| (step.id.as_str(), step.depends_on.iter().map(String::as_str).collect()))
+        .map(|step| {
+            (step.id.as_str(), step.depends_on.value().iter().map(String::as_str).collect())
+        })
         .collect();
     let mut memo = BTreeMap::new();
     steps
@@ -779,14 +781,15 @@ where
                 ConductorError::Workflow(format!("workflow '{workflow_name}' not found in config"))
             })?;
 
-            let dependency_graph = DependencyGraph::build(&workflow.steps)?;
-            let required_outputs = compute_required_outputs(&workflow.steps);
+            let workflow_steps = workflow.steps.value().as_slice();
+            let dependency_graph = DependencyGraph::build(workflow_steps)?;
+            let required_outputs = compute_required_outputs(workflow_steps);
             // Per-step transitive-dependency closures, computed once per run
             // from the static graph; dispatch scopes each request's outputs
             // and state to its step's closure.
-            let ancestor_closures = compute_ancestor_closures(&workflow.steps);
+            let ancestor_closures = compute_ancestor_closures(workflow_steps);
 
-            let total_steps = workflow.steps.len();
+            let total_steps = workflow_steps.len();
             let mut executed_steps = 0usize;
             let mut cached_steps = 0usize;
             let mut failed_steps = 0usize;
@@ -982,7 +985,7 @@ where
                     };
 
                     let step =
-                        workflow.steps.iter().find(|s| s.id == *step_id).ok_or_else(|| {
+                        workflow.steps.value().iter().find(|s| s.id == *step_id).ok_or_else(|| {
                             ConductorError::Internal(format!(
                                 "step '{step_id}' not found in workflow"
                             ))
@@ -1359,7 +1362,7 @@ where
                             unified
                                 .workflows
                                 .get(&sr.workflow_id)
-                                .is_some_and(|wf| wf.steps.iter().any(|s| s.id == sr.step_id))
+                                .is_some_and(|wf| wf.steps.value().iter().any(|s| s.id == sr.step_id))
                         });
                         let contribution = StepStateContribution { instance, instance_key };
                         state.tool_call_instances.insert(instance_key, contribution.instance.clone());
@@ -1541,6 +1544,7 @@ where
                 for (parked_id, parked_attempt, parked_origin) in parked.drain(..) {
                     let parked_tool = workflow
                         .steps
+                        .value()
                         .iter()
                         .find(|s| s.id == parked_id)
                         .map(|s| s.tool.as_str())
@@ -1625,7 +1629,7 @@ where
                 // contributions provide the final (possibly re-keyed) instance
                 // key for steps that ran in this pass.
                 let mut by_step: BTreeMap<String, DerivedHash> = BTreeMap::new();
-                for step in &workflow.steps {
+                for step in workflow.steps.value().as_slice() {
                     if let Some(contribution) = step_state_contributions.get(&step.id) {
                         by_step.insert(step.id.clone(), contribution.instance_key);
                     } else if let Some(existing) = state
@@ -1760,7 +1764,7 @@ fn effective_max_retries_for_step(
     step: &WorkflowStepSpec,
     tools: &BTreeMap<String, UnifiedToolSpec>,
 ) -> Result<usize, ConductorError> {
-    if let Some(n) = step.runtime.and_then(|r| r.max_retries) {
+    if let Some(n) = step.runtime.value().as_ref().and_then(|r| *r.max_retries.value()) {
         return Ok(n);
     }
     let tool_spec = tools.get(&step.tool).ok_or_else(|| {
@@ -1801,26 +1805,38 @@ mod tests {
             WorkflowStepSpec {
                 id: "a".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "b".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["a".to_string()]),
             },
             WorkflowStepSpec {
                 id: "c".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["a".to_string()]),
             },
         ];
 
@@ -1842,18 +1858,26 @@ mod tests {
             WorkflowStepSpec {
                 id: "a".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["b".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["b".to_string()]),
             },
             WorkflowStepSpec {
                 id: "b".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["a".to_string()]),
             },
         ];
 
@@ -1866,10 +1890,12 @@ mod tests {
         let steps = vec![WorkflowStepSpec {
             id: "a".to_string(),
             tool: "echo".to_string(),
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: vec!["nonexistent".to_string()],
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            })),
+            depends_on: mediapm_utils::value::Resolved::Explicit(vec!["nonexistent".to_string()]),
         }];
 
         assert!(DependencyGraph::build(&steps).is_err());
@@ -1882,23 +1908,31 @@ mod tests {
             WorkflowStepSpec {
                 id: "step-1".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "step-2".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::from([(
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                     "message".to_string(),
                     crate::config::InputBinding::String(
                         "${step_output[\"step-1\"][\"result\"]}".to_string(),
                     ),
-                )]),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["step-1".to_string()],
+                )])),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["step-1".to_string()]),
             },
         ];
 
@@ -1914,15 +1948,15 @@ mod tests {
             WorkflowStepSpec {
                 id: "1.1/yt-dlp/video/download".to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime { max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)) })),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "1.2/yt-dlp/subtitles-en/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::from([
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                     (
                         "video_input".to_string(),
                         crate::config::InputBinding::String(
@@ -1936,10 +1970,10 @@ mod tests {
                                 .to_string(),
                         ),
                     ),
-                ]),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["1.1/yt-dlp/video/download".to_string()],
+                ])),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime { max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)) })),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["1.1/yt-dlp/video/download".to_string()]),
             },
         ];
 
@@ -1965,32 +1999,47 @@ mod tests {
             WorkflowStepSpec {
                 id: "a".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "b".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "join".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::from([(
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                     "message".to_string(),
                     crate::config::InputBinding::String(
                         "join:${step_output[\"a\"][\"x\"]}+${step_output[\"b\"][\"y\"]}"
                             .to_string(),
                     ),
-                )]),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string(), "b".to_string()],
+                )])),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec![
+                    "a".to_string(),
+                    "b".to_string(),
+                ]),
             },
         ];
 
@@ -2014,17 +2063,19 @@ mod tests {
         let steps = vec![WorkflowStepSpec {
             id: "step-1".to_string(),
             tool: "echo".to_string(),
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::from([(
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "result".to_string(),
                 crate::config::OutputCaptureSpec {
                     name: "result".to_string(),
                     capture: crate::config::CaptureKind::Stdout,
                     ..crate::config::OutputCaptureSpec::default()
                 },
-            )]),
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: Vec::new(),
+            )])),
+            runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            })),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         }];
 
         let required = compute_required_outputs(&steps);
@@ -2041,10 +2092,12 @@ mod tests {
         let steps = vec![WorkflowStepSpec {
             id: "step-1".to_string(),
             tool: "echo".to_string(),
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            })),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         }];
 
         let required = compute_required_outputs(&steps);
@@ -2106,42 +2159,65 @@ mod tests {
             WorkflowStepSpec {
                 id: "a".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             WorkflowStepSpec {
                 id: "b".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["a".to_string()]),
             },
             WorkflowStepSpec {
                 id: "c".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["a".to_string()]),
             },
             WorkflowStepSpec {
                 id: "d".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["b".to_string(), "c".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec![
+                    "b".to_string(),
+                    "c".to_string(),
+                ]),
             },
             WorkflowStepSpec {
                 id: "x".to_string(),
                 tool: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
         ];
 
@@ -2298,10 +2374,10 @@ mod tests {
         let step = WorkflowStepSpec {
             id: "step-1".to_string(),
             tool: "echo".to_string(), // bare logical id
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: None,
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(None),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         };
         let err =
             resolve_step_tool_spec(&tools, &step).expect_err("bare logical id must not resolve");
@@ -2340,10 +2416,10 @@ mod tests {
         let step = WorkflowStepSpec {
             id: "step-1".to_string(),
             tool: "echo".to_string(), // bare logical id
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: None,
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(None),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         };
         let err = effective_max_retries_for_step(&step, &tools)
             .expect_err("unknown tool must not degrade to the default retry count");
@@ -2351,7 +2427,9 @@ mod tests {
 
         // Step override wins without tool lookup.
         let overridden = WorkflowStepSpec {
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(2) }),
+            runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(2)),
+            })),
             ..step.clone()
         };
         assert_eq!(effective_max_retries_for_step(&overridden, &tools).unwrap(), 2);

@@ -132,8 +132,9 @@ async fn default_runtime_tmp_is_removed_after_a_failed_workflow() {
             vec![crate::bare_step("s1", "no-such-tool", &[])],
         )],
     );
-    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(86_400);
-    doc.runtime.conductor.maintenance_interval_seconds =
+    doc.runtime.value_mut().conductor.instance_ttl_seconds =
+        mediapm_utils::value::Resolved::Explicit(86_400);
+    doc.runtime.value_mut().conductor.maintenance_interval_seconds =
         mediapm_utils::value::Resolved::Explicit(interval_secs);
     crate::write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());
@@ -371,17 +372,17 @@ async fn runtime_tmp_removed_when_an_executable_step_times_out() {
         vec![ping.to_string_lossy().into_owned(), "-n".into(), "30".into(), "127.0.0.1".into()]
     };
     let sleeper = mediapm_conductor::ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: mediapm_conductor::ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: "sleeper@v1".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: mediapm_conductor::ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(mediapm_conductor::ToolRuntime::default()),
     };
     test.write_config(doc_with_workflows(
         BTreeMap::from([("sleeper@v1".into(), sleeper)]),

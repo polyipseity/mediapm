@@ -38,15 +38,27 @@ async fn add_tool_config_declares_imported_content_map_hashes() {
 
     let document = saved_document(&tc, "conductor.ncl");
     assert_eq!(
-        document.tools["acme"].runtime.content_map,
+        *document.tools.value()["acme"].runtime.value().content_map.value(),
         content_map(&[("a.txt", a), ("b.txt", b)])
     );
     assert_eq!(
         document.external_data,
-        BTreeMap::from([
-            (a, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
-            (b, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
-        ])
+        mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
+            (
+                a,
+                ExternalDataEntry {
+                    description: mediapm_utils::value::Resolved::Explicit(None),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved)
+                }
+            ),
+            (
+                b,
+                ExternalDataEntry {
+                    description: mediapm_utils::value::Resolved::Explicit(None),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved)
+                }
+            ),
+        ]))
     );
     tc.shutdown().await;
 }
@@ -59,13 +71,15 @@ async fn add_tool_config_preserves_existing_external_data_entries() {
     let declared = Hash::from_content(b"declared");
     let imported = Hash::from_content(b"imported");
     tc.write_config(mediapm_conductor::NickelDocument {
-        external_data: BTreeMap::from([(
+        external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             declared,
             ExternalDataEntry {
-                description: Some("kept description".to_string()),
-                save_mode: OutputSaveMode::Full,
+                description: mediapm_utils::value::Resolved::Explicit(Some(
+                    "kept description".to_string(),
+                )),
+                save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Full),
             },
-        )]),
+        )])),
         ..mediapm_conductor::NickelDocument::default()
     });
 
@@ -79,15 +93,20 @@ async fn add_tool_config_preserves_existing_external_data_entries() {
 
     let document = saved_document(&tc, "conductor.ncl");
     assert_eq!(
-        document.external_data.get(&declared),
+        document.external_data.value().get(&declared),
         Some(&ExternalDataEntry {
-            description: Some("kept description".to_string()),
-            save_mode: OutputSaveMode::Full,
+            description: mediapm_utils::value::Resolved::Explicit(Some(
+                "kept description".to_string()
+            )),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Full),
         })
     );
     assert_eq!(
-        document.external_data.get(&imported),
-        Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
+        document.external_data.value().get(&imported),
+        Some(&ExternalDataEntry {
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved)
+        })
     );
     tc.shutdown().await;
 }
@@ -107,11 +126,14 @@ async fn add_tool_config_is_idempotent_for_repeat_imports() {
         .expect("second import of the same hash");
 
     let document = saved_document(&tc, "conductor.ncl");
-    assert_eq!(document.tools.len(), 2);
-    assert_eq!(document.external_data.len(), 1);
+    assert_eq!(document.tools.value().len(), 2);
+    assert_eq!(document.external_data.value().len(), 1);
     assert_eq!(
-        document.external_data.get(&hash),
-        Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
+        document.external_data.value().get(&hash),
+        Some(&ExternalDataEntry {
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved)
+        })
     );
     tc.shutdown().await;
 }
@@ -136,6 +158,6 @@ async fn add_tool_config_updates_a_legacy_config_ncl_instead_of_creating_a_new_d
         "a legacy user document is never shadowed by a newly created conductor.ncl"
     );
     let document = saved_document(&tc, "config.ncl");
-    assert!(document.tools.contains_key("acme"), "the import reached the legacy document");
+    assert!(document.tools.value().contains_key("acme"), "the import reached the legacy document");
     tc.shutdown().await;
 }

@@ -39,7 +39,7 @@ const MATERIALIZED_INPUT_PATH: &str = "inputs/in0.bin";
 fn write_declared_input_workflow(tc: &TestConductor, hash: Hash) {
     let stub = mediapm_test_support::stub_tool_path();
     let reader = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 stub.to_string_lossy().into_owned(),
@@ -52,39 +52,48 @@ fn write_declared_input_workflow(tc: &TestConductor, hash: Hash) {
             success_codes: vec![0],
         },
         name: "reader".into(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "in0".into(),
             ToolInputSpec { kind: ToolInputKind::Content, required: false },
-        )]),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        )])),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     let step = WorkflowStepSpec {
         id: "s1".into(),
         tool: "reader".into(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "in0".into(),
             mediapm_conductor::InputBinding::from(format!("${{external_data.{hash}}}")),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "echoed".into(),
             OutputCaptureSpec {
                 name: "echoed".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
 
     let mut doc = doc_with_workflows(
         BTreeMap::from([("reader".to_string(), reader)]),
         vec![workflow_with_steps("default", vec![step])],
     );
-    doc.external_data
-        .insert(hash, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved });
+    doc.external_data.value_mut().insert(
+        hash,
+        ExternalDataEntry {
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved),
+        },
+    );
     tc.write_config(doc);
 }
 

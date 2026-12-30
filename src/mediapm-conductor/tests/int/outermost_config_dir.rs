@@ -86,13 +86,13 @@ impl HostBuiltin for DocumentDirRunner {
 /// id is what decides which runner receives it.
 fn host_tool() -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: HOST_BUILTIN_ID.to_string() },
         name: HOST_BUILTIN_ID.to_string(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 

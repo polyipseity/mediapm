@@ -561,15 +561,17 @@ mod tests {
     fn encode_generated_document_primes_decode_caches_for_exact_bytes() {
         let evaluations = || NICKEL_EVALUATIONS.with(std::cell::Cell::get);
         let document = crate::config::NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                paths: crate::config::RuntimePathsConfig {
-                    conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
-                        std::path::PathBuf::from("outputs-prime-test"),
-                    ),
-                    ..crate::config::RuntimePathsConfig::default()
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig {
+                    paths: crate::config::RuntimePathsConfig {
+                        conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
+                            std::path::PathBuf::from("outputs-prime-test"),
+                        ),
+                        ..crate::config::RuntimePathsConfig::default()
+                    },
+                    ..crate::config::ConductorRuntimeConfig::default()
                 },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
+            ),
             ..crate::config::NickelDocument::default()
         };
 
@@ -581,7 +583,7 @@ mod tests {
 
         assert_eq!(evals, 0, "decode after generated-doc encode must perform no Nickel evaluation");
         assert_eq!(
-            *decoded.runtime.paths.conductor_step_outputs_dir.value(),
+            *decoded.runtime.value().paths.conductor_step_outputs_dir.value(),
             std::path::PathBuf::from("outputs-prime-test"),
             "primed decode must return the encoded document"
         );

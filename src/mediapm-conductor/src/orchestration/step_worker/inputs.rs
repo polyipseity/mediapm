@@ -30,8 +30,13 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
     let mut resolved = Vec::new();
 
     // Build a TemplateContext from the request.
-    let step_inputs_str: BTreeMap<String, String> =
-        request.step.inputs.iter().map(|(k, v)| (k.clone(), input_binding_to_string(v))).collect();
+    let step_inputs_str: BTreeMap<String, String> = request
+        .step
+        .inputs
+        .value()
+        .iter()
+        .map(|(k, v)| (k.clone(), input_binding_to_string(v)))
+        .collect();
     let ctx = TemplateContext::<C> {
         cas: None, // step-workers don't have direct CAS for template resolution
         step_outputs: &request.step_outputs,
@@ -49,12 +54,13 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
     // like import bind `kind`/`hash` without declaring them on the tool
     // spec); union both sets so step-declared bindings are never dropped.
     let mut all_keys: BTreeSet<&String> = tool_spec.inputs.keys().collect();
-    all_keys.extend(request.step.inputs.keys());
+    all_keys.extend(request.step.inputs.value().keys());
 
     for key in all_keys {
         let value: String = request
             .step
             .inputs
+            .value()
             .get(key)
             .map(input_binding_to_string)
             .or_else(|| tool_spec.default_inputs.get(key).map(input_binding_to_string))
@@ -450,10 +456,10 @@ mod tests {
             step: WorkflowStepSpec {
                 id: "step-1".to_string(),
                 tool: "echo".to_string(), // bare logical id, not the exact key
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: None,
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(None),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             impure_timestamp: None,
             state_snapshot: Arc::new(crate::state::ConductorState::new_empty()),

@@ -45,7 +45,7 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
     reset_output_root(roots)?;
     let path = roots.workspace_root.join(DOCUMENT_NAME);
     let mut document = NickelDocument::default();
-    document.runtime.paths.conductor_step_outputs_dir =
+    document.runtime.value_mut().paths.conductor_step_outputs_dir =
         mediapm_utils::value::Resolved::Explicit(default_step_outputs());
     fs::write(&path, encode_generated_document(document)?)?;
     Ok(fs::read_to_string(path)?)

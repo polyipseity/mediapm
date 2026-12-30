@@ -39,8 +39,8 @@ pub fn apply(
                 name: "content".into(),
                 capture: crate::config::CaptureKind::parse_token("file:inputs/input.ffmeta")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
         (
@@ -49,8 +49,8 @@ pub fn apply(
                 name: "sandbox_artifacts".into(),
                 capture: crate::config::CaptureKind::parse_token("folder:inputs")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
         (
@@ -58,8 +58,8 @@ pub fn apply(
             OutputCaptureSpec {
                 name: "stdout".into(),
                 capture: crate::config::CaptureKind::Stdout,
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
         (
@@ -67,8 +67,8 @@ pub fn apply(
             OutputCaptureSpec {
                 name: "stderr".into(),
                 capture: crate::config::CaptureKind::Stderr,
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
     ]);
@@ -81,32 +81,32 @@ pub fn apply(
     ]);
 
     let spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "sd".into(),
         kind: crate::ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        inputs,
-        default_inputs,
-        outputs,
-        runtime: ToolRuntime {
-            pure: Some(true),
-            content_map: content_map.clone(),
+        inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+        default_inputs: mediapm_utils::Value::Resolved::Explicit(default_inputs),
+        outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            pure: mediapm_utils::Value::Resolved::Explicit(Some(true)),
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map.clone()),
             max_retries: mediapm_utils::Value::Resolved::Explicit(0),
             max_concurrent_calls: mediapm_utils::Value::Resolved::Default(None),
             // `sd` is invoked from the content map the caller hands it, so it
             // needs no payload root and stages that map by copying it.
             payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..ToolRuntime::default()
-        },
+        }),
     };
 
     (
         spec,
         ToolRuntime {
-            content_map,
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
             payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..ToolRuntime::default()
         },

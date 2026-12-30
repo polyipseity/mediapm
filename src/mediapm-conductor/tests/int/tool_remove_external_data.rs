@@ -45,8 +45,8 @@ async fn remove_tool_config_retires_its_external_data_declarations() {
 
     tc.conductor().remove_tool_config("acme", false).expect("remove acme");
     let document = saved_document(&tc, "conductor.ncl");
-    assert!(!document.tools.contains_key("acme"));
-    assert_eq!(document.external_data.keys().copied().collect::<Vec<_>>(), vec![kept]);
+    assert!(!document.tools.value().contains_key("acme"));
+    assert_eq!(document.external_data.value().keys().copied().collect::<Vec<_>>(), vec![kept]);
     tc.shutdown().await;
 }
 
@@ -66,14 +66,17 @@ async fn remove_tool_config_keeps_a_shared_external_data_hash() {
 
     tc.conductor().remove_tool_config("first", false).expect("remove first");
     let document = saved_document(&tc, "conductor.ncl");
-    assert!(document.external_data.contains_key(&shared), "second still names the hash");
+    assert!(document.external_data.value().contains_key(&shared), "second still names the hash");
     assert_eq!(
-        document.external_data.get(&shared),
-        Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
+        document.external_data.value().get(&shared),
+        Some(&ExternalDataEntry {
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved)
+        })
     );
 
     tc.conductor().remove_tool_config("second", false).expect("remove second");
     let document = saved_document(&tc, "conductor.ncl");
-    assert!(document.external_data.is_empty(), "the last owner retired the declaration");
+    assert!(document.external_data.value().is_empty(), "the last owner retired the declaration");
     tc.shutdown().await;
 }

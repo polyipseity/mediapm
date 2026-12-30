@@ -80,20 +80,24 @@ fn producer_step(text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "producer".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from(text.to_string()),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
                 name: "result".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -104,22 +108,26 @@ fn consumer_step() -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "consumer".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from(
                 "${step_output[\"producer\"][\"result\"]}".to_string(),
             ),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
                 name: "result".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: vec!["producer".to_string()],
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(vec!["producer".to_string()]),
     }
 }
 
@@ -168,13 +176,16 @@ async fn complicated(background_interval_secs: u64) -> AutomaticGc {
             ),
         ],
     );
-    document.external_data.insert(
+    document.external_data.value_mut().insert(
         declared,
-        ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
+        ExternalDataEntry {
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved),
+        },
     );
-    document.runtime.conductor.instance_ttl_seconds =
+    document.runtime.value_mut().conductor.instance_ttl_seconds =
         mediapm_utils::value::Resolved::Explicit(TTL_SECONDS);
-    document.runtime.conductor.maintenance_interval_seconds =
+    document.runtime.value_mut().conductor.maintenance_interval_seconds =
         mediapm_utils::value::Resolved::Explicit(background_interval_secs);
     write_conductor_config(dir.path(), document);
 
@@ -274,9 +285,12 @@ impl AutomaticGc {
         let path = self.dir.path().join("conductor.ncl");
         let bytes = std::fs::read(&path).expect("read the fixture document");
         let mut document = decode_document(&bytes).expect("decode the fixture document");
-        document.external_data.insert(
+        document.external_data.value_mut().insert(
             hash,
-            ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
+            ExternalDataEntry {
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved),
+            },
         );
         write_conductor_config(self.dir.path(), document);
     }

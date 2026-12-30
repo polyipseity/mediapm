@@ -357,33 +357,35 @@ mod tests {
                 success_codes: vec![0],
             },
             name: "ffmpeg".to_string(),
-            default_inputs: BTreeMap::from([(
+            default_inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "format".to_string(),
                 crate::config::InputBinding::String("mkv".to_string()),
-            )]),
-            outputs: BTreeMap::from([(
+            )])),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "video".to_string(),
                 OutputCaptureSpec {
                     name: "video".to_string(),
                     capture: CaptureKind::parse_token("file:out.mkv").expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                 },
-            )]),
+            )])),
             ..ToolSpec::default()
         };
         let step = WorkflowStepSpec {
             id: "step-0-transcode".to_string(),
             tool: "ffmpeg".to_string(),
-            inputs: BTreeMap::from([(
+            inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "source".to_string(),
                 crate::config::InputBinding::String(
                     "${step_output[\"step-0-probe\"][\"primary\"]}".to_string(),
                 ),
-            )]),
-            outputs: BTreeMap::new(),
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: vec!["step-0-probe".to_string()],
+            )])),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::Value::Resolved::Explicit(Some(0)),
+            })),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(vec!["step-0-probe".to_string()]),
         };
         (tool, step)
     }
@@ -398,10 +400,11 @@ mod tests {
     ) -> StepWorkMaterial {
         let mut merged_bindings: BTreeMap<String, String> = step
             .inputs
+            .value()
             .iter()
             .map(|(k, v)| (k.clone(), crate::instance_key::input_binding_to_string(v)))
             .collect();
-        for (name, binding) in &tool.default_inputs {
+        for (name, binding) in tool.default_inputs.value() {
             merged_bindings
                 .entry(name.clone())
                 .or_insert_with(|| crate::instance_key::input_binding_to_string(binding));
@@ -413,8 +416,8 @@ mod tests {
         StepWorkMaterial::for_step(
             command_parts(tool),
             &tool_literal_env_vars(tool),
-            &tool.outputs,
-            &step.outputs,
+            tool.outputs.value(),
+            step.outputs.value(),
             &merged_bindings,
             &input_values,
             &ResolvedSecretMode::Unkeyed,
@@ -545,15 +548,15 @@ mod tests {
     #[test]
     fn the_output_tokens_cover_the_implicit_streams() {
         let (tool, mut step) = managed_tool_and_step();
-        step.outputs = BTreeMap::from([(
+        step.outputs = mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "stdout".to_string(),
             OutputCaptureSpec {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("file:console.txt").expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
-        )]);
+        )]));
         let material = material_for(&tool, &step, Hash::from_content(b"source-bytes"));
 
         assert_eq!(

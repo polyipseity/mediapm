@@ -199,8 +199,9 @@ fn prune_seeds_for_removed_declarations(
         let Some(spec) = workflows.get(workflow) else {
             return false;
         };
-        if !spec.steps.is_empty() {
-            let declared: BTreeSet<&str> = spec.steps.iter().map(|step| step.id.as_str()).collect();
+        if !spec.steps.value().is_empty() {
+            let declared: BTreeSet<&str> =
+                spec.steps.value().iter().map(|step| step.id.as_str()).collect();
             steps.retain(|step_id, _| declared.contains(step_id.as_str()));
         }
         !steps.is_empty()
@@ -1428,19 +1429,27 @@ mod tests {
                 name.to_string(),
                 WorkflowSpec {
                     name: name.to_string(),
-                    display_name: None,
-                    description: None,
-                    steps: step_ids
-                        .iter()
-                        .map(|id| WorkflowStepSpec {
-                            id: (*id).to_string(),
-                            tool: "echo".to_string(),
-                            inputs: BTreeMap::new(),
-                            outputs: BTreeMap::new(),
-                            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                            depends_on: Vec::new(),
-                        })
-                        .collect(),
+                    display_name: mediapm_utils::value::Resolved::Explicit(None),
+                    description: mediapm_utils::value::Resolved::Explicit(None),
+                    steps: mediapm_utils::value::Resolved::Explicit(
+                        step_ids
+                            .iter()
+                            .map(|id| WorkflowStepSpec {
+                                id: (*id).to_string(),
+                                tool: "echo".to_string(),
+                                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                                    crate::config::StepRuntime {
+                                        max_retries: mediapm_utils::value::Resolved::Explicit(
+                                            Some(0),
+                                        ),
+                                    },
+                                )),
+                                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+                            })
+                            .collect(),
+                    ),
                 },
             )]),
             tool_content_hashes: BTreeSet::new(),

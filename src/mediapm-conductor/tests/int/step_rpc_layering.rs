@@ -65,7 +65,7 @@ fn assert_short_timeout_text<E: std::fmt::Display>(arm: &str, result: Result<(),
 /// none of them may depend on a shell being present.
 fn stub_sleeping_workflow(tc: &TestConductor, seconds: u64) {
     let sleeper = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 stub_tool_path().to_string_lossy().into_owned(),
@@ -78,18 +78,22 @@ fn stub_sleeping_workflow(tc: &TestConductor, seconds: u64) {
             success_codes: vec![0],
         },
         name: "sleeper".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     let step = WorkflowStepSpec {
         id: "s1".into(),
         tool: "sleeper".into(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("sleeper".to_string(), sleeper)]),

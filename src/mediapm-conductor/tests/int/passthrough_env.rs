@@ -64,17 +64,17 @@ async fn a_passthrough_run_applies_the_tools_environment() {
     let _host_manifest = EnvVarGuard::set(MANIFEST_ENV, &decoy_manifest.display().to_string());
 
     let emitter = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![executable.to_string_lossy().into_owned()],
             env_vars: BTreeMap::from([(MANIFEST_ENV.to_string(), manifest.display().to_string())]),
             success_codes: vec![0],
         },
         name: "yt-dlp".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("yt-dlp".to_string(), emitter)]),
@@ -126,7 +126,7 @@ async fn a_passthrough_empty_env_var_value_reads_the_host_value() {
         .expect("write the emit manifest");
 
     let emitter = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![executable.to_string_lossy().into_owned()],
             // The empty value is the whole subject: it says "read the host",
@@ -135,10 +135,10 @@ async fn a_passthrough_empty_env_var_value_reads_the_host_value() {
             success_codes: vec![0],
         },
         name: "yt-dlp".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("yt-dlp".to_string(), emitter)]),
@@ -188,7 +188,7 @@ async fn an_undeclared_host_var_does_not_reach_a_passthrough_child() {
     let _host_var = EnvVarGuard::set("MEDIAPM_T3_UNDECLARED_PASSTHROUGH", "ambient-leak");
 
     let tool = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 executable.to_string_lossy().into_owned(),
@@ -203,10 +203,10 @@ async fn an_undeclared_host_var_does_not_reach_a_passthrough_child() {
             success_codes: vec![0],
         },
         name: "env-probe".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("env-probe".to_string(), tool)]),
@@ -243,7 +243,7 @@ async fn an_undeclared_host_var_does_not_reach_a_step_child() {
     let _host_var = EnvVarGuard::set("MEDIAPM_T3_UNDECLARED_STEP", "ambient-leak");
 
     let tool = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 executable.to_string_lossy().into_owned(),
@@ -258,18 +258,22 @@ async fn an_undeclared_host_var_does_not_reach_a_step_child() {
             success_codes: vec![0],
         },
         name: "env-probe".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     let step = mediapm_conductor::WorkflowStepSpec {
         id: "s1".into(),
         tool: "env-probe".into(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("env-probe".to_string(), tool)]),
@@ -317,7 +321,7 @@ async fn a_declared_inherited_name_reaches_the_child_with_the_host_value() {
     }
 
     let tool = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 executable.to_string_lossy().into_owned(),
@@ -332,13 +336,13 @@ async fn a_declared_inherited_name_reaches_the_child_with_the_host_value() {
             success_codes: vec![0],
         },
         name: "env-probe".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     let mut doc = doc_with_workflows(BTreeMap::from([("env-probe".to_string(), tool)]), Vec::new());
-    doc.runtime.conductor.environment.platform_inherited_env_vars =
+    doc.runtime.value_mut().conductor.environment.platform_inherited_env_vars =
         mediapm_utils::value::Resolved::Explicit(platform_vars);
     tc.write_config(doc);
 
@@ -372,7 +376,7 @@ async fn a_literal_env_var_reaches_the_child_despite_a_different_host_value() {
     let _host_var = EnvVarGuard::set("MEDIAPM_T3_LITERAL_OVERRIDE", "host-value");
 
     let tool = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![
                 executable.to_string_lossy().into_owned(),
@@ -390,10 +394,10 @@ async fn a_literal_env_var_reaches_the_child_despite_a_different_host_value() {
             success_codes: vec![0],
         },
         name: "env-probe".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("env-probe".to_string(), tool)]),

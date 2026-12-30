@@ -91,22 +91,37 @@ pub(super) fn load_source(source: &ConfigSource) -> Result<SourceDocument, Condu
 /// Only fills fields that are currently `None` — an explicit value in the
 /// outgoing document always wins (explicit beats implicit).
 pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &NickelEnvelopeLatest) {
-    for (hash, old_entry) in &old.external_data {
-        if let Some(entry) =
-            outgoing.external_data.get_mut(hash).filter(|entry| entry.description.is_none())
-        {
-            entry.description.clone_from(&old_entry.description);
+    if let Some(old_external_data) = old.external_data.as_stated() {
+        let outgoing_external_data = outgoing.external_data.value_mut();
+        for (hash, old_entry) in old_external_data {
+            if let Some(entry) = outgoing_external_data.get_mut(hash) {
+                if entry.description.value().is_none() {
+                    if let Some(old_desc) = old_entry.description.as_stated().cloned() {
+                        entry.description =
+                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
+                    }
+                }
+            }
         }
     }
-    for old_workflow in &old.workflows {
-        if let Some(new_workflow) =
-            outgoing.workflows.iter_mut().find(|w| w.name == old_workflow.name)
-        {
-            if new_workflow.display_name.is_none() {
-                new_workflow.display_name.clone_from(&old_workflow.display_name);
-            }
-            if new_workflow.description.is_none() {
-                new_workflow.description.clone_from(&old_workflow.description);
+    if let Some(old_workflows) = old.workflows.as_stated() {
+        let outgoing_workflows = outgoing.workflows.value_mut();
+        for old_workflow in old_workflows {
+            if let Some(new_workflow) =
+                outgoing_workflows.iter_mut().find(|w| w.name == old_workflow.name)
+            {
+                if new_workflow.display_name.value().is_none() {
+                    if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
+                        new_workflow.display_name =
+                            mediapm_utils::Value::Resolved::Explicit(Some(old_name));
+                    }
+                }
+                if new_workflow.description.value().is_none() {
+                    if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
+                        new_workflow.description =
+                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
+                    }
+                }
             }
         }
     }
@@ -299,7 +314,8 @@ struct MergeState {
     /// Winning declaration per workflow name, as an index into `merged.workflows`.
     workflow_sources: BTreeMap<String, Ranked<usize>>,
     /// Winning declaration per external-data hash.
-    external_data_sources: BTreeMap<mediapm_cas::Hash, Ranked<Option<SaveModeLatest>>>,
+    external_data_sources:
+        BTreeMap<mediapm_cas::Hash, Ranked<mediapm_utils::Value::Raw<SaveModeLatest>>>,
 
     /// Winning declaration of the platform env-var map.
     runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
@@ -343,10 +359,10 @@ impl MergeState {
         Self {
             merged: NickelEnvelopeLatest {
                 version: NICKEL_VERSION_LATEST,
-                tools: BTreeMap::new(),
-                workflows: Vec::new(),
-                external_data: BTreeMap::new(),
-                runtime: ConductorRuntimeConfigLatest::default(),
+                tools: mediapm_utils::Value::Raw::Missing,
+                workflows: mediapm_utils::Value::Raw::Missing,
+                external_data: mediapm_utils::Value::Raw::Missing,
+                runtime: mediapm_utils::Value::Raw::Missing,
             },
             tool_sources: BTreeMap::new(),
             workflow_sources: BTreeMap::new(),
@@ -388,7 +404,13 @@ impl MergeState {
     }
 
     fn merge_tools(&mut self, source: &SourceDocument) {
-        for (tool_name, tool_spec) in &source.envelope.tools {
+        let Some(tools) = source.envelope.tools.as_stated() else {
+            return;
+        };
+        if self.merged.tools.is_missing() {
+            self.merged.tools = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+        }
+        for (tool_name, tool_spec) in tools {
             if let Some(existing) = self.tool_sources.get_mut(tool_name) {
                 if let Some((first_path, second_path)) =
                     existing.fold(source.rank(), source.path(), tool_spec.clone())
@@ -401,7 +423,11 @@ impl MergeState {
                 } else {
                     // Either a lower rank replaced it or a higher rank was
                     // ignored; the map always carries the winning value.
-                    self.merged.tools.insert(tool_name.clone(), existing.value.clone());
+                    self.merged
+                        .tools
+                        .as_stated_mut()
+                        .expect("tools initialized")
+                        .insert(tool_name.clone(), existing.value.clone());
                 }
             } else {
                 self.tool_sources.insert(
@@ -412,15 +438,26 @@ impl MergeState {
                         value: tool_spec.clone(),
                     },
                 );
-                self.merged.tools.insert(tool_name.clone(), tool_spec.clone());
+                self.merged
+                    .tools
+                    .as_stated_mut()
+                    .expect("tools initialized")
+                    .insert(tool_name.clone(), tool_spec.clone());
             }
         }
     }
 
     fn merge_workflows(&mut self, source: &SourceDocument) {
-        for workflow in &source.envelope.workflows {
+        let Some(workflows) = source.envelope.workflows.as_stated() else {
+            return;
+        };
+        if self.merged.workflows.is_missing() {
+            self.merged.workflows = mediapm_utils::Value::Raw::Stated(Vec::new());
+        }
+        for workflow in workflows {
             if let Some(existing) = self.workflow_sources.get_mut(&workflow.name) {
-                let previous = &self.merged.workflows[existing.value];
+                let previous = &self.merged.workflows.as_stated().expect("workflows initialized")
+                    [existing.value];
                 if existing.rank == source.rank() && workflow_conflicts(previous, workflow) {
                     self.conflicts.push(MergeConflict::DuplicateWorkflow {
                         name: workflow.name.clone(),
@@ -432,20 +469,25 @@ impl MergeState {
                     // fields are never merged, so the replacement carries
                     // none either.
                     let mut replacement = workflow.clone();
-                    replacement.display_name = None;
-                    replacement.description = None;
-                    self.merged.workflows[existing.value] = replacement;
+                    replacement.display_name = mediapm_utils::Value::Raw::Missing;
+                    replacement.description = mediapm_utils::Value::Raw::Missing;
+                    self.merged.workflows.as_stated_mut().expect("workflows initialized")
+                        [existing.value] = replacement;
                     existing.rank = source.rank();
                     existing.path = source.path().to_path_buf();
                 }
             } else {
-                let index = self.merged.workflows.len();
+                let index = self.merged.workflows.as_stated().expect("workflows initialized").len();
                 // Human-readable fields are never merged: the merged
                 // definition carries none (rule 1).
                 let mut merged_workflow = workflow.clone();
-                merged_workflow.display_name = None;
-                merged_workflow.description = None;
-                self.merged.workflows.push(merged_workflow);
+                merged_workflow.display_name = mediapm_utils::Value::Raw::Missing;
+                merged_workflow.description = mediapm_utils::Value::Raw::Missing;
+                self.merged
+                    .workflows
+                    .as_stated_mut()
+                    .expect("workflows initialized")
+                    .push(merged_workflow);
                 self.workflow_sources.insert(
                     workflow.name.clone(),
                     Ranked { rank: source.rank(), path: source.path().to_path_buf(), value: index },
@@ -458,13 +500,19 @@ impl MergeState {
         // Union by hash; the save policy follows the rank rule, so an equal
         // rank that states two different explicit values is a conflict rather
         // than a silent union. Descriptions never merge.
-        for (hash, entry) in &source.envelope.external_data {
+        let Some(external_data) = source.envelope.external_data.as_stated() else {
+            return;
+        };
+        if self.merged.external_data.is_missing() {
+            self.merged.external_data = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+        }
+        for (hash, entry) in external_data {
             if let Some(existing) = self.external_data_sources.get_mut(hash) {
-                if let Some(new_save) = entry.save_mode {
-                    if let Some(current) = existing.value {
+                if let Some(new_save) = entry.save_mode.as_stated().copied() {
+                    if let Some(current) = existing.value.as_stated().copied() {
                         match source.rank().cmp(&existing.rank) {
                             Ordering::Less => {
-                                existing.value = Some(new_save);
+                                existing.value = mediapm_utils::Value::Raw::Stated(new_save);
                                 existing.rank = source.rank();
                                 existing.path = source.path().to_path_buf();
                             }
@@ -483,18 +531,28 @@ impl MergeState {
                         // An explicit value always beats an implicit one,
                         // whatever the ranks: the implicit document stated
                         // nothing to prefer.
-                        existing.value = Some(new_save);
+                        existing.value = mediapm_utils::Value::Raw::Stated(new_save);
                         existing.rank = source.rank();
                         existing.path = source.path().to_path_buf();
                     }
                 }
-                self.merged.external_data.entry(*hash).and_modify(|merged_entry| {
-                    merged_entry.save_mode.clone_from(&existing.value);
-                });
+                if let Some(merged_entry) = self
+                    .merged
+                    .external_data
+                    .as_stated_mut()
+                    .expect("external_data initialized")
+                    .get_mut(hash)
+                {
+                    merged_entry.save_mode = existing.value;
+                }
             } else {
                 let mut merged_entry = entry.clone();
-                merged_entry.description = None;
-                self.merged.external_data.insert(*hash, merged_entry);
+                merged_entry.description = mediapm_utils::Value::Raw::Missing;
+                self.merged
+                    .external_data
+                    .as_stated_mut()
+                    .expect("external_data initialized")
+                    .insert(*hash, merged_entry);
                 self.external_data_sources.insert(
                     *hash,
                     Ranked {
@@ -508,6 +566,13 @@ impl MergeState {
     }
 
     fn merge_runtime(&mut self, source: &SourceDocument) {
+        if source.envelope.runtime.is_missing() {
+            return;
+        }
+        if self.merged.runtime.is_missing() {
+            self.merged.runtime =
+                mediapm_utils::Value::Raw::Stated(ConductorRuntimeConfigLatest::default());
+        }
         self.merge_runtime_conductor(source);
         self.merge_runtime_cas(source);
         self.merge_runtime_path_fields(source);
@@ -516,7 +581,7 @@ impl MergeState {
     fn merge_runtime_conductor(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();
-        let rt = &source.envelope.runtime;
+        let rt = source.envelope.runtime.as_stated().expect("runtime presence checked");
         if let Some(platform_env) =
             rt.conductor.environment.platform_inherited_env_vars.as_stated().cloned()
         {
@@ -605,7 +670,7 @@ impl MergeState {
     fn merge_runtime_cas(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();
-        let rt = &source.envelope.runtime;
+        let rt = source.envelope.runtime.as_stated().expect("runtime presence checked");
         if let Some(value) = rt.cas.maintenance_interval_seconds.as_stated().copied() {
             fold_runtime(
                 &mut self.runtime_cas_maintenance_interval,
@@ -642,7 +707,7 @@ impl MergeState {
     fn merge_runtime_path_fields(&mut self, source: &SourceDocument) {
         let rank = source.rank();
         let path = source.path();
-        let rt = &source.envelope.runtime;
+        let rt = source.envelope.runtime.as_stated().expect("runtime presence checked");
         let path_fields: Vec<(
             &str,
             &mut Option<Ranked<String>>,
@@ -718,7 +783,9 @@ impl MergeState {
         // the result. Sorting by name makes the merged document a function of
         // the source set alone, which is what lets two load orders serialize
         // byte for byte.
-        self.merged.workflows.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Some(workflows) = self.merged.workflows.as_stated_mut() {
+            workflows.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         if !self.conflicts.is_empty() {
             let detail: Vec<String> = self
                 .conflicts
@@ -756,55 +823,81 @@ impl MergeState {
             )));
         }
         // Publish the winning runtime declarations into the merged envelope.
-        if let Some(ranked) = self.runtime_platform {
-            self.merged.runtime.conductor.environment.platform_inherited_env_vars =
-                mediapm_utils::Value::Raw::Stated(ranked.value);
+        let runtime_stated = self.merged.runtime.is_stated()
+            || self.runtime_platform.is_some()
+            || self.runtime_provisioned_tool_payload_staging.is_some()
+            || self.runtime_provisioned_tool_ttl.is_some()
+            || self.runtime_step_output.is_some()
+            || self.runtime_instance_key_secret.is_some()
+            || self.runtime_instance_ttl.is_some()
+            || self.runtime_conductor_maintenance_interval.is_some()
+            || self.runtime_cas_maintenance_interval.is_some()
+            || self.runtime_cas_reconstructed_cache_ttl.is_some()
+            || self.runtime_verify_on_read.is_some()
+            || self.runtime_path_cas_store_dir.is_some()
+            || self.runtime_path_conductor_cache_dir.is_some()
+            || self.runtime_path_conductor_config_file.is_some()
+            || self.runtime_path_conductor_dir.is_some()
+            || self.runtime_path_conductor_env_example_file.is_some()
+            || self.runtime_path_conductor_env_file.is_some()
+            || self.runtime_path_conductor_gitignore_file.is_some()
+            || self.runtime_path_conductor_provisioned_tools_dir.is_some()
+            || self.runtime_path_conductor_schemas_dir.is_some()
+            || self.runtime_path_conductor_state_config_file.is_some()
+            || self.runtime_path_conductor_step_outputs_dir.is_some();
+        if runtime_stated && self.merged.runtime.is_missing() {
+            self.merged.runtime =
+                mediapm_utils::Value::Raw::Stated(ConductorRuntimeConfigLatest::default());
         }
-        self.merged.runtime.conductor.provisioned_tools.payload_staging_strategy =
-            raw_from_slot(self.runtime_provisioned_tool_payload_staging);
-        self.merged.runtime.conductor.provisioned_tools.ttl_seconds =
-            raw_from_slot(self.runtime_provisioned_tool_ttl);
-        self.merged.runtime.conductor.instance_ttl_seconds =
-            raw_from_slot(self.runtime_instance_ttl);
-        self.merged.runtime.conductor.maintenance_interval_seconds =
-            raw_from_slot(self.runtime_conductor_maintenance_interval);
-        self.merged.runtime.conductor.step_outputs =
-            raw_from_slot(self.runtime_step_output.map(|r| Ranked {
-                rank: r.rank,
-                path: r.path,
-                value: r.value.0,
-            }));
-        if let Some(ranked) = self.runtime_instance_key_secret {
-            self.merged.runtime.conductor.instance_key_secret =
-                mediapm_utils::Value::Raw::Stated(ranked.value);
+        if let Some(runtime) = self.merged.runtime.as_stated_mut() {
+            if let Some(ranked) = self.runtime_platform {
+                runtime.conductor.environment.platform_inherited_env_vars =
+                    mediapm_utils::Value::Raw::Stated(ranked.value);
+            }
+            runtime.conductor.provisioned_tools.payload_staging_strategy =
+                raw_from_slot(self.runtime_provisioned_tool_payload_staging);
+            runtime.conductor.provisioned_tools.ttl_seconds =
+                raw_from_slot(self.runtime_provisioned_tool_ttl);
+            runtime.conductor.instance_ttl_seconds = raw_from_slot(self.runtime_instance_ttl);
+            runtime.conductor.maintenance_interval_seconds =
+                raw_from_slot(self.runtime_conductor_maintenance_interval);
+            runtime.conductor.step_outputs =
+                raw_from_slot(self.runtime_step_output.map(|r| Ranked {
+                    rank: r.rank,
+                    path: r.path,
+                    value: r.value.0,
+                }));
+            if let Some(ranked) = self.runtime_instance_key_secret {
+                runtime.conductor.instance_key_secret =
+                    mediapm_utils::Value::Raw::Stated(ranked.value);
+            }
+
+            runtime.cas.verify_on_read = raw_from_slot(self.runtime_verify_on_read);
+            runtime.cas.maintenance_interval_seconds =
+                raw_from_slot(self.runtime_cas_maintenance_interval);
+            runtime.cas.reconstructed_cache_ttl_seconds =
+                raw_from_slot(self.runtime_cas_reconstructed_cache_ttl);
+
+            runtime.paths.cas_store_dir = raw_from_slot(self.runtime_path_cas_store_dir);
+            runtime.paths.conductor_cache_dir =
+                raw_from_slot(self.runtime_path_conductor_cache_dir);
+            runtime.paths.conductor_config_file =
+                raw_from_slot(self.runtime_path_conductor_config_file);
+            runtime.paths.conductor_dir = raw_from_slot(self.runtime_path_conductor_dir);
+            runtime.paths.conductor_env_example_file =
+                raw_from_slot(self.runtime_path_conductor_env_example_file);
+            runtime.paths.conductor_env_file = raw_from_slot(self.runtime_path_conductor_env_file);
+            runtime.paths.conductor_gitignore_file =
+                raw_from_slot(self.runtime_path_conductor_gitignore_file);
+            runtime.paths.conductor_provisioned_tools_dir =
+                raw_from_slot(self.runtime_path_conductor_provisioned_tools_dir);
+            runtime.paths.conductor_schemas_dir =
+                raw_from_slot(self.runtime_path_conductor_schemas_dir);
+            runtime.paths.conductor_state_config_file =
+                raw_from_slot(self.runtime_path_conductor_state_config_file);
+            runtime.paths.conductor_step_outputs_dir =
+                raw_from_slot(self.runtime_path_conductor_step_outputs_dir);
         }
-
-        self.merged.runtime.cas.verify_on_read = raw_from_slot(self.runtime_verify_on_read);
-        self.merged.runtime.cas.maintenance_interval_seconds =
-            raw_from_slot(self.runtime_cas_maintenance_interval);
-        self.merged.runtime.cas.reconstructed_cache_ttl_seconds =
-            raw_from_slot(self.runtime_cas_reconstructed_cache_ttl);
-
-        self.merged.runtime.paths.cas_store_dir = raw_from_slot(self.runtime_path_cas_store_dir);
-        self.merged.runtime.paths.conductor_cache_dir =
-            raw_from_slot(self.runtime_path_conductor_cache_dir);
-        self.merged.runtime.paths.conductor_config_file =
-            raw_from_slot(self.runtime_path_conductor_config_file);
-        self.merged.runtime.paths.conductor_dir = raw_from_slot(self.runtime_path_conductor_dir);
-        self.merged.runtime.paths.conductor_env_example_file =
-            raw_from_slot(self.runtime_path_conductor_env_example_file);
-        self.merged.runtime.paths.conductor_env_file =
-            raw_from_slot(self.runtime_path_conductor_env_file);
-        self.merged.runtime.paths.conductor_gitignore_file =
-            raw_from_slot(self.runtime_path_conductor_gitignore_file);
-        self.merged.runtime.paths.conductor_provisioned_tools_dir =
-            raw_from_slot(self.runtime_path_conductor_provisioned_tools_dir);
-        self.merged.runtime.paths.conductor_schemas_dir =
-            raw_from_slot(self.runtime_path_conductor_schemas_dir);
-        self.merged.runtime.paths.conductor_state_config_file =
-            raw_from_slot(self.runtime_path_conductor_state_config_file);
-        self.merged.runtime.paths.conductor_step_outputs_dir =
-            raw_from_slot(self.runtime_path_conductor_step_outputs_dir);
 
         // Defaults applied once at the end: the merged document is definite
         // for all merge-relevant fields (save_mode and the staging default).
@@ -851,8 +944,8 @@ mod tests {
     #[test]
     fn merge_documents_empty_list() {
         let doc = merge_documents(&[]).unwrap();
-        assert!(doc.tools.is_empty());
-        assert_eq!(doc.workflows.len(), 0, "merging no documents yields no workflows");
+        assert!(doc.tools.value().is_empty());
+        assert_eq!(doc.workflows.value().len(), 0, "merging no documents yields no workflows");
     }
 
     /// Documents that grouped-field merge across two documents keeps the
@@ -862,10 +955,10 @@ mod tests {
     fn merge_runtime_merges_grouped_fields() {
         let env_staging = NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
-            tools: BTreeMap::new(),
-            workflows: Vec::new(),
-            external_data: BTreeMap::new(),
-            runtime: ConductorRuntimeConfigLatest {
+            tools: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            workflows: mediapm_utils::value::Raw::Stated(Vec::new()),
+            external_data: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            runtime: mediapm_utils::value::Raw::Stated(ConductorRuntimeConfigLatest {
                 conductor: RuntimeConductorConfigLatest {
                     provisioned_tools:
                         crate::config::versions::v_latest::RuntimeConductorProvisionedToolsConfigLatest {
@@ -877,10 +970,10 @@ mod tests {
                     ..Default::default()
                 },
                 ..Default::default()
-            },
+            }),
         };
         let mut env_platform = env_staging.clone();
-        env_platform.runtime = ConductorRuntimeConfigLatest {
+        env_platform.runtime = mediapm_utils::value::Raw::Stated(ConductorRuntimeConfigLatest {
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
                     platform_inherited_env_vars: mediapm_utils::Value::Raw::Stated(
@@ -893,17 +986,18 @@ mod tests {
                 ..Default::default()
             },
             ..Default::default()
-        };
+        });
 
         let doc = merge_documents(&[source("a.ncl", env_staging), source("b.ncl", env_platform)])
             .expect("merge succeeds");
 
         assert_eq!(
-            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::HardLink
         );
         assert!(
             doc.runtime
+                .value()
                 .conductor
                 .environment
                 .platform_inherited_env_vars
@@ -920,13 +1014,13 @@ mod tests {
     #[test]
     fn merge_instance_key_secret_keeps_a_false_from_each_document() {
         let mut disables_use = envelope();
-        disables_use.runtime.conductor.instance_key_secret =
+        disables_use.runtime.as_stated_mut().unwrap().conductor.instance_key_secret =
             mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
                 use_secret: mediapm_utils::Value::Raw::Stated(false),
                 require_generated_format: mediapm_utils::Value::Raw::Stated(true),
             });
         let mut disables_generated = envelope();
-        disables_generated.runtime.conductor.instance_key_secret =
+        disables_generated.runtime.as_stated_mut().unwrap().conductor.instance_key_secret =
             mediapm_utils::Value::Raw::Stated(InstanceKeySecretConfigLatest {
                 use_secret: mediapm_utils::Value::Raw::Stated(true),
                 require_generated_format: mediapm_utils::Value::Raw::Stated(false),
@@ -941,14 +1035,14 @@ mod tests {
             source("generated.ncl", disables_generated.clone()),
         ])
         .expect("restrictive values merge");
-        assert_eq!(forward.runtime.conductor.instance_key_secret, expected);
+        assert_eq!(forward.runtime.value().conductor.instance_key_secret, expected);
 
         let reverse = merge_documents(&[
             source("generated.ncl", disables_generated),
             source("use.ncl", disables_use),
         ])
         .expect("merge is order-independent");
-        assert_eq!(reverse.runtime.conductor.instance_key_secret, expected);
+        assert_eq!(reverse.runtime.value().conductor.instance_key_secret, expected);
     }
 
     /// Documents that the document-level staging default merges field-wise: a
@@ -963,8 +1057,13 @@ mod tests {
     fn merge_runtime_staging_default_is_explicit_over_implicit_and_conflicts_on_a_difference() {
         let staged = |staging: PayloadStagingLatest| {
             let mut document = envelope();
-            document.runtime.conductor.provisioned_tools.payload_staging_strategy =
-                mediapm_utils::Value::Raw::Stated(staging);
+            document
+                .runtime
+                .as_stated_mut()
+                .unwrap()
+                .conductor
+                .provisioned_tools
+                .payload_staging_strategy = mediapm_utils::Value::Raw::Stated(staging);
             document
         };
 
@@ -974,7 +1073,7 @@ mod tests {
         ])
         .expect("an explicit default next to an absent one merges");
         assert_eq!(
-            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+            *merged.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             PayloadStaging::HardLink,
             "the document that states a default must beat the one that states none",
         );
@@ -1005,7 +1104,8 @@ mod tests {
 
         let stated = |policy: StepOutputPolicyLatest| {
             let mut document = envelope();
-            document.runtime.conductor.step_outputs = mediapm_utils::Value::Raw::Stated(policy);
+            document.runtime.as_stated_mut().unwrap().conductor.step_outputs =
+                mediapm_utils::Value::Raw::Stated(policy);
             document
         };
         let implicit_retention = StepOutputPolicyLatest {
@@ -1025,7 +1125,7 @@ mod tests {
         ])
         .expect("the same effective policy in two wire shapes must merge");
         assert_eq!(
-            *merged.runtime.conductor.step_outputs.enabled.value(),
+            *merged.runtime.value().conductor.step_outputs.enabled.value(),
             crate::defaults::DEFAULT_STEP_OUTPUTS_ENABLED
         );
 
@@ -1056,7 +1156,8 @@ mod tests {
     fn merge_runtime_verify_on_read_follows_the_rank_rule() {
         let stated = |policy: VerifyOnReadConfig| {
             let mut document = envelope();
-            document.runtime.cas.verify_on_read = mediapm_utils::Value::Raw::Stated(policy);
+            document.runtime.as_stated_mut().unwrap().cas.verify_on_read =
+                mediapm_utils::Value::Raw::Stated(policy);
             document
         };
         let disabled = VerifyOnReadConfig::DISABLED;
@@ -1067,7 +1168,11 @@ mod tests {
             ranked_source("high.ncl", 1, stated(default)),
         ])
         .expect("the lower rank wins without a conflict");
-        assert_eq!(*merged.runtime.cas.verify_on_read.value(), disabled, "rank 0 outranks rank 1");
+        assert_eq!(
+            *merged.runtime.value().cas.verify_on_read.value(),
+            disabled,
+            "rank 0 outranks rank 1"
+        );
 
         let err = merge_documents(&[
             source("off.ncl", stated(disabled)),
@@ -1089,12 +1194,12 @@ mod tests {
     fn merge_runtime_lifecycle_merges_each_field_and_conflicts_on_a_difference() {
         let instance_ttl = |value: u64| {
             let mut document = envelope();
-            document.runtime.conductor.instance_ttl_seconds =
+            document.runtime.as_stated_mut().unwrap().conductor.instance_ttl_seconds =
                 mediapm_utils::Value::Raw::Stated(value);
             document
         };
         let mut cas_interval = envelope();
-        cas_interval.runtime.cas.maintenance_interval_seconds =
+        cas_interval.runtime.as_stated_mut().unwrap().cas.maintenance_interval_seconds =
             mediapm_utils::Value::Raw::Stated(19);
 
         let merged = merge_documents(&[
@@ -1102,8 +1207,8 @@ mod tests {
             source("interval.ncl", cas_interval),
         ])
         .expect("different fields from different documents merge");
-        assert_eq!(*merged.runtime.conductor.instance_ttl_seconds.value(), 17);
-        assert_eq!(*merged.runtime.cas.maintenance_interval_seconds.value(), 19);
+        assert_eq!(*merged.runtime.value().conductor.instance_ttl_seconds.value(), 17);
+        assert_eq!(*merged.runtime.value().cas.maintenance_interval_seconds.value(), 19);
 
         let err = merge_documents(&[
             source("short.ncl", instance_ttl(17)),
@@ -1123,10 +1228,10 @@ mod tests {
     fn envelope() -> NickelEnvelopeLatest {
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
-            tools: BTreeMap::new(),
-            workflows: Vec::new(),
-            external_data: BTreeMap::new(),
-            runtime: ConductorRuntimeConfigLatest::default(),
+            tools: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            workflows: mediapm_utils::value::Raw::Stated(Vec::new()),
+            external_data: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            runtime: mediapm_utils::value::Raw::Stated(ConductorRuntimeConfigLatest::default()),
         }
     }
 
@@ -1147,13 +1252,13 @@ mod tests {
     /// Builds a minimal builtin-tool wire entry.
     fn builtin_tool(name: &str) -> ToolSpecLatest {
         ToolSpecLatest {
-            version: None,
+            version: mediapm_utils::Value::Raw::Missing,
             kind: ToolKindLatest::Builtin { builtin_id: "echo@v1".into() },
             name: name.into(),
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: ToolRuntimeLatest::default(),
+            inputs: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            default_inputs: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            outputs: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Raw::Stated(ToolRuntimeLatest::default()),
         }
     }
 
@@ -1161,21 +1266,25 @@ mod tests {
     fn workflow(name: &str, step_ids: &[&str]) -> WorkflowSpecLatest {
         WorkflowSpecLatest {
             name: name.into(),
-            display_name: None,
-            description: None,
-            steps: step_ids
-                .iter()
-                .map(|id| WorkflowStepSpecLatest {
-                    id: (*id).into(),
-                    tool: "echo".into(),
-                    inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: Some(crate::config::versions::v_latest::StepRuntimeLatest {
-                        max_retries: Some(0),
-                    }),
-                    depends_on: Vec::new(),
-                })
-                .collect(),
+            display_name: mediapm_utils::Value::Raw::Missing,
+            description: mediapm_utils::Value::Raw::Missing,
+            steps: mediapm_utils::Value::Raw::Stated(
+                step_ids
+                    .iter()
+                    .map(|id| WorkflowStepSpecLatest {
+                        id: (*id).into(),
+                        tool: "echo".into(),
+                        inputs: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                        outputs: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                        runtime: mediapm_utils::Value::Raw::Stated(
+                            crate::config::versions::v_latest::StepRuntimeLatest {
+                                max_retries: mediapm_utils::Value::Raw::Stated(Some(0)),
+                            },
+                        ),
+                        depends_on: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -1185,9 +1294,12 @@ mod tests {
         save_mode: Option<SaveModeLatest>,
     ) -> ExternalDataEntryLatest {
         ExternalDataEntryLatest {
-            hash: None,
-            description: description.map(ToOwned::to_owned),
-            save_mode,
+            hash: mediapm_utils::Value::Raw::Missing,
+            description: description.map_or(mediapm_utils::Value::Raw::Missing, |s| {
+                mediapm_utils::Value::Raw::Stated(s.to_owned())
+            }),
+            save_mode: save_mode
+                .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
         }
     }
 
@@ -1195,22 +1307,22 @@ mod tests {
     #[test]
     fn merge_documents_single_passthrough() {
         let mut env = envelope();
-        env.tools.insert("echo".to_string(), builtin_tool("echo"));
+        env.tools.as_stated_mut().unwrap().insert("echo".to_string(), builtin_tool("echo"));
         let result = merge_documents(&[source("/dummy/a.ncl", env)]).unwrap();
-        assert!(result.tools.contains_key("echo"));
+        assert!(result.tools.value().contains_key("echo"));
     }
 
     /// Verifies `merge_documents` merges two documents with disjoint tool sets.
     #[test]
     fn merge_documents_disjoint_tools_merge() {
         let mut env1 = envelope();
-        env1.tools.insert("tool-a".to_string(), builtin_tool("tool-a"));
+        env1.tools.as_stated_mut().unwrap().insert("tool-a".to_string(), builtin_tool("tool-a"));
         let mut env2 = envelope();
-        env2.tools.insert("tool-b".to_string(), builtin_tool("tool-b"));
+        env2.tools.as_stated_mut().unwrap().insert("tool-b".to_string(), builtin_tool("tool-b"));
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
-        assert!(result.tools.contains_key("tool-a"));
-        assert!(result.tools.contains_key("tool-b"));
+        assert!(result.tools.value().contains_key("tool-a"));
+        assert!(result.tools.value().contains_key("tool-b"));
     }
 
     /// Verifies `merge_documents` rejects two DIFFERENT definitions of one
@@ -1218,11 +1330,11 @@ mod tests {
     #[test]
     fn merge_documents_duplicate_tool_rejected() {
         let mut env1 = envelope();
-        env1.tools.insert("echo".to_string(), builtin_tool("echo"));
+        env1.tools.as_stated_mut().unwrap().insert("echo".to_string(), builtin_tool("echo"));
         let mut env2 = envelope();
         let mut different = builtin_tool("echo");
         different.name = "echo-again".into();
-        env2.tools.insert("echo".to_string(), different);
+        env2.tools.as_stated_mut().unwrap().insert("echo".to_string(), different);
         let err = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .unwrap_err();
         let msg = format!("{err}");
@@ -1242,16 +1354,16 @@ mod tests {
     #[test]
     fn a_merge_carries_an_unknown_builtin_id_through() {
         let mut env1 = envelope();
-        env1.tools.insert("echo".to_string(), builtin_tool("echo"));
+        env1.tools.as_stated_mut().unwrap().insert("echo".to_string(), builtin_tool("echo"));
         let mut ghost = builtin_tool("ghost");
         ghost.kind = ToolKindLatest::Builtin { builtin_id: "ghost@v1".into() };
         let mut env2 = envelope();
-        env2.tools.insert("ghost".to_string(), ghost);
+        env2.tools.as_stated_mut().unwrap().insert("ghost".to_string(), ghost);
 
         let merged = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .expect("a builtin id is the document's to name, not the merge's to judge");
         assert_eq!(
-            merged.tools["ghost"].kind,
+            merged.tools.value()["ghost"].kind,
             ToolKindSpec::Builtin { builtin_id: "ghost@v1".to_string() },
             "the id the document named must survive the merge unchanged",
         );
@@ -1262,14 +1374,14 @@ mod tests {
     #[test]
     fn merge_documents_identical_workflows_merge_cleanly() {
         let mut env1 = envelope();
-        env1.workflows.push(workflow("w", &["s1"]));
+        env1.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
         let mut env2 = envelope();
-        env2.workflows.push(workflow("w", &["s1"]));
+        env2.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
-        assert_eq!(result.workflows.len(), 1);
-        assert_eq!(result.workflows[0].name, "w");
-        assert_eq!(result.workflows[0].steps.len(), 1);
+        assert_eq!(result.workflows.value().len(), 1);
+        assert_eq!(result.workflows.value()[0].name, "w");
+        assert_eq!(result.workflows.value()[0].steps.value().len(), 1);
     }
 
     /// Verifies `merge_documents` never compares the human-readable workflow
@@ -1277,17 +1389,23 @@ mod tests {
     #[test]
     fn merge_documents_human_fields_not_compared() {
         let mut env1 = envelope();
-        env1.workflows.push(workflow("w", &["s1"]));
+        env1.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
         let mut env2 = envelope();
         let mut humanized = workflow("w", &["s1"]);
-        humanized.display_name = Some("Human name".into());
-        humanized.description = Some("Human description".into());
-        env2.workflows.push(humanized);
+        humanized.display_name = mediapm_utils::Value::Raw::Stated("Human name".into());
+        humanized.description = mediapm_utils::Value::Raw::Stated("Human description".into());
+        env2.workflows.as_stated_mut().unwrap().push(humanized);
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
         // Merged entry carries no human fields (rule 1: never merged).
-        assert_eq!(result.workflows[0].display_name, None);
-        assert_eq!(result.workflows[0].description, None);
+        assert_eq!(
+            result.workflows.value()[0].display_name,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
+        assert_eq!(
+            result.workflows.value()[0].description,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
     }
 
     /// Verifies `merge_documents` rejects duplicate workflow names with
@@ -1295,9 +1413,9 @@ mod tests {
     #[test]
     fn merge_documents_duplicate_workflow_rejected() {
         let mut env1 = envelope();
-        env1.workflows.push(workflow("w", &["s1"]));
+        env1.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
         let mut env2 = envelope();
-        env2.workflows.push(workflow("w", &["s1", "s2"]));
+        env2.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1", "s2"]));
         let err = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .unwrap_err();
         let msg = format!("{err}");
@@ -1313,20 +1431,20 @@ mod tests {
         let hash_a = Hash::from_content(b"payload-a");
         let hash_b = Hash::from_content(b"payload-b");
         let mut env1 = envelope();
-        env1.external_data.insert(hash_a, external_data(None, None));
+        env1.external_data.as_stated_mut().unwrap().insert(hash_a, external_data(None, None));
         let mut env2 = envelope();
-        env2.external_data.insert(hash_b, external_data(None, None));
+        env2.external_data.as_stated_mut().unwrap().insert(hash_b, external_data(None, None));
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
-        assert_eq!(result.external_data.len(), 2);
+        assert_eq!(result.external_data.value().len(), 2);
         // Implicit `save` defaults to Saved (definite final document).
         assert_eq!(
-            result.external_data.get(&hash_a).unwrap().save_mode,
-            crate::state::OutputSaveMode::Saved
+            result.external_data.value().get(&hash_a).unwrap().save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
         );
         assert_eq!(
-            result.external_data.get(&hash_b).unwrap().save_mode,
-            crate::state::OutputSaveMode::Saved
+            result.external_data.value().get(&hash_b).unwrap().save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
         );
     }
 
@@ -1337,7 +1455,7 @@ mod tests {
         let hash = Hash::from_content(b"shared-payload");
         let doc = |save: Option<SaveModeLatest>| {
             let mut env = envelope();
-            env.external_data.insert(hash, external_data(None, save));
+            env.external_data.as_stated_mut().unwrap().insert(hash, external_data(None, save));
             env
         };
 
@@ -1347,8 +1465,8 @@ mod tests {
         ])
         .expect("identical explicit values at one rank agree");
         assert_eq!(
-            merged.external_data.get(&hash).unwrap().save_mode,
-            crate::state::OutputSaveMode::Full
+            merged.external_data.value().get(&hash).unwrap().save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Full)
         );
 
         let err = merge_documents(&[
@@ -1373,17 +1491,21 @@ mod tests {
     fn merge_documents_external_data_save_mode_explicit_beats_implicit() {
         let hash = Hash::from_content(b"explicit-payload");
         let mut implicit_env = envelope();
-        implicit_env.external_data.insert(hash, external_data(None, None));
+        implicit_env.external_data.as_stated_mut().unwrap().insert(hash, external_data(None, None));
         let mut explicit_env = envelope();
-        explicit_env.external_data.insert(hash, external_data(None, Some(SaveModeLatest::False)));
+        explicit_env
+            .external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(None, Some(SaveModeLatest::False)));
         let result = merge_documents(&[
             source("/dummy/a.ncl", implicit_env.clone()),
             source("/dummy/b.ncl", explicit_env.clone()),
         ])
         .unwrap();
         assert_eq!(
-            result.external_data.get(&hash).unwrap().save_mode,
-            crate::state::OutputSaveMode::Unsaved
+            result.external_data.value().get(&hash).unwrap().save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Unsaved)
         );
         // Order-independence: explicit document first yields the same result.
         let result = merge_documents(&[
@@ -1392,8 +1514,8 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            result.external_data.get(&hash).unwrap().save_mode,
-            crate::state::OutputSaveMode::Unsaved
+            result.external_data.value().get(&hash).unwrap().save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Unsaved)
         );
     }
 
@@ -1403,12 +1525,21 @@ mod tests {
     fn merge_documents_external_data_descriptions_stay_none() {
         let hash = Hash::from_content(b"described-payload");
         let mut env1 = envelope();
-        env1.external_data.insert(hash, external_data(Some("first description"), None));
+        env1.external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(Some("first description"), None));
         let mut env2 = envelope();
-        env2.external_data.insert(hash, external_data(Some("second description"), None));
+        env2.external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(Some("second description"), None));
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
-        assert_eq!(result.external_data.get(&hash).unwrap().description, None);
+        assert_eq!(
+            result.external_data.value().get(&hash).unwrap().description,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
     }
 
     /// Verifies runtime `platform_inherited_env_vars` merges explicitly-set
@@ -1417,7 +1548,7 @@ mod tests {
     fn merge_documents_runtime_platform_explicit_beats_implicit() {
         let env1 = envelope();
         let mut env2 = envelope();
-        env2.runtime.conductor.environment.platform_inherited_env_vars =
+        env2.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
             mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: vec!["PATH".into()],
@@ -1428,6 +1559,7 @@ mod tests {
         assert_eq!(
             result
                 .runtime
+                .value()
                 .conductor
                 .environment
                 .platform_inherited_env_vars
@@ -1442,14 +1574,14 @@ mod tests {
     #[test]
     fn merge_documents_runtime_conflicting_platform_rejected() {
         let mut env1 = envelope();
-        env1.runtime.conductor.environment.platform_inherited_env_vars =
+        env1.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
             mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: vec!["PATH".into()],
                 macos: Vec::new(),
             });
         let mut env2 = envelope();
-        env2.runtime.conductor.environment.platform_inherited_env_vars =
+        env2.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
             mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
                 windows: Vec::new(),
                 linux: Vec::new(),
@@ -1471,12 +1603,20 @@ mod tests {
     fn merge_documents_order_independent() {
         let hash = Hash::from_content(b"order-payload");
         let mut env_user = envelope();
-        env_user.workflows.push(workflow("w", &["s1"]));
-        env_user.external_data.insert(hash, external_data(None, Some(SaveModeLatest::True)));
+        env_user.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
+        env_user
+            .external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(None, Some(SaveModeLatest::True)));
 
         let mut env_generated = envelope();
-        env_generated.workflows.push(workflow("w", &["s1"]));
-        env_generated.external_data.insert(hash, external_data(None, None));
+        env_generated.workflows.as_stated_mut().unwrap().push(workflow("w", &["s1"]));
+        env_generated
+            .external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(None, None));
 
         let forward = merge_documents(&[
             source("/dummy/user.ncl", env_user.clone()),
@@ -1494,8 +1634,8 @@ mod tests {
         assert_eq!(forward.tools, reverse.tools);
         assert_eq!(forward.external_data, reverse.external_data);
         assert_eq!(forward.runtime, reverse.runtime);
-        assert_eq!(forward.workflows.len(), reverse.workflows.len());
-        for (a, b) in forward.workflows.iter().zip(reverse.workflows.iter()) {
+        assert_eq!(forward.workflows.value().len(), reverse.workflows.value().len());
+        for (a, b) in forward.workflows.value().iter().zip(reverse.workflows.value().iter()) {
             assert_eq!(a.name, b.name);
             assert_eq!(a.steps, b.steps);
         }
@@ -1506,25 +1646,25 @@ mod tests {
         let mut user = envelope();
         let mut user_tool = builtin_tool("echo");
         user_tool.name = "from-user".into();
-        user.tools.insert("echo".to_string(), user_tool);
+        user.tools.as_stated_mut().unwrap().insert("echo".to_string(), user_tool);
         let mut generated = envelope();
         let mut generated_tool = builtin_tool("echo");
         generated_tool.name = "from-generated".into();
-        generated.tools.insert("echo".to_string(), generated_tool);
+        generated.tools.as_stated_mut().unwrap().insert("echo".to_string(), generated_tool);
 
         let forward = merge_documents(&[
             ranked_source("user.ncl", 0, user.clone()),
             ranked_source("generated.ncl", 1, generated.clone()),
         ])
         .expect("a lower rank resolves the duplicate");
-        assert_eq!(forward.tools["echo"].name, "from-user");
+        assert_eq!(forward.tools.value()["echo"].name, "from-user");
 
         let reverse = merge_documents(&[
             ranked_source("generated.ncl", 1, generated),
             ranked_source("user.ncl", 0, user),
         ])
         .expect("the rank order is the same whatever the load order");
-        assert_eq!(reverse.tools["echo"].name, "from-user");
+        assert_eq!(reverse.tools.value()["echo"].name, "from-user");
     }
 
     /// Two identical declarations at one rank merge cleanly, while two
@@ -1532,21 +1672,21 @@ mod tests {
     #[test]
     fn an_equal_rank_merges_identical_tools_and_rejects_different_ones() {
         let mut first = envelope();
-        first.tools.insert("echo".to_string(), builtin_tool("echo"));
+        first.tools.as_stated_mut().unwrap().insert("echo".to_string(), builtin_tool("echo"));
         let mut identical = envelope();
-        identical.tools.insert("echo".to_string(), builtin_tool("echo"));
+        identical.tools.as_stated_mut().unwrap().insert("echo".to_string(), builtin_tool("echo"));
 
         let merged = merge_documents(&[
             ranked_source("a.ncl", 3, first.clone()),
             ranked_source("b.ncl", 3, identical),
         ])
         .expect("identical declarations at one rank agree");
-        assert!(merged.tools.contains_key("echo"));
+        assert!(merged.tools.value().contains_key("echo"));
 
         let mut different = envelope();
         let mut other = builtin_tool("echo");
         other.name = "other".into();
-        different.tools.insert("echo".to_string(), other);
+        different.tools.as_stated_mut().unwrap().insert("echo".to_string(), other);
         let error = merge_documents(&[
             ranked_source("a.ncl", 3, first),
             ranked_source("b.ncl", 3, different),
@@ -1562,28 +1702,39 @@ mod tests {
         let mut high = envelope();
         let mut high_tool = builtin_tool("echo");
         high_tool.name = "rank-7".into();
-        high.tools.insert("echo".to_string(), high_tool);
+        high.tools.as_stated_mut().unwrap().insert("echo".to_string(), high_tool);
         let mut low = envelope();
         let mut low_tool = builtin_tool("echo");
         low_tool.name = "rank-4".into();
-        low.tools.insert("echo".to_string(), low_tool);
+        low.tools.as_stated_mut().unwrap().insert("echo".to_string(), low_tool);
 
         let merged = merge_documents(&[
             ranked_source("high.ncl", 7, high),
             ranked_source("low.ncl", 4, low),
         ])
         .expect("arbitrary ranks merge");
-        assert_eq!(merged.tools["echo"].name, "rank-4", "the lower rank number wins");
+        assert_eq!(merged.tools.value()["echo"].name, "rank-4", "the lower rank number wins");
     }
 
     /// A ranked runtime declaration resolves by rank instead of erroring.
     #[test]
     fn a_lower_rank_wins_a_runtime_conflict() {
         let mut user = envelope();
-        user.runtime.conductor.provisioned_tools.payload_staging_strategy =
+        user.runtime
+            .as_stated_mut()
+            .unwrap()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy =
             mediapm_utils::Value::Raw::Stated(PayloadStagingLatest::Copy);
         let mut generated = envelope();
-        generated.runtime.conductor.provisioned_tools.payload_staging_strategy =
+        generated
+            .runtime
+            .as_stated_mut()
+            .unwrap()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy =
             mediapm_utils::Value::Raw::Stated(PayloadStagingLatest::HardLink);
 
         let merged = merge_documents(&[
@@ -1592,7 +1743,7 @@ mod tests {
         ])
         .expect("the lower rank resolves the runtime field");
         assert_eq!(
-            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+            *merged.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::Copy
         );
     }
@@ -1604,7 +1755,7 @@ mod tests {
         let hash = Hash::from_content(b"ranked-save");
         let doc = |save: Option<SaveModeLatest>| {
             let mut env = envelope();
-            env.external_data.insert(hash, external_data(None, save));
+            env.external_data.as_stated_mut().unwrap().insert(hash, external_data(None, save));
             env
         };
 
@@ -1613,14 +1764,20 @@ mod tests {
             ranked_source("user.ncl", 0, doc(Some(SaveModeLatest::False))),
         ])
         .expect("ranked save policies merge");
-        assert_eq!(forward.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);
+        assert_eq!(
+            forward.external_data.value()[&hash].save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Unsaved)
+        );
 
         let reverse = merge_documents(&[
             ranked_source("user.ncl", 0, doc(Some(SaveModeLatest::False))),
             ranked_source("generated.ncl", 1, doc(Some(SaveModeLatest::Full))),
         ])
         .expect("the rank order is the same whatever the load order");
-        assert_eq!(reverse.external_data[&hash].save_mode, crate::state::OutputSaveMode::Unsaved);
+        assert_eq!(
+            reverse.external_data.value()[&hash].save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Unsaved)
+        );
     }
 
     /// The merged document serializes identically whatever order its sources
@@ -1628,11 +1785,11 @@ mod tests {
     #[test]
     fn merged_serialization_is_deterministic_across_source_order() {
         let mut first = envelope();
-        first.tools.insert("t1".to_string(), builtin_tool("t1"));
-        first.workflows.push(workflow("zeta", &["s1"]));
+        first.tools.as_stated_mut().unwrap().insert("t1".to_string(), builtin_tool("t1"));
+        first.workflows.as_stated_mut().unwrap().push(workflow("zeta", &["s1"]));
         let mut second = envelope();
-        second.tools.insert("t2".to_string(), builtin_tool("t2"));
-        second.workflows.push(workflow("alpha", &["s2"]));
+        second.tools.as_stated_mut().unwrap().insert("t2".to_string(), builtin_tool("t2"));
+        second.workflows.as_stated_mut().unwrap().push(workflow("alpha", &["s2"]));
 
         let forward =
             merge_documents(&[source("a.ncl", first.clone()), source("b.ncl", second.clone())])
@@ -1656,40 +1813,69 @@ mod tests {
 
         let mut old = envelope();
         let mut kept_workflow = workflow("kept", &["s1"]);
-        kept_workflow.display_name = Some("Kept name".into());
-        kept_workflow.description = Some("Kept description".into());
+        kept_workflow.display_name = mediapm_utils::Value::Raw::Stated("Kept name".into());
+        kept_workflow.description = mediapm_utils::Value::Raw::Stated("Kept description".into());
         let mut stale_workflow = workflow("stale", &["s1"]);
-        stale_workflow.display_name = Some("Stale name".into());
-        stale_workflow.description = Some("Stale description".into());
-        old.workflows.push(kept_workflow);
-        old.workflows.push(stale_workflow);
-        old.external_data.insert(kept_hash, external_data(Some("kept description"), None));
-        old.external_data.insert(stale_hash, external_data(Some("stale description"), None));
+        stale_workflow.display_name = mediapm_utils::Value::Raw::Stated("Stale name".into());
+        stale_workflow.description = mediapm_utils::Value::Raw::Stated("Stale description".into());
+        old.workflows.as_stated_mut().unwrap().push(kept_workflow);
+        old.workflows.as_stated_mut().unwrap().push(stale_workflow);
+        old.external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(kept_hash, external_data(Some("kept description"), None));
+        old.external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(stale_hash, external_data(Some("stale description"), None));
 
         let mut outgoing_env = envelope();
-        outgoing_env.workflows.push(workflow("kept", &["s1"]));
-        outgoing_env.external_data.insert(kept_hash, external_data(None, None));
+        outgoing_env.workflows.as_stated_mut().unwrap().push(workflow("kept", &["s1"]));
+        outgoing_env
+            .external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(kept_hash, external_data(None, None));
         let mut outgoing = merge_documents(&[source("outgoing.ncl", outgoing_env)])
             .expect("outgoing envelope merges");
 
         // Merge clears human-readable slots; this is the state preserve_readable_fields sees.
-        assert_eq!(outgoing.workflows[0].display_name, None);
-        assert_eq!(outgoing.workflows[0].description, None);
-        assert_eq!(outgoing.external_data[&kept_hash].description, None);
+        assert_eq!(
+            outgoing.workflows.value()[0].display_name,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
+        assert_eq!(
+            outgoing.workflows.value()[0].description,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
+        assert_eq!(
+            outgoing.external_data.value()[&kept_hash].description,
+            mediapm_utils::value::Resolved::Explicit(None)
+        );
 
         preserve_readable_fields(&mut outgoing, &old);
 
-        assert_eq!(outgoing.workflows.len(), 1, "stale workflow record must not be added");
-        assert_eq!(outgoing.workflows[0].name, "kept");
-        assert_eq!(outgoing.workflows[0].display_name.as_deref(), Some("Kept name"));
-        assert_eq!(outgoing.workflows[0].description.as_deref(), Some("Kept description"));
-        assert_eq!(outgoing.external_data.len(), 1, "stale external-data record must not be added");
+        assert_eq!(outgoing.workflows.value().len(), 1, "stale workflow record must not be added");
+        assert_eq!(outgoing.workflows.value()[0].name, "kept");
         assert_eq!(
-            outgoing.external_data[&kept_hash].description.as_deref(),
+            outgoing.workflows.value()[0].display_name.value().as_deref(),
+            Some("Kept name")
+        );
+        assert_eq!(
+            outgoing.workflows.value()[0].description.value().as_deref(),
+            Some("Kept description")
+        );
+        assert_eq!(
+            outgoing.external_data.value().len(),
+            1,
+            "stale external-data record must not be added"
+        );
+        assert_eq!(
+            outgoing.external_data.value()[&kept_hash].description.value().as_deref(),
             Some("kept description")
         );
         assert!(
-            !outgoing.external_data.contains_key(&stale_hash),
+            !outgoing.external_data.value().contains_key(&stale_hash),
             "stale external-data description must not be resurrected"
         );
     }
@@ -1701,33 +1887,49 @@ mod tests {
         let hash = Hash::from_content(b"explicit");
         let mut old = envelope();
         let mut old_workflow = workflow("w", &["s1"]);
-        old_workflow.display_name = Some("Old name".into());
-        old_workflow.description = Some("Old description".into());
-        old.workflows.push(old_workflow);
-        old.external_data.insert(hash, external_data(Some("old description"), None));
+        old_workflow.display_name = mediapm_utils::Value::Raw::Stated("Old name".into());
+        old_workflow.description = mediapm_utils::Value::Raw::Stated("Old description".into());
+        old.workflows.as_stated_mut().unwrap().push(old_workflow);
+        old.external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(Some("old description"), None));
 
         let mut outgoing_env = envelope();
         let mut explicit_workflow = workflow("w", &["s1"]);
-        explicit_workflow.display_name = Some("Explicit name".into());
-        explicit_workflow.description = Some("Explicit description".into());
-        outgoing_env.workflows.push(explicit_workflow);
-        outgoing_env.external_data.insert(hash, external_data(Some("explicit description"), None));
+        explicit_workflow.display_name = mediapm_utils::Value::Raw::Stated("Explicit name".into());
+        explicit_workflow.description =
+            mediapm_utils::Value::Raw::Stated("Explicit description".into());
+        outgoing_env.workflows.as_stated_mut().unwrap().push(explicit_workflow);
+        outgoing_env
+            .external_data
+            .as_stated_mut()
+            .unwrap()
+            .insert(hash, external_data(Some("explicit description"), None));
         let mut outgoing =
             merge_documents(&[source("outgoing.ncl", outgoing_env)]).expect("outgoing merges");
 
         // merge_documents clears human-readable fields by design; restore explicit
         // values to model an outgoing document that already carried them.
-        outgoing.workflows[0].display_name = Some("Explicit name".into());
-        outgoing.workflows[0].description = Some("Explicit description".into());
-        outgoing.external_data.get_mut(&hash).unwrap().description =
-            Some("explicit description".into());
+        outgoing.workflows.value_mut()[0].display_name =
+            mediapm_utils::value::Resolved::Explicit(Some("Explicit name".into()));
+        outgoing.workflows.value_mut()[0].description =
+            mediapm_utils::value::Resolved::Explicit(Some("Explicit description".into()));
+        outgoing.external_data.value_mut().get_mut(&hash).unwrap().description =
+            mediapm_utils::value::Resolved::Explicit(Some("explicit description".into()));
 
         preserve_readable_fields(&mut outgoing, &old);
 
-        assert_eq!(outgoing.workflows[0].display_name.as_deref(), Some("Explicit name"));
-        assert_eq!(outgoing.workflows[0].description.as_deref(), Some("Explicit description"));
         assert_eq!(
-            outgoing.external_data[&hash].description.as_deref(),
+            outgoing.workflows.value()[0].display_name.value().as_deref(),
+            Some("Explicit name")
+        );
+        assert_eq!(
+            outgoing.workflows.value()[0].description.value().as_deref(),
+            Some("Explicit description")
+        );
+        assert_eq!(
+            outgoing.external_data.value()[&hash].description.value().as_deref(),
             Some("explicit description")
         );
     }

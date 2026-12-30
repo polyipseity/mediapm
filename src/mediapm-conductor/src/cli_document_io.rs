@@ -73,8 +73,10 @@ mod tests {
     /// Builds a resolved external-data entry.
     fn external_data(description: Option<&str>) -> ExternalDataEntry {
         ExternalDataEntry {
-            description: description.map(ToOwned::to_owned),
-            save_mode: OutputSaveMode::Saved,
+            description: mediapm_utils::Value::Resolved::Explicit(
+                description.map(ToOwned::to_owned),
+            ),
+            save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
         }
     }
 
@@ -82,9 +84,13 @@ mod tests {
     fn workflow(display_name: Option<&str>, description: Option<&str>) -> WorkflowSpec {
         WorkflowSpec {
             name: "w".to_string(),
-            display_name: display_name.map(ToOwned::to_owned),
-            description: description.map(ToOwned::to_owned),
-            steps: Vec::new(),
+            display_name: mediapm_utils::Value::Resolved::Explicit(
+                display_name.map(ToOwned::to_owned),
+            ),
+            description: mediapm_utils::Value::Resolved::Explicit(
+                description.map(ToOwned::to_owned),
+            ),
+            steps: mediapm_utils::Value::Resolved::Explicit(Vec::new()),
         }
     }
 
@@ -98,17 +104,17 @@ mod tests {
         let hash = Hash::from_content(b"payload");
 
         let mut first = empty_document();
-        first.external_data.insert(hash, external_data(Some("original description")));
+        first.external_data.value_mut().insert(hash, external_data(Some("original description")));
         save_document(&path, &first).unwrap();
 
         // Rebuilt document: same hash, description lost (None).
         let mut rebuilt = empty_document();
-        rebuilt.external_data.insert(hash, external_data(None));
+        rebuilt.external_data.value_mut().insert(hash, external_data(None));
         save_document(&path, &rebuilt).unwrap();
 
         let loaded = load_document(&path).unwrap();
         assert_eq!(
-            loaded.external_data.get(&hash).unwrap().description.as_deref(),
+            loaded.external_data.value().get(&hash).unwrap().description.value().as_deref(),
             Some("original description")
         );
     }
@@ -121,17 +127,18 @@ mod tests {
         let path = dir.path().join("conductor.ncl");
 
         let mut first = empty_document();
-        first.workflows.push(workflow(Some("Human name"), Some("Human description")));
+        first.workflows.value_mut().push(workflow(Some("Human name"), Some("Human description")));
         save_document(&path, &first).unwrap();
 
         // Rebuilt document: same workflow name, human fields lost (None).
         let mut rebuilt = empty_document();
-        rebuilt.workflows.push(workflow(None, None));
+        rebuilt.workflows.value_mut().push(workflow(None, None));
         save_document(&path, &rebuilt).unwrap();
 
         let loaded = load_document(&path).unwrap();
-        assert_eq!(loaded.workflows[0].display_name.as_deref(), Some("Human name"));
-        assert_eq!(loaded.workflows[0].description.as_deref(), Some("Human description"));
+        let workflows = loaded.workflows.value();
+        assert_eq!(workflows[0].display_name.value().as_deref(), Some("Human name"));
+        assert_eq!(workflows[0].description.value().as_deref(), Some("Human description"));
     }
 
     /// Verifies that an explicit description in the outgoing document wins
@@ -143,16 +150,16 @@ mod tests {
         let hash = Hash::from_content(b"payload");
 
         let mut first = empty_document();
-        first.external_data.insert(hash, external_data(Some("old description")));
+        first.external_data.value_mut().insert(hash, external_data(Some("old description")));
         save_document(&path, &first).unwrap();
 
         let mut new_doc = empty_document();
-        new_doc.external_data.insert(hash, external_data(Some("new description")));
+        new_doc.external_data.value_mut().insert(hash, external_data(Some("new description")));
         save_document(&path, &new_doc).unwrap();
 
         let loaded = load_document(&path).unwrap();
         assert_eq!(
-            loaded.external_data.get(&hash).unwrap().description.as_deref(),
+            loaded.external_data.value().get(&hash).unwrap().description.value().as_deref(),
             Some("new description")
         );
     }
@@ -164,12 +171,12 @@ mod tests {
         let path = dir.path().join("fresh.ncl");
 
         let mut doc = empty_document();
-        doc.external_data.insert(Hash::from_content(b"payload"), external_data(None));
+        doc.external_data.value_mut().insert(Hash::from_content(b"payload"), external_data(None));
         save_document(&path, &doc).unwrap();
 
         let loaded = load_document(&path).unwrap();
-        assert_eq!(loaded.external_data.len(), 1);
-        let entry = loaded.external_data.values().next().unwrap();
-        assert_eq!(entry.description, None);
+        assert_eq!(loaded.external_data.value().len(), 1);
+        let entry = loaded.external_data.value().values().next().unwrap();
+        assert_eq!(*entry.description.value(), None);
     }
 }

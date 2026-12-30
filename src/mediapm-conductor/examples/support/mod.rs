@@ -38,12 +38,12 @@ pub(crate) fn write_text_file(path: &Path, content: &str) -> ExampleResult<()> {
 /// that restates it.
 pub(crate) fn echo_tool() -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".into() },
         name: "echo".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
     }
 }

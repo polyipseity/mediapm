@@ -29,29 +29,38 @@ use mediapm_utils::progress::ProgressTerminal;
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
 
 fn build_document() -> NickelDocument {
+    use mediapm_utils::Value::Resolved;
+
     NickelDocument {
-        tools: BTreeMap::from([("echo@v1".into(), echo_tool())]),
-        workflows: vec![WorkflowSpec {
+        tools: Resolved::Explicit(BTreeMap::from([("echo@v1".into(), echo_tool())])),
+        workflows: Resolved::Explicit(vec![WorkflowSpec {
             name: "demo_workflow".into(),
-            display_name: Some("Demo Workflow".into()),
-            description: Some("A simple demo workflow with an echo step".into()),
-            steps: vec![WorkflowStepSpec {
+            display_name: Resolved::Explicit(Some("Demo Workflow".into())),
+            description: Resolved::Explicit(Some(
+                "A simple demo workflow with an echo step".into(),
+            )),
+            steps: Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "greeting".into(),
                 tool: "echo@v1".into(),
-                inputs: BTreeMap::from([("text".into(), "Hello from conductor demo!".into())]),
-                outputs: BTreeMap::from([(
+                inputs: Resolved::Explicit(BTreeMap::from([(
+                    "text".into(),
+                    "Hello from conductor demo!".into(),
+                )])),
+                outputs: Resolved::Explicit(BTreeMap::from([(
                     "result".into(),
                     mediapm_conductor::OutputCaptureSpec {
                         name: "result".into(),
                         capture: mediapm_conductor::config::CaptureKind::Stdout,
-                        save: mediapm_conductor::SaveMode::Full,
-                        allow_empty: false,
+                        save: Resolved::Explicit(mediapm_conductor::SaveMode::Full),
+                        allow_empty: Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
-            }],
-        }],
+                )])),
+                runtime: Resolved::Explicit(Some(mediapm_conductor::config::StepRuntime {
+                    max_retries: Resolved::Explicit(Some(0)),
+                })),
+                depends_on: Resolved::Explicit(Vec::new()),
+            }]),
+        }]),
         ..NickelDocument::default()
     }
 }

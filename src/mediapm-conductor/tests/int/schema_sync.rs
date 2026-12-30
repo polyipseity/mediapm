@@ -15,13 +15,13 @@ use mediapm_test_support::normalize::normalize_line_endings as ncl;
 fn conductor_document_serialization_invariants() {
     // Use a populated document so skip_serializing_if fields are visible.
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         "test-tool".into(),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::value::Resolved::Explicit(None),
             kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".into() },
             name: "echo".into(),
-            runtime: ToolRuntime::default(),
+            runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
             ..Default::default()
         },
     );

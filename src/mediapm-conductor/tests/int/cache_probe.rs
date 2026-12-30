@@ -32,20 +32,24 @@ fn producer_step(text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "producer".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from(text.to_string()),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
                 name: "result".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -55,15 +59,19 @@ fn consumer_step() -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "consumer".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from(
                 "${step_output[\"producer\"][\"result\"]}".to_string(),
             ),
-        )]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: vec!["producer".to_string()],
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(vec!["producer".to_string()]),
     }
 }
 

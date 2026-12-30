@@ -47,7 +47,7 @@ mod tests {
         for name in &["sd", "echo", "archive", "export", "fs", "import"] {
             let (spec, _runtime) = apply_preset(name, empty_map.clone(), &empty_paths);
             assert!(
-                !spec.inputs.is_empty() || !spec.outputs.is_empty(),
+                !spec.inputs.value().is_empty() || !spec.outputs.value().is_empty(),
                 "tool {name}: should have at least one input or output"
             );
             // All tools produce Executable kind (builtins route through

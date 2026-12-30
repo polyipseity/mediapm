@@ -78,13 +78,13 @@ fn run_binary_with_env(args: &[&str], envs: &[(&str, &std::ffi::OsStr)]) -> Bina
 /// Creates an echo@v1 `ToolSpec`.
 fn echo_tool(name: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -93,13 +93,17 @@ fn echo_step(tool_id: &str, text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "s1".into(),
         tool: tool_id.into(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".into(),
             mediapm_conductor::InputBinding::from(text.to_string()),
-        )]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -108,13 +112,13 @@ fn echo_step(tool_id: &str, text: &str) -> WorkflowStepSpec {
 #[cfg(any(test, feature = "progress"))]
 fn flaky_tool(name: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "flaky@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -123,16 +127,27 @@ fn bare_step(id: &str, tool: &str, depends_on: &[&str]) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.into(),
         tool: tool.into(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: depends_on.iter().map(ToString::to_string).collect(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(
+            depends_on.iter().map(ToString::to_string).collect(),
+        ),
     }
 }
 
 /// Creates a `WorkflowSpec` from raw steps.
 fn workflow_with_steps(name: &str, steps: Vec<WorkflowStepSpec>) -> WorkflowSpec {
-    WorkflowSpec { name: name.into(), display_name: None, description: None, steps }
+    WorkflowSpec {
+        name: name.into(),
+        display_name: mediapm_utils::value::Resolved::Explicit(None),
+        description: mediapm_utils::value::Resolved::Explicit(None),
+        steps: mediapm_utils::value::Resolved::Explicit(steps),
+    }
 }
 
 /// Creates a single-step echo `WorkflowSpec`.
@@ -145,7 +160,11 @@ fn doc_with_workflows(
     tools: BTreeMap<String, ToolSpec>,
     workflows: Vec<WorkflowSpec>,
 ) -> NickelDocument {
-    NickelDocument { tools, workflows, ..NickelDocument::default() }
+    NickelDocument {
+        tools: mediapm_utils::value::Resolved::Explicit(tools),
+        workflows: mediapm_utils::value::Resolved::Explicit(workflows),
+        ..NickelDocument::default()
+    }
 }
 
 /// Creates a `NickelDocument` with one echo tool and one workflow.

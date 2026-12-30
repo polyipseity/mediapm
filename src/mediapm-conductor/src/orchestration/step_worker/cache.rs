@@ -82,7 +82,7 @@ pub(super) fn satisfies_requirements(
     required.iter().all(|(name, spec)| {
         instance.outputs.get(name).is_some_and(|recorded| {
             if recorded.hash_nk.is_none() {
-                return spec.allow_empty;
+                return *spec.allow_empty.value();
             }
             true
         })
@@ -435,9 +435,9 @@ mod tests {
         let tool_call_id = "echo@v1";
         let command_args = vec![Hash::from_content(b"arg")];
         let mut required_allow = spec("content", "folder_regex:.*");
-        required_allow.allow_empty = true;
+        required_allow.allow_empty = mediapm_utils::value::Resolved::Explicit(true);
         let mut required_disallow = spec("content", "folder_regex:.*");
-        required_disallow.allow_empty = false;
+        required_disallow.allow_empty = mediapm_utils::value::Resolved::Explicit(false);
         let outputs = BTreeMap::from([(
             "content".to_string(),
             CapturedOutput {

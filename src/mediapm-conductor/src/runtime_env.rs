@@ -482,7 +482,7 @@ pub fn write_generated_dotenv(
         let payload_dir = provisioned_payload_dir(tools_base_dir, tool_id);
         let mut emitted_dirs: BTreeSet<&str> = BTreeSet::new();
 
-        for key in runtime.content_map.keys() {
+        for key in runtime.content_map.value().keys() {
             // `deps/` is a reserved prefix for inlined same-step dependency
             // payloads (see `mediapm` sync: `deps/<dep_id>/<key>`). These
             // companion paths are content-map-relative and deliberately not
@@ -1139,7 +1139,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "yt-dlp@blake3:abc123".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1181,7 +1184,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "ffmpeg@blake3:def456".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1204,7 +1210,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "ffmpeg@blake3:def456".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1239,7 +1248,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "yt-dlp@blake3:abc".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1294,7 +1306,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "yt-dlp@blake3:abc".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1337,7 +1352,10 @@ mod tests {
             let mut runtimes = BTreeMap::new();
             runtimes.insert(
                 "yt-dlp@blake3:abc123".to_string(),
-                ToolRuntime { content_map, ..ToolRuntime::default() },
+                ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                    ..ToolRuntime::default()
+                },
             );
             write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
                 .expect("write should succeed");
@@ -1360,15 +1378,24 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "yt-dlp@blake3:abc".to_string(),
-            ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map.clone()),
+                ..ToolRuntime::default()
+            },
         );
         runtimes.insert(
             "media-tagger".to_string(),
-            ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map.clone()),
+                ..ToolRuntime::default()
+            },
         );
         runtimes.insert(
             "sd@blake3:abc?x*y".to_string(),
-            ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map.clone()),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");
@@ -1410,7 +1437,10 @@ mod tests {
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "yt-dlp@blake3:abc123".to_string(),
-            ToolRuntime { content_map, ..ToolRuntime::default() },
+            ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                ..ToolRuntime::default()
+            },
         );
         write_generated_dotenv(&dir.path().join(".env.generated"), &tools_dir, &runtimes)
             .expect("write should succeed");

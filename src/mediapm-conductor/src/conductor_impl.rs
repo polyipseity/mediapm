@@ -1120,13 +1120,17 @@ where
         let mut merged_save_modes = BTreeMap::new();
         if !config_paths.is_empty() {
             let merged = versions::merge_document_sources(&config_paths)?;
-            if merged.tools.contains_key(name) {
+            if merged.tools.value().contains_key(name) {
                 return Err(ConductorError::Workflow(format!(
                     "tool '{name}' already exists in a config document"
                 )));
             }
-            merged_save_modes =
-                merged.external_data.iter().map(|(hash, entry)| (*hash, entry.save_mode)).collect();
+            merged_save_modes = merged
+                .external_data
+                .value()
+                .iter()
+                .map(|(hash, entry)| (*hash, *entry.save_mode.value()))
+                .collect();
         }
 
         let mut doc = if config_path.exists() {
@@ -1136,18 +1140,18 @@ where
         };
 
         let tool = crate::config::ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             kind: crate::config::ToolKindSpec::Executable {
                 command: executable.map_or(vec![], |cmd| vec![cmd.to_string()]),
                 env_vars: BTreeMap::new(),
                 success_codes: vec![0],
             },
             name: name.to_string(),
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: crate::config::ToolRuntime {
-                content_map,
+            inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Resolved::Explicit(crate::config::ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
                 // A tool added through the API stages its payload by copying the
                 // content map, which is the strategy that needs no payload
                 // root: this method is given none.
@@ -1155,9 +1159,11 @@ where
                     crate::config::ConfigPayloadStaging::Copy,
                 ),
                 ..crate::config::ToolRuntime::default()
-            },
+            }),
         };
-        doc.tools.insert(name.to_string(), tool);
+        let mut tools = doc.tools.into_value();
+        tools.insert(name.to_string(), tool);
+        doc.tools = mediapm_utils::Value::Resolved::Explicit(tools);
         // Declare every content-map hash this import writes. Encoding refuses a
         // document whose content map names an undeclared hash, so an import into
         // a document that declared none could never be saved. The declaration
@@ -1167,17 +1173,21 @@ where
         // rank.
         let imported_hashes: Vec<Hash> = doc
             .tools
+            .value()
             .get(name)
             .into_iter()
-            .flat_map(|spec| spec.runtime.content_map.values())
+            .flat_map(|spec| spec.runtime.value().content_map.value().values())
             .filter_map(|value| value.parse::<Hash>().ok())
             .collect();
+        let mut external_data = doc.external_data.into_value();
         for hash in imported_hashes {
             let save_mode = merged_save_modes.get(&hash).copied().unwrap_or(OutputSaveMode::Saved);
-            doc.external_data
-                .entry(hash)
-                .or_insert(ExternalDataEntry { description: None, save_mode });
+            external_data.entry(hash).or_insert(ExternalDataEntry {
+                description: mediapm_utils::Value::Resolved::Default(None),
+                save_mode: mediapm_utils::Value::Resolved::Default(save_mode),
+            });
         }
+        doc.external_data = mediapm_utils::Value::Resolved::Explicit(external_data);
         crate::cli_document_io::save_document(&config_path, &doc)
     }
 
@@ -1209,23 +1219,29 @@ where
         })?;
 
         let mut doc = crate::cli_document_io::load_document(&config_path)?;
-        let Some(removed) = doc.tools.remove(name) else {
+        let mut tools = doc.tools.into_value();
+        let Some(removed) = tools.remove(name) else {
             return Err(ConductorError::Workflow(format!("tool '{name}' not found in config")));
         };
+        doc.tools = mediapm_utils::Value::Resolved::Explicit(tools);
         // An import declares what its content map writes (`add_tool_config`),
         // so a removal retires those declarations. The document is the judge of
         // sharing: a hash another tool, command, or step still names stays.
         let owned: BTreeSet<Hash> = removed
             .runtime
+            .value()
             .content_map
+            .value()
             .values()
             .filter_map(|value| value.parse::<Hash>().ok())
             .collect();
         let retired: Vec<Hash> =
             owned.into_iter().filter(|hash| !doc.names_external_data_hash(*hash)).collect();
+        let mut external_data = doc.external_data.into_value();
         for hash in retired {
-            doc.external_data.remove(&hash);
+            external_data.remove(&hash);
         }
+        doc.external_data = mediapm_utils::Value::Resolved::Explicit(external_data);
         crate::cli_document_io::save_document(&config_path, &doc)
     }
 
@@ -2386,50 +2402,52 @@ pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(),
     // discovered sources, and feeding it back in would resurrect a value the
     // owner just deleted.
     let mut policy = versions::merge_document_sources(&user_sources)?;
-    if policy.runtime.paths.conductor_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_dir =
+    let mut runtime = policy.runtime.into_value();
+    if runtime.paths.conductor_dir.value().as_os_str().is_empty() {
+        runtime.paths.conductor_dir =
             mediapm_utils::Value::Resolved::Default(default_conductor_dir);
     }
-    if policy.runtime.paths.conductor_cache_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_cache_dir =
+    if runtime.paths.conductor_cache_dir.value().as_os_str().is_empty() {
+        runtime.paths.conductor_cache_dir =
             mediapm_utils::Value::Resolved::Default(default_cache_dir);
     }
-    if policy.runtime.paths.conductor_config_file.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_config_file =
+    if runtime.paths.conductor_config_file.value().as_os_str().is_empty() {
+        runtime.paths.conductor_config_file =
             mediapm_utils::Value::Resolved::Default(default_conductor_config);
     }
-    if policy.runtime.paths.conductor_schemas_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_schemas_dir =
+    if runtime.paths.conductor_schemas_dir.value().as_os_str().is_empty() {
+        runtime.paths.conductor_schemas_dir =
             mediapm_utils::Value::Resolved::Default(default_conductor_schemas_dir);
     }
-    if policy.runtime.paths.conductor_state_config_file.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_state_config_file =
+    if runtime.paths.conductor_state_config_file.value().as_os_str().is_empty() {
+        runtime.paths.conductor_state_config_file =
             mediapm_utils::Value::Resolved::Default(default_conductor_state_config);
     }
-    if policy.runtime.paths.conductor_env_file.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_env_file =
+    if runtime.paths.conductor_env_file.value().as_os_str().is_empty() {
+        runtime.paths.conductor_env_file =
             mediapm_utils::Value::Resolved::Default(default_env_file);
     }
-    if policy.runtime.paths.conductor_step_outputs_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_step_outputs_dir =
+    if runtime.paths.conductor_step_outputs_dir.value().as_os_str().is_empty() {
+        runtime.paths.conductor_step_outputs_dir =
             mediapm_utils::Value::Resolved::Default(step_outputs);
     }
-    if policy.runtime.paths.conductor_gitignore_file.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_gitignore_file =
+    if runtime.paths.conductor_gitignore_file.value().as_os_str().is_empty() {
+        runtime.paths.conductor_gitignore_file =
             mediapm_utils::Value::Resolved::Default(default_gitignore);
     }
-    if policy.runtime.paths.conductor_env_example_file.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_env_example_file =
+    if runtime.paths.conductor_env_example_file.value().as_os_str().is_empty() {
+        runtime.paths.conductor_env_example_file =
             mediapm_utils::Value::Resolved::Default(default_env_example);
     }
-    if policy.runtime.paths.cas_store_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.cas_store_dir =
+    if runtime.paths.cas_store_dir.value().as_os_str().is_empty() {
+        runtime.paths.cas_store_dir =
             mediapm_utils::Value::Resolved::Default(default_cas_store_dir);
     }
-    if policy.runtime.paths.conductor_provisioned_tools_dir.value().as_os_str().is_empty() {
-        policy.runtime.paths.conductor_provisioned_tools_dir =
+    if runtime.paths.conductor_provisioned_tools_dir.value().as_os_str().is_empty() {
+        runtime.paths.conductor_provisioned_tools_dir =
             mediapm_utils::Value::Resolved::Default(default_tools_dir);
     }
+    policy.runtime = mediapm_utils::Value::Resolved::Explicit(runtime);
     let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
     write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
 }
@@ -2812,7 +2830,7 @@ mod tests {
 
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let document = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "fail@v1".to_string(),
                 ToolSpec {
                     kind: ToolKindSpec::Executable {
@@ -2825,32 +2843,32 @@ mod tests {
                         success_codes: vec![0],
                     },
                     name: "fail".to_string(),
-                    runtime: ToolRuntime::default(),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
                     ..ToolSpec::default()
                 },
-            )]),
-            workflows: vec![WorkflowSpec {
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![WorkflowSpec {
                 name: "default".to_string(),
-                steps: vec![
+                steps: mediapm_utils::value::Resolved::Explicit(vec![
                     WorkflowStepSpec {
                         id: "step-a".to_string(),
                         tool: "fail@v1".to_string(),
-                        inputs: BTreeMap::new(),
-                        outputs: BTreeMap::new(),
-                        runtime: None,
-                        depends_on: Vec::new(),
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(None),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                     },
                     WorkflowStepSpec {
                         id: "step-b".to_string(),
                         tool: "fail@v1".to_string(),
-                        inputs: BTreeMap::new(),
-                        outputs: BTreeMap::new(),
-                        runtime: None,
-                        depends_on: vec!["step-a".to_string()],
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(None),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(vec!["step-a".to_string()]),
                     },
-                ],
+                ]),
                 ..WorkflowSpec::default()
-            }],
+            }]),
             ..NickelDocument::default()
         };
         std::fs::write(
@@ -3536,11 +3554,13 @@ mod tests {
     /// standalone discovery reads.
     fn write_single_workflow_config(dir: &Path, workflow: &str) {
         let doc = NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![crate::config::WorkflowSpec {
-                name: workflow.to_string(),
-                ..crate::config::WorkflowSpec::default()
-            }],
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![
+                crate::config::WorkflowSpec {
+                    name: workflow.to_string(),
+                    ..crate::config::WorkflowSpec::default()
+                },
+            ]),
             ..NickelDocument::default()
         };
         std::fs::write(
@@ -3572,41 +3592,45 @@ mod tests {
         };
 
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "echo@v1".to_string(),
                 ToolSpec {
                     kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                     name: "echo".to_string(),
                     ..ToolSpec::default()
                 },
-            )]),
-            workflows: vec![WorkflowSpec {
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![WorkflowSpec {
                 name: "default".to_string(),
-                steps: vec![WorkflowStepSpec {
+                steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
                     id: "step-echo".to_string(),
                     tool: "echo@v1".to_string(),
-                    inputs: BTreeMap::from([(
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                         "text".to_string(),
                         InputBinding::String("captured".to_string()),
-                    )]),
-                    outputs: BTreeMap::from([(
+                    )])),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                         "out".to_string(),
                         OutputCaptureSpec {
                             name: "out".to_string(),
                             capture: CaptureKind::parse_token("stdout").expect("capture"),
-                            save: SaveMode::True,
-                            allow_empty: false,
+                            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                         },
-                    )]),
-                    runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                    depends_on: Vec::new(),
-                }],
+                    )])),
+                    runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                        crate::config::StepRuntime {
+                            max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                        },
+                    )),
+                    depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+                }]),
                 ..WorkflowSpec::default()
-            }],
+            }]),
             ..NickelDocument::default()
         };
         let mut doc = doc;
-        doc.runtime.conductor.step_outputs = step_outputs;
+        doc.runtime.value_mut().conductor.step_outputs = step_outputs;
         std::fs::write(
             dir.join("conductor.ncl"),
             versions::encode_document(doc).expect("encode config"),
@@ -3621,23 +3645,29 @@ mod tests {
     /// which is the case the background pass has to get right.
     fn write_single_workflow_config_declaring(dir: &Path, workflow: &str, declared: &[Hash]) {
         let doc = NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![crate::config::WorkflowSpec {
-                name: workflow.to_string(),
-                ..crate::config::WorkflowSpec::default()
-            }],
-            external_data: declared
-                .iter()
-                .map(|hash| {
-                    (
-                        *hash,
-                        crate::config::ExternalDataEntry {
-                            description: None,
-                            save_mode: crate::state::OutputSaveMode::Saved,
-                        },
-                    )
-                })
-                .collect(),
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![
+                crate::config::WorkflowSpec {
+                    name: workflow.to_string(),
+                    ..crate::config::WorkflowSpec::default()
+                },
+            ]),
+            external_data: mediapm_utils::value::Resolved::Explicit(
+                declared
+                    .iter()
+                    .map(|hash| {
+                        (
+                            *hash,
+                            crate::config::ExternalDataEntry {
+                                description: mediapm_utils::value::Resolved::Explicit(None),
+                                save_mode: mediapm_utils::value::Resolved::Explicit(
+                                    crate::state::OutputSaveMode::Saved,
+                                ),
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
             ..NickelDocument::default()
         };
         std::fs::write(
@@ -3736,7 +3766,7 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let tool_id = "script@v1";
         let document = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 tool_id.to_string(),
                 ToolSpec {
                     kind: ToolKindSpec::Executable {
@@ -3745,31 +3775,31 @@ mod tests {
                         success_codes: vec![0],
                     },
                     name: "script".to_string(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "tool".to_string(),
                             "inline description".to_string(),
-                        )]),
+                        )])),
                         payload_staging: mediapm_utils::Value::Resolved::Explicit(
                             ConfigPayloadStaging::InPlace,
                         ),
                         ..ToolRuntime::default()
-                    },
+                    }),
                     ..ToolSpec::default()
                 },
-            )]),
-            workflows: vec![WorkflowSpec {
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![WorkflowSpec {
                 name: "default".to_string(),
-                steps: vec![WorkflowStepSpec {
+                steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
                     id: "step-0-script".to_string(),
                     tool: tool_id.to_string(),
-                    inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: None,
-                    depends_on: Vec::new(),
-                }],
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(None),
+                    depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+                }]),
                 ..WorkflowSpec::default()
-            }],
+            }]),
             ..NickelDocument::default()
         };
         std::fs::write(
@@ -4930,30 +4960,42 @@ mod tests {
             WorkflowStepSpec {
                 id: "step-b".to_string(),
                 tool: "fail@v1".to_string(),
-                inputs: std::collections::BTreeMap::new(),
-                outputs: std::collections::BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["step-a".to_string()],
+                inputs: mediapm_utils::value::Resolved::Explicit(std::collections::BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(std::collections::BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["step-a".to_string()]),
             }
         } else {
             WorkflowStepSpec {
                 id: "step-b".to_string(),
                 tool: "echo@v1".to_string(),
-                inputs: std::collections::BTreeMap::from([(
-                    "text".to_string(),
-                    crate::config::InputBinding::String("world".to_string()),
-                )]),
-                outputs: std::collections::BTreeMap::from([(
-                    "out".to_string(),
-                    OutputCaptureSpec {
-                        name: "out".to_string(),
-                        capture: CaptureKind::parse_token("stdout").expect("capture"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                inputs: mediapm_utils::value::Resolved::Explicit(std::collections::BTreeMap::from(
+                    [(
+                        "text".to_string(),
+                        crate::config::InputBinding::String("world".to_string()),
+                    )],
+                )),
+                outputs: mediapm_utils::value::Resolved::Explicit(
+                    std::collections::BTreeMap::from([(
+                        "out".to_string(),
+                        OutputCaptureSpec {
+                            name: "out".to_string(),
+                            capture: CaptureKind::parse_token("stdout").expect("capture"),
+                            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
+                        },
+                    )]),
+                ),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
                     },
-                )]),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: vec!["step-a".to_string()],
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(vec!["step-a".to_string()]),
             }
         };
 
@@ -4964,33 +5006,41 @@ mod tests {
         }
 
         crate::config::NickelDocument {
-            tools,
-            workflows: vec![WorkflowSpec {
+            tools: mediapm_utils::value::Resolved::Explicit(tools),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![WorkflowSpec {
                 name: "default".to_string(),
-                steps: vec![
+                steps: mediapm_utils::value::Resolved::Explicit(vec![
                     WorkflowStepSpec {
                         id: "step-a".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: std::collections::BTreeMap::from([(
-                            "text".to_string(),
-                            crate::config::InputBinding::String("hello".to_string()),
-                        )]),
-                        outputs: std::collections::BTreeMap::from([(
-                            "out".to_string(),
-                            OutputCaptureSpec {
-                                name: "out".to_string(),
-                                capture: CaptureKind::parse_token("stdout").expect("capture"),
-                                save: SaveMode::True,
-                                allow_empty: false,
+                        inputs: mediapm_utils::value::Resolved::Explicit(
+                            std::collections::BTreeMap::from([(
+                                "text".to_string(),
+                                crate::config::InputBinding::String("hello".to_string()),
+                            )]),
+                        ),
+                        outputs: mediapm_utils::value::Resolved::Explicit(
+                            std::collections::BTreeMap::from([(
+                                "out".to_string(),
+                                OutputCaptureSpec {
+                                    name: "out".to_string(),
+                                    capture: CaptureKind::parse_token("stdout").expect("capture"),
+                                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
+                                },
+                            )]),
+                        ),
+                        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                            crate::config::StepRuntime {
+                                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
                             },
-                        )]),
-                        runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                        depends_on: Vec::new(),
+                        )),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                     },
                     second,
-                ],
+                ]),
                 ..WorkflowSpec::default()
-            }],
+            }]),
             ..crate::config::NickelDocument::default()
         }
     }
@@ -5112,21 +5162,29 @@ mod tests {
     async fn run_tool_passthrough_resolves_tools_by_exact_catalog_id_only() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let doc = crate::config::NickelDocument {
-            tools: std::collections::BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(std::collections::BTreeMap::from([(
                 "mediapm.tools.echo@somehash".to_string(),
                 crate::config::ToolSpec {
                     kind: crate::config::ToolKindSpec::Builtin {
                         builtin_id: "echo@v1".to_string(),
                     },
                     name: "mediapm.tools.echo@somehash".to_string(),
-                    version: None,
-                    inputs: std::collections::BTreeMap::new(),
-                    default_inputs: std::collections::BTreeMap::new(),
-                    outputs: std::collections::BTreeMap::new(),
-                    runtime: crate::config::ToolRuntime::default(),
+                    version: mediapm_utils::value::Resolved::Explicit(None),
+                    inputs: mediapm_utils::value::Resolved::Explicit(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    outputs: mediapm_utils::value::Resolved::Explicit(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    runtime: mediapm_utils::value::Resolved::Explicit(
+                        crate::config::ToolRuntime::default(),
+                    ),
                 },
-            )]),
-            workflows: Vec::new(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             ..crate::config::NickelDocument::default()
         };
         std::fs::write(
@@ -5178,13 +5236,13 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let hash = Hash::from_content(b"shared payload");
         let declaring = NickelDocument {
-            external_data: BTreeMap::from([(
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 hash,
                 crate::config::ExternalDataEntry {
-                    description: None,
-                    save_mode: OutputSaveMode::Full,
+                    description: mediapm_utils::value::Resolved::Explicit(None),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Full),
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         };
         std::fs::write(
@@ -5289,7 +5347,7 @@ mod tests {
         let user_doc = versions::decode_document(&std::fs::read(&user).expect("read user"))
             .expect("decode user");
         assert!(
-            user_doc.tools.contains_key("acme"),
+            user_doc.tools.value().contains_key("acme"),
             "the tool lands in the rank-0 user document immediately"
         );
 
@@ -5297,7 +5355,7 @@ mod tests {
             versions::decode_document(&std::fs::read(&generated).expect("read generated"))
                 .expect("decode generated");
         assert!(
-            !generated_doc.tools.contains_key("acme"),
+            !generated_doc.tools.value().contains_key("acme"),
             "add_tool_config does not rewrite the rank-1 generated snapshot; that refresh belongs to boot"
         );
         assert_eq!(
@@ -5312,7 +5370,7 @@ mod tests {
         )
         .expect("decode refreshed generated");
         assert!(
-            refreshed.tools.contains_key("acme"),
+            refreshed.tools.value().contains_key("acme"),
             "next ensure_config_documents refreshes the rank-1 generated snapshot from user policy"
         );
     }
@@ -5352,37 +5410,37 @@ mod tests {
         let generated_document = versions::decode_document(&generated_bytes)
             .unwrap_or_else(|error| panic!("generated document must decode: {error}"));
         assert_eq!(
-            generated_document.runtime.paths.conductor_step_outputs_dir.value(),
+            generated_document.runtime.value().paths.conductor_step_outputs_dir.value(),
             &PathBuf::from("outputs"),
             "the omitted step-output path is written resolved, relative to the config dir"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_config_file.value(),
+            generated_document.runtime.value().paths.conductor_config_file.value(),
             &PathBuf::from("conductor.ncl"),
             "omitted conductor_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_state_config_file.value(),
+            generated_document.runtime.value().paths.conductor_state_config_file.value(),
             &PathBuf::from("state.json"),
             "omitted conductor_state_config_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_schemas_dir.value(),
+            generated_document.runtime.value().paths.conductor_schemas_dir.value(),
             &PathBuf::from("schemas"),
             "omitted conductor_schemas_dir is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_env_file.value(),
+            generated_document.runtime.value().paths.conductor_env_file.value(),
             &PathBuf::from(".env"),
             "omitted conductor_env_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.conductor_gitignore_file.value(),
+            generated_document.runtime.value().paths.conductor_gitignore_file.value(),
             &PathBuf::from(".gitignore"),
             "omitted conductor_gitignore_file is resolved to the standalone default"
         );
         assert_eq!(
-            generated_document.runtime.paths.cas_store_dir.value(),
+            generated_document.runtime.value().paths.cas_store_dir.value(),
             &PathBuf::from("store"),
             "omitted cas_store_dir is resolved to the standalone default"
         );
@@ -5439,7 +5497,10 @@ mod tests {
         let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
         let mut runtime = crate::config::ConductorRuntimeConfig::default();
         runtime.conductor.instance_ttl_seconds = mediapm_utils::Value::Resolved::Explicit(42);
-        let user_document = NickelDocument { runtime, ..NickelDocument::default() };
+        let user_document = NickelDocument {
+            runtime: mediapm_utils::value::Resolved::Explicit(runtime),
+            ..NickelDocument::default()
+        };
         std::fs::write(
             &user,
             versions::encode_document(user_document).expect("encode the user document"),
@@ -5455,7 +5516,7 @@ mod tests {
                 .expect("generated document decodes")
         };
         assert_eq!(
-            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
+            *read_generated().runtime.value().conductor.instance_ttl_seconds.value(),
             42,
             "the generated document reflects the user's non-default value"
         );
@@ -5465,7 +5526,10 @@ mod tests {
         let mut tampered_runtime = crate::config::ConductorRuntimeConfig::default();
         tampered_runtime.conductor.instance_ttl_seconds =
             mediapm_utils::Value::Resolved::Explicit(7);
-        let tampered = NickelDocument { runtime: tampered_runtime, ..NickelDocument::default() };
+        let tampered = NickelDocument {
+            runtime: mediapm_utils::value::Resolved::Explicit(tampered_runtime),
+            ..NickelDocument::default()
+        };
         std::fs::write(
             &generated_path,
             versions::encode_generated_document(tampered).expect("encode the tampered document"),
@@ -5474,7 +5538,7 @@ mod tests {
 
         ensure_config_documents(&paths).expect("rewrite the generated document");
         assert_eq!(
-            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
+            *read_generated().runtime.value().conductor.instance_ttl_seconds.value(),
             42,
             "the generated file is not an input to its own rewrite"
         );
@@ -5491,7 +5555,7 @@ mod tests {
         .expect("remove the user override");
         ensure_config_documents(&paths).expect("refresh after the user deletion");
         assert_eq!(
-            *read_generated().runtime.conductor.instance_ttl_seconds.value(),
+            *read_generated().runtime.value().conductor.instance_ttl_seconds.value(),
             crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
             "a value deleted from the user document must fall back to the default, not be resurrected from the generated file"
         );
