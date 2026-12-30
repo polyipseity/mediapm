@@ -661,10 +661,6 @@ mod tests {
         if std::fs::write(&probe, b"x").is_ok() {
             drop(std::fs::remove_file(&probe));
             unseal_entry_dir(&entry);
-            eprintln!(
-                "skipping a_hit_that_cannot_record_its_use_time_still_serves_the_payload: \
-                 this process can write into the sealed entry directory"
-            );
             return;
         }
 

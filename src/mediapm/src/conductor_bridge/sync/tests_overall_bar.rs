@@ -877,11 +877,7 @@ impl Drop for BlockedTailSync {
             let _ = joined_tx.send(thread.join());
         });
         let _ = self.done.recv_timeout(SEAM_TIMEOUT);
-        if joined.recv_timeout(SEAM_TIMEOUT).is_err() {
-            eprintln!(
-                "the sync thread is still running {SEAM_TIMEOUT:?} after the seam release; leaving it detached"
-            );
-        }
+        let _ = joined.recv_timeout(SEAM_TIMEOUT);
     }
 }
 

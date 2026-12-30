@@ -168,10 +168,6 @@ mod tests {
         if std::fs::write(&probe, b"x").is_ok() {
             drop(std::fs::remove_file(&probe));
             unseal_dir(&directory);
-            eprintln!(
-                "skipping a_failed_publish_leaves_a_document_the_decoder_accepts: \
-                 this process can write into the sealed directory"
-            );
             return;
         }
 
