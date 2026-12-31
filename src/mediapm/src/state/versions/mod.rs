@@ -342,7 +342,8 @@ mod tests {
             "managed_files": {},
             "managed_tools": []
         });
-        let loaded = from_json_value(v4_absent_workflows).expect("v4 without workflow_states loads");
+        let loaded =
+            from_json_value(v4_absent_workflows).expect("v4 without workflow_states loads");
         let encoded = to_json_value(&loaded).expect("encode");
         assert!(
             encoded.get("workflow_states").is_none(),

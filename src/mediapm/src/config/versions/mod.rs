@@ -1767,13 +1767,9 @@ mod tests {
             "acoustid/default migration must omit recording_id so the v10 schema default applies: {value}"
         );
         assert_eq!(identifiers["musicbrainz_release_id"], "infer");
-        for key in [
-            "musicbrainz_release_group_id",
-            "musicbrainz_track_id",
-            "isrc",
-            "discid",
-            "iswc",
-        ] {
+        for key in
+            ["musicbrainz_release_group_id", "musicbrainz_track_id", "isrc", "discid", "iswc"]
+        {
             assert!(
                 !identifiers_obj.contains_key(key),
                 "acoustid/default migration must omit absent `{key}` so the v10 schema default applies: {value}"
@@ -2605,9 +2601,8 @@ mod tests {
                 unexpected.push(format!("v{version}->v{next} up: {up} (expected {expected_up})"));
             }
             if down != expected_down {
-                unexpected.push(format!(
-                    "v{next}->v{version} down: {down} (expected {expected_down})"
-                ));
+                unexpected
+                    .push(format!("v{next}->v{version} down: {down} (expected {expected_down})"));
             }
         }
         assert!(
@@ -3120,7 +3115,7 @@ mod tests {
     /// those groups missing so a normal save does not invent them.
     #[test]
     fn explicit_document_materializes_missing_top_level_groups_as_empty_and_save_keeps_them_missing()
-    {
+     {
         let default_document = MediaPmDocument::default();
         let explicit = explicit_document(&default_document, Path::new("/workspace"))
             .expect("the explicit document is spellable");

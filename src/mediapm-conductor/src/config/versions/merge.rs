@@ -106,8 +106,7 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
                 .is_some_and(|entry| entry.description.value().is_none());
             if needs_copy {
                 if let Some(entry) = outgoing.external_data.value_mut().get_mut(hash) {
-                    entry.description =
-                        mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
+                    entry.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
                 }
             }
         }
@@ -121,8 +120,9 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
             }
             let update = {
                 let outgoing_workflows = outgoing.workflows.value();
-                let Some(idx) =
-                    outgoing_workflows.iter().position(|workflow| workflow.name == old_workflow.name)
+                let Some(idx) = outgoing_workflows
+                    .iter()
+                    .position(|workflow| workflow.name == old_workflow.name)
                 else {
                     continue;
                 };
@@ -137,13 +137,13 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
             let workflow = &mut outgoing.workflows.value_mut()[idx];
             if set_name {
                 if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
-                    workflow.display_name = mediapm_utils::Value::Resolved::Explicit(Some(old_name));
+                    workflow.display_name =
+                        mediapm_utils::Value::Resolved::Explicit(Some(old_name));
                 }
             }
             if set_desc {
                 if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
-                    workflow.description =
-                        mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
+                    workflow.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
                 }
             }
         }

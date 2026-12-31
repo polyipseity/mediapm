@@ -2323,12 +2323,13 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
 #[cfg(test)]
 fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> ExampleResult<()> {
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
-    let workflow = machine
-        .workflows
-        .value()
-        .iter()
-        .find(|workflow| workflow.name == workflow_id)
-        .ok_or_else(|| format!("generated document is missing workflow '{workflow_id}'"))?;
+    let workflow =
+        machine
+            .workflows
+            .value()
+            .iter()
+            .find(|workflow| workflow.name == workflow_id)
+            .ok_or_else(|| format!("generated document is missing workflow '{workflow_id}'"))?;
     let step = workflow
         .steps
         .value()
@@ -6232,8 +6233,8 @@ mod tests {
         let resolved = super::DemoResolvedMetadata {
             title: "Never Gonna Give You Up (Remastered)".to_string(),
             artist: super::DEMO_METADATA_ARTIST.to_string(),
-            provider_title:
-                "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)".to_string(),
+            provider_title: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
+                .to_string(),
             video_id: super::ONLINE_DEMO_YT_DLP_VIDEO_ID.to_string(),
             media_id: super::DEMO_MEDIA_ID.to_string(),
             video_ext: "mkv".to_string(),
@@ -6394,10 +6395,7 @@ mod tests {
             online_step.options.as_stated().and_then(|m| m.get("write_images"))
         );
         assert!(
-            !online_step
-                .options
-                .as_stated()
-                .is_some_and(|m| m.contains_key("save_images_to_tags")),
+            !online_step.options.as_stated().is_some_and(|m| m.contains_key("save_images_to_tags")),
             "online/default route must not force save_images_to_tags=false; it should inherit the tagger default: {:?}",
             online_step.options.as_stated().and_then(|m| m.get("save_images_to_tags"))
         );
@@ -7273,7 +7271,10 @@ mod tests {
                 },
             );
         }
-        NickelDocument { tools: mediapm_utils::Value::Resolved::Explicit(tools), ..NickelDocument::default() }
+        NickelDocument {
+            tools: mediapm_utils::Value::Resolved::Explicit(tools),
+            ..NickelDocument::default()
+        }
     }
 
     /// The demo's binary resolver answers for the five executables and skips the

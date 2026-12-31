@@ -611,8 +611,8 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
     let paths = service.resolve_effective_paths()?;
     let generated_bytes =
         std::fs::read(&paths.conductor_generated_ncl).expect("read generated conductor doc");
-    let generated_doc =
-        mediapm_conductor::decode_document(&generated_bytes).expect("decode generated conductor doc");
+    let generated_doc = mediapm_conductor::decode_document(&generated_bytes)
+        .expect("decode generated conductor doc");
     let managed = generated_doc
         .workflows
         .value()

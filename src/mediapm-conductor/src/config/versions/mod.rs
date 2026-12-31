@@ -1769,18 +1769,14 @@ mod tests {
                     next,
                     "configuration document",
                 )
-                .unwrap_or_else(|e| {
-                    panic!("v{version} -> v{next} minimal doc must migrate: {e}")
-                });
+                .unwrap_or_else(|e| panic!("v{version} -> v{next} minimal doc must migrate: {e}"));
             let down: serde_json::Value =
                 crate::config::nickel_io::migrate_document_source_to_version(
                     &format!("{{ version = {next} }}"),
                     version,
                     "configuration document",
                 )
-                .unwrap_or_else(|e| {
-                    panic!("v{next} -> v{version} minimal doc must migrate: {e}")
-                });
+                .unwrap_or_else(|e| panic!("v{next} -> v{version} minimal doc must migrate: {e}"));
 
             let (expected_up, expected_down): (serde_json::Value, serde_json::Value) =
                 match (version, next) {
@@ -1819,9 +1815,8 @@ mod tests {
                 unexpected.push(format!("v{version}->v{next} up: {up} (expected {expected_up})"));
             }
             if down != expected_down {
-                unexpected.push(format!(
-                    "v{next}->v{version} down: {down} (expected {expected_down})"
-                ));
+                unexpected
+                    .push(format!("v{next}->v{version} down: {down} (expected {expected_down})"));
             }
         }
         assert!(

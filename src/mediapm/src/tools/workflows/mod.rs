@@ -4009,18 +4009,15 @@ mod tests {
             .iter()
             .map(|step| step.id.clone())
             .collect();
-        assert!(
-            !expected_step_ids.is_empty(),
-            "test setup must produce synthesized steps"
-        );
+        assert!(!expected_step_ids.is_empty(), "test setup must produce synthesized steps");
 
         let mut doc = generated_doc;
         doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
             doc.external_data.value_mut().insert(hash, entry);
         }
-        let bytes =
-            mediapm_conductor::encode_document_explicit(doc).expect("encode explicit generated doc");
+        let bytes = mediapm_conductor::encode_document_explicit(doc)
+            .expect("encode explicit generated doc");
         let decoded = mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
         let decoded_workflow = decoded
             .workflows
@@ -4178,18 +4175,15 @@ mod tests {
             .iter()
             .map(|step| step.id.clone())
             .collect();
-        assert!(
-            !expected_step_ids.is_empty(),
-            "test setup must produce synthesized steps"
-        );
+        assert!(!expected_step_ids.is_empty(), "test setup must produce synthesized steps");
 
         let mut doc = generated_doc;
         doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
             doc.external_data.value_mut().insert(hash, entry);
         }
-        let bytes =
-            mediapm_conductor::encode_document_explicit(doc).expect("encode explicit generated doc");
+        let bytes = mediapm_conductor::encode_document_explicit(doc)
+            .expect("encode explicit generated doc");
         let decoded = mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
         let decoded_workflow = decoded
             .workflows
