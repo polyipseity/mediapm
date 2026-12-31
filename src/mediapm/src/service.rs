@@ -1905,7 +1905,7 @@ impl MediaPmService<FileSystemCas> {
     ) -> Result<Self, MediaPmError> {
         let root_dir = root_dir.into();
         let effective_paths =
-            resolve_effective_paths_for_root(&root_dir, &runtime_storage_overrides);
+            resolve_effective_paths_for_root(&root_dir, &runtime_storage_overrides)?;
 
         // Ensure parent directory exists.
         std::fs::create_dir_all(&effective_paths.runtime_root).map_err(|e| MediaPmError::Io {

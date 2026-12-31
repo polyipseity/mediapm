@@ -65,16 +65,28 @@ fn opt_path(path: &mediapm_utils::Value::Resolved<PathBuf>) -> Option<PathBuf> {
     if path.is_explicit() { Some(path.value().clone()) } else { None }
 }
 
-/// Resolves effective paths for a given root, applying runtime storage
-/// overrides.
+/// Resolves effective paths for a given root, merging the mediapm
+/// document with caller overrides exactly as the service does.
 ///
-/// This is the standalone version that does not require a service instance.
-#[must_use]
+/// A missing document resolves to the default runtime meaning. This function
+/// never creates `mediapm.ncl`; the service constructor is the bootstrap path.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Io`] if the document cannot be read, or
+/// [`MediaPmError::Serialization`] if it cannot be parsed.
 pub fn resolve_effective_paths_for_root(
     root_dir: &Path,
     runtime_storage_overrides: &MediaRuntimeStorage,
-) -> MediaPmPaths {
-    let p = &runtime_storage_overrides.paths;
+) -> Result<MediaPmPaths, MediaPmError> {
+    let merged = resolve_effective_runtime_storage_for_root(root_dir, runtime_storage_overrides)?;
+    Ok(paths_for_runtime_storage(root_dir, &merged))
+}
+
+/// Resolves effective paths from already-merged runtime storage.
+#[must_use]
+fn paths_for_runtime_storage(root_dir: &Path, merged: &MediaRuntimeStorage) -> MediaPmPaths {
+    let p = &merged.paths;
     let overrides = MediaPmPathOverrides {
         mediapm_dir: opt_path(&p.mediapm_dir),
         mediapm_hierarchy_root_dir: opt_path(&p.mediapm_hierarchy_root_dir),
@@ -85,7 +97,7 @@ pub fn resolve_effective_paths_for_root(
         mediapm_generated_conductor_config_file: opt_path(
             &p.mediapm_generated_conductor_config_file,
         ),
-        mediapm_auth_file: opt_path(&runtime_storage_overrides.auth.file),
+        mediapm_auth_file: opt_path(&merged.auth.file),
         mediapm_cache_dir: opt_path(&p.mediapm_cache_dir),
         conductor_config_file: opt_path(&p.conductor_config_file),
         conductor_schemas_dir: opt_path(&p.conductor_schemas_dir),
@@ -104,6 +116,9 @@ pub fn resolve_effective_paths_for_root(
 /// Resolves the workspace runtime policy for a root, merging the mediapm
 /// document with caller overrides exactly as the service does.
 ///
+/// A missing document resolves to the default runtime meaning and is not
+/// created.
+///
 /// # Errors
 ///
 /// Returns [`MediaPmError::Io`] if the document cannot be read, or
@@ -113,7 +128,11 @@ pub fn resolve_effective_runtime_storage_for_root(
     runtime_storage_overrides: &MediaRuntimeStorage,
 ) -> Result<MediaRuntimeStorage, MediaPmError> {
     let effective_paths = MediaPmPaths::from_root(root_dir);
-    let doc = ensure_and_load_mediapm_document(&effective_paths)?;
+    let doc = if effective_paths.mediapm_ncl.exists() {
+        crate::config::load_mediapm_document(&effective_paths.mediapm_ncl)?
+    } else {
+        MediaPmDocument::default()
+    };
     let mut runtime = doc.runtime_value();
     runtime.tools = doc.tools_map().clone();
     let base_paths = crate::config::RuntimeBasePaths {
@@ -151,7 +170,8 @@ mod tests {
         rt.auth.file = mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(
             "/elsewhere/auth.json",
         ));
-        let paths = resolve_effective_paths_for_root(std::path::Path::new("/workspace"), &rt);
+        let paths = resolve_effective_paths_for_root(std::path::Path::new("/workspace"), &rt)
+            .expect("resolve paths");
         assert_eq!(paths.auth_file, std::path::PathBuf::from("/elsewhere/auth.json"));
     }
 
@@ -216,7 +236,47 @@ mod tests {
             },
             ..MediaRuntimeStorage::default()
         };
-        let paths = resolve_effective_paths_for_root(dir.path(), &overrides);
+        let paths =
+            resolve_effective_paths_for_root(dir.path(), &overrides).expect("resolve paths");
         assert_eq!(paths.runtime_root, dir.path().join(".custom-mediapm"));
+    }
+
+    /// A document-declared hierarchy root must be visible to standalone path
+    /// resolution so post-sync consumers inspect the same library tree the
+    /// service materialized.
+    #[test]
+    fn resolve_effective_paths_for_root_reads_document_hierarchy_root() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        std::fs::write(
+            dir.path().join("mediapm.ncl"),
+            "{ version = 21, runtime.paths.mediapm_hierarchy_root_dir = \"media\" }\n",
+        )
+        .expect("write document");
+        let paths = resolve_effective_paths_for_root(dir.path(), &MediaRuntimeStorage::default())
+            .expect("resolve paths");
+        assert_eq!(paths.hierarchy_root_dir, dir.path().join("media"));
+    }
+
+    /// Caller overrides outrank document-declared runtime paths.
+    #[test]
+    fn resolve_effective_paths_for_root_prefers_caller_override_over_document() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        std::fs::write(
+            dir.path().join("mediapm.ncl"),
+            "{ version = 21, runtime.paths.mediapm_hierarchy_root_dir = \"media\" }\n",
+        )
+        .expect("write document");
+        let overrides = MediaRuntimeStorage {
+            paths: RuntimePathsConfig {
+                mediapm_hierarchy_root_dir: mediapm_utils::Value::Resolved::Explicit(
+                    std::path::PathBuf::from("override-media"),
+                ),
+                ..RuntimePathsConfig::default()
+            },
+            ..MediaRuntimeStorage::default()
+        };
+        let paths =
+            resolve_effective_paths_for_root(dir.path(), &overrides).expect("resolve paths");
+        assert_eq!(paths.hierarchy_root_dir, dir.path().join("override-media"));
     }
 }

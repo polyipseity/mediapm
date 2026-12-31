@@ -157,14 +157,18 @@ pub(crate) async fn service_in_tempdir() -> Result<
 /// before dropping it.
 pub(crate) async fn service_at(
     root: &Path,
-    _hierarchy_root_dir: Option<&str>,
+    hierarchy_root_dir: Option<&str>,
 ) -> Result<MediaPmService<mediapm_cas::FileSystemCas>, mediapm::MediaPmError> {
-    let runtime_storage = MediaRuntimeStorage {
+    let mut runtime_storage = MediaRuntimeStorage {
         user_cache_dir_override: Some(root.join("tool-cache")),
         user_config_dir_override: Some(root.join("tool-cache/user-config")),
         self_binary_dir_override: Some(write_self_binary_fixtures(root)),
         ..MediaRuntimeStorage::default()
     };
+    if let Some(hierarchy_root_dir) = hierarchy_root_dir {
+        runtime_storage.paths.mediapm_hierarchy_root_dir =
+            mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(hierarchy_root_dir));
+    }
     MediaPmService::new_fs_at_with_runtime_storage_overrides(root, runtime_storage).await
 }
 
