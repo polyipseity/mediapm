@@ -99,15 +99,15 @@ fn tool_requirement_for(logical_tool_name: &str) -> ToolRequirement {
     };
 
     let mut requirement = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies,
-        recheck_seconds: mediapm::config::ToolRecheck::Always,
-        payload_staging: ConfigPayloadStaging::Inherit,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(dependencies),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(mediapm::config::ToolRecheck::Always),
+        payload_staging: mediapm_utils::Value::Raw::Stated(ConfigPayloadStaging::Inherit),
         ..ToolRequirement::default()
     };
     if logical_tool_name == "ffmpeg" {
-        requirement.max_input_slots = 16;
-        requirement.max_output_slots = 4;
+        requirement.max_input_slots = mediapm_utils::Value::Raw::Stated(16);
+        requirement.max_output_slots = mediapm_utils::Value::Raw::Stated(4);
     }
     requirement
 }
@@ -130,8 +130,8 @@ async fn run_add_tools_example(roots: &ExampleRoots) -> ExampleResult<()> {
 
     let paths = service.paths();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.media.clear();
-    document.tools = TOOL_NAMES
+    document.media_map_mut().clear();
+    *document.tools_map_mut() = TOOL_NAMES
         .iter()
         .map(|name| (name.to_string(), tool_requirement_for(name)))
         .collect::<BTreeMap<_, _>>();
@@ -154,36 +154,38 @@ async fn run_add_tools_example(roots: &ExampleRoots) -> ExampleResult<()> {
 
         // Declare the dummy payload hash so the machine doc satisfies the
         // `content_map ⊆ external_data` invariant enforced at encode time.
-        machine.external_data.insert(
+        machine.external_data.value_mut().insert(
             payload_hash,
             ExternalDataEntry {
-                description: Some(format!("dummy tool payload for {logical_tool_name}")),
-                save_mode: OutputSaveMode::Saved,
+                description: mediapm_utils::Value::Resolved::Explicit(Some(format!(
+                    "dummy tool payload for {logical_tool_name}"
+                ))),
+                save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
             },
         );
 
-        machine.tools.insert(
+        machine.tools.value_mut().insert(
             tool_id.clone(),
             ToolSpec {
-                version: None,
+                version: mediapm_utils::Value::Resolved::Default(None),
                 name: tool_id.clone(),
                 kind: ToolKindSpec::Executable {
                     command: vec![relative_payload_path.clone()],
                     env_vars: BTreeMap::new(),
                     success_codes: vec![0],
                 },
-                runtime: ToolRuntime {
-                    content_map: BTreeMap::from([(
+                runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                         relative_payload_path,
                         payload_hash.to_string(),
-                    )]),
+                    )])),
                     // The fabricated payload lives in CAS and no provisioned
                     // directory names it, so the document stages it by copy.
                     payload_staging: mediapm_utils::Value::Resolved::Explicit(
                         ConfigPayloadStaging::Copy,
                     ),
                     ..ToolRuntime::default()
-                },
+                }),
                 ..ToolSpec::default()
             },
         );
@@ -311,9 +313,9 @@ mod tests {
         assert!(conductor_generated_ncl.exists(), "conductor generated config should exist");
 
         let document = load_mediapm_document(&mediapm_ncl).expect("load mediapm.ncl");
-        assert!(document.media.is_empty(), "tools example should leave media empty");
+        assert!(document.media_map().is_empty(), "tools example should leave media empty");
         assert_eq!(
-            document.tools.len(),
+            document.tools_map().len(),
             super::TOOL_NAMES.len(),
             "tools example should register every managed tool requirement"
         );
@@ -325,7 +327,7 @@ mod tests {
             let tool_id = super::tool_id_for(logical_tool_name);
             let tool = machine.tools.get(&tool_id).expect("expected tool '{tool_id}'");
             assert!(
-                !tool.runtime.content_map.is_empty(),
+                !tool.runtime.value().content_map.value().is_empty(),
                 "expected content map entries for dummy tool '{tool_id}'"
             );
         }

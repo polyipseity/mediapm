@@ -98,7 +98,7 @@ pub(crate) fn plan_yt_dlp_steps(
     let sidecar_variants: Vec<&str> = mappings
         .iter()
         .filter(|mapping| {
-            step.output_variants.get(&mapping.output).is_some_and(|value| {
+            step.output_variants_map().get(&mapping.output).is_some_and(|value| {
                 matches!(
                     value,
                     OutputVariantValue::YtDlp(config)
@@ -113,7 +113,7 @@ pub(crate) fn plan_yt_dlp_steps(
         .collect();
 
     for mapping in mappings {
-        let variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
+        let variant_value = step.output_variants_map().get(&mapping.output).ok_or_else(|| {
             MediaPmError::Workflow(format!(
                 "missing output variant '{}' while decoding yt-dlp config",
                 mapping.output
@@ -133,7 +133,7 @@ pub(crate) fn plan_yt_dlp_steps(
 
         let output_binding = resolve_step_output_binding(
             MediaStepTool::YtDlp,
-            &step.output_variants,
+            step.output_variants_map(),
             &mapping.output,
             FfmpegSlotLimits::default(),
         )?;
@@ -145,7 +145,7 @@ pub(crate) fn plan_yt_dlp_steps(
                 output_name: output_binding.output_name,
                 zip_member: output_binding.zip_member,
             }];
-            if step.output_variants.contains_key("archive") {
+            if step.output_variants_map().contains_key("archive") {
                 variants.push("archive");
                 captures.push(YtDlpPlannedCapture {
                     variant: "archive".to_string(),
@@ -355,7 +355,7 @@ pub(crate) fn synthesize_yt_dlp_step(
             .variants
             .iter()
             .map(|variant| {
-                step.output_variants
+                step.output_variants_map()
                     .get(variant)
                     .and_then(|value| match value {
                         OutputVariantValue::YtDlp(config) => Some(config),
@@ -382,12 +382,13 @@ pub(crate) fn synthesize_yt_dlp_step(
 
         let mut outputs = BTreeMap::new();
         for capture in &planned.captures {
-            let variant_value = step.output_variants.get(&capture.variant).ok_or_else(|| {
-                MediaPmError::Workflow(format!(
-                    "missing output variant '{}' while resolving yt-dlp capture",
-                    capture.variant
-                ))
-            })?;
+            let variant_value =
+                step.output_variants_map().get(&capture.variant).ok_or_else(|| {
+                    MediaPmError::Workflow(format!(
+                        "missing output variant '{}' while resolving yt-dlp capture",
+                        capture.variant
+                    ))
+                })?;
             outputs.insert(
                 capture.output_name.clone(),
                 variant_to_output_capture_spec(
@@ -401,13 +402,18 @@ pub(crate) fn synthesize_yt_dlp_step(
             );
         }
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: planned.step_id.clone(),
             tool: tool_id.to_string(),
-            inputs,
-            outputs,
-            runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+            outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+            runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                mediapm_conductor::config::StepRuntime {
+                    max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+                    ..Default::default()
+                },
+            )),
+            depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
         });
 
         for capture in &planned.captures {
@@ -714,8 +720,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                     "file_regex:{YT_DLP_OUTPUT_CONTENT_REGEX}"
                 ))
                 .expect("valid yt-dlp content capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -726,8 +732,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                     "file_regex:{YT_DLP_OUTPUT_CONTENT_REGEX}"
                 ))
                 .expect("valid yt-dlp content capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -736,8 +742,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                 capture: CaptureKind::parse_token(&format!("folder:{SANDBOX_DOWNLOADS_DIR}"))
                     .expect("valid yt-dlp downloads folder capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -746,8 +752,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("stdout")
                     .expect("valid yt-dlp stdout capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -756,8 +762,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stderr".to_string(),
                 capture: CaptureKind::parse_token("stderr")
                     .expect("valid yt-dlp stderr capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -766,8 +772,8 @@ fn base_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "process_code".to_string(),
                 capture: CaptureKind::parse_token("process_code")
                     .expect("valid yt-dlp process_code capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ])
@@ -815,8 +821,8 @@ fn build_yt_dlp_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: output_name.to_string(),
                 capture: CaptureKind::parse_token(&format!("file_regex:{path_regex}"))
                     .expect("valid yt-dlp capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         );
     }
@@ -872,14 +878,21 @@ pub(crate) fn build_yt_dlp_spec(
     // yt-dlp is the one tool that overrides both policies: a download must not
     // run beside another one, and a failed download must not silently repeat a
     // network call.
-    definition.spec_mut().runtime.max_concurrent_calls =
+    definition.spec_mut().runtime.value_mut().max_concurrent_calls =
         mediapm_utils::Value::Resolved::Explicit(Some(1));
-    definition.spec_mut().runtime.max_retries = mediapm_utils::Value::Resolved::Explicit(0);
+    definition.spec_mut().runtime.value_mut().max_retries =
+        mediapm_utils::Value::Resolved::Explicit(0);
     // The hermetic stub chain publishes these names in the host environment.
     // Declaring them lets whitelisted yt-dlp steps receive the emit-mode stub's
     // manifest and the invocation log when a run mounts the chain.
     for name in ["MEDIAPM_STUB_MANIFEST", "MEDIAPM_STUB_INVOCATIONS"] {
-        definition.spec_mut().runtime.inherited_env_vars.push(name.to_owned());
+        definition
+            .spec_mut()
+            .runtime
+            .value_mut()
+            .inherited_env_vars
+            .value_mut()
+            .push(name.to_owned());
     }
     definition
 }
@@ -1025,7 +1038,7 @@ mod tests {
             spec.capture.to_token(),
             format!("folder_regex:{YT_DLP_SUBTITLE_ARTIFACTS_REGEX}")
         );
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// A file-shaped yt-dlp kind with no override defaults to a file capture.
@@ -1045,7 +1058,7 @@ mod tests {
         )
         .expect("primary capture");
         assert_eq!(spec.capture.to_token(), format!("file_regex:{YT_DLP_OUTPUT_CONTENT_REGEX}"));
-        assert!(!spec.allow_empty, "a file capture does not tolerate an empty match");
+        assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
     }
 
     /// The tool-level video defaults tolerate an empty match.
@@ -1057,11 +1070,11 @@ mod tests {
     fn yt_dlp_video_defaults_tolerate_an_empty_match() {
         let outputs = build_yt_dlp_outputs();
         assert!(
-            outputs[OUTPUT_CONTENT].allow_empty,
+            *outputs[OUTPUT_CONTENT].allow_empty.value(),
             "content default must tolerate a step that skips download",
         );
         assert!(
-            outputs["primary"].allow_empty,
+            *outputs["primary"].allow_empty.value(),
             "primary default must tolerate a step that skips download",
         );
     }
@@ -1084,15 +1097,15 @@ mod tests {
         let mut workflow = WorkflowSpec::default();
         let step = MediaStep {
             tool: MediaStepTool::YtDlp,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "downloaded".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..YtDlpOutputVariantConfig::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let mappings = vec![ResolvedStepVariantFlow {
             input: "downloaded".to_string(),
@@ -1115,9 +1128,12 @@ mod tests {
         )
         .expect("primary step synthesis");
 
-        let step_spec = workflow.steps.first().expect("generated step");
-        let primary = step_spec.outputs.get("primary").expect("primary output");
-        assert!(!primary.allow_empty, "a step that needs a video must keep primary strict");
+        let step_spec = workflow.steps.value().first().expect("generated step");
+        let primary = step_spec.outputs.value().get("primary").expect("primary output");
+        assert!(
+            !*primary.allow_empty.value(),
+            "a step that needs a video must keep primary strict"
+        );
     }
 
     /// An explicit file override forces a file capture for a folder-shaped kind.
@@ -1129,7 +1145,7 @@ mod tests {
             "subtitles",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Subtitles,
-                capture_kind: Some(OutputCaptureKind::File),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::File),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1141,7 +1157,7 @@ mod tests {
             spec.capture.to_token(),
             format!("file_regex:{YT_DLP_SUBTITLE_ARTIFACTS_REGEX}")
         );
-        assert!(!spec.allow_empty, "a file capture does not tolerate an empty match");
+        assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
     }
 
     /// An explicit folder override forces a folder capture for a file-shaped kind.
@@ -1153,7 +1169,7 @@ mod tests {
             "primary",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Primary,
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1162,7 +1178,7 @@ mod tests {
         )
         .expect("folder-override primary capture");
         assert_eq!(spec.capture.to_token(), format!("folder_regex:{YT_DLP_OUTPUT_CONTENT_REGEX}"));
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped subtitles kind keeps the
@@ -1175,7 +1191,7 @@ mod tests {
             "subtitles",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Subtitles,
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1187,7 +1203,7 @@ mod tests {
             spec.capture.to_token(),
             format!("folder_regex:{YT_DLP_SUBTITLE_ARTIFACTS_REGEX}")
         );
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped thumbnails kind keeps the
@@ -1200,7 +1216,7 @@ mod tests {
             "thumbnails",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Thumbnails,
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1212,7 +1228,7 @@ mod tests {
             spec.capture.to_token(),
             format!("folder_regex:{YT_DLP_THUMBNAIL_ARTIFACTS_REGEX}")
         );
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped chapters kind keeps the
@@ -1225,7 +1241,7 @@ mod tests {
             "chapters",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Chapters,
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1237,7 +1253,7 @@ mod tests {
             spec.capture.to_token(),
             format!("folder_regex:{YT_DLP_CHAPTER_ARTIFACTS_REGEX}")
         );
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped links kind keeps the
@@ -1250,7 +1266,7 @@ mod tests {
             "links",
             &crate::config::OutputVariantValue::YtDlp(crate::config::YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Links,
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::YtDlpOutputVariantConfig::default()
             }),
             0,
@@ -1259,7 +1275,7 @@ mod tests {
         )
         .expect("folder-override links capture");
         assert_eq!(spec.capture.to_token(), format!("folder_regex:{YT_DLP_LINK_ARTIFACTS_REGEX}"));
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     #[test]
@@ -1276,12 +1292,12 @@ mod tests {
             "yt-dlp must not retry by default, because a retried download repeats a network call"
         );
         assert_eq!(
-            *spec.runtime.max_concurrent_calls.value(),
+            *spec.runtime.value().max_concurrent_calls.value(),
             Some(1),
             "the generated spec must carry the same cap, otherwise a skipped or serialized tool reverts to unlimited"
         );
         assert_eq!(
-            *spec.runtime.max_retries.value(),
+            *spec.runtime.value().max_retries.value(),
             0,
             "the generated spec must carry the same retry policy, otherwise a skipped or serialized tool reverts to the default"
         );
@@ -1300,7 +1316,7 @@ mod tests {
         use std::collections::{BTreeMap, BTreeSet};
 
         let (spec, _runtime) = build_yt_dlp_spec(BTreeMap::new(), &BTreeMap::new()).into_parts();
-        let defaults = &spec.default_inputs;
+        let defaults = spec.default_inputs.value();
         let ffmpeg_loc = match defaults.get("ffmpeg_location") {
             Some(mediapm_conductor::InputBinding::String(value)) => value.as_str(),
             other => panic!("ffmpeg_location default must be a string, got {other:?}"),
@@ -1335,15 +1351,15 @@ mod tests {
         let mut workflow = WorkflowSpec::default();
         let step = MediaStep {
             tool: MediaStepTool::YtDlp,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "downloaded".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..YtDlpOutputVariantConfig::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let mappings = vec![ResolvedStepVariantFlow {
             input: "downloaded".to_string(),
@@ -1366,13 +1382,13 @@ mod tests {
         )
         .expect("primary step synthesis");
 
-        let step_spec = workflow.steps.first().expect("generated step");
+        let step_spec = workflow.steps.value().first().expect("generated step");
         assert!(
-            !step_spec.inputs.contains_key("ffmpeg_location"),
+            !step_spec.inputs.value().contains_key("ffmpeg_location"),
             "synthesized yt-dlp step must not bind ffmpeg_location (D20 default input)"
         );
         assert!(
-            !step_spec.inputs.contains_key("js_runtimes"),
+            !step_spec.inputs.value().contains_key("js_runtimes"),
             "synthesized yt-dlp step must not bind js_runtimes (D20 default input)"
         );
     }
@@ -1403,15 +1419,15 @@ mod tests {
         let mut workflow = WorkflowSpec::default();
         let step = MediaStep {
             tool: MediaStepTool::YtDlp,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "downloaded".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..YtDlpOutputVariantConfig::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let mappings = vec![ResolvedStepVariantFlow {
             input: "downloaded".to_string(),
@@ -1432,26 +1448,27 @@ mod tests {
             &context,
         )
         .expect("primary step synthesis");
-        let step_spec = workflow.steps.first().expect("generated step");
+        let step_spec = workflow.steps.value().first().expect("generated step");
 
         let mode = ResolvedSecretMode::Unkeyed;
-        let merged_new = merge_step_input_bindings(&step_spec.inputs, &spec);
+        let merged_new = merge_step_input_bindings(step_spec.inputs.value(), &spec);
 
         // Old shape: companion selectors were explicit per-step bindings (no
         // defaults providing them). The merge result is the same binding map.
         let mut old_inputs = step_spec.inputs.clone();
-        old_inputs.insert(
+        old_inputs.value_mut().insert(
             "js_runtimes".to_string(),
             mediapm_conductor::InputBinding::String(yt_dlp_managed_js_runtimes_selector()),
         );
-        old_inputs.insert(
+        old_inputs.value_mut().insert(
             "ffmpeg_location".to_string(),
             mediapm_conductor::InputBinding::String(yt_dlp_managed_ffmpeg_location_selector()),
         );
         let mut spec_without_companion_defaults = spec.clone();
-        spec_without_companion_defaults.default_inputs.remove("js_runtimes");
-        spec_without_companion_defaults.default_inputs.remove("ffmpeg_location");
-        let merged_old = merge_step_input_bindings(&old_inputs, &spec_without_companion_defaults);
+        spec_without_companion_defaults.default_inputs.value_mut().remove("js_runtimes");
+        spec_without_companion_defaults.default_inputs.value_mut().remove("ffmpeg_location");
+        let merged_old =
+            merge_step_input_bindings(old_inputs.value(), &spec_without_companion_defaults);
 
         assert_eq!(
             merged_old, merged_new,
@@ -1475,7 +1492,10 @@ mod tests {
         );
 
         // Sanity: the step still produces a real primary output capture.
-        assert_eq!(step_spec.outputs.get("primary").map(|o| o.save), Some(SaveMode::True));
+        assert_eq!(
+            step_spec.outputs.value().get("primary").map(|o| *o.save.value()),
+            Some(SaveMode::True)
+        );
     }
 
     fn subtitles_config(
@@ -1485,9 +1505,9 @@ mod tests {
     ) -> crate::config::YtDlpOutputVariantConfig {
         crate::config::YtDlpOutputVariantConfig {
             kind: YtDlpOutputKind::Subtitles,
-            langs: langs.to_string(),
-            convert: convert.to_string(),
-            sub_format: sub_format.to_string(),
+            langs: mediapm_utils::Value::Raw::Stated(langs.to_string()),
+            convert: mediapm_utils::Value::Raw::Stated(convert.to_string()),
+            sub_format: mediapm_utils::Value::Raw::Stated(sub_format.to_string()),
             ..crate::config::YtDlpOutputVariantConfig::default()
         }
     }

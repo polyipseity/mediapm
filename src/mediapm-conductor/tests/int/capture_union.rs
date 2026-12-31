@@ -42,13 +42,19 @@ fn echo_step(
     WorkflowStepSpec {
         id: id.to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from("payload".to_string()),
-        )]),
-        outputs,
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: depends_on.iter().map(ToString::to_string).collect(),
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(outputs),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(
+            depends_on.iter().map(ToString::to_string).collect(),
+        ),
     }
 }
 
@@ -60,7 +66,7 @@ fn write_doc(
     steps: Vec<WorkflowStepSpec>,
 ) {
     let mut tool = echo_tool("echo@v1");
-    tool.outputs = tool_outputs;
+    tool.outputs = mediapm_utils::value::Resolved::Explicit(tool_outputs);
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("echo@v1".to_string(), tool)]),
         vec![workflow_with_steps("default", steps)],
@@ -362,7 +368,8 @@ async fn a_cache_hit_neither_claims_nor_rewrites_a_siblings_entry() {
     let tc = TestConductor::new();
     let write = |beta_stream: &str| {
         let mut tool = echo_tool("echo@v1");
-        tool.runtime.max_concurrent_calls = mediapm_utils::value::Resolved::Explicit(Some(1));
+        tool.runtime.value_mut().max_concurrent_calls =
+            mediapm_utils::value::Resolved::Explicit(Some(1));
         tc.write_config(doc_with_workflows(
             BTreeMap::from([("echo@v1".to_string(), tool)]),
             vec![workflow_with_steps(
@@ -447,13 +454,13 @@ async fn a_cache_hit_neither_claims_nor_rewrites_a_siblings_entry() {
 /// express "the same work produced different bytes".
 fn fs_tool(name: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "fs@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -463,12 +470,12 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "s1".into(),
         tool: "fs@v1".into(),
-        inputs: BTreeMap::from([
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
             ("op".to_string(), mediapm_conductor::InputBinding::from("write_text".to_string())),
             ("path".to_string(), mediapm_conductor::InputBinding::from("artifact.txt".to_string())),
             ("content".to_string(), mediapm_conductor::InputBinding::from(content.to_string())),
-        ]),
-        outputs: BTreeMap::from([(
+        ])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "artifact".to_string(),
             OutputCaptureSpec {
                 name: "artifact".to_string(),
@@ -476,9 +483,13 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
                     .expect("valid capture"),
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -490,7 +501,7 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
 /// comes from the recorded state, not from the step having changed.
 fn write_fs_doc(tc: &TestConductor, impure: bool) {
     let mut tool = fs_tool("fs@v1");
-    tool.runtime.pure = Some(!impure);
+    tool.runtime.value_mut().pure = mediapm_utils::value::Resolved::Explicit(Some(!impure));
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("fs@v1".to_string(), tool)]),
         vec![workflow_with_steps("default", vec![fs_step("payload")])],

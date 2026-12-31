@@ -105,7 +105,7 @@ async fn run_add_hierarchy_example(roots: &ExampleRoots) -> ExampleResult<AddHie
 
     let paths = service.paths();
     let document = load_mediapm_document(&paths.mediapm_ncl)?;
-    let manifest = AddHierarchyManifest { hierarchy_node_count: document.hierarchy.len() };
+    let manifest = AddHierarchyManifest { hierarchy_node_count: document.hierarchy_list().len() };
 
     fs::write(root.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
 
@@ -208,12 +208,16 @@ mod tests {
             "manifest records the hierarchy node count observed in this run"
         );
 
-        assert_eq!(document.media.len(), 2, "example should register exactly two media sources");
+        assert_eq!(
+            document.media_map().len(),
+            2,
+            "example should register exactly two media sources"
+        );
         let (local_media_id, local_source) = document
             .media
             .iter()
             .find(|(_, source)| {
-                source.steps.first().is_some_and(|step| {
+                source.steps.value().first().is_some_and(|step| {
                     step.tool == mediapm::MediaStepTool::Import
                         && step.options.get("kind")
                             == Some(&mediapm::TransformInputValue::String("cas_hash".to_string()))
@@ -224,7 +228,7 @@ mod tests {
             .media
             .iter()
             .find(|(_, source)| {
-                source.steps.is_empty()
+                source.steps.value().is_empty()
                     && source.metadata.is_empty()
                     && source.title.is_empty()
                     && source.description.is_empty()
@@ -267,7 +271,7 @@ mod tests {
             "local add should auto-populate a non-empty title from ffprobe"
         );
         assert!(
-            remote_source.steps.is_empty(),
+            remote_source.steps.value().is_empty(),
             "remote hierarchy example registers a bare source spec with no steps"
         );
         assert!(

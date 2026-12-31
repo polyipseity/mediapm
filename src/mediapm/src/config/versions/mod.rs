@@ -189,7 +189,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
 ///     mediapm_dir: "/w/.mediapm".into(),
 /// };
 /// let resolved =
-///     versions::resolve_runtime_storage(&document.runtime, &base);
+///     versions::resolve_runtime_storage(&document.runtime_value(), &base);
 /// assert!(resolved.paths.mediapm_dir.is_default());
 /// assert_eq!(resolved.paths.mediapm_dir.value().as_path(), base.mediapm_dir.as_path());
 /// # Ok(())
@@ -211,7 +211,7 @@ pub fn resolve_auth_config(
     latest: &MediaRuntimeStorageLatest,
     base: &RuntimeBasePaths,
 ) -> super::AuthConfig {
-    let raw_path_overrides = v_latest::path_overrides_from_raw(&latest.paths);
+    let raw_path_overrides = v_latest::path_overrides_from_raw(&latest.paths_value());
     let layout = crate::paths::MediaPmPaths::from_root(&base.workspace_root)
         .with_overrides(&raw_path_overrides);
     v_latest::resolve_auth_config(latest, layout.auth_file)
@@ -224,7 +224,7 @@ pub fn resolve_auth_config(
 pub fn resolve_strategy_order(
     latest: &MediaRuntimeStorageLatest,
 ) -> Vec<super::MaterializationMethod> {
-    v_latest::resolved_strategy_order(&latest.mediapm.materialization)
+    v_latest::resolved_strategy_order(&latest.mediapm_value().materialization)
 }
 
 /// Resolves the global path-sanitization policy a document asks for.
@@ -233,7 +233,7 @@ pub fn resolve_strategy_order(
 #[must_use]
 pub fn resolve_sanitize_paths(latest: &MediaRuntimeStorageLatest) -> super::SanitizePathsConfig {
     latest
-        .mediapm
+        .mediapm_value()
         .materialization
         .sanitize_paths
         .clone()
@@ -343,9 +343,11 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
     }
 
     MediaRuntimeStorageLatest {
-        cas: mediapm_conductor::config::RuntimeCasConfig::default(),
-        conductor,
-        mediapm: v_latest::RuntimeMediapmConfigLatest {
+        cas: mediapm_utils::Value::Raw::Stated(
+            mediapm_conductor::config::RuntimeCasConfig::default(),
+        ),
+        conductor: mediapm_utils::Value::Raw::Stated(conductor),
+        mediapm: mediapm_utils::Value::Raw::Stated(v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
                 cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
                     defaults::default_auth_cache_ttl_seconds(),
@@ -365,8 +367,8 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             metadata_cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
                 defaults::default_mediapm_metadata_cache_ttl_seconds(),
             ),
-        },
-        paths: v_latest::RuntimePathsConfigLatest {
+        }),
+        paths: mediapm_utils::Value::Raw::Stated(v_latest::RuntimePathsConfigLatest {
             cas_store_dir: mediapm_utils::Value::Raw::Stated(spelled_path("cas_store_dir")),
             conductor_cache_dir: mediapm_utils::Value::Raw::Stated(spelled_path(
                 "conductor_cache_dir",
@@ -413,7 +415,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             mediapm_state_config_file: mediapm_utils::Value::Raw::Stated(
                 mediapm_state_config.unwrap_or_else(|| spelled_path("mediapm_state_config_file")),
             ),
-        },
+        }),
         tools: BTreeMap::new(),
     }
 }
@@ -464,13 +466,14 @@ pub fn explicit_document(
         workspace_root: config_dir.to_path_buf(),
         mediapm_dir: config_dir.join(".mediapm"),
     };
-    let resolved = resolve_runtime_storage(&document.runtime, &base);
+    let runtime_value = document.runtime_value();
+    let resolved = resolve_runtime_storage(&runtime_value, &base);
     let paths = explicit_runtime_paths(&resolved, config_dir)?;
 
     let runtime = MediaRuntimeStorageLatest {
-        cas: resolved.cas,
-        conductor: resolved.conductor.clone(),
-        mediapm: v_latest::RuntimeMediapmConfigLatest {
+        cas: mediapm_utils::Value::Raw::Stated(resolved.cas.clone()),
+        conductor: mediapm_utils::Value::Raw::Stated(resolved.conductor.clone()),
+        mediapm: mediapm_utils::Value::Raw::Stated(v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
                 cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
                     *resolved.auth.cache_ttl_seconds.value(),
@@ -490,17 +493,30 @@ pub fn explicit_document(
             metadata_cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
                 *resolved.mediapm.metadata_cache_ttl_seconds.value(),
             ),
-        },
-        paths,
+        }),
+        paths: mediapm_utils::Value::Raw::Stated(paths),
         tools: BTreeMap::new(),
     };
 
     Ok(MediaPmDocument {
         version: document.version,
-        media: document.media.clone(),
-        hierarchy: document.hierarchy.clone(),
-        tools: document.tools.clone(),
-        runtime,
+        media: match &document.media {
+            mediapm_utils::Value::Raw::Missing => {
+                mediapm_utils::Value::Raw::Stated(BTreeMap::new())
+            }
+            mediapm_utils::Value::Raw::Stated(v) => mediapm_utils::Value::Raw::Stated(v.clone()),
+        },
+        hierarchy: match &document.hierarchy {
+            mediapm_utils::Value::Raw::Missing => mediapm_utils::Value::Raw::Stated(Vec::new()),
+            mediapm_utils::Value::Raw::Stated(v) => mediapm_utils::Value::Raw::Stated(v.clone()),
+        },
+        tools: match &document.tools {
+            mediapm_utils::Value::Raw::Missing => {
+                mediapm_utils::Value::Raw::Stated(BTreeMap::new())
+            }
+            mediapm_utils::Value::Raw::Stated(v) => mediapm_utils::Value::Raw::Stated(v.clone()),
+        },
+        runtime: mediapm_utils::Value::Raw::Stated(runtime),
         state: None,
     })
 }
@@ -1163,7 +1179,10 @@ mod tests {
     fn resolve_runtime_storage_resolves_unset_paths_to_effective_defaults() {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let resolved = resolve_runtime_storage(
-            &MediaRuntimeStorageLatest { paths: RuntimePathsConfigLatest::default(), ..boundary },
+            &MediaRuntimeStorageLatest {
+                paths: mediapm_utils::Value::Raw::Stated(RuntimePathsConfigLatest::default()),
+                ..boundary
+            },
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -1201,10 +1220,10 @@ mod tests {
     #[test]
     fn resolve_runtime_storage_keeps_a_stated_step_outputs_path() {
         let boundary = MediaRuntimeStorageLatest {
-            paths: RuntimePathsConfigLatest {
+            paths: mediapm_utils::Value::Raw::Stated(RuntimePathsConfigLatest {
                 conductor_step_outputs_dir: mediapm_utils::Value::Raw::Stated("/out".to_string()),
                 ..RuntimePathsConfigLatest::default()
-            },
+            }),
             ..runtime_boundary(RuntimeBoundaryDeviations::default())
         };
         let resolved = resolve_runtime_storage(
@@ -1318,7 +1337,7 @@ mod tests {
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated document must deserialize");
         let resolved = resolve_runtime_storage(
-            &document.runtime,
+            &document.runtime_value(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -1351,7 +1370,7 @@ mod tests {
         let document: MediaPmDocument = serde_json::from_value(value)
             .expect("the strict Rust boundary must accept the auth block");
         let resolved = resolve_runtime_storage(
-            &document.runtime,
+            &document.runtime_value(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -1382,7 +1401,7 @@ mod tests {
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated document must deserialize");
         let resolved = resolve_runtime_storage(
-            &document.runtime,
+            &document.runtime_value(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -1401,10 +1420,12 @@ mod tests {
     fn resolve_runtime_storage_keeps_a_stated_background_gc_interval() {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let stated = MediaRuntimeStorageLatest {
-            conductor: mediapm_conductor::config::RuntimeConductorConfig {
-                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(42),
-                ..mediapm_conductor::config::RuntimeConductorConfig::default()
-            },
+            conductor: mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::config::RuntimeConductorConfig {
+                    maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(42),
+                    ..mediapm_conductor::config::RuntimeConductorConfig::default()
+                },
+            ),
             ..boundary
         };
 
@@ -1490,15 +1511,17 @@ mod tests {
 
         let stated = resolve_runtime_storage(
             &MediaRuntimeStorageLatest {
-                mediapm: super::v_latest::RuntimeMediapmConfigLatest {
-                    materialization: super::v_latest::RuntimeMaterializationConfigLatest {
-                        strategy_order: mediapm_utils::Value::Raw::Stated(vec![
-                            crate::config::MaterializationMethod::Copy,
-                        ]),
-                        sanitize_paths: mediapm_utils::Value::Raw::Missing,
+                mediapm: mediapm_utils::Value::Raw::Stated(
+                    super::v_latest::RuntimeMediapmConfigLatest {
+                        materialization: super::v_latest::RuntimeMaterializationConfigLatest {
+                            strategy_order: mediapm_utils::Value::Raw::Stated(vec![
+                                crate::config::MaterializationMethod::Copy,
+                            ]),
+                            sanitize_paths: mediapm_utils::Value::Raw::Missing,
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
-                },
+                ),
                 ..MediaRuntimeStorageLatest::default()
             },
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
@@ -1574,45 +1597,54 @@ mod tests {
     fn runtime_boundary_spells_out_every_knob() {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
 
-        assert_eq!(boundary.paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm"));
+        let paths = boundary.paths_value();
+        assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm"));
+        assert_eq!(paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str), Some("."));
         assert_eq!(
-            boundary.paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str),
-            Some(".")
-        );
-        assert_eq!(
-            boundary.paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            paths.mediapm_state_config_file.as_stated().map(String::as_str),
             Some(".mediapm/state.json")
         );
-        assert!(boundary.mediapm.materialization.strategy_order.is_stated());
-        assert!(boundary.cas.verify_on_read.value().sample.is_some());
+        let mediapm = boundary.mediapm_value();
+        assert!(mediapm.materialization.strategy_order.is_stated());
+        let cas = boundary
+            .cas
+            .clone()
+            .resolve(mediapm_conductor::config::RuntimeCasConfig::default)
+            .into_value();
+        assert!(cas.verify_on_read.value().sample.is_some());
         assert_eq!(
-            boundary.cas.reconstructed_cache_ttl_seconds,
+            cas.reconstructed_cache_ttl_seconds,
             mediapm_utils::Value::Resolved::Default(
                 mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
             )
         );
+        let conductor = boundary
+            .conductor
+            .clone()
+            .resolve(mediapm_conductor::config::RuntimeConductorConfig::default)
+            .into_value();
         assert_eq!(
-            boundary.conductor.instance_ttl_seconds,
+            conductor.instance_ttl_seconds,
             mediapm_utils::Value::Resolved::Default(
                 mediapm_conductor::defaults::DEFAULT_INSTANCE_TTL_SECONDS
             )
         );
         assert_eq!(
-            boundary.conductor.provisioned_tools.ttl_seconds,
+            conductor.provisioned_tools.ttl_seconds,
             mediapm_utils::Value::Resolved::Default(
                 mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
             ),
             "the write direction spells out the provisioned-tool TTL"
         );
-        assert!(*boundary.conductor.step_outputs.enabled.value());
+        assert!(*conductor.step_outputs.enabled.value());
 
         assert_eq!(
-            boundary.conductor.provisioned_tools.payload_staging_strategy,
+            conductor.provisioned_tools.payload_staging_strategy,
             mediapm_utils::Value::Resolved::Default(mediapm_conductor::PayloadStaging::InPlace),
             "the staging default is the conductor's `in_place`"
         );
         assert!(
-            boundary.mediapm.materialization.sanitize_paths.is_stated(),
+            mediapm.materialization.sanitize_paths.is_stated(),
             "the boundary spells out the default sanitization setting"
         );
     }
@@ -1622,11 +1654,13 @@ mod tests {
     #[test]
     fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
-            runtime: runtime_boundary(RuntimeBoundaryDeviations::default()),
+            runtime: mediapm_utils::Value::Raw::Stated(runtime_boundary(
+                RuntimeBoundaryDeviations::default(),
+            )),
             ..MediaPmDocument::default()
         };
         // Keep this test focused on the auth/path surface.
-        document.runtime.mediapm.materialization.sanitize_paths =
+        document.runtime_mut().mediapm_mut().materialization.sanitize_paths =
             mediapm_utils::Value::Raw::Stated(crate::config::SanitizePathsConfig::Custom(
                 std::collections::BTreeMap::from([('<', '_')]),
             ));
@@ -1687,12 +1721,16 @@ mod tests {
         });
 
         assert_eq!(
-            default_boundary.paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            default_boundary
+                .paths_value()
+                .mediapm_state_config_file
+                .as_stated()
+                .map(String::as_str),
             Some(".mediapm/state.json"),
             "the default boundary spells out the state config path"
         );
         assert_eq!(
-            custom.paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            custom.paths_value().mediapm_state_config_file.as_stated().map(String::as_str),
             Some("custom/state.json"),
             "an explicit state config path is preserved"
         );
@@ -1851,11 +1889,11 @@ mod tests {
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v11 doc must deserialize");
         assert!(
-            *document.runtime.conductor.step_outputs.enabled.value(),
+            *document.runtime_value().conductor_value().step_outputs.enabled.value(),
             "absent keeps the default policy"
         );
         let resolved = resolve_runtime_storage(
-            &document.runtime,
+            &document.runtime_value(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
         );
         assert!(*resolved.conductor.step_outputs.enabled.value());
@@ -1896,7 +1934,7 @@ mod tests {
         .expect("the v11 policy migrates to the active version");
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("migrated doc must deserialize");
-        let policy = document.runtime.conductor.step_outputs;
+        let policy = document.runtime_value().conductor_value().step_outputs;
         assert!(!*policy.enabled.value());
         assert_eq!(*policy.retention_seconds.value(), None, "null means never expire");
     }
@@ -1959,7 +1997,10 @@ mod tests {
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v12 doc must deserialize");
-        assert_eq!(document.hierarchy[0].path.components(), ["${media.metadata.title}"]);
+        assert_eq!(
+            document.hierarchy_list()[0].path_value().components(),
+            ["${media.metadata.title}"]
+        );
     }
 
     /// The reverse hop keeps the template text: v11 accepts any string, so a
@@ -2075,7 +2116,7 @@ mod tests {
         let document: MediaPmDocument = serde_json::from_value(active)
             .expect("the active boundary accepts the migrated document");
         let resolved = resolve_runtime_storage(
-            &document.runtime,
+            &document.runtime_value(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
         assert_eq!(
@@ -3025,7 +3066,7 @@ mod tests {
         let config_dir = Path::new("/workspace/mediapm");
         let explicit = explicit_document(&MediaPmDocument::default(), config_dir)
             .expect("the explicit document is spellable");
-        let paths = &explicit.runtime.paths;
+        let paths = explicit.runtime_value().paths_value();
 
         assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm"));
         assert_eq!(paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str), Some("."));
@@ -3075,12 +3116,12 @@ mod tests {
     #[test]
     fn explicit_document_computes_dynamic_defaults_from_the_stated_layout() {
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.mediapm_dir =
+        document.runtime_mut().paths_mut().mediapm_dir =
             mediapm_utils::Value::Raw::Stated("custom-runtime".to_string());
         let explicit = explicit_document(&document, Path::new("/workspace"))
             .expect("the explicit document is spellable");
 
-        let paths = &explicit.runtime.paths;
+        let paths = explicit.runtime_value().paths_value();
         assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some("custom-runtime"));
         assert_eq!(
             paths.mediapm_state_config_file.as_stated().map(String::as_str),
@@ -3120,16 +3161,21 @@ mod tests {
             .expect("write the conductor document");
 
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.conductor_config_file =
+        document.runtime_mut().paths_mut().conductor_config_file =
             mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
-        document.runtime.paths.conductor_step_outputs_dir =
+        document.runtime_mut().paths_mut().conductor_step_outputs_dir =
             mediapm_utils::Value::Raw::Stated("custom/outputs".to_string());
 
         let explicit =
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+            explicit
+                .runtime_value()
+                .paths_value()
+                .conductor_step_outputs_dir
+                .as_stated()
+                .map(String::as_str),
             Some("custom/outputs"),
             "the stated path is spelled relative to the conductor config dir it resolves against"
         );
@@ -3150,7 +3196,7 @@ mod tests {
         );
 
         let mut document = MediaPmDocument::default();
-        document.runtime.paths.conductor_config_file =
+        document.runtime_mut().paths_mut().conductor_config_file =
             mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
         // conductor_step_outputs_dir is intentionally omitted (Raw::Missing).
 
@@ -3158,7 +3204,12 @@ mod tests {
             explicit_document(&document, &config_dir).expect("the explicit document is spellable");
 
         assert_eq!(
-            explicit.runtime.paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+            explicit
+                .runtime_value()
+                .paths
+                .as_stated()
+                .and_then(|p| p.conductor_step_outputs_dir.as_stated())
+                .map(String::as_str),
             Some(".mediapm/outputs"),
             "an omitted step_outputs must resolve to the default mediapm outputs path"
         );

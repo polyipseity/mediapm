@@ -26,9 +26,11 @@ fn single_media_document_with_metadata(
     path: HierarchyPath,
 ) -> MediaPmDocument {
     let mut document = single_media_document(media_id, path);
-    let source = document.media.get_mut(media_id).unwrap();
+    let source = document.media_map_mut().get_mut(media_id).unwrap();
     source
         .metadata
+        .as_stated_mut()
+        .expect("metadata stated")
         .insert(metadata_key.to_string(), MediaMetadataValue::Literal(metadata_value.to_string()));
     document
 }
@@ -190,7 +192,7 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
 #[test]
 fn sanitize_and_validate_hierarchy_paths_returns_parsed_components() {
     let document = single_media_document("src1", HierarchyPath::simple("album"));
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(document.hierarchy_list()).unwrap();
     flattened[0].path_components = vec![crate::config::FlattenedPathComponent::new(
         "AC/DC".to_string(),
         crate::config::SanitizeNamesConfig::Default,
@@ -217,9 +219,9 @@ fn sanitize_paths_comes_from_the_document() {
     let sanitize = |policy: crate::config::SanitizePathsConfig| {
         let mut document = single_media_document("src1", HierarchyPath::simple("album"));
         let global = policy.clone();
-        document.runtime.mediapm.materialization.sanitize_paths =
+        document.runtime_mut().mediapm_mut().materialization.sanitize_paths =
             mediapm_utils::Value::Raw::Stated(policy);
-        let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
+        let mut flattened = flatten_hierarchy_nodes_for_runtime(document.hierarchy_list()).unwrap();
         flattened[0].path_components = vec![crate::config::FlattenedPathComponent::new(
             "AC/DC".to_string(),
             crate::config::SanitizeNamesConfig::Inherit,
@@ -247,7 +249,7 @@ fn sanitize_paths_comes_from_the_document() {
 #[test]
 fn sanitize_and_validate_hierarchy_paths_rejects_parent_traversal_component() {
     let document = single_media_document("src1", HierarchyPath::simple(".."));
-    let flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy).unwrap();
+    let flattened = flatten_hierarchy_nodes_for_runtime(document.hierarchy_list()).unwrap();
     let err = sanitize_and_validate_hierarchy_paths(
         flattened,
         &crate::config::SanitizePathsConfig::Default,

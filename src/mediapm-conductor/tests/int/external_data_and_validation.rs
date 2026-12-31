@@ -84,9 +84,9 @@ const NON_HASH_CONTENT_MAP_DOC: &str = r#"{
 #[test]
 fn valid_document_with_external_data_decodes() {
     let doc = decode_document(VALID_V2_DOC.as_bytes()).expect("valid doc should decode");
-    assert_eq!(doc.tools.len(), 1, "should have one tool");
-    assert!(doc.tools.contains_key("my-tool"));
-    assert_eq!(doc.external_data.len(), 1, "should have one external_data entry");
+    assert_eq!(doc.tools.value().len(), 1, "should have one tool");
+    assert!(doc.tools.value().contains_key("my-tool"));
+    assert_eq!(doc.external_data.value().len(), 1, "should have one external_data entry");
 }
 
 /// Verifies that a document missing an `external_data` entry for a content-map
@@ -120,5 +120,5 @@ fn document_without_version_field_produces_error() {
 fn non_hash_content_map_values_do_not_require_external_data() {
     let doc = decode_document(NON_HASH_CONTENT_MAP_DOC.as_bytes())
         .expect("non-hash content_map should decode OK");
-    assert!(doc.tools.contains_key("echo"), "echo tool should be present");
+    assert!(doc.tools.value().contains_key("echo"), "echo tool should be present");
 }

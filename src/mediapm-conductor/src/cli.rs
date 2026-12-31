@@ -995,7 +995,10 @@ mod tests {
             use_secret: mediapm_utils::Value::Resolved::Explicit(false),
             require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
         };
-        let document = NickelDocument { runtime, ..NickelDocument::default() };
+        let document = NickelDocument {
+            runtime: mediapm_utils::Value::Resolved::Explicit(runtime),
+            ..NickelDocument::default()
+        };
         std::fs::write(
             dir.path().join("conductor.ncl"),
             crate::config::versions::encode_document(document).expect("encode config"),

@@ -75,13 +75,13 @@ fn fix_worker_pool_size() {
 /// Creates a `slow@v1` `ToolSpec` (test-only builtin: event log + hold).
 fn slow_tool(name: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "slow@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -104,10 +104,16 @@ fn slow_step(
     WorkflowStepSpec {
         id: id.into(),
         tool: "slow@v1".into(),
-        inputs,
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: depends_on.iter().map(ToString::to_string).collect(),
+        inputs: mediapm_utils::value::Resolved::Explicit(inputs),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(
+            depends_on.iter().map(ToString::to_string).collect(),
+        ),
     }
 }
 
@@ -115,10 +121,10 @@ fn slow_step(
 /// `None` means unlimited, mirroring [`slow_tool`].
 fn capped_slow_tool(name: &str, cap: Option<usize>) -> ToolSpec {
     ToolSpec {
-        runtime: ToolRuntime {
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
             max_concurrent_calls: mediapm_utils::value::Resolved::Explicit(cap),
             ..ToolRuntime::default()
-        },
+        }),
         ..slow_tool(name)
     }
 }
@@ -178,13 +184,17 @@ fn flaky_step(id: &str, failures: usize, max_retries: usize, key: &str) -> Workf
     WorkflowStepSpec {
         id: id.into(),
         tool: "flaky@v1".into(),
-        inputs: BTreeMap::from([
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
             ("failures".into(), mediapm_conductor::InputBinding::from(failures.to_string())),
             ("key".into(), mediapm_conductor::InputBinding::from(key.to_string())),
-        ]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(max_retries) }),
-        depends_on: Vec::new(),
+        ])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(max_retries)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -198,20 +208,26 @@ fn echo_producer_step(id: &str, text: &str, depends_on: &[&str]) -> WorkflowStep
     WorkflowStepSpec {
         id: id.into(),
         tool: "echo@v1".into(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".into(),
             mediapm_conductor::InputBinding::from(text.to_string()),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
                 name: "result".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: depends_on.iter().map(ToString::to_string).collect(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(
+            depends_on.iter().map(ToString::to_string).collect(),
+        ),
     }
 }
 
@@ -225,6 +241,7 @@ fn echo_producer_step(id: &str, text: &str, depends_on: &[&str]) -> WorkflowStep
 fn probe_step(id: &str, log: &Path, depends_on: &[&str], probe_ref: &str) -> WorkflowStepSpec {
     let mut step = slow_step(id, log, id, None, depends_on);
     step.inputs
+        .value_mut()
         .insert("probe".to_string(), mediapm_conductor::InputBinding::from(probe_ref.to_string()));
     step
 }
@@ -261,14 +278,14 @@ async fn ready_queue_dispatches_a_step_before_an_unrelated_branch_finishes() {
         BTreeMap::from([("slow@v1".into(), slow_tool("slow@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", None, &["a"]),
                 slow_step("c", &log, "c", Some("finish d"), &["a"]),
                 slow_step("d", &log, "d", None, &["b"]),
-            ],
+            ]),
         }],
     ));
 
@@ -314,13 +331,13 @@ async fn free_pool_dispatches_a_dependent_while_another_branch_holds_a_worker() 
         BTreeMap::from([("slow@v1".into(), slow_tool("slow@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step("s1", &log, "s1", Some("finish s3"), &[]),
                 slow_step("s2", &log, "s2", None, &[]),
                 slow_step("s3", &log, "s3", None, &["s2"]),
-            ],
+            ]),
         }],
     ));
 
@@ -360,14 +377,14 @@ async fn ready_queue_releases_a_diamond_join_only_after_both_branches_finish() {
         BTreeMap::from([("slow@v1".into(), slow_tool("slow@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", None, &["a"]),
                 slow_step("c", &log, "c", Some("finish b"), &["a"]),
                 slow_step("d", &log, "d", None, &["b", "c"]),
-            ],
+            ]),
         }],
     ));
 
@@ -418,13 +435,13 @@ async fn fast_branch_completes_while_an_unrelated_held_step_is_in_flight() {
         BTreeMap::from([("slow@v1".into(), slow_tool("slow@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step("a", &log, "a", None, &[]),
                 slow_step("b", &log, "b", Some("start c"), &["a"]),
                 slow_step("c", &log, "c", Some("finish b"), &[]),
-            ],
+            ]),
         }],
     ));
 
@@ -470,12 +487,12 @@ async fn retry_releases_the_worker_for_the_re_dispatched_attempt() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 flaky_step("s1", 1, 1, "scheduler_retry_releases_s1"),
                 flaky_step("s2", 1, 1, "scheduler_retry_releases_s2"),
-            ],
+            ]),
         }],
     ));
 
@@ -517,40 +534,42 @@ impl FailAlwaysHarness {
         fix_worker_pool_size();
         let tc = TestConductor::new();
         let mut broken = ToolSpec {
-            version: None,
+            version: mediapm_utils::value::Resolved::Explicit(None),
             kind: ToolKindSpec::Executable {
                 command: vec!["mediapm-tool-that-does-not-exist".to_string()],
                 env_vars: BTreeMap::new(),
                 success_codes: vec![0],
             },
             name: "broken".into(),
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: ToolRuntime {
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
                 max_retries: mediapm_utils::value::Resolved::Explicit(tool_retries),
                 ..Default::default()
-            },
+            }),
         };
         // `pure: true` so retries are permitted by policy.
-        broken.runtime.pure = Some(true);
+        broken.runtime.value_mut().pure = mediapm_utils::value::Resolved::Explicit(Some(true));
         let step = WorkflowStepSpec {
             id: "s1".into(),
             tool: "broken".into(),
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: step_retries.map(|max_retries| mediapm_conductor::config::StepRuntime {
-                max_retries: Some(max_retries),
-            }),
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(step_retries.map(|max_retries| {
+                mediapm_conductor::config::StepRuntime {
+                    max_retries: mediapm_utils::value::Resolved::Explicit(Some(max_retries)),
+                }
+            })),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         };
         tc.write_config(doc_with_workflows(
             BTreeMap::from([("broken".into(), broken)]),
             vec![WorkflowSpec {
                 name: "default".into(),
-                display_name: None,
-                description: None,
-                steps: vec![step],
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![step]),
             }],
         ));
         let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
@@ -628,9 +647,9 @@ async fn dependency_scoped_outputs_isolate_sibling_branches() {
         scoping_tools(),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 echo_producer_step("a", "from-a", &[]),
                 echo_producer_step("c", "from-c", &[]),
                 slow_step("b", &log, "b", None, &["a"]),
@@ -639,7 +658,7 @@ async fn dependency_scoped_outputs_isolate_sibling_branches() {
                 probe_step("p_b_c", &log, &["b"], "${step_output[\"c\"][\"result\"]}"),
                 probe_step("p_d_c", &log, &["d"], "${step_output[\"c\"][\"result\"]}"),
                 probe_step("p_d_a", &log, &["d"], "${step_output[\"a\"][\"result\"]}"),
-            ],
+            ]),
         }],
     ));
 
@@ -696,9 +715,9 @@ async fn dependency_scoped_outputs_cover_the_whole_diamond_closure() {
         scoping_tools(),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 echo_producer_step("a", "from-a", &[]),
                 echo_producer_step("x", "from-x", &[]),
                 slow_step("b", &log, "b", None, &["a"]),
@@ -712,7 +731,7 @@ async fn dependency_scoped_outputs_cover_the_whole_diamond_closure() {
                      ${step_output[\"c\"][\"process_code\"]}",
                 ),
                 probe_step("p_x", &log, &["d"], "${step_output[\"x\"][\"process_code\"]}"),
-            ],
+            ]),
         }],
     ));
 
@@ -767,16 +786,16 @@ async fn dependency_scoped_outputs_exclude_an_unsettled_step() {
         scoping_tools(),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 echo_producer_step("b", "from-b", &[]),
                 slow_step("d", &log, "d", None, &["b"]),
                 slow_step("h", &log, "h", Some("finish p_b"), &[]),
                 slow_step("c", &log, "c", None, &["h"]),
                 probe_step("p_b", &log, &["d"], "${step_output[\"b\"][\"process_code\"]}"),
                 probe_step("p_c", &log, &["d"], "${step_output[\"c\"][\"process_code\"]}"),
-            ],
+            ]),
         }],
     ));
 
@@ -837,15 +856,15 @@ async fn dependency_scoped_outputs_exclude_a_step_that_already_settled() {
         scoping_tools(),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step("c", &log, "c", None, &[]),
                 slow_step("b", &log, "b", None, &[]),
                 slow_step("b2", &log, "b2", Some("finish c"), &["b"]),
                 probe_step("p_b", &log, &["b2"], "${step_output[\"b\"][\"process_code\"]}"),
                 probe_step("p_c", &log, &["b2"], "${step_output[\"c\"][\"process_code\"]}"),
-            ],
+            ]),
         }],
     ));
 
@@ -903,14 +922,14 @@ async fn dependency_scoped_state_exposes_only_ancestor_instances() {
         BTreeMap::from([("echo@v1".to_string(), crate::echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 echo_producer_step("a", "shared", &[]),
                 echo_producer_step("x", "other", &[]),
                 echo_producer_step("b", "shared", &["a"]),
                 echo_producer_step("y", "shared", &["x"]),
-            ],
+            ]),
         }],
     ));
 
@@ -953,12 +972,12 @@ async fn tool_cap_serializes_a_single_tool() {
         BTreeMap::from([("slow-cap@v1".into(), capped_slow_tool("slow-cap@v1", Some(1)))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
-            ],
+            ]),
         }],
     ));
 
@@ -995,13 +1014,13 @@ async fn tool_cap_does_not_block_other_tools() {
         ]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step_for_tool("x1", "slow-x@v1", &log, "x1", Some("finish y")),
                 slow_step_for_tool("x2", "slow-x@v1", &log, "x2", None),
                 slow_step_for_tool("y", "slow-y@v1", &log, "y", None),
-            ],
+            ]),
         }],
     ));
 
@@ -1042,13 +1061,13 @@ async fn tool_cap_none_runs_all_steps() {
         BTreeMap::from([("slow-cap0@v1".into(), capped_slow_tool("slow-cap0@v1", None))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step_for_tool("a", "slow-cap0@v1", &log, "a", Some("start b")),
                 slow_step_for_tool("b", "slow-cap0@v1", &log, "b", None),
                 slow_step_for_tool("c", "slow-cap0@v1", &log, "c", None),
-            ],
+            ]),
         }],
     ));
 
@@ -1077,12 +1096,12 @@ async fn tool_cap_settle_releases_a_parked_step() {
         BTreeMap::from([("slow-cap@v1".into(), capped_slow_tool("slow-cap@v1", Some(1)))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
-            ],
+            ]),
         }],
     ));
 
@@ -1111,13 +1130,13 @@ async fn tool_cap_park_does_not_livelock() {
         BTreeMap::from([("slow-cap@v1".into(), capped_slow_tool("slow-cap@v1", Some(1)))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 slow_step_for_tool("a", "slow-cap@v1", &log, "a", None),
                 slow_step_for_tool("b", "slow-cap@v1", &log, "b", None),
                 slow_step_for_tool("c", "slow-cap@v1", &log, "c", None),
-            ],
+            ]),
         }],
     ));
 
@@ -1153,14 +1172,14 @@ async fn regression_failed_step_blocks_transitive_dependents() {
         ]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 // a fails terminally (1 failure, 0 retries).
                 WorkflowStepSpec {
                     id: "a".into(),
                     tool: "flaky@v1".into(),
-                    inputs: BTreeMap::from([
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                         ("failures".into(), mediapm_conductor::InputBinding::from("1".to_string())),
                         (
                             "key".into(),
@@ -1168,10 +1187,14 @@ async fn regression_failed_step_blocks_transitive_dependents() {
                                 "regression_failed_step_blocks_transitive_dependents_a".to_string(),
                             ),
                         ),
-                    ]),
-                    outputs: BTreeMap::new(),
-                    runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                    depends_on: Vec::new(),
+                    ])),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                        mediapm_conductor::config::StepRuntime {
+                            max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                        },
+                    )),
+                    depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                 },
                 // b depends on a -> must be blocked, never dispatched.
                 slow_step("b", &log, "b", None, &["a"]),
@@ -1179,7 +1202,7 @@ async fn regression_failed_step_blocks_transitive_dependents() {
                 slow_step("c", &log, "c", None, &["b"]),
                 // d is independent -> must execute despite a's failure.
                 slow_step("d", &log, "d", None, &[]),
-            ],
+            ]),
         }],
     ));
 

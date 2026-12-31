@@ -72,8 +72,8 @@ fn build_sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_CONTENT.to_string(),
                 capture: CaptureKind::parse_token(&format!("file:{SANDBOX_SD_INPUT_FILE}"))
                     .expect("valid sd file capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -82,8 +82,8 @@ fn build_sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                 capture: CaptureKind::parse_token("folder:inputs")
                     .expect("valid sd folder capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -91,8 +91,8 @@ fn build_sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
             OutputCaptureSpec {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("stdout").expect("valid sd stdout capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -100,8 +100,8 @@ fn build_sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
             OutputCaptureSpec {
                 name: "stderr".to_string(),
                 capture: CaptureKind::parse_token("stderr").expect("valid sd stderr capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -110,8 +110,8 @@ fn build_sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "process_code".to_string(),
                 capture: CaptureKind::parse_token("process_code")
                     .expect("valid sd process_code capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ])
@@ -150,7 +150,13 @@ pub(crate) fn build_sd_spec(
     // Declaring them lets whitelisted sd steps receive the invocation log when
     // a run mounts the chain.
     for name in ["MEDIAPM_STUB_MANIFEST", "MEDIAPM_STUB_INVOCATIONS"] {
-        definition.spec_mut().runtime.inherited_env_vars.push(name.to_owned());
+        definition
+            .spec_mut()
+            .runtime
+            .value_mut()
+            .inherited_env_vars
+            .value_mut()
+            .push(name.to_owned());
     }
     definition
 }
@@ -207,10 +213,10 @@ mod tests {
         let os_exec_paths = BTreeMap::from([("linux".into(), "sd".into())]);
         let runtime = build_sd_spec(content_map.clone(), &os_exec_paths).runtime();
 
-        assert_eq!(runtime.content_map.len(), 3);
-        assert_eq!(runtime.content_map["linux/sd"], "abc");
-        assert_eq!(runtime.content_map["macos/sd"], "def");
-        assert_eq!(runtime.content_map["windows/sd.exe"], "ghi");
+        assert_eq!(runtime.content_map.value().len(), 3);
+        assert_eq!(runtime.content_map.value()["linux/sd"], "abc");
+        assert_eq!(runtime.content_map.value()["macos/sd"], "def");
+        assert_eq!(runtime.content_map.value()["windows/sd.exe"], "ghi");
     }
 
     #[test]
@@ -230,7 +236,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "sd".into())]);
         let runtime = build_sd_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.pure, Some(true));
+        assert_eq!(runtime.pure, mediapm_utils::Value::Resolved::Explicit(Some(true)));
     }
 
     #[test]

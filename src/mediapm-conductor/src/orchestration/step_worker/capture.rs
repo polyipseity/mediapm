@@ -32,8 +32,8 @@ pub(crate) fn implicit_stream_specs() -> BTreeMap<String, OutputCaptureSpec> {
         let spec = OutputCaptureSpec {
             name: name.to_string(),
             capture,
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Default(false),
         };
         (spec.name.clone(), spec)
     })
@@ -279,7 +279,7 @@ async fn resolve_capture_spec(
             match tokio::fs::read(&full_path).await {
                 Ok(data) => Ok(CaptureResolution::Store(data)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if spec.allow_empty {
+                    if *spec.allow_empty.value() {
                         Ok(CaptureResolution::AllowedEmpty)
                     } else {
                         Ok(CaptureResolution::Missing)
@@ -297,25 +297,26 @@ async fn resolve_capture_spec(
             let regex = regex::Regex::new(pattern).map_err(|e| {
                 ConductorError::Workflow(format!("invalid file_regex pattern '{pattern}': {e}"))
             })?;
-            capture_file_regex_output(&regex, sandbox_dir, spec.allow_empty).await
+            capture_file_regex_output(&regex, sandbox_dir, *spec.allow_empty.value()).await
         }
         crate::config::CaptureKind::FolderRegex(pattern) => {
             let regex = regex::Regex::new(pattern).map_err(|e| {
                 ConductorError::Workflow(format!("invalid folder_regex pattern '{pattern}': {e}"))
             })?;
-            capture_folder_regex_output(&regex, sandbox_dir, spec.allow_empty, true).await
+            capture_folder_regex_output(&regex, sandbox_dir, *spec.allow_empty.value(), true).await
         }
         crate::config::CaptureKind::FolderFlatRegex(pattern) => {
             let regex = regex::Regex::new(pattern).map_err(|e| {
                 ConductorError::Workflow(format!("invalid folder_regex pattern '{pattern}': {e}"))
             })?;
-            capture_folder_regex_output(&regex, sandbox_dir, spec.allow_empty, false).await
+            capture_folder_regex_output(&regex, sandbox_dir, *spec.allow_empty.value(), false).await
         }
         crate::config::CaptureKind::Folder(relative_path) => {
-            capture_folder_output(sandbox_dir, relative_path, spec.allow_empty, true).await
+            capture_folder_output(sandbox_dir, relative_path, *spec.allow_empty.value(), true).await
         }
         crate::config::CaptureKind::FolderFlat(relative_path) => {
-            capture_folder_output(sandbox_dir, relative_path, spec.allow_empty, false).await
+            capture_folder_output(sandbox_dir, relative_path, *spec.allow_empty.value(), false)
+                .await
         }
     }
 }
@@ -364,7 +365,7 @@ pub(super) async fn capture_outputs<C: CasApi + ConstraintApi + Send + Sync>(
         .collect();
 
     for spec in combined_specs.values() {
-        let saved_nk = !matches!(spec.save, SaveMode::False);
+        let saved_nk = !matches!(*spec.save.value(), SaveMode::False);
         let resolution = resolve_capture_spec(spec, execution, sandbox_dir).await?;
 
         match resolution {
@@ -381,7 +382,7 @@ pub(super) async fn capture_outputs<C: CasApi + ConstraintApi + Send + Sync>(
                 // the constraint as hard as any: the file and its index entry
                 // are on disk before this call returns, not at the next
                 // maintenance pass.
-                if spec.save == SaveMode::Full {
+                if *spec.save.value() == SaveMode::Full {
                     cas.set_constraint_with(
                         hash,
                         BTreeSet::from([Hash::empty()]),
@@ -439,8 +440,8 @@ mod tests {
             OutputCaptureSpec {
                 name: "stdout".to_string(),
                 capture: crate::config::CaptureKind::Stdout,
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -461,8 +462,8 @@ mod tests {
             OutputCaptureSpec {
                 name: "stderr".to_string(),
                 capture: crate::config::CaptureKind::Stderr,
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -482,8 +483,8 @@ mod tests {
             OutputCaptureSpec {
                 name: "process_code".to_string(),
                 capture: crate::config::CaptureKind::ProcessCode,
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -506,8 +507,8 @@ mod tests {
                 name: "test_file".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:test.txt")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -530,8 +531,8 @@ mod tests {
                 name: "log".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file_regex:result\\.\\w+")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -562,8 +563,8 @@ mod tests {
                     "file_regex:^downloads/.+(?:__mediapm__)?[.]info[.]json$",
                 )
                 .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -589,8 +590,8 @@ mod tests {
                     "folder_regex:^downloads/(.+?)(?:__mediapm__)?[.]vtt$",
                 )
                 .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -619,8 +620,8 @@ mod tests {
                     "folder_regex:^downloads/(.+?)(?:__mediapm__)?[.]vtt$",
                 )
                 .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let error = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap_err();
@@ -650,8 +651,8 @@ mod tests {
                 name: "folder_out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("folder:subdir")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         );
         let outputs = capture_outputs(&cas, &output_specs, &execution, tmp.path()).await.unwrap();
@@ -713,15 +714,15 @@ mod tests {
             name: "content".to_string(),
             capture: crate::config::CaptureKind::parse_token("file:out.mkv")
                 .expect("valid capture"),
-            save: SaveMode::False,
-            allow_empty: true,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::False),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
         };
         let folder_spec = OutputCaptureSpec {
             name: "artifacts".to_string(),
             capture: crate::config::CaptureKind::parse_token("folder_regex:^downloads/.+[.]vtt$")
                 .expect("valid capture"),
-            save: SaveMode::True,
-            allow_empty: true,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
         };
         let output_specs = BTreeMap::from([
             ("content".to_string(), file_spec.clone()),
@@ -774,8 +775,8 @@ mod tests {
             name: "stdout".to_string(),
             capture: crate::config::CaptureKind::parse_token("file:out.txt")
                 .expect("valid capture"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
         };
 
         let outputs = capture_outputs(
@@ -818,8 +819,8 @@ mod tests {
                     name: "with_top".to_string(),
                     capture: crate::config::CaptureKind::parse_token("folder:subdir")
                         .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             ),
             (
@@ -828,8 +829,8 @@ mod tests {
                     name: "flat".to_string(),
                     capture: crate::config::CaptureKind::parse_token("folder_flat:subdir")
                         .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             ),
         ]);
@@ -874,8 +875,8 @@ mod tests {
                         "folder_regex:^downloads/.+[.]vtt$",
                     )
                     .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             ),
             (
@@ -886,8 +887,8 @@ mod tests {
                         "folder_flat_regex:^downloads/.+[.]vtt$",
                     )
                     .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             ),
         ]);
@@ -926,8 +927,8 @@ mod tests {
                 name: "missing_log".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file_regex:^nope\\.txt$")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         )]);
 
@@ -951,8 +952,8 @@ mod tests {
                 name: "missing_file".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:absent.txt")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         )]);
 
@@ -977,8 +978,8 @@ mod tests {
                 name: "folder_out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("folder:empty")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         )]);
 
@@ -1003,8 +1004,8 @@ mod tests {
                 name: "folder_out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("folder:empty")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 
@@ -1030,8 +1031,8 @@ mod tests {
                 name: "maybe".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:absent.txt")
                     .expect("valid capture"),
-                save: SaveMode::Full,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 
@@ -1064,8 +1065,8 @@ mod tests {
                 name: "maybe".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:not_a_file")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 
@@ -1097,8 +1098,8 @@ mod tests {
                 name: "out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:not_a_file")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         )]);
 
@@ -1133,8 +1134,8 @@ mod tests {
                 name: "log".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file_regex:^nope\\.txt$")
                     .expect("valid capture"),
-                save: SaveMode::Full,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 
@@ -1169,8 +1170,8 @@ mod tests {
                 name: "out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("folder:empty")
                     .expect("valid capture"),
-                save: SaveMode::Full,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 
@@ -1202,8 +1203,8 @@ mod tests {
                     "folder_regex:^downloads/.+[.]vtt$",
                 )
                 .expect("valid capture"),
-                save: SaveMode::Full,
-                allow_empty: true,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             },
         )]);
 

@@ -42,32 +42,35 @@ const PAYLOAD: &[u8] = b"nfd materialization payload";
 /// text only appears once the placeholder is resolved during materialization.
 fn document_with_nfc_metadata(variant_hash: &str) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                metadata: BTreeMap::from([(
+                metadata: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "artist".to_string(),
                     MediaMetadataValue::Literal(NFC_ARTIST.to_string()),
-                )]),
-                variant_hashes: BTreeMap::from([("default".to_string(), variant_hash.to_string())]),
-                steps: Vec::new(),
+                )])),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                    "default".to_string(),
+                    variant_hash.to_string(),
+                )])),
+                steps: mediapm_utils::Value::Raw::Stated(Vec::new()),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from(HIERARCHY_PATH),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(MEDIA_ID.to_string()),
-            variant: Some("default".to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(HIERARCHY_PATH)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated("default".to_string()),
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        }]),
         ..MediaPmDocument::default()
     }
 }

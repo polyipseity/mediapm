@@ -23,7 +23,7 @@ fn stdout_spec(name: &str, save: SaveMode) -> OutputCaptureSpec {
     OutputCaptureSpec {
         name: name.to_string(),
         capture: mediapm_conductor::config::CaptureKind::Stdout,
-        save,
+        save: mediapm_utils::value::Resolved::Explicit(save),
         ..OutputCaptureSpec::default()
     }
 }
@@ -33,13 +33,20 @@ fn write_one_capture_step(tc: &TestConductor, save: SaveMode) {
     let step = WorkflowStepSpec {
         id: "s1".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from("payload".to_string()),
-        )]),
-        outputs: BTreeMap::from([("alpha".to_string(), stdout_spec("alpha", save))]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+            "alpha".to_string(),
+            stdout_spec("alpha", save),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),

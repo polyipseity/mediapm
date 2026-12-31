@@ -97,6 +97,7 @@ where
 /// Deserializes `recheck_seconds` from the three forms a document may state: the
 /// string `always`, the string `never`, or a positive integer of seconds.
 ///
+
 /// A fraction, a zero, a negative, or any other string is refused rather than
 /// mapped onto a nearby meaning: `0` in particular used to mean "use the
 /// heuristic", and silently reading it as `always` would change when every
@@ -142,31 +143,60 @@ where
     }
 }
 
-/// Serde module wiring the hand-written `recheck_seconds` codec onto a field.
-pub(crate) mod tool_recheck_wire {
-    use super::{ToolRecheck, deserialize_recheck, serialize_recheck};
+/// Deserializes one non-negative integral number into `Raw<u32>`.
+pub fn deserialize_raw_u32_from_number<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_u32_from_number(deserializer).map(mediapm_utils::Value::Raw::Stated)
+}
 
-    /// Deserializes one `recheck_seconds` value.
-    pub(crate) fn deserialize<'de, D>(d: D) -> Result<ToolRecheck, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserialize_recheck(d)
-    }
-
-    /// Serializes one `recheck_seconds` value.
-    pub(crate) fn serialize<S>(v: &ToolRecheck, s: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serialize_recheck(v, s)
+/// Deserializes one non-negative integral number into `Raw<usize>`.
+pub fn deserialize_raw_usize<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<usize>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Number(n) => {
+            let raw = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom("expected one non-negative integral number")
+            })?;
+            let u = usize::try_from(raw).map_err(serde::de::Error::custom)?;
+            Ok(mediapm_utils::Value::Raw::Stated(u))
+        }
+        _ => Err(serde::de::Error::custom("expected one non-negative integral number")),
     }
 }
 
-impl ToolRecheck {
-    /// Whether this is the value the encoder omits.
-    #[must_use]
-    pub(crate) const fn is_default(&self) -> bool {
-        matches!(self, Self::Always)
+/// Deserializes `null | positive integer` into `Raw<Option<usize>>`.
+pub fn deserialize_raw_optional_positive_usize<'de, D>(
+    deserializer: D,
+) -> Result<mediapm_utils::Value::Raw<Option<usize>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(mediapm_utils::Value::Raw::Stated(None)),
+        Value::Number(n) => {
+            let raw = n.as_u64().ok_or_else(|| {
+                serde::de::Error::custom("max_concurrent_calls must be null or a positive integer")
+            })?;
+            let u = usize::try_from(raw).map_err(serde::de::Error::custom)?;
+            if u == 0 {
+                return Err(serde::de::Error::custom(
+                    "max_concurrent_calls must be null or >= 1 (0 is invalid)",
+                ));
+            }
+            Ok(mediapm_utils::Value::Raw::Stated(Some(u)))
+        }
+        _ => {
+            Err(serde::de::Error::custom("max_concurrent_calls must be null or a positive integer"))
+        }
     }
 }

@@ -526,11 +526,16 @@ fn document_with_declared_version(name: &str, version: Option<&str>) -> NickelDo
                 success_codes: vec![0],
             },
             name: name.to_string(),
-            version: version.map(str::to_string),
+            version: match version {
+                Some(version) => {
+                    mediapm_utils::Value::Resolved::Explicit(Some(version.to_string()))
+                }
+                None => mediapm_utils::Value::Resolved::Default(None),
+            },
             ..Default::default()
         },
     )]);
-    NickelDocument { tools, ..Default::default() }
+    NickelDocument { tools: mediapm_utils::Value::Resolved::Explicit(tools), ..Default::default() }
 }
 
 /// Encodes a document and returns the emitted Nickel source as a string.
@@ -629,7 +634,8 @@ fn parity_undeclared_tool_version_serializes_away() {
     let decoded =
         decode_document(encoded.as_bytes()).expect("the encoder's own output must decode");
     assert_eq!(
-        decoded.tools["probe_tool"].version, None,
+        *decoded.tools.value()["probe_tool"].version.value(),
+        None,
         "an undeclared version must read back as absent, not as an empty string"
     );
 }
@@ -659,7 +665,7 @@ fn parity_contract_rejects_empty_and_null_tool_version() {
     let declared = conductor_source_with_version_line("probe_tool", "\"v7.1\"");
     let decoded = decode_document(declared.as_bytes())
         .expect("a declared non-empty version is the shape both sides accept");
-    assert_eq!(decoded.tools["probe_tool"].version.as_deref(), Some("v7.1"));
+    assert_eq!(decoded.tools.value()["probe_tool"].version.value().as_deref(), Some("v7.1"));
 }
 
 /// A declared version survives the flat-record parser, which is the layer that
@@ -681,7 +687,7 @@ fn parity_declared_tool_version_survives_the_flat_record_impl() {
 
     let decoded = decode_document(encoded.as_bytes())
         .expect("a declared version must survive the round trip");
-    assert_eq!(decoded.tools["probe_tool"].version.as_deref(), Some("v7.1"));
+    assert_eq!(decoded.tools.value()["probe_tool"].version.value().as_deref(), Some("v7.1"));
 
     // Same parser, same closed record: a field neither contract declares is
     // refused rather than ignored.

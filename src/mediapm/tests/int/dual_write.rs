@@ -183,6 +183,7 @@ async fn dual_write_holds_for_a_downloaded_payload() {
     let doc = read_generated_doc(&service);
     let payload_keys: Vec<&String> = doc
         .tools
+        .value()
         .iter()
         .filter(|(key, spec)| {
             spec.name == "yt-dlp"
@@ -190,7 +191,7 @@ async fn dual_write_holds_for_a_downloaded_payload() {
                 || key.starts_with("mediapm.tools.yt-dlp@")
                 || key.starts_with("yt-dlp@")
         })
-        .flat_map(|(_key, spec)| spec.runtime.content_map.keys())
+        .flat_map(|(_key, spec)| spec.runtime.value().content_map.value().keys())
         .collect();
     assert!(
         !payload_keys.is_empty(),

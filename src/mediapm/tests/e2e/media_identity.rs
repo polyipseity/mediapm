@@ -65,28 +65,31 @@ fn document_with_media_id(
     sanitize_names: SanitizeNamesConfig,
 ) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             media_id.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                variant_hashes: BTreeMap::from([(VARIANT.to_string(), variant_hash.to_string())]),
-                steps: Vec::new(),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                    VARIANT.to_string(),
+                    variant_hash.to_string(),
+                )])),
+                steps: mediapm_utils::Value::Raw::Stated(Vec::new()),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from(HIERARCHY_PATH),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(media_id.to_string()),
-            variant: Some(VARIANT.to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names,
-            children: Vec::new(),
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(HIERARCHY_PATH)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(media_id.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated(VARIANT.to_string()),
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(sanitize_names),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -241,12 +244,15 @@ async fn sync_unreferenced_media_id(
 
     let mut document =
         document_with_media_id(MEDIA_ID, &hash.to_string(), SanitizeNamesConfig::Default);
-    document.media.insert(
+    document.media_map_mut().insert(
         unreferenced_id.to_string(),
         MediaSourceSpec {
             identifiers: mediapm::config::MediaIdentifiers::default(),
-            variant_hashes: BTreeMap::from([(VARIANT.to_string(), hash.to_string())]),
-            steps: Vec::new(),
+            variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                VARIANT.to_string(),
+                hash.to_string(),
+            )])),
+            steps: mediapm_utils::Value::Raw::Stated(Vec::new()),
             ..MediaSourceSpec::default()
         },
     );

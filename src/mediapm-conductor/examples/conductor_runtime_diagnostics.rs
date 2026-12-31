@@ -23,59 +23,69 @@ use mediapm_utils::report::{
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
 
 fn build_document() -> NickelDocument {
+    use mediapm_utils::Value::Resolved;
+
     // A small fan-out/fan-in workflow with multiple steps.
     NickelDocument {
-        tools: BTreeMap::from([("echo@v1".into(), echo_tool())]),
-        workflows: vec![WorkflowSpec {
+        tools: Resolved::Explicit(BTreeMap::from([("echo@v1".into(), echo_tool())])),
+        workflows: Resolved::Explicit(vec![WorkflowSpec {
             name: "diagnostics_demo".into(),
-            display_name: None,
-            description: Some("Fan-out/fan-in workflow for diagnostics".into()),
-            steps: vec![
+            display_name: Resolved::Explicit(None),
+            description: Resolved::Explicit(Some(
+                "Fan-out/fan-in workflow for diagnostics".into(),
+            )),
+            steps: Resolved::Explicit(vec![
                 WorkflowStepSpec {
                     id: "step_a".into(),
                     tool: "echo@v1".into(),
-                    inputs: BTreeMap::from([("text".into(), "step_a".into())]),
-                    outputs: BTreeMap::from([(
+                    inputs: Resolved::Explicit(BTreeMap::from([("text".into(), "step_a".into())])),
+                    outputs: Resolved::Explicit(BTreeMap::from([(
                         "result".into(),
                         mediapm_conductor::OutputCaptureSpec {
                             name: "result".into(),
                             capture: mediapm_conductor::config::CaptureKind::Stdout,
-                            save: mediapm_conductor::SaveMode::True,
-                            allow_empty: false,
+                            save: Resolved::Explicit(mediapm_conductor::SaveMode::True),
+                            allow_empty: Resolved::Explicit(false),
                         },
-                    )]),
-                    runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                    depends_on: Vec::new(),
+                    )])),
+                    runtime: Resolved::Explicit(Some(mediapm_conductor::config::StepRuntime {
+                        max_retries: Resolved::Explicit(Some(0)),
+                    })),
+                    depends_on: Resolved::Explicit(Vec::new()),
                 },
                 WorkflowStepSpec {
                     id: "step_b".into(),
                     tool: "echo@v1".into(),
-                    inputs: BTreeMap::from([("text".into(), "step_b".into())]),
-                    outputs: BTreeMap::from([(
+                    inputs: Resolved::Explicit(BTreeMap::from([("text".into(), "step_b".into())])),
+                    outputs: Resolved::Explicit(BTreeMap::from([(
                         "result".into(),
                         mediapm_conductor::OutputCaptureSpec {
                             name: "result".into(),
                             capture: mediapm_conductor::config::CaptureKind::Stdout,
-                            save: mediapm_conductor::SaveMode::True,
-                            allow_empty: false,
+                            save: Resolved::Explicit(mediapm_conductor::SaveMode::True),
+                            allow_empty: Resolved::Explicit(false),
                         },
-                    )]),
-                    runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                    depends_on: Vec::new(),
+                    )])),
+                    runtime: Resolved::Explicit(Some(mediapm_conductor::config::StepRuntime {
+                        max_retries: Resolved::Explicit(Some(0)),
+                    })),
+                    depends_on: Resolved::Explicit(Vec::new()),
                 },
                 WorkflowStepSpec {
                     id: "step_c".into(),
                     tool: "echo@v1".into(),
-                    inputs: BTreeMap::from([(
+                    inputs: Resolved::Explicit(BTreeMap::from([(
                         "text".into(),
                         "join:${step_output[\"step_a\"][\"result\"]}+${step_output[\"step_b\"][\"result\"]}".into(),
-                    )]),
-                    outputs: BTreeMap::new(),
-                    runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                    depends_on: vec!["step_a".into(), "step_b".into()],
+                    )])),
+                    outputs: Resolved::Explicit(BTreeMap::new()),
+                    runtime: Resolved::Explicit(Some(mediapm_conductor::config::StepRuntime {
+                        max_retries: Resolved::Explicit(Some(0)),
+                    })),
+                    depends_on: Resolved::Explicit(vec!["step_a".into(), "step_b".into()]),
                 },
-            ],
-        }],
+            ]),
+        }]),
         ..NickelDocument::default()
     }
 }

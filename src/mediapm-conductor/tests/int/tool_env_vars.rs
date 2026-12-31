@@ -84,25 +84,29 @@ async fn a_tools_env_vars_reach_the_process_its_step_runs() {
     let _host_manifest = EnvVarGuard::set(MANIFEST_ENV, &decoy_manifest.display().to_string());
 
     let emitter = ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec![executable.to_string_lossy().into_owned()],
             env_vars: BTreeMap::from([(MANIFEST_ENV.to_string(), manifest.display().to_string())]),
             success_codes: vec![0],
         },
         name: "yt-dlp".into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     };
     let step = WorkflowStepSpec {
         id: "s1".into(),
         tool: "yt-dlp".into(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("yt-dlp".to_string(), emitter)]),
@@ -180,22 +184,26 @@ async fn a_command_part_env_reference_resolves_by_its_provenance() {
         let mut command = runner.to_vec();
         command.push(tag_part);
         ToolSpec {
-            version: None,
+            version: mediapm_utils::value::Resolved::Explicit(None),
             kind: ToolKindSpec::Executable { command, env_vars, success_codes: vec![0] },
             name: name.to_string(),
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: ToolRuntime::default(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
         }
     };
     let step = |id: &str, tool: &str| WorkflowStepSpec {
         id: id.to_string(),
         tool: tool.to_string(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     };
 
     tc.write_config(doc_with_workflows(

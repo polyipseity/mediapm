@@ -221,9 +221,11 @@ pub(crate) fn into_boundary(
 pub(crate) fn into_boundary_explicit(
     document: crate::config::NickelDocument,
 ) -> Result<v_latest::NickelEnvelopeLatest, String> {
-    let runtime = document.runtime.clone();
+    let runtime = document.runtime.clone().into_value();
     let mut envelope = v_latest::NickelEnvelopeLatest::from(document);
-    envelope.runtime = v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)?;
+    envelope.runtime = mediapm_utils::Value::Raw::Stated(
+        v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)?,
+    );
     Ok(envelope)
 }
 
@@ -309,7 +311,12 @@ pub(crate) fn merged_instance_key_secret_config(
     if config_sources.is_empty() {
         return Ok(crate::config::InstanceKeySecretConfig::default());
     }
-    Ok(merge_document_sources(config_sources)?.runtime.conductor.instance_key_secret)
+    Ok(merge_document_sources(config_sources)?
+        .runtime
+        .value()
+        .conductor
+        .instance_key_secret
+        .clone())
 }
 
 /// Restores human-readable fields from the document previously written at
@@ -466,6 +473,9 @@ pub fn encode_user_document() -> Result<Vec<u8>, ConductorError> {
 /// content: they are written as the document records them, and the ordinary
 /// contract round trip validates their shape.
 ///
+/// The exact encoded bytes are primed into the decode caches, so a following
+/// decode of the same generated document performs no Nickel evaluation.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError`] when the document cannot be converted to the
@@ -475,16 +485,25 @@ pub fn encode_generated_document(
 ) -> Result<Vec<u8>, ConductorError> {
     document.validate_external_data_invariant()?;
     document.validate_payload_staging_invariant()?;
-    let runtime = document.runtime.clone();
+    let runtime = document.runtime.clone().into_value();
     let mut envelope = into_boundary(document);
-    envelope.runtime = v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)
-        .map_err(ConductorError::Serialization)?;
+    envelope.runtime = mediapm_utils::Value::Raw::Stated(
+        v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)
+            .map_err(ConductorError::Serialization)?,
+    );
     let bytes = mediapm_utils::nickel::render_document_as_nickel(
-        &v_latest::NickelEnvelopeExplicit(envelope),
+        &v_latest::NickelEnvelopeExplicit(envelope.clone()),
         "configuration document",
     )
     .map_err(ConductorError::Serialization)?;
-    Ok(mediapm_utils::generated::prepend_banner(&bytes))
+    let bytes = mediapm_utils::generated::prepend_banner(&bytes);
+    let source = std::str::from_utf8(&bytes).map_err(|err| {
+        ConductorError::Serialization(format!(
+            "generated conductor document is not valid UTF-8: {err}"
+        ))
+    })?;
+    super::nickel_io::prime_decode_caches(source, latest_version(), &envelope)?;
+    Ok(bytes)
 }
 
 /// Shared body of [`encode_document`] and [`encode_document_explicit`].
@@ -572,23 +591,45 @@ fn apply_v6_to_v7_migration_pass(
         Ok(())
     }
 
-    for (tool_name, tool) in &mut envelope.tools {
-        let input_specs = tool.inputs.clone();
-        for (input_name, binding) in &mut tool.default_inputs {
-            let declared_kind = input_specs.get(input_name).map(|spec| spec.kind);
-            let context = format!("tool '{tool_name}' default_inputs");
-            migrate_binding(&context, input_name, binding, declared_kind)?;
+    if let Some(tools) = envelope.tools.as_stated_mut() {
+        let tool_names: Vec<String> = tools.keys().cloned().collect();
+        for tool_name in tool_names {
+            let Some(tool) = tools.get_mut(&tool_name) else {
+                continue;
+            };
+            let input_specs = tool.inputs.clone();
+            if let Some(default_inputs) = tool.default_inputs.as_stated_mut() {
+                for (input_name, binding) in default_inputs.iter_mut() {
+                    let declared_kind = input_specs
+                        .as_stated()
+                        .and_then(|m| m.get(input_name))
+                        .map(|spec| spec.kind);
+                    let context = format!("tool '{tool_name}' default_inputs");
+                    migrate_binding(&context, input_name, binding, declared_kind)?;
+                }
+            }
         }
     }
 
-    for workflow in &mut envelope.workflows {
-        for step in &mut workflow.steps {
-            let tool_spec = envelope.tools.get(&step.tool);
-            for (input_name, binding) in &mut step.inputs {
-                let declared_kind =
-                    tool_spec.and_then(|tool| tool.inputs.get(input_name)).map(|spec| spec.kind);
-                let context = format!("workflow '{}' step '{}'", workflow.name, step.id);
-                migrate_binding(&context, input_name, binding, declared_kind)?;
+    let tools_for_lookup = envelope.tools.as_stated().cloned();
+    if let Some(workflows) = envelope.workflows.as_stated_mut() {
+        for workflow in workflows.iter_mut() {
+            let workflow_name = workflow.name.clone();
+            if let Some(steps) = workflow.steps.as_stated_mut() {
+                for step in steps.iter_mut() {
+                    let tool_spec =
+                        tools_for_lookup.as_ref().and_then(|tools| tools.get(&step.tool));
+                    if let Some(inputs) = step.inputs.as_stated_mut() {
+                        for (input_name, binding) in inputs.iter_mut() {
+                            let declared_kind = tool_spec
+                                .and_then(|tool| tool.inputs.as_stated())
+                                .and_then(|inputs| inputs.get(input_name))
+                                .map(|spec| spec.kind);
+                            let context = format!("workflow '{workflow_name}' step '{}'", step.id);
+                            migrate_binding(&context, input_name, binding, declared_kind)?;
+                        }
+                    }
+                }
             }
         }
     }
@@ -680,7 +721,7 @@ mod tests {
     #[test]
     fn strict_a_decode_carries_a_host_builtin_id_through() {
         let mut document = NickelDocument::default();
-        document.tools.insert(
+        document.tools.value_mut().insert(
             "retag@v1".to_string(),
             ToolSpec {
                 kind: ToolKindSpec::Builtin { builtin_id: "host-retag@v1".to_string() },
@@ -693,7 +734,7 @@ mod tests {
         let decoded = decode_document(&bytes).expect("a host builtin id must load");
 
         assert_eq!(
-            decoded.tools["retag@v1"].kind,
+            decoded.tools.value()["retag@v1"].kind,
             ToolKindSpec::Builtin { builtin_id: "host-retag@v1".to_string() },
             "the id the document named must survive the decode unchanged",
         );
@@ -1211,7 +1252,7 @@ mod tests {
         let decoded = decode_document(v5_source_for_decode.as_bytes())
             .expect("migrated v5 document must validate as latest v6");
         assert_eq!(
-            *decoded.tools["t"].runtime.max_concurrent_calls.value(),
+            *decoded.tools.value()["t"].runtime.value().max_concurrent_calls.value(),
             None,
             "decoded latest document must represent unlimited as None"
         );
@@ -1264,7 +1305,11 @@ mod tests {
             ],
         }"#;
         let doc = decode_document(source.as_bytes()).expect("v7 array binding must load");
-        let binding = doc.workflows[0].steps[0].inputs.get("text").expect("text binding");
+        let binding = doc.workflows.value()[0].steps.value()[0]
+            .inputs
+            .value()
+            .get("text")
+            .expect("text binding");
         assert_eq!(
             binding,
             &crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()])
@@ -1273,7 +1318,7 @@ mod tests {
         let encoded = encode_document(doc).expect("encode");
         let decoded = decode_document(&encoded).expect("round trip decode");
         assert_eq!(
-            decoded.workflows[0].steps[0].inputs.get("text"),
+            decoded.workflows.value()[0].steps.value()[0].inputs.value().get("text"),
             Some(&crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()]))
         );
     }
@@ -1365,9 +1410,9 @@ mod tests {
             ],
         }"#;
         let doc = decode_document(source.as_bytes()).expect("v6 doc must migrate");
-        let step = &doc.workflows[0].steps[0];
+        let step = &doc.workflows.value()[0].steps.value()[0];
         assert_eq!(
-            step.inputs.get("args"),
+            step.inputs.value().get("args"),
             Some(&crate::config::InputBinding::Vec(vec![
                 "--flag".to_string(),
                 "value".to_string()
@@ -1375,7 +1420,7 @@ mod tests {
             "list-kind binding must become an array"
         );
         assert_eq!(
-            step.inputs.get("label"),
+            step.inputs.value().get("label"),
             Some(&crate::config::InputBinding::String("[\"not\",\"a\",\"list\"]".to_string())),
             "json-looking string bound to a plain string input must stay a string"
         );
@@ -1425,7 +1470,7 @@ mod tests {
             merge_document_sources(&[ConfigSource::generated(generated), ConfigSource::user(user)])
                 .expect("a split v6 setup must migrate the list binding after merge");
         assert_eq!(
-            doc.workflows[0].steps[0].inputs.get("args"),
+            doc.workflows.value()[0].steps.value()[0].inputs.value().get("args"),
             Some(&crate::config::InputBinding::Vec(vec![
                 "--flag".to_string(),
                 "value".to_string()
@@ -1491,9 +1536,9 @@ mod tests {
             ],
         }"#;
         let migrated = decode_document(v6_source.as_bytes()).expect("v6 doc must migrate");
-        let step = &migrated.workflows[0].steps[0];
-        let tool = migrated.tools.get(&step.tool).expect("tool");
-        let binding = step.inputs.get("args").expect("args");
+        let step = &migrated.workflows.value()[0].steps.value()[0];
+        let tool = migrated.tools.value().get(&step.tool).expect("tool");
+        let binding = step.inputs.value().get("args").expect("args");
         assert!(
             matches!(binding, crate::config::InputBinding::Vec(_)),
             "migration should convert list-kind binding to array"
@@ -1510,7 +1555,7 @@ mod tests {
         )]);
         let new_inputs = step.inputs.clone();
         let old_merged = crate::instance_key::merge_step_input_bindings(&old_inputs, tool);
-        let new_merged = crate::instance_key::merge_step_input_bindings(&new_inputs, tool);
+        let new_merged = crate::instance_key::merge_step_input_bindings(new_inputs.value(), tool);
         assert_eq!(old_merged, new_merged, "instance-key input material must be unchanged");
     }
 
@@ -1537,9 +1582,9 @@ mod tests {
             ],
         }"#;
         let doc = decode_document(source.as_bytes()).expect("v6 default_input must migrate");
-        let tool = doc.tools.get("t").expect("tool");
+        let tool = doc.tools.value().get("t").expect("tool");
         assert_eq!(
-            tool.default_inputs.get("args"),
+            tool.default_inputs.value().get("args"),
             Some(&crate::config::InputBinding::Vec(vec![
                 "--flag".to_string(),
                 "value".to_string()
@@ -1623,16 +1668,19 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!*doc.runtime.conductor.step_outputs.enabled.value(), "a stated save switch wins");
+        assert!(
+            !*doc.runtime.value().conductor.step_outputs.enabled.value(),
+            "a stated save switch wins"
+        );
         assert_eq!(
-            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
+            *doc.runtime.value().conductor.step_outputs.retention_seconds.value(),
             None,
             "null retention means never expire"
         );
 
         let absent = decode_document(br"{ version = 9 }").expect("bare v9 document must load");
         assert_eq!(
-            absent.runtime.conductor.step_outputs,
+            absent.runtime.value().conductor.step_outputs,
             crate::config::StepOutputPolicy::default(),
             "an absent group keeps the documented defaults"
         );
@@ -1642,9 +1690,9 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!*doc.runtime.conductor.step_outputs.enabled.value());
+        assert!(!*doc.runtime.value().conductor.step_outputs.enabled.value());
         assert_eq!(
-            *doc.runtime.conductor.step_outputs.retention_seconds.value(),
+            *doc.runtime.value().conductor.step_outputs.retention_seconds.value(),
             crate::defaults::default_step_output_retention_seconds(),
             "an absent retention field keeps the default"
         );
@@ -1821,7 +1869,7 @@ mod tests {
         let bad = "${inputs.x ? step_output.a.b | ''}";
 
         let mut doc = base();
-        if let Some(tool) = doc.tools.get_mut("t")
+        if let Some(tool) = doc.tools.value_mut().get_mut("t")
             && let ToolKindSpec::Executable { command, .. } = &mut tool.kind
         {
             command[1] = bad.to_string();
@@ -1833,8 +1881,10 @@ mod tests {
         );
 
         let mut doc = base();
-        if let Some(tool) = doc.tools.get_mut("t") {
-            tool.default_inputs.insert("one".to_string(), InputBinding::String(bad.to_string()));
+        if let Some(tool) = doc.tools.value_mut().get_mut("t") {
+            tool.default_inputs
+                .value_mut()
+                .insert("one".to_string(), InputBinding::String(bad.to_string()));
         }
         let error =
             doc.validate_template_syntax().expect_err("a malformed default input must fail");
@@ -1844,8 +1894,8 @@ mod tests {
         );
 
         let mut doc = base();
-        if let Some(tool) = doc.tools.get_mut("t") {
-            tool.default_inputs.insert(
+        if let Some(tool) = doc.tools.value_mut().get_mut("t") {
+            tool.default_inputs.value_mut().insert(
                 "many".to_string(),
                 InputBinding::Vec(vec!["ok".to_string(), bad.to_string()]),
             );
@@ -1858,10 +1908,15 @@ mod tests {
         );
 
         let mut doc = base();
-        if let Some(step) =
-            doc.workflows.first_mut().and_then(|workflow| workflow.steps.first_mut())
+        if let Some(step) = doc
+            .workflows
+            .value_mut()
+            .first_mut()
+            .and_then(|workflow| workflow.steps.value_mut().first_mut())
         {
-            step.inputs.insert("y".to_string(), InputBinding::Vec(vec![bad.to_string()]));
+            step.inputs
+                .value_mut()
+                .insert("y".to_string(), InputBinding::Vec(vec![bad.to_string()]));
         }
         let error = doc.validate_template_syntax().expect_err("a malformed step input must fail");
         assert!(
@@ -2201,21 +2256,21 @@ mod tests {
         }"#;
         let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
         assert_eq!(
-            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
-            doc.runtime.conductor.environment.platform_inherited_env_vars.value().macos,
+            doc.runtime.value().conductor.environment.platform_inherited_env_vars.value().macos,
             vec!["PATH".to_string()],
             "the flat env-var alias moves under conductor.environment"
         );
         assert!(
-            !*doc.runtime.conductor.step_outputs.enabled.value(),
+            !*doc.runtime.value().conductor.step_outputs.enabled.value(),
             "the renamed policy keeps its fields"
         );
-        assert_eq!(*doc.runtime.conductor.step_outputs.retention_seconds.value(), None);
+        assert_eq!(*doc.runtime.value().conductor.step_outputs.retention_seconds.value(), None);
         assert_eq!(
-            *doc.runtime.cas.verify_on_read.value(),
+            *doc.runtime.value().cas.verify_on_read.value(),
             crate::config::VerifyOnReadConfig {
                 always: true,
                 modified: false,
@@ -2225,11 +2280,11 @@ mod tests {
             "the strategy list and its knobs become the strategy object"
         );
         assert!(
-            !*doc.runtime.conductor.instance_key_secret.use_secret.value(),
+            !*doc.runtime.value().conductor.instance_key_secret.use_secret.value(),
             "the secret policy is unchanged"
         );
         assert!(
-            *doc.runtime.conductor.instance_key_secret.require_generated_format.value(),
+            *doc.runtime.value().conductor.instance_key_secret.require_generated_format.value(),
             "an unstated secret-policy field keeps its default"
         );
 
@@ -2537,8 +2592,12 @@ mod tests {
         }"#,
         )
         .expect("fs builtin doc should load");
-        let impure = impure_doc.tools.get("imp").expect("fs tool");
-        assert_eq!(impure.runtime.pure, None, "omitted pure override stays absent");
+        let impure = impure_doc.tools.value().get("imp").expect("fs tool");
+        assert_eq!(
+            *impure.runtime.value().pure.value(),
+            None,
+            "omitted pure override stays absent"
+        );
         assert!(
             impure.effective_impure(),
             "omitted pure override on impure builtin must resolve impure"
@@ -2559,8 +2618,8 @@ mod tests {
         }"#,
         )
         .expect("echo builtin doc should load");
-        let pure = pure_doc.tools.get("e").expect("echo tool");
-        assert_eq!(pure.runtime.pure, None, "omitted pure override stays absent");
+        let pure = pure_doc.tools.value().get("e").expect("echo tool");
+        assert_eq!(*pure.runtime.value().pure.value(), None, "omitted pure override stays absent");
         assert!(
             !pure.effective_impure(),
             "omitted pure override on pure builtin must resolve pure"
@@ -2589,8 +2648,8 @@ mod tests {
         }"#,
         )
         .expect("explicit pure=true should load");
-        let tool = doc.tools.get("imp").expect("tool");
-        assert_eq!(tool.runtime.pure, Some(true));
+        let tool = doc.tools.value().get("imp").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), Some(true));
         assert!(!tool.effective_impure(), "explicit pure=true wins over registry impurity");
         assert!(!doc.to_unified().tools.get("imp").expect("unified").is_impure);
     }
@@ -2612,8 +2671,8 @@ mod tests {
         }"#,
         )
         .expect("explicit pure=false should load");
-        let tool = doc.tools.get("e").expect("tool");
-        assert_eq!(tool.runtime.pure, Some(false));
+        let tool = doc.tools.value().get("e").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), Some(false));
         assert!(tool.effective_impure(), "explicit pure=false wins over registry purity");
         assert!(doc.to_unified().tools.get("e").expect("unified").is_impure);
     }
@@ -2630,8 +2689,8 @@ mod tests {
         }"#,
         )
         .expect("executable doc should load");
-        let tool = doc.tools.get("t").expect("tool");
-        assert_eq!(tool.runtime.pure, None);
+        let tool = doc.tools.value().get("t").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), None);
         assert!(!tool.effective_impure());
         assert!(!doc.to_unified().tools.get("t").expect("unified").is_impure);
     }
@@ -2653,8 +2712,8 @@ mod tests {
         }"#,
         )
         .expect("v14 impure=true should migrate");
-        let tool = doc.tools.get("imp").expect("tool");
-        assert_eq!(tool.runtime.pure, Some(false));
+        let tool = doc.tools.value().get("imp").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), Some(false));
         assert!(tool.effective_impure());
     }
 
@@ -2675,8 +2734,8 @@ mod tests {
         }"#,
         )
         .expect("v14 impure=false should migrate");
-        let tool = doc.tools.get("imp").expect("tool");
-        assert_eq!(tool.runtime.pure, Some(true));
+        let tool = doc.tools.value().get("imp").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), Some(true));
         assert!(!tool.effective_impure());
     }
 
@@ -2692,8 +2751,8 @@ mod tests {
         }"#,
         )
         .expect("v14 omitted impure should migrate");
-        let tool = doc.tools.get("t").expect("tool");
-        assert_eq!(tool.runtime.pure, None);
+        let tool = doc.tools.value().get("t").expect("tool");
+        assert_eq!(*tool.runtime.value().pure.value(), None);
         assert!(!tool.effective_impure());
     }
 
@@ -2713,8 +2772,8 @@ mod tests {
         }"#,
         )
         .expect("v14 workflow impure should migrate by dropping");
-        assert_eq!(doc.workflows.len(), 1);
-        assert_eq!(doc.workflows[0].name, "w");
+        assert_eq!(doc.workflows.value().len(), 1);
+        assert_eq!(doc.workflows.value()[0].name, "w");
     }
 
     #[test]
@@ -2797,17 +2856,17 @@ mod tests {
 
         let bytes = encode_document(v14).expect("encode");
         let decoded = decode_document(&bytes).expect("decode re-encoded");
-        let impure_tool = decoded.tools.get("impure_tool").expect("impure_tool");
-        let pure_tool = decoded.tools.get("pure_tool").expect("pure_tool");
-        let inherited = decoded.tools.get("inherited").expect("inherited");
-        assert_eq!(impure_tool.runtime.pure, Some(false));
-        assert_eq!(pure_tool.runtime.pure, Some(true));
-        assert_eq!(inherited.runtime.pure, None);
+        let impure_tool = decoded.tools.value().get("impure_tool").expect("impure_tool");
+        let pure_tool = decoded.tools.value().get("pure_tool").expect("pure_tool");
+        let inherited = decoded.tools.value().get("inherited").expect("inherited");
+        assert_eq!(*impure_tool.runtime.value().pure.value(), Some(false));
+        assert_eq!(*pure_tool.runtime.value().pure.value(), Some(true));
+        assert_eq!(*inherited.runtime.value().pure.value(), None);
         assert!(impure_tool.effective_impure());
         assert!(!pure_tool.effective_impure());
         assert!(inherited.effective_impure(), "fs builtin default remains impure");
-        assert_eq!(decoded.workflows.len(), 1);
-        assert_eq!(decoded.workflows[0].name, "w");
+        assert_eq!(decoded.workflows.value().len(), 1);
+        assert_eq!(decoded.workflows.value()[0].name, "w");
     }
 
     /// v14 -> v15 -> v14 preserves tool runtime purity inversion losslessly.
@@ -2971,9 +3030,12 @@ mod tests {
             ],
         }"#;
         let migrated = decode_document(v6_source.as_bytes()).expect("v6 builtin doc must migrate");
-        let tool = migrated.tools.get("imp").expect("tool");
-        assert!(tool.inputs.is_empty(), "migrated builtin inputs must be stripped");
-        assert!(tool.default_inputs.is_empty(), "migrated builtin default_inputs must be stripped");
+        let tool = migrated.tools.value().get("imp").expect("tool");
+        assert!(tool.inputs.value().is_empty(), "migrated builtin inputs must be stripped");
+        assert!(
+            tool.default_inputs.value().is_empty(),
+            "migrated builtin default_inputs must be stripped"
+        );
 
         let v7_source = r#"{
             version = 7,
@@ -2995,15 +3057,17 @@ mod tests {
         }"#;
         let clean = decode_document(v7_source.as_bytes()).expect("clean v7 doc must load");
 
-        let migrated_step = &migrated.workflows[0].steps[0];
-        let clean_step = &clean.workflows[0].steps[0];
-        let migrated_tool = migrated.tools.get("imp").expect("tool");
-        let clean_tool = clean.tools.get("imp").expect("tool");
+        let migrated_step = &migrated.workflows.value()[0].steps.value()[0];
+        let clean_step = &clean.workflows.value()[0].steps.value()[0];
+        let migrated_tool = migrated.tools.value().get("imp").expect("tool");
+        let clean_tool = clean.tools.value().get("imp").expect("tool");
 
-        let migrated_merged =
-            crate::instance_key::merge_step_input_bindings(&migrated_step.inputs, migrated_tool);
+        let migrated_merged = crate::instance_key::merge_step_input_bindings(
+            migrated_step.inputs.value(),
+            migrated_tool,
+        );
         let clean_merged =
-            crate::instance_key::merge_step_input_bindings(&clean_step.inputs, clean_tool);
+            crate::instance_key::merge_step_input_bindings(clean_step.inputs.value(), clean_tool);
         assert_eq!(
             migrated_merged, clean_merged,
             "migration must not change import step identity inputs"
@@ -3037,12 +3101,15 @@ mod tests {
             ],
         }"#;
         let migrated = decode_document(v6_source.as_bytes()).expect("v6 builtin doc must migrate");
-        let tool = migrated.tools.get("imp").expect("tool");
-        assert!(tool.inputs.is_empty(), "migrated builtin inputs must be stripped");
-        assert!(tool.default_inputs.is_empty(), "migrated builtin default_inputs must be stripped");
+        let tool = migrated.tools.value().get("imp").expect("tool");
+        assert!(tool.inputs.value().is_empty(), "migrated builtin inputs must be stripped");
+        assert!(
+            tool.default_inputs.value().is_empty(),
+            "migrated builtin default_inputs must be stripped"
+        );
 
-        let step = &migrated.workflows[0].steps[0];
-        let merged = crate::instance_key::merge_step_input_bindings(&step.inputs, tool);
+        let step = &migrated.workflows.value()[0].steps.value()[0];
+        let merged = crate::instance_key::merge_step_input_bindings(step.inputs.value(), tool);
         assert_eq!(
             merged.get("kind"),
             None,
@@ -3061,16 +3128,18 @@ mod tests {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = tmp.path().join("generated.ncl");
         let on_disk = crate::config::NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                conductor: crate::config::RuntimeConductorConfig {
-                    step_outputs: crate::config::StepOutputPolicy {
-                        enabled: mediapm_utils::Value::Resolved::Explicit(true),
-                        retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig {
+                    conductor: crate::config::RuntimeConductorConfig {
+                        step_outputs: crate::config::StepOutputPolicy {
+                            enabled: mediapm_utils::Value::Resolved::Explicit(true),
+                            retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
+                        },
+                        ..crate::config::RuntimeConductorConfig::default()
                     },
-                    ..crate::config::RuntimeConductorConfig::default()
+                    ..crate::config::ConductorRuntimeConfig::default()
                 },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
+            ),
             ..crate::config::NickelDocument::default()
         };
         std::fs::write(&path, encode_document(on_disk.clone()).expect("encode"))
@@ -3088,12 +3157,12 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.conductor.step_outputs.enabled =
+        changed.runtime.value_mut().conductor.step_outputs.enabled =
             mediapm_utils::Value::Resolved::Explicit(false);
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !*merged.runtime.conductor.step_outputs.enabled.value(),
+            !*merged.runtime.value().conductor.step_outputs.enabled.value(),
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -3116,7 +3185,7 @@ mod tests {
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
         assert_eq!(
-            *merged.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+            *merged.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             crate::config::PayloadStaging::Copy
         );
 
@@ -3187,22 +3256,24 @@ mod tests {
     fn explicit_default_document(step_outputs: &str) -> NickelDocument {
         let p = |s: &str| mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(s));
         NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                paths: crate::config::RuntimePathsConfig {
-                    cas_store_dir: p("store"),
-                    conductor_cache_dir: p("cache"),
-                    conductor_config_file: p("conductor.ncl"),
-                    conductor_dir: p("."),
-                    conductor_env_example_file: p(".env.example"),
-                    conductor_env_file: p(".env"),
-                    conductor_gitignore_file: p(".gitignore"),
-                    conductor_provisioned_tools_dir: p("tools"),
-                    conductor_schemas_dir: p("schemas"),
-                    conductor_state_config_file: p("state.json"),
-                    conductor_step_outputs_dir: p(step_outputs),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig {
+                    paths: crate::config::RuntimePathsConfig {
+                        cas_store_dir: p("store"),
+                        conductor_cache_dir: p("cache"),
+                        conductor_config_file: p("conductor.ncl"),
+                        conductor_dir: p("."),
+                        conductor_env_example_file: p(".env.example"),
+                        conductor_env_file: p(".env"),
+                        conductor_gitignore_file: p(".gitignore"),
+                        conductor_provisioned_tools_dir: p("tools"),
+                        conductor_schemas_dir: p("schemas"),
+                        conductor_state_config_file: p("state.json"),
+                        conductor_step_outputs_dir: p(step_outputs),
+                    },
+                    ..crate::config::ConductorRuntimeConfig::default()
                 },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
+            ),
             ..NickelDocument::default()
         }
     }
@@ -3276,7 +3347,7 @@ mod tests {
     #[test]
     fn generated_document_covers_every_schema_field_except_documented_exceptions() {
         let mut disabled = explicit_default_document("outputs");
-        disabled.runtime.cas.verify_on_read =
+        disabled.runtime.value_mut().cas.verify_on_read =
             mediapm_utils::Value::Resolved::Explicit(crate::config::VerifyOnReadConfig::DISABLED);
 
         let conditional: std::collections::BTreeSet<String> =
@@ -3354,9 +3425,9 @@ mod tests {
         let decoded = decode_document(&bytes).expect("the minimal document satisfies the contract");
         assert_eq!(decoded.runtime, NickelDocument::default().runtime);
         assert!(
-            decoded.tools.is_empty()
-                && decoded.workflows.is_empty()
-                && decoded.external_data.is_empty()
+            decoded.tools.value().is_empty()
+                && decoded.workflows.value().is_empty()
+                && decoded.external_data.value().is_empty()
         );
     }
 
@@ -3424,9 +3495,12 @@ mod tests {
             decoded.runtime, default_doc.runtime,
             "minimal user document resolves to the default runtime"
         );
-        assert!(decoded.tools.is_empty(), "minimal user document has no tools");
-        assert!(decoded.workflows.is_empty(), "minimal user document has no workflows");
-        assert!(decoded.external_data.is_empty(), "minimal user document has no external_data");
+        assert!(decoded.tools.value().is_empty(), "minimal user document has no tools");
+        assert!(decoded.workflows.value().is_empty(), "minimal user document has no workflows");
+        assert!(
+            decoded.external_data.value().is_empty(),
+            "minimal user document has no external_data"
+        );
     }
 
     /// The generated document loads back through the contract with the same
@@ -3445,9 +3519,12 @@ mod tests {
             decoded_again.runtime, decoded.runtime,
             "every runtime value survives the round trip"
         );
-        assert!(decoded.tools.is_empty(), "an empty tool map round-trips as empty");
-        assert!(decoded.workflows.is_empty(), "an empty workflow list round-trips as empty");
-        assert!(decoded.external_data.is_empty(), "an empty external-data map round-trips");
+        assert!(decoded.tools.value().is_empty(), "an empty tool map round-trips as empty");
+        assert!(
+            decoded.workflows.value().is_empty(),
+            "an empty workflow list round-trips as empty"
+        );
+        assert!(decoded.external_data.value().is_empty(), "an empty external-data map round-trips");
 
         // The step-output path is written exactly as the caller spelled it,
         // relative to the config directory, not silently emptied.
@@ -3473,13 +3550,15 @@ mod tests {
         )
         .expect("write generated document");
         let user_document = NickelDocument {
-            runtime: crate::config::ConductorRuntimeConfig {
-                conductor: crate::config::RuntimeConductorConfig {
-                    instance_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(60),
-                    ..crate::config::RuntimeConductorConfig::default()
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig {
+                    conductor: crate::config::RuntimeConductorConfig {
+                        instance_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(60),
+                        ..crate::config::RuntimeConductorConfig::default()
+                    },
+                    ..crate::config::ConductorRuntimeConfig::default()
                 },
-                ..crate::config::ConductorRuntimeConfig::default()
-            },
+            ),
             ..NickelDocument::default()
         };
         std::fs::write(&user, encode_document(user_document).expect("encode user document"))
@@ -3491,7 +3570,7 @@ mod tests {
         ])
         .expect("a user value beats a generated default");
         assert_eq!(
-            *merged.runtime.conductor.instance_ttl_seconds.value(),
+            *merged.runtime.value().conductor.instance_ttl_seconds.value(),
             60,
             "rank 0 wins even though the generated document states the default explicitly"
         );
@@ -3500,7 +3579,7 @@ mod tests {
         // explicit values conflict instead of one silently winning.
         let other = dir.path().join("other.generated.ncl");
         let mut conflicting = explicit_default_document("outputs");
-        conflicting.runtime.conductor.instance_ttl_seconds =
+        conflicting.runtime.value_mut().conductor.instance_ttl_seconds =
             mediapm_utils::Value::Resolved::Explicit(60);
         std::fs::write(&other, encode_generated_document(conflicting).expect("encode"))
             .expect("write second generated document");

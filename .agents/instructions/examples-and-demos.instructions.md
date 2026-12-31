@@ -11,7 +11,7 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain `#[test]`. Keep actual stdout/stderr and exit status for offline (hermetic) and owner-authorized online runs; offline proves progress/labels deterministically. Compare online transcripts against reference facts; never call a capture cutoff a code defect without checking the actual file.
 
 - Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, no env route in `main`.
-- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before tool resolve, naming `--release` (release still runs `--online`); dev optimizes hash crates. One sync call carries all phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); expired phase fails with `MediaPmError::PhaseTimeout`.
+- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before tool resolve, naming `--release` (release still runs `--online`); dev optimizes hash crates. Each independent sync call carries its own phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); `--timeout-secs` caps those phase budgets per sync. An expired phase fails with `MediaPmError::PhaseTimeout`.
 - Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`; gates need no credentials. `--online` keeps defaults; user data needs logins below and stays owner/manual.
 - Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads materialized file via `mediapm_test_support::read_matroska_facts`.
 
@@ -27,6 +27,10 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 | `--keep` | Retains and prints only created roots |
 
 Unset temp roots are removed on exit unless `--keep`; supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. `mediapm auth login musicbrainz|acoustid` writes `<repo>/.mediapm/auth.json`, read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring auth inputs.
+
+## Independent invocations
+
+An example/demo that runs sync or workflow work twice behaves like two independent `mediapm sync` invocations on the same root: fresh service/`Conductor` lifecycle per run, no in-memory carrier across runs, and each run uses the public/CLI-reachable surface. Verification reads persisted outputs through public loaders after the runs; lightweight on-disk snapshots may bracket a run, but cross-run assertions do not read live service internals. Content-keyed caches are allowed; in-process cooldowns are not evidence of second-run behavior.
 
 ## Network-bound tests
 

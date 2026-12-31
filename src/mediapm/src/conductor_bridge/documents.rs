@@ -58,12 +58,12 @@ pub(crate) fn conductor_config_sources(paths: &MediaPmPaths) -> Vec<ConfigSource
 /// workflow name falls inside a managed namespace.
 pub(crate) fn validate_user_doc_namespaces(document: &NickelDocument) -> Result<(), MediaPmError> {
     let managed_tool_prefix = format!("{MEDIAPM_TOOL_ID_PREFIX}.");
-    for key in document.tools.keys() {
+    for key in document.tools.value().keys() {
         if key.starts_with(&managed_tool_prefix) {
             return Err(managed_namespace_error("tool key", key, &managed_tool_prefix));
         }
     }
-    for workflow in &document.workflows {
+    for workflow in document.workflows.value() {
         if workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX) {
             return Err(managed_namespace_error(
                 "workflow name",
@@ -222,8 +222,9 @@ pub(crate) fn load_conductor_generated_document(
 /// user document keeps the ordinary minimal encoding.
 pub(crate) fn save_conductor_generated_document(
     paths: &MediaPmPaths,
-    document: &NickelDocument,
+    document: &mut NickelDocument,
 ) -> Result<(), MediaPmError> {
+    materialize_generated_document(document);
     let bytes = encode_document_explicit(document.clone()).map_err(|e| {
         MediaPmError::ConductorDocument {
             operation: "encoding conductor generated NCL".to_string(),
@@ -234,6 +235,30 @@ pub(crate) fn save_conductor_generated_document(
     write_bytes_if_changed(&paths.conductor_generated_ncl, &bytes, "saving conductor generated NCL")
 }
 
+/// Materializes a generated document's top-level fields as explicit.
+///
+/// The T2 `Raw`/`Resolved` refactor wraps top-level document fields in
+/// `Resolved`. `From<NickelDocument>` for the wire envelope drops
+/// `Resolved::Default` as missing, so a generated document populated by
+/// mutation (which preserves the `Default` variant through `value_mut()`)
+/// would lose populated fields on encode. Materializing keeps the top-level
+/// values and marks them as stated; inner field defaults stay minimal per
+/// `encode_document_explicit`.
+fn materialize_generated_document(document: &mut NickelDocument) {
+    if document.tools.is_default() {
+        document.tools = document.tools.clone().materialized();
+    }
+    if document.workflows.is_default() {
+        document.workflows = document.workflows.clone().materialized();
+    }
+    if document.external_data.is_default() {
+        document.external_data = document.external_data.clone().materialized();
+    }
+    if document.runtime.is_default() {
+        document.runtime = document.runtime.clone().materialized();
+    }
+}
+
 /// Registers missing builtin tool definitions into the generated document.
 ///
 /// Enumerates the registry's production entries
@@ -241,19 +266,25 @@ pub(crate) fn save_conductor_generated_document(
 /// crate exposes for workflow tests cannot reach a user's document.
 pub(crate) fn register_missing_builtin_tools(document: &mut NickelDocument) {
     for builtin in tools::production_builtins() {
-        if !document.tools.contains_key(builtin.builtin_id) {
+        if !document.tools.value().contains_key(builtin.builtin_id) {
             // Builtin input/default-input contracts are owned by the registry;
             // v7 forbids restating them on builtin tool specs.
-            document.tools.insert(
+            document.tools.value_mut().insert(
                 builtin.builtin_id.to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Default(None),
                     name: builtin.name.to_string(),
                     kind: ToolKindSpec::Builtin { builtin_id: builtin.builtin_id.to_string() },
-                    inputs: std::collections::BTreeMap::new(),
-                    default_inputs: std::collections::BTreeMap::new(),
-                    outputs: std::collections::BTreeMap::new(),
-                    runtime: ToolRuntime::default(),
+                    inputs: mediapm_utils::Value::Resolved::Default(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    default_inputs: mediapm_utils::Value::Resolved::Default(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    outputs: mediapm_utils::Value::Resolved::Default(
+                        std::collections::BTreeMap::new(),
+                    ),
+                    runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
                 },
             );
         }
@@ -275,7 +306,7 @@ mod tests {
                 (
                     (*key).to_string(),
                     ToolSpec {
-                        version: None,
+                        version: mediapm_utils::Value::Resolved::Default(None),
                         name: key.split('@').next().unwrap_or(key).to_string(),
                         kind: ToolKindSpec::default(),
                         ..Default::default()
@@ -283,20 +314,25 @@ mod tests {
                 )
             })
             .collect();
-        NickelDocument { tools, ..Default::default() }
+        NickelDocument {
+            tools: mediapm_utils::Value::Resolved::Explicit(tools),
+            ..Default::default()
+        }
     }
 
     fn doc_with_workflow_names(names: &[&str]) -> NickelDocument {
         NickelDocument {
-            workflows: names
-                .iter()
-                .map(|name| WorkflowSpec {
-                    name: (*name).to_string(),
-                    display_name: None,
-                    description: None,
-                    steps: vec![],
-                })
-                .collect(),
+            workflows: mediapm_utils::Value::Resolved::Explicit(
+                names
+                    .iter()
+                    .map(|name| WorkflowSpec {
+                        name: (*name).to_string(),
+                        display_name: mediapm_utils::Value::Resolved::Explicit(None),
+                        description: mediapm_utils::Value::Resolved::Default(None),
+                        steps: mediapm_utils::Value::Resolved::Explicit(vec![]),
+                    })
+                    .collect(),
+            ),
             ..Default::default()
         }
     }
@@ -378,7 +414,7 @@ mod tests {
             .expect("save user doc");
         let loaded =
             load_conductor_user_document(&paths).expect("clean user doc loads").expect("some doc");
-        assert_eq!(loaded.tools.len(), 1);
+        assert_eq!(loaded.tools.value().len(), 1);
 
         // A doc with a managed-namespace entry fails validation with MPM-E009.
         let bad = doc_with_tool_keys(&["mediapm.tools.yt-dlp"]);
@@ -399,27 +435,30 @@ mod tests {
         let tmp = mediapm_utils::temp::output_dir().unwrap();
         let paths = MediaPmPaths::from_root(tmp.path());
 
-        let doc = NickelDocument {
-            tools: BTreeMap::from([
+        let mut doc = NickelDocument {
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                 (
                     "mediapm.tools.yt-dlp@somehash".to_string(),
                     ToolSpec {
-                        version: Some("v7.1".to_string()),
+                        version: mediapm_utils::Value::Resolved::Explicit(Some("v7.1".to_string())),
                         name: "mediapm.tools.yt-dlp@somehash".to_string(),
                         kind: ToolKindSpec::default(),
                         ..Default::default()
                     },
                 ),
                 ("echo".to_string(), ToolSpec { name: "echo".to_string(), ..Default::default() }),
-            ]),
+            ])),
             ..Default::default()
         };
 
-        save_conductor_generated_document(&paths, &doc).expect("save generated doc");
+        save_conductor_generated_document(&paths, &mut doc).expect("save generated doc");
         let loaded = load_conductor_generated_document(&paths).expect("load generated doc");
 
-        assert_eq!(loaded.tools["mediapm.tools.yt-dlp@somehash"].version.as_deref(), Some("v7.1"));
-        assert_eq!(loaded.tools["echo"].version, None);
+        assert_eq!(
+            loaded.tools.value()["mediapm.tools.yt-dlp@somehash"].version.value().as_deref(),
+            Some("v7.1")
+        );
+        assert_eq!(loaded.tools.value()["echo"].version.value().as_deref(), None);
     }
 
     /// A missing user document is generated as the truly minimal schema-valid
@@ -483,8 +522,8 @@ mod tests {
             linux: vec!["GENERATED_LINUX".to_string()],
             macos: vec!["GENERATED_MACOS".to_string()],
         };
-        let generated = NickelDocument {
-            runtime: ConductorRuntimeConfig {
+        let mut generated = NickelDocument {
+            runtime: mediapm_utils::Value::Resolved::Explicit(ConductorRuntimeConfig {
                 conductor: RuntimeConductorConfig {
                     environment: RuntimePlatformEnvConfig {
                         platform_inherited_env_vars: mediapm_utils::Value::Resolved::Explicit(
@@ -494,15 +533,16 @@ mod tests {
                     ..Default::default()
                 },
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         };
-        save_conductor_generated_document(&paths, &generated).expect("save the generated document");
+        save_conductor_generated_document(&paths, &mut generated)
+            .expect("save the generated document");
 
         let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
             .expect("the user and generated documents merge");
         assert_eq!(
-            *merged.runtime.conductor.environment.platform_inherited_env_vars.value(),
+            *merged.runtime.value().conductor.environment.platform_inherited_env_vars.value(),
             generated_platforms,
             "the minimal user document must not shadow the generated platform list"
         );

@@ -269,43 +269,27 @@ fn parse_media_identifiers(
     fn parse_intent<T>(
         args: &BTreeMap<String, String>,
         key: &str,
-        default: crate::config::IdentifierIntent<T>,
-    ) -> Result<crate::config::IdentifierIntent<T>, MediaPmError>
+    ) -> Result<mediapm_utils::Value::Raw<crate::config::IdentifierIntent<T>>, MediaPmError>
     where
         T: std::str::FromStr<Err = String>,
     {
         match optional_text(args, key) {
             Some(value) => value
                 .parse::<crate::config::IdentifierIntent<T>>()
+                .map(mediapm_utils::Value::Raw::Stated)
                 .map_err(|e| MediaPmError::Workflow(format!("media-tagger option '{key}': {e}"))),
-            None => Ok(default),
+            None => Ok(mediapm_utils::Value::Raw::Missing),
         }
     }
 
     Ok(crate::config::MediaIdentifiers {
-        musicbrainz_recording_id: parse_intent(
-            args,
-            "musicbrainz_recording_id",
-            crate::config::IdentifierIntent::Required,
-        )?,
-        musicbrainz_release_id: parse_intent(
-            args,
-            "musicbrainz_release_id",
-            crate::config::IdentifierIntent::Infer,
-        )?,
-        musicbrainz_release_group_id: parse_intent(
-            args,
-            "musicbrainz_release_group_id",
-            crate::config::IdentifierIntent::Infer,
-        )?,
-        musicbrainz_track_id: parse_intent(
-            args,
-            "musicbrainz_track_id",
-            crate::config::IdentifierIntent::Infer,
-        )?,
-        isrc: parse_intent(args, "isrc", crate::config::IdentifierIntent::Infer)?,
-        discid: parse_intent(args, "discid", crate::config::IdentifierIntent::Infer)?,
-        iswc: parse_intent(args, "iswc", crate::config::IdentifierIntent::Infer)?,
+        musicbrainz_recording_id: parse_intent(args, "musicbrainz_recording_id")?,
+        musicbrainz_release_id: parse_intent(args, "musicbrainz_release_id")?,
+        musicbrainz_release_group_id: parse_intent(args, "musicbrainz_release_group_id")?,
+        musicbrainz_track_id: parse_intent(args, "musicbrainz_track_id")?,
+        isrc: parse_intent(args, "isrc")?,
+        discid: parse_intent(args, "discid")?,
+        iswc: parse_intent(args, "iswc")?,
     })
 }
 
@@ -726,13 +710,13 @@ mod tests {
             "effective default for discid must be infer"
         );
         assert_eq!(identifiers.iswc, expected.iswc, "effective default for iswc must be infer");
-        assert_eq!(identifiers.musicbrainz_recording_id.as_str().as_str(), "required");
-        assert_eq!(identifiers.musicbrainz_release_id.as_str().as_str(), "infer");
-        assert_eq!(identifiers.musicbrainz_release_group_id.as_str().as_str(), "infer");
-        assert_eq!(identifiers.musicbrainz_track_id.as_str().as_str(), "infer");
-        assert_eq!(identifiers.isrc.as_str().as_str(), "infer");
-        assert_eq!(identifiers.discid.as_str().as_str(), "infer");
-        assert_eq!(identifiers.iswc.as_str().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_recording_id_effective().as_str(), "required");
+        assert_eq!(identifiers.musicbrainz_release_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_release_group_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_track_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.isrc_effective().as_str(), "infer");
+        assert_eq!(identifiers.discid_effective().as_str(), "infer");
+        assert_eq!(identifiers.iswc_effective().as_str(), "infer");
 
         // The full options path also applies the same defaults when absent.
         let options = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
@@ -764,15 +748,19 @@ mod tests {
                 let identifiers = parse_media_identifiers(&args)
                     .unwrap_or_else(|error| panic!("parse '{key}'='{value}': {error}"));
                 let actual = match key {
-                    "musicbrainz_recording_id" => identifiers.musicbrainz_recording_id.as_str(),
-                    "musicbrainz_release_id" => identifiers.musicbrainz_release_id.as_str(),
-                    "musicbrainz_release_group_id" => {
-                        identifiers.musicbrainz_release_group_id.as_str()
+                    "musicbrainz_recording_id" => {
+                        identifiers.musicbrainz_recording_id_effective().as_str()
                     }
-                    "musicbrainz_track_id" => identifiers.musicbrainz_track_id.as_str(),
-                    "isrc" => identifiers.isrc.as_str(),
-                    "discid" => identifiers.discid.as_str(),
-                    "iswc" => identifiers.iswc.as_str(),
+                    "musicbrainz_release_id" => {
+                        identifiers.musicbrainz_release_id_effective().as_str()
+                    }
+                    "musicbrainz_release_group_id" => {
+                        identifiers.musicbrainz_release_group_id_effective().as_str()
+                    }
+                    "musicbrainz_track_id" => identifiers.musicbrainz_track_id_effective().as_str(),
+                    "isrc" => identifiers.isrc_effective().as_str(),
+                    "discid" => identifiers.discid_effective().as_str(),
+                    "iswc" => identifiers.iswc_effective().as_str(),
                     other => panic!("unknown key {other}"),
                 };
                 assert_eq!(
@@ -788,24 +776,33 @@ mod tests {
                     }
                     let (actual_other, default_other) = match other_key {
                         "musicbrainz_recording_id" => (
-                            identifiers.musicbrainz_recording_id.as_str(),
-                            defaults.musicbrainz_recording_id.as_str(),
+                            identifiers.musicbrainz_recording_id_effective().as_str(),
+                            defaults.musicbrainz_recording_id_effective().as_str(),
                         ),
                         "musicbrainz_release_id" => (
-                            identifiers.musicbrainz_release_id.as_str(),
-                            defaults.musicbrainz_release_id.as_str(),
+                            identifiers.musicbrainz_release_id_effective().as_str(),
+                            defaults.musicbrainz_release_id_effective().as_str(),
                         ),
                         "musicbrainz_release_group_id" => (
-                            identifiers.musicbrainz_release_group_id.as_str(),
-                            defaults.musicbrainz_release_group_id.as_str(),
+                            identifiers.musicbrainz_release_group_id_effective().as_str(),
+                            defaults.musicbrainz_release_group_id_effective().as_str(),
                         ),
                         "musicbrainz_track_id" => (
-                            identifiers.musicbrainz_track_id.as_str(),
-                            defaults.musicbrainz_track_id.as_str(),
+                            identifiers.musicbrainz_track_id_effective().as_str(),
+                            defaults.musicbrainz_track_id_effective().as_str(),
                         ),
-                        "isrc" => (identifiers.isrc.as_str(), defaults.isrc.as_str()),
-                        "discid" => (identifiers.discid.as_str(), defaults.discid.as_str()),
-                        "iswc" => (identifiers.iswc.as_str(), defaults.iswc.as_str()),
+                        "isrc" => (
+                            identifiers.isrc_effective().as_str(),
+                            defaults.isrc_effective().as_str(),
+                        ),
+                        "discid" => (
+                            identifiers.discid_effective().as_str(),
+                            defaults.discid_effective().as_str(),
+                        ),
+                        "iswc" => (
+                            identifiers.iswc_effective().as_str(),
+                            defaults.iswc_effective().as_str(),
+                        ),
                         other => panic!("unknown key {other}"),
                     };
                     assert_eq!(
@@ -822,12 +819,12 @@ mod tests {
         args.insert("isrc".to_string(), "GBAYE0000351".to_string());
         args.insert("iswc".to_string(), "required".to_string());
         let identifiers = parse_media_identifiers(&args).expect("mixed parse");
-        assert_eq!(identifiers.musicbrainz_recording_id.as_str(), "none");
-        assert_eq!(identifiers.isrc.as_str(), "GBAYE0000351");
-        assert_eq!(identifiers.iswc.as_str(), "required");
-        assert_eq!(identifiers.musicbrainz_release_id.as_str(), "infer");
-        assert_eq!(identifiers.musicbrainz_release_group_id.as_str(), "infer");
-        assert_eq!(identifiers.musicbrainz_track_id.as_str(), "infer");
-        assert_eq!(identifiers.discid.as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_recording_id_effective().as_str(), "none");
+        assert_eq!(identifiers.isrc_effective().as_str(), "GBAYE0000351");
+        assert_eq!(identifiers.iswc_effective().as_str(), "required");
+        assert_eq!(identifiers.musicbrainz_release_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_release_group_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.musicbrainz_track_id_effective().as_str(), "infer");
+        assert_eq!(identifiers.discid_effective().as_str(), "infer");
     }
 }

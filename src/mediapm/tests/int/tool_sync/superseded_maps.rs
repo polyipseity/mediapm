@@ -32,12 +32,15 @@ async fn a_skipping_sync_clears_a_stale_sibling_map_through_reconcile()
     )
     .expect("the first sync must leave an active yt-dlp entry");
     let live_key = live_key.clone();
-    let live_content_map = live_spec.runtime.content_map.clone();
-    assert!(!live_content_map.is_empty(), "the fixture tool must carry a payload");
+    let live_content_map = live_spec.runtime.value().content_map.clone();
+    assert!(!live_content_map.value().is_empty(), "the fixture tool must carry a payload");
     let mut stale_spec = live_spec.clone();
-    stale_spec.runtime.content_map = live_content_map.clone();
+    stale_spec.runtime = mediapm_utils::Value::Resolved::Explicit(mediapm_conductor::ToolRuntime {
+        content_map: live_content_map.clone(),
+        ..live_spec.runtime.value().clone()
+    });
     let stale_key = format!("yt-dlp@{}", "0".repeat(64));
-    doc.tools.insert(stale_key.clone(), stale_spec);
+    doc.tools.value_mut().insert(stale_key.clone(), stale_spec);
     let encoded = encode_document(doc).expect("seed the stale sibling");
     std::fs::write(&service.paths().conductor_generated_ncl, encoded)
         .expect("write the seeded stale sibling");
@@ -54,12 +57,13 @@ async fn a_skipping_sync_clears_a_stale_sibling_map_through_reconcile()
 
     let after = read_generated_doc(&service);
     assert!(
-        !after.tools.contains_key(&stale_key),
+        !after.tools.value().contains_key(&stale_key),
         "the stale sibling must be dropped: {:?}",
-        after.tools.keys().collect::<Vec<_>>()
+        after.tools.value().keys().collect::<Vec<_>>()
     );
     assert_eq!(
-        after.tools[&live_key].runtime.content_map, live_content_map,
+        after.tools.value()[&live_key].runtime.value().content_map,
+        live_content_map,
         "the live key keeps its content map"
     );
 

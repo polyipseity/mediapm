@@ -328,7 +328,7 @@ mod tests {
             name: name.to_string(),
             capture: crate::config::CaptureKind::parse_token(selector)
                 .expect("valid capture token"),
-            save,
+            save: mediapm_utils::Value::Resolved::Explicit(save),
             ..OutputCaptureSpec::default()
         }
     }

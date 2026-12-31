@@ -128,7 +128,7 @@ pub(crate) fn validate_media_tagger_options(
         )));
     }
     let extension = step
-        .input_variants
+        .input_variants_list()
         .iter()
         .find_map(|variant| producers.get(variant).and_then(VariantProducer::output_extension));
     if let Some(extension) = extension
@@ -210,16 +210,17 @@ pub(crate) fn synthesize_media_tagger_step(
         let writer_step_id = allocated.apply;
         let output_binding = resolve_step_output_binding(
             step.tool,
-            &step.output_variants,
+            step.output_variants_map(),
             &mapping.output,
             FfmpegSlotLimits::default(),
         )?;
-        let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
-            MediaPmError::Workflow(format!(
-                "missing output variant '{}' while resolving output policy",
-                mapping.output
-            ))
-        })?;
+        let output_variant_value =
+            step.output_variants_map().get(&mapping.output).ok_or_else(|| {
+                MediaPmError::Workflow(format!(
+                    "missing output variant '{}' while resolving output policy",
+                    mapping.output
+                ))
+            })?;
         let writer_output_name = OUTPUT_CONTENT.to_string();
 
         // Metadata step: run media-tagger to produce the ffmetadata document.
@@ -227,17 +228,17 @@ pub(crate) fn synthesize_media_tagger_step(
         if let Some(step_dependency) = input_dependency.clone() {
             metadata_depends_on.push(step_dependency);
         }
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: metadata_step_id.clone(),
             tool: tool_id.to_string(),
-            inputs: build_media_tagger_metadata_inputs(
+            inputs: mediapm_utils::Value::Resolved::Explicit(build_media_tagger_metadata_inputs(
                 step,
                 &input_binding,
                 media_tagger_cache_dir.to_str().unwrap_or(""),
                 source_identifiers,
-            ),
-            depends_on: metadata_depends_on,
-            outputs: BTreeMap::from([
+            )),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(metadata_depends_on),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                 (
                     OUTPUT_CONTENT.to_string(),
                     OutputCaptureSpec {
@@ -246,8 +247,8 @@ pub(crate) fn synthesize_media_tagger_step(
                             "file:{MEDIA_TAGGER_OUTPUT_FILE}"
                         ))
                         .expect("valid media-tagger output capture token"),
-                        save: SaveMode::Full,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::Full),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
                 ),
                 (
@@ -256,12 +257,12 @@ pub(crate) fn synthesize_media_tagger_step(
                         name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                         capture: CaptureKind::parse_token("folder:coverart")
                             .expect("valid media-tagger coverart capture token"),
-                        save: SaveMode::True,
-                        allow_empty: true,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
                     },
                 ),
-            ]),
-            runtime: None,
+            ])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
         // Writer step: apply ffmetadata (and cover art) to the original source
@@ -298,12 +299,12 @@ pub(crate) fn synthesize_media_tagger_step(
         if let Some(step_dependency) = input_dependency {
             writer_depends_on.push(step_dependency);
         }
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: writer_step_id.clone(),
             tool: writer_tool_id.clone(),
-            inputs: writer_inputs,
-            depends_on: writer_depends_on,
-            outputs: BTreeMap::from([
+            inputs: mediapm_utils::Value::Resolved::Explicit(writer_inputs),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(writer_depends_on),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                 (
                     writer_output_name.clone(),
                     OutputCaptureSpec {
@@ -321,7 +322,7 @@ pub(crate) fn synthesize_media_tagger_step(
                             step.tool.is_impure(),
                         )?
                         .save,
-                        allow_empty: false,
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
                 ),
                 (
@@ -332,12 +333,12 @@ pub(crate) fn synthesize_media_tagger_step(
                             "file:{MEDIA_TAG_EDIT_REPORT_FILE}"
                         ))
                         .expect("valid media-tag-edit report capture token"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
                 ),
-            ]),
-            runtime: None,
+            ])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
         pending_variant_updates.push((
@@ -401,27 +402,69 @@ fn build_media_tagger_metadata_inputs(
     let source_id_pairs: [(&str, String, String); 7] = [
         (
             "musicbrainz_recording_id",
-            source_identifiers.musicbrainz_recording_id.as_str(),
-            defaults.musicbrainz_recording_id.as_str(),
+            source_identifiers
+                .musicbrainz_recording_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
+            defaults
+                .musicbrainz_recording_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
         ),
         (
             "musicbrainz_release_id",
-            source_identifiers.musicbrainz_release_id.as_str(),
-            defaults.musicbrainz_release_id.as_str(),
+            source_identifiers
+                .musicbrainz_release_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
+            defaults.musicbrainz_release_id.clone().resolve(Default::default).into_value().as_str(),
         ),
         (
             "musicbrainz_release_group_id",
-            source_identifiers.musicbrainz_release_group_id.as_str(),
-            defaults.musicbrainz_release_group_id.as_str(),
+            source_identifiers
+                .musicbrainz_release_group_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
+            defaults
+                .musicbrainz_release_group_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
         ),
         (
             "musicbrainz_track_id",
-            source_identifiers.musicbrainz_track_id.as_str(),
-            defaults.musicbrainz_track_id.as_str(),
+            source_identifiers
+                .musicbrainz_track_id
+                .clone()
+                .resolve(Default::default)
+                .into_value()
+                .as_str(),
+            defaults.musicbrainz_track_id.clone().resolve(Default::default).into_value().as_str(),
         ),
-        ("isrc", source_identifiers.isrc.as_str(), defaults.isrc.as_str()),
-        ("discid", source_identifiers.discid.as_str(), defaults.discid.as_str()),
-        ("iswc", source_identifiers.iswc.as_str(), defaults.iswc.as_str()),
+        (
+            "isrc",
+            source_identifiers.isrc.clone().resolve(Default::default).into_value().as_str(),
+            defaults.isrc.clone().resolve(Default::default).into_value().as_str(),
+        ),
+        (
+            "discid",
+            source_identifiers.discid.clone().resolve(Default::default).into_value().as_str(),
+            defaults.discid.clone().resolve(Default::default).into_value().as_str(),
+        ),
+        (
+            "iswc",
+            source_identifiers.iswc.clone().resolve(Default::default).into_value().as_str(),
+            defaults.iswc.clone().resolve(Default::default).into_value().as_str(),
+        ),
     ];
     for (key, source_value, default_value) in source_id_pairs {
         if !inputs.contains_key(key) && source_value != default_value {
@@ -465,8 +508,8 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_CONTENT.to_string(),
                 capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_OUTPUT_FILE}"))
                     .expect("valid media-tagger default output capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -475,8 +518,8 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                 capture: CaptureKind::parse_token("folder:coverart")
                     .expect("valid media-tagger coverart capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -485,8 +528,8 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("stdout")
                     .expect("valid media-tagger stdout capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -495,8 +538,8 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stderr".to_string(),
                 capture: CaptureKind::parse_token("stderr")
                     .expect("valid media-tagger stderr capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -505,8 +548,8 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "process_code".to_string(),
                 capture: CaptureKind::parse_token("process_code")
                     .expect("valid media-tagger process_code capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ])
@@ -688,27 +731,29 @@ pub(crate) fn build_media_tagger_spec(
     }
     // R48/R51: cache_dir and auth_file travel as env refs (never key material); inherit for runner fallback.
     let spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         kind: ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: MEDIA_TAGGER_TOOL_ID.to_string(),
-        inputs,
-        default_inputs: build_media_tagger_default_inputs(),
-        outputs: build_media_tagger_outputs(),
-        runtime: ToolRuntime {
-            pure: Some(false),
+        inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+        default_inputs: mediapm_utils::Value::Resolved::Explicit(
+            build_media_tagger_default_inputs(),
+        ),
+        outputs: mediapm_utils::Value::Resolved::Explicit(build_media_tagger_outputs()),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            pure: mediapm_utils::Value::Resolved::Explicit(Some(false)),
             max_concurrent_calls: mediapm_utils::Value::Resolved::Explicit(Some(1)),
-            content_map,
-            inherited_env_vars: vec![
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            inherited_env_vars: mediapm_utils::Value::Resolved::Explicit(vec![
                 "MEDIAPM_TAGGER_CACHE_DIR".to_string(),
                 "MEDIAPM_AUTH_FILE".to_string(),
                 "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE".to_string(),
-            ],
+            ]),
             ..ToolRuntime::default()
-        },
+        }),
     };
     ToolDefinition::new(spec)
 }
@@ -752,7 +797,7 @@ mod tests {
     fn the_cover_art_default_tolerates_an_empty_match() {
         let outputs = build_media_tagger_outputs();
         assert!(
-            outputs[OUTPUT_SANDBOX_ARTIFACTS].allow_empty,
+            *outputs[OUTPUT_SANDBOX_ARTIFACTS].allow_empty.value(),
             "cover art is optional for a release, so an empty extraction must not fail the step",
         );
     }
@@ -786,26 +831,30 @@ mod tests {
             "media-tagger must run as a payload command"
         );
         assert_eq!(spec.name, MEDIA_TAGGER_TOOL_ID);
-        assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
-        assert_eq!(runtime.pure, Some(false), "tagging reaches the network, so the step is impure");
+        assert_eq!(runtime.content_map.value().len(), 4, "the executable is the whole payload");
+        assert_eq!(
+            runtime.pure,
+            mediapm_utils::Value::Resolved::Explicit(Some(false)),
+            "tagging reaches the network, so the step is impure"
+        );
         assert_eq!(
             *runtime.max_concurrent_calls.value(),
             Some(1),
             "one concurrent call by default (R49): the on-disk cache is single-writer"
         );
         assert_eq!(
-            spec.default_inputs.get("use_cache"),
+            spec.default_inputs.value().get("use_cache"),
             Some(&mediapm_conductor::InputBinding::String("true".to_string())),
             "use_cache default must be declared (R47)"
         );
         for key in ["delete_tags", "delete_stream_tags", "preserve_existing_images", "use_cache"] {
-            assert!(spec.inputs.contains_key(key), "missing declared option input '{key}'");
+            assert!(spec.inputs.value().contains_key(key), "missing declared option input '{key}'");
         }
         assert!(
-            spec.outputs.contains_key(OUTPUT_CONTENT)
-                && spec.outputs.contains_key(OUTPUT_SANDBOX_ARTIFACTS),
+            spec.outputs.value().contains_key(OUTPUT_CONTENT)
+                && spec.outputs.value().contains_key(OUTPUT_SANDBOX_ARTIFACTS),
             "both artifacts a run produces must be capturable, got {:?}",
-            spec.outputs.keys().collect::<Vec<_>>(),
+            spec.outputs.value().keys().collect::<Vec<_>>(),
         );
     }
 
@@ -860,13 +909,18 @@ mod tests {
         let (spec, _runtime) =
             build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
         assert!(
-            spec.inputs.contains_key("auth_file"),
+            spec.inputs.value().contains_key("auth_file"),
             "media-tagger spec must declare auth_file input"
         );
         assert!(
-            spec.runtime.inherited_env_vars.iter().any(|name| name == "MEDIAPM_AUTH_FILE"),
+            spec.runtime
+                .value()
+                .inherited_env_vars
+                .value()
+                .iter()
+                .any(|name| name == "MEDIAPM_AUTH_FILE"),
             "media-tagger spec must inherit MEDIAPM_AUTH_FILE (R51, mirrors R48): {:?}",
-            spec.runtime.inherited_env_vars
+            spec.runtime.value().inherited_env_vars.value()
         );
         let ToolKindSpec::Executable { command, .. } = spec.kind else {
             panic!("expected executable tool kind");
@@ -891,9 +945,9 @@ mod tests {
     fn build_media_tagger_metadata_inputs_default_cache_dir() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -916,9 +970,9 @@ mod tests {
     fn build_media_tagger_metadata_inputs_binds_auth_file_env_ref() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -946,16 +1000,18 @@ mod tests {
         let (spec, _runtime) =
             build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
         assert!(
-            spec.inputs.contains_key("cache_index_schema_file"),
+            spec.inputs.value().contains_key("cache_index_schema_file"),
             "media-tagger spec must declare cache_index_schema_file input"
         );
         assert!(
             spec.runtime
+                .value()
                 .inherited_env_vars
+                .value()
                 .iter()
                 .any(|name| name == "MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE"),
             "media-tagger spec must inherit MEDIAPM_TAGGER_CACHE_INDEX_SCHEMA_FILE: {:?}",
-            spec.runtime.inherited_env_vars
+            spec.runtime.value().inherited_env_vars.value()
         );
         let ToolKindSpec::Executable { command, .. } = spec.kind else {
             panic!("expected executable tool kind");
@@ -972,9 +1028,9 @@ mod tests {
 
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -997,12 +1053,12 @@ mod tests {
     fn build_media_tagger_metadata_inputs_step_cache_dir_wins() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "cache_dir".to_string(),
                 TransformInputValue::String("/user/cache".to_string()),
-            )]),
+            )])),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -1025,9 +1081,9 @@ mod tests {
     fn build_media_tagger_metadata_inputs_omits_default_source_identifiers() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -1058,14 +1114,14 @@ mod tests {
 
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
 
         // recording_id default is `required`; `infer` is a non-default intent.
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
             ..MediaIdentifiers::default()
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
@@ -1086,7 +1142,7 @@ mod tests {
 
         // recording_id default is `required`; `none` is a non-default intent.
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
             ..MediaIdentifiers::default()
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
@@ -1097,8 +1153,10 @@ mod tests {
 
         // recording_id default is `required`; explicit is non-default.
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(
-                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+                ),
             ),
             ..MediaIdentifiers::default()
         };
@@ -1111,8 +1169,10 @@ mod tests {
         );
 
         // Non-recording defaults are `infer`; `required` is non-default.
-        let source =
-            MediaIdentifiers { isrc: IdentifierIntent::Required, ..MediaIdentifiers::default() };
+        let source = MediaIdentifiers {
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            ..MediaIdentifiers::default()
+        };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
         assert_eq!(
             inputs.get("isrc"),
@@ -1120,8 +1180,10 @@ mod tests {
         );
 
         // Non-recording defaults are `infer`; `none` is non-default.
-        let source =
-            MediaIdentifiers { discid: IdentifierIntent::None, ..MediaIdentifiers::default() };
+        let source = MediaIdentifiers {
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            ..MediaIdentifiers::default()
+        };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
         assert_eq!(
             inputs.get("discid"),
@@ -1130,7 +1192,9 @@ mod tests {
 
         // Explicit non-recording identifier is inherited.
         let source = MediaIdentifiers {
-            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Iswc::parse("T-345.246.800-1").expect("iswc"),
+            )),
             ..MediaIdentifiers::default()
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
@@ -1147,28 +1211,36 @@ mod tests {
 
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(
-                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+                ),
             ),
-            musicbrainz_release_id: IdentifierIntent::Explicit(
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
+            )),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+                ),
             ),
-            musicbrainz_release_group_id: IdentifierIntent::Explicit(
-                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
-            ),
-            musicbrainz_track_id: IdentifierIntent::Explicit(
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
-            ),
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
-            discid: IdentifierIntent::Explicit(
+            )),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRC17607839").expect("isrc"),
+            )),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
-            ),
-            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+            )),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Iswc::parse("T-345.246.800-1").expect("iswc"),
+            )),
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
 
@@ -1201,21 +1273,23 @@ mod tests {
 
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::from([
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 (
                     "musicbrainz_recording_id".to_string(),
                     TransformInputValue::String("none".to_string()),
                 ),
                 ("isrc".to_string(), TransformInputValue::String("GBAYE0000351".to_string())),
-            ]),
+            ])),
         };
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(
-                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+                ),
             ),
-            isrc: IdentifierIntent::Required,
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
             ..MediaIdentifiers::default()
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
@@ -1239,19 +1313,21 @@ mod tests {
 
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "musicbrainz_release_id".to_string(),
                 TransformInputValue::String("11111111-2222-3333-4444-555555555555".to_string()),
-            )]),
+            )])),
         };
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
-            musicbrainz_release_id: IdentifierIntent::Explicit(
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
-            ),
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
+            )),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRC17607839").expect("isrc"),
+            )),
             ..MediaIdentifiers::default()
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
@@ -1284,12 +1360,12 @@ mod tests {
     fn build_media_tagger_metadata_inputs_passes_invalid_explicit_step_identifier_through() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "musicbrainz_recording_id".to_string(),
                 TransformInputValue::String("not-a-mbid".to_string()),
-            )]),
+            )])),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -1312,9 +1388,9 @@ mod tests {
     fn build_media_tagger_metadata_inputs_omits_all_seven_identifier_keys_when_unset() {
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,
@@ -1339,19 +1415,22 @@ mod tests {
         }
         let defaults = MediaIdentifiers::default();
         assert_eq!(
-            defaults.musicbrainz_recording_id.as_str().as_str(),
+            defaults.musicbrainz_recording_id_effective().as_str(),
             "required",
             "effective default for musicbrainz_recording_id"
         );
         for (name, value) in [
-            ("musicbrainz_release_id", defaults.musicbrainz_release_id.as_str()),
-            ("musicbrainz_release_group_id", defaults.musicbrainz_release_group_id.as_str()),
-            ("musicbrainz_track_id", defaults.musicbrainz_track_id.as_str()),
-            ("isrc", defaults.isrc.as_str()),
-            ("discid", defaults.discid.as_str()),
-            ("iswc", defaults.iswc.as_str()),
+            ("musicbrainz_release_id", defaults.musicbrainz_release_id_effective().as_str()),
+            (
+                "musicbrainz_release_group_id",
+                defaults.musicbrainz_release_group_id_effective().as_str(),
+            ),
+            ("musicbrainz_track_id", defaults.musicbrainz_track_id_effective().as_str()),
+            ("isrc", defaults.isrc_effective().as_str()),
+            ("discid", defaults.discid_effective().as_str()),
+            ("iswc", defaults.iswc_effective().as_str()),
         ] {
-            assert_eq!(value.as_str(), "infer", "effective default for {name}");
+            assert_eq!(value, "infer", "effective default for {name}");
         }
     }
 
@@ -1368,34 +1447,51 @@ mod tests {
             let mut source = MediaIdentifiers::default();
             match key {
                 "musicbrainz_recording_id" => {
-                    source.musicbrainz_recording_id = value.parse().expect("recording id intent");
+                    source.musicbrainz_recording_id = mediapm_utils::Value::Raw::Stated(
+                        value.parse().expect("recording id intent"),
+                    );
                 }
                 "musicbrainz_release_id" => {
-                    source.musicbrainz_release_id = value.parse().expect("release id intent");
+                    source.musicbrainz_release_id = mediapm_utils::Value::Raw::Stated(
+                        value.parse().expect("release id intent"),
+                    );
                 }
                 "musicbrainz_release_group_id" => {
-                    source.musicbrainz_release_group_id =
-                        value.parse().expect("release group id intent");
+                    source.musicbrainz_release_group_id = mediapm_utils::Value::Raw::Stated(
+                        value.parse().expect("release group id intent"),
+                    );
                 }
                 "musicbrainz_track_id" => {
-                    source.musicbrainz_track_id = value.parse().expect("track id intent");
+                    source.musicbrainz_track_id =
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("track id intent"));
                 }
-                "isrc" => source.isrc = value.parse().expect("isrc intent"),
-                "discid" => source.discid = value.parse().expect("discid intent"),
-                "iswc" => source.iswc = value.parse().expect("iswc intent"),
+                "isrc" => {
+                    source.isrc =
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("isrc intent"))
+                }
+                "discid" => {
+                    source.discid =
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("discid intent"))
+                }
+                "iswc" => {
+                    source.iswc =
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("iswc intent"))
+                }
                 other => panic!("unknown identifier key: {other}"),
             }
             source
         }
         fn source_value(source: &MediaIdentifiers, key: &str) -> String {
             match key {
-                "musicbrainz_recording_id" => source.musicbrainz_recording_id.as_str(),
-                "musicbrainz_release_id" => source.musicbrainz_release_id.as_str(),
-                "musicbrainz_release_group_id" => source.musicbrainz_release_group_id.as_str(),
-                "musicbrainz_track_id" => source.musicbrainz_track_id.as_str(),
-                "isrc" => source.isrc.as_str(),
-                "discid" => source.discid.as_str(),
-                "iswc" => source.iswc.as_str(),
+                "musicbrainz_recording_id" => source.musicbrainz_recording_id_effective().as_str(),
+                "musicbrainz_release_id" => source.musicbrainz_release_id_effective().as_str(),
+                "musicbrainz_release_group_id" => {
+                    source.musicbrainz_release_group_id_effective().as_str()
+                }
+                "musicbrainz_track_id" => source.musicbrainz_track_id_effective().as_str(),
+                "isrc" => source.isrc_effective().as_str(),
+                "discid" => source.discid_effective().as_str(),
+                "iswc" => source.iswc_effective().as_str(),
                 other => panic!("unknown identifier key: {other}"),
             }
         }
@@ -1452,12 +1548,12 @@ mod tests {
                 let default_source = MediaIdentifiers::default();
                 let step = MediaStep {
                     tool: MediaStepTool::MediaTagger,
-                    input_variants: vec![],
-                    output_variants: BTreeMap::new(),
-                    options: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         key.to_string(),
                         TransformInputValue::String(step_value.to_string()),
-                    )]),
+                    )])),
                 };
                 let inputs =
                     build_media_tagger_metadata_inputs(&step, "input", "/cache", &default_source);
@@ -1486,9 +1582,9 @@ mod tests {
             let inherited_value = source_value(&source, key);
             let step = MediaStep {
                 tool: MediaStepTool::MediaTagger,
-                input_variants: vec![],
-                output_variants: BTreeMap::new(),
-                options: BTreeMap::new(),
+                input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
             };
             let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
             assert_eq!(
@@ -1512,19 +1608,27 @@ mod tests {
 
         // Mixed: each absent step key inherits its own media value, and each set step key wins.
         let source = MediaIdentifiers {
-            musicbrainz_recording_id: "none".parse().expect("intent"),
-            musicbrainz_release_id: "11111111-2222-3333-4444-555555555555".parse().expect("intent"),
-            musicbrainz_release_group_id: "required".parse().expect("intent"),
-            musicbrainz_track_id: "12345678-1234-1234-1234-1234567890ab".parse().expect("intent"),
-            isrc: "USRC17607839".parse().expect("intent"),
-            discid: "none".parse().expect("intent"),
-            iswc: "required".parse().expect("intent"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                "none".parse().expect("intent"),
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                "11111111-2222-3333-4444-555555555555".parse().expect("intent"),
+            ),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                "required".parse().expect("intent"),
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                "12345678-1234-1234-1234-1234567890ab".parse().expect("intent"),
+            ),
+            isrc: mediapm_utils::Value::Raw::Stated("USRC17607839".parse().expect("intent")),
+            discid: mediapm_utils::Value::Raw::Stated("none".parse().expect("intent")),
+            iswc: mediapm_utils::Value::Raw::Stated("required".parse().expect("intent")),
         };
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::from([
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 (
                     "musicbrainz_recording_id".to_string(),
                     TransformInputValue::String("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string()),
@@ -1535,7 +1639,7 @@ mod tests {
                 ),
                 ("isrc".to_string(), TransformInputValue::String("none".to_string())),
                 ("iswc".to_string(), TransformInputValue::String("T-345.246.800-1".to_string())),
-            ]),
+            ])),
         };
         let inputs = build_media_tagger_metadata_inputs(&step, "input", "/cache", &source);
         // Step wins per key (even when media value is non-default).
@@ -1572,50 +1676,50 @@ mod tests {
             build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_spec();
 
         assert_eq!(
-            spec.default_inputs.get("write_tags"),
+            spec.default_inputs.value().get("write_tags"),
             Some(&mediapm_conductor::InputBinding::String(DEFAULT_WRITE_TAGS.to_string())),
             "write_tags default must come from the constant"
         );
         assert_eq!(
-            spec.default_inputs.get("write_images"),
+            spec.default_inputs.value().get("write_images"),
             Some(&mediapm_conductor::InputBinding::String(DEFAULT_WRITE_IMAGES.to_string())),
             "write_images default must come from the constant"
         );
         assert_eq!(
-            spec.default_inputs.get("cover_art_slot_count"),
+            spec.default_inputs.value().get("cover_art_slot_count"),
             Some(&mediapm_conductor::InputBinding::String(
                 DEFAULT_COVER_ART_SLOT_COUNT.to_string()
             )),
             "cover_art_slot_count default must come from the constant (R35: 64)"
         );
         assert_eq!(
-            spec.default_inputs.get("use_genres"),
+            spec.default_inputs.value().get("use_genres"),
             Some(&mediapm_conductor::InputBinding::String(DEFAULT_USE_GENRES.to_string())),
             "use_genres default must come from the constant"
         );
         assert_eq!(
-            spec.default_inputs.get("standalone_artist_genres"),
+            spec.default_inputs.value().get("standalone_artist_genres"),
             Some(&mediapm_conductor::InputBinding::String(
                 DEFAULT_STANDALONE_ARTIST_GENRES.to_string()
             )),
             "standalone_artist_genres default must come from the constant (D9: presets carry defaults)"
         );
         assert_eq!(
-            spec.default_inputs.get("use_cache"),
+            spec.default_inputs.value().get("use_cache"),
             Some(&mediapm_conductor::InputBinding::String(DEFAULT_USE_CACHE.to_string())),
             "use_cache default must come from the constant"
         );
         assert!(
-            !spec.default_inputs.contains_key("cache_dir"),
+            !spec.default_inputs.value().contains_key("cache_dir"),
             "cache_dir has no literal default; synthesis binds ${{env.MEDIAPM_TAGGER_CACHE_DIR}} (R48)"
         );
 
         // Generated-config/doc path proof (R48): synthesis binds the env ref.
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec![],
-            output_variants: BTreeMap::new(),
-            options: BTreeMap::new(),
+            input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         };
         let inputs = build_media_tagger_metadata_inputs(
             &step,

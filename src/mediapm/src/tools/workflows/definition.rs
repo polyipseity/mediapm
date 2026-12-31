@@ -48,7 +48,7 @@ impl ToolDefinition {
     /// type exists to remove.
     #[must_use]
     pub(crate) fn runtime(&self) -> ToolRuntime {
-        self.spec.runtime.clone()
+        self.spec.runtime.value().clone()
     }
 
     /// Take the specification.
@@ -61,7 +61,7 @@ impl ToolDefinition {
     #[must_use]
     #[cfg(test)]
     pub(crate) fn into_parts(self) -> (ToolSpec, ToolRuntime) {
-        let runtime = self.spec.runtime.clone();
+        let runtime = self.spec.runtime.value().clone();
         (self.spec, runtime)
     }
 }

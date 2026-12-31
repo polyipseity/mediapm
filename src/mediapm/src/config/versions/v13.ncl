@@ -720,6 +720,9 @@ let migrate_v14_to_v13_fn = fun data =>
   let lifecycle = field_or_v13 "lifecycle" {} runtime in
   let environment = field_or_v13 "environment" {} runtime in
   let cas = field_or_v13 "cas" {} runtime in
+  # Narrow exception (recorded): inject verify_on_read knobs so v14->v13 preserves
+  # historical v13 read-verification behavior; guarded by tests until an
+  # owner-approved contract revision removes it.
   let verification_v13 =
     if std.record.has_field "verify_on_read" cas then
       let folded = verify_on_read_to_list_v13 cas.verify_on_read in

@@ -57,7 +57,10 @@ fn isolated_workspace() -> mediapm_utils::temp::ManagedTempDir {
 fn workspace_managing_one_workflow() -> mediapm_utils::temp::ManagedTempDir {
     let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
     let document = MediaPmDocument {
-        media: BTreeMap::from([("announced-media".to_string(), MediaSourceSpec::default())]),
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+            "announced-media".to_string(),
+            MediaSourceSpec::default(),
+        )])),
         ..MediaPmDocument::default()
     };
     save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)

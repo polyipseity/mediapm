@@ -260,12 +260,12 @@ async fn a_failed_run_leaves_the_previous_seed_in_place() {
 
     let mut broken_step = echo_step("echo@v1", "unreachable");
     broken_step.id = "broken".to_string();
-    broken_step.inputs = BTreeMap::from([(
+    broken_step.inputs = mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
         "text".to_string(),
         mediapm_conductor::InputBinding::from(
             "${step_output[\"missing\"][\"result\"]}".to_string(),
         ),
-    )]);
+    )]));
     tc.write_config(doc_with_workflows(
         tools,
         vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload-a"), broken_step])],
@@ -362,8 +362,9 @@ async fn an_unreferenced_instance_is_recoverable_until_its_ttl_passes() {
         BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
         vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload")])],
     );
-    doc.runtime.conductor.instance_ttl_seconds = mediapm_utils::value::Resolved::Explicit(86_400);
-    doc.runtime.conductor.maintenance_interval_seconds =
+    doc.runtime.value_mut().conductor.instance_ttl_seconds =
+        mediapm_utils::value::Resolved::Explicit(86_400);
+    doc.runtime.value_mut().conductor.maintenance_interval_seconds =
         mediapm_utils::value::Resolved::Explicit(86_400);
     write_conductor_config(dir.path(), doc);
     let paths = RuntimeStoragePaths::new(dir.path());

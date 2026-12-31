@@ -97,12 +97,14 @@ async fn seeded_three_tool_skip_service() -> Result<
     runtime.tools.insert(
         "yt-dlp".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                version: Some("v2024.01.01".to_string()),
-                vcs_hash: None,
-                tag: None,
-            }),
-            dependencies: BTreeMap::from([
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields {
+                    version: Some("v2024.01.01".to_string()),
+                    vcs_hash: None,
+                    tag: None,
+                },
+            )),
+            dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 (
                     "ffmpeg".to_string(),
                     mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
@@ -119,32 +121,32 @@ async fn seeded_three_tool_skip_service() -> Result<
                         tag: None,
                     }),
                 ),
-            ]),
-            recheck_seconds: ToolRecheck::Never,
+            ])),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
     runtime.tools.insert(
         "ffmpeg".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                version: Some("v7.1".to_string()),
-                vcs_hash: None,
-                tag: None,
-            }),
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields { version: Some("v7.1".to_string()), vcs_hash: None, tag: None },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
     runtime.tools.insert(
         "deno".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                version: Some("v1.46.0".to_string()),
-                vcs_hash: None,
-                tag: None,
-            }),
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields {
+                    version: Some("v1.46.0".to_string()),
+                    vcs_hash: None,
+                    tag: None,
+                },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -220,51 +222,51 @@ async fn seeded_three_tool_skip_service() -> Result<
     // Content map values are non-hash placeholders (external_data invariant
     // skips them, and they pass the CAS availability check).
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         format!("yt-dlp@{yt_dlp_hash}"),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "yt-dlp".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map: yt_dlp_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(yt_dlp_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         format!("ffmpeg@{ffmpeg_hash}"),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "ffmpeg".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map: ffmpeg_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(ffmpeg_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         format!("deno@{deno_hash}"),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "deno".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map: deno_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(deno_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );

@@ -1021,11 +1021,11 @@ pub fn merge_step_input_bindings(
     tool_spec: &ToolSpec,
 ) -> BTreeMap<String, String> {
     let mut merged = BTreeMap::new();
-    for key in tool_spec.inputs.keys() {
+    for key in tool_spec.inputs.value().keys() {
         let value = step_inputs
             .get(key)
             .map(input_binding_to_string)
-            .or_else(|| tool_spec.default_inputs.get(key).map(input_binding_to_string))
+            .or_else(|| tool_spec.default_inputs.value().get(key).map(input_binding_to_string))
             .unwrap_or_default();
         merged.insert(key.clone(), value);
     }

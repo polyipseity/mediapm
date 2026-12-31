@@ -2144,24 +2144,6 @@ mod tests {
         let tags_bytes = tags_with_crc(&[("TITLE", "Old")], true, false);
         write_fixture(&path, &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_bytes)));
 
-        let bytes0 = std::fs::read(&path).expect("read");
-        let seg0 = matroska::find_segment(&bytes0).expect("segment");
-        let tags0 =
-            matroska::find_top_level_element(&bytes0, &seg0, matroska::TAGS_ID).expect("tags");
-        let mut cursor = tags0.data_start;
-        while cursor < tags0.data_end {
-            let Some(child) = matroska::read_element_header(&bytes0, cursor, tags0.data_end) else {
-                break;
-            };
-            eprintln!("child id=0x{:X}", child.id);
-            if child.id == matroska::TAG_ID {
-                let st = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes0, &child)
-                    .expect("status");
-                eprintln!("tag crc: present={} valid={}", st.present, st.valid);
-            }
-            cursor = child.data_end;
-        }
-
         let report =
             matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
                 .expect("write");

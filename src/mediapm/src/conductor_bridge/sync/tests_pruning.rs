@@ -46,17 +46,20 @@ async fn reconcile_retain_active_set_uses_conductor_tool_ids() {
     let tool_spec = ToolSpec {
         name: "yt-dlp".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     let mut tools = BTreeMap::new();
     tools.insert(conductor_tool_id, tool_spec);
-    let doc = NickelDocument { tools, ..Default::default() };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..Default::default()
+    };
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let mut state = MediaPmState::default();
     state.managed_tools.push(ToolRegistryEntry {
@@ -72,14 +75,14 @@ async fn reconcile_retain_active_set_uses_conductor_tool_ids() {
 
     let mut desired_tools = BTreeMap::new();
     let req = ToolRequirement {
-        version_spec: mediapm_conductor::tools::provider::ConfigVersionSpec::Exact(
-            VersionSpecFields {
+        version_spec: mediapm_utils::Value::Raw::Stated(
+            mediapm_conductor::tools::provider::ConfigVersionSpec::Exact(VersionSpecFields {
                 version: Some("2024.01.01".to_string()),
                 vcs_hash: None,
                 tag: None,
-            },
+            }),
         ),
-        recheck_seconds: ToolRecheck::Never,
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     desired_tools.insert("yt-dlp".to_string(), serde_json::to_value(req).unwrap());
@@ -125,17 +128,20 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     let tool_spec = ToolSpec {
         name: "media-tagger".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     let mut tools = BTreeMap::new();
     tools.insert("media-tagger@bogus_hash".to_string(), tool_spec);
-    let doc = NickelDocument { tools, ..Default::default() };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..Default::default()
+    };
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     // State with a different canonical_version so the skip path does not
     // fire — forcing a fresh resolve and a new tool_key computation.
@@ -153,7 +159,10 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
 
     // Desired tools with media-tagger.
     let mut desired_tools = BTreeMap::new();
-    let req = ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() };
+    let req = ToolRequirement {
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+        ..Default::default()
+    };
     desired_tools.insert("media-tagger".to_string(), serde_json::to_value(req).unwrap());
 
     let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
@@ -189,6 +198,7 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     let old = doc
         .tools
+        .value()
         .get("media-tagger@bogus_hash")
         .expect("superseded key must be retained (R38/Step 6)");
     // Tool-sync clears superseded prefixed entries and unprefixed same-deployment
@@ -196,7 +206,7 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     // prefixed same-deployment counterpart, so its content map is left for
     // workflow reconciliation (which drops it when no step references it).
     assert!(
-        doc.tools.contains_key("media-tagger@bogus_hash"),
+        doc.tools.value().contains_key("media-tagger@bogus_hash"),
         "superseded legacy key remains resolvable by exact key"
     );
     let _ = old;
@@ -204,16 +214,17 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     // The new key should exist with namespaced id (R38).
     let new_key = doc
         .tools
+        .value()
         .keys()
         .find(|k| {
             k.as_str() == "mediapm.tools.media-tagger"
                 || k.starts_with("mediapm.tools.media-tagger@")
         })
         .expect("namespaced media-tagger key should exist after sync");
-    let new_spec = doc.tools.get(new_key).expect("namespaced media-tagger spec");
+    let new_spec = doc.tools.value().get(new_key).expect("namespaced media-tagger spec");
     assert_eq!(new_spec.name.as_str(), new_key.as_str(), "spec.name must equal key");
     assert!(
-        !new_spec.runtime.content_map.is_empty(),
+        !new_spec.runtime.value().content_map.value().is_empty(),
         "mediapm self-binary builtin is provisioned as a payload tool"
     );
 }
@@ -232,8 +243,8 @@ async fn reconcile_media_tagger_latest(
     desired_tools.insert(
         "media-tagger".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         })
         .unwrap(),
@@ -272,25 +283,26 @@ async fn reconcile_counts_identity_not_generated_doc_presence() {
     let seeded_paths = MediaPmPaths::from_root(seeded_tmp.path());
     let mut stale_content_map = BTreeMap::new();
     stale_content_map.insert("linux/media-tagger".to_string(), "blake3:stale".to_string());
-    let seeded_doc = NickelDocument {
-        tools: BTreeMap::from([(
+    let mut seeded_doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "media-tagger@blake3:stale".to_string(),
             ToolSpec {
                 name: "media-tagger".to_string(),
                 kind: ToolKindSpec::default(),
-                runtime: ToolRuntime {
-                    content_map: stale_content_map,
-                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(stale_content_map),
+                    payload_staging: mediapm_utils::Value::Resolved::Explicit(
                         ConfigPayloadStaging::Copy,
                     ),
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             },
-        )]),
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&seeded_paths, &seeded_doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&seeded_paths, &mut seeded_doc)
+        .expect("pre-save generated doc");
 
     let seeded =
         reconcile_media_tagger_latest(&seeded_paths, &MediaPmState::default(), seeded_cache.path())
@@ -342,25 +354,25 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
     // its own content hash.
     let mut stale_content_map = BTreeMap::new();
     stale_content_map.insert("linux/media-tagger".to_string(), "blake3:stale".to_string());
-    let stale_doc = NickelDocument {
-        tools: BTreeMap::from([(
+    let mut stale_doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "media-tagger@blake3:stale".to_string(),
             ToolSpec {
                 name: "media-tagger".to_string(),
                 kind: ToolKindSpec::default(),
-                runtime: ToolRuntime {
-                    content_map: stale_content_map,
-                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(stale_content_map),
+                    payload_staging: mediapm_utils::Value::Resolved::Explicit(
                         ConfigPayloadStaging::Copy,
                     ),
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             },
-        )]),
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &stale_doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut stale_doc).expect("pre-save generated doc");
 
     // The state half of the seed.
     let mut state = MediaPmState::default();
@@ -407,6 +419,7 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
     let after = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     let stale_spec = after
         .tools
+        .value()
         .get("media-tagger@blake3:stale")
         .expect("superseded key must be retained (R38/Step 6)");
     assert_eq!(stale_spec.name, "media-tagger");
@@ -425,7 +438,7 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
     );
     assert_eq!(active_spec.name, *active_key, "spec.name must equal key");
     assert!(
-        !active_spec.runtime.content_map.is_empty(),
+        !active_spec.runtime.value().content_map.value().is_empty(),
         "mediapm self-binary builtin is provisioned as a payload tool (R43)"
     );
 
@@ -446,20 +459,23 @@ async fn reconcile_drops_manual_entries_from_generated_doc() {
     let mut content_map = BTreeMap::new();
     content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
     let tool_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "user_script".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     let mut tools = BTreeMap::new();
     tools.insert("user_script@somehash".to_string(), tool_spec);
-    let doc = NickelDocument { tools, ..Default::default() };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..Default::default()
+    };
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     // Empty desired_tools — nothing is "used" so every non-managed entry
     // (the manual one) must be dropped on rewrite.
@@ -493,7 +509,7 @@ async fn reconcile_drops_manual_entries_from_generated_doc() {
     // Verify the manual entry is gone after the wholesale rewrite.
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     assert!(
-        !doc.tools.contains_key("user_script@somehash"),
+        !doc.tools.value().contains_key("user_script@somehash"),
         "manual entry must be dropped on generated-doc rewrite",
     );
 }
@@ -513,21 +529,24 @@ async fn regression_a_seeded_entry_no_sync_produces_is_pruned() {
     let paths = MediaPmPaths::from_root(tmp.path());
 
     let seeded_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "legacy-helper".to_string(),
         kind: ToolKindSpec::Executable {
             command: vec!["legacy-helper".to_string()],
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        runtime: ToolRuntime::default(),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("legacy-helper@v1".to_string(), seeded_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "legacy-helper@v1".to_string(),
+            seeded_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let state = MediaPmState::default();
     let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
@@ -557,11 +576,11 @@ async fn regression_a_seeded_entry_no_sync_produces_is_pruned() {
 
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     assert!(
-        !doc.tools.contains_key("legacy-helper@v1"),
+        !doc.tools.value().contains_key("legacy-helper@v1"),
         "an entry no sync produces must not survive the generated-document rewrite"
     );
     assert!(
-        doc.tools.contains_key("echo@v1"),
+        doc.tools.value().contains_key("echo@v1"),
         "the production builtins are still registered, so the prune removed only the seeded entry"
     );
 }
@@ -584,17 +603,20 @@ async fn regression_a_generated_document_naming_an_unregistered_builtin_is_prune
     let paths = MediaPmPaths::from_root(tmp.path());
 
     let seeded_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "ghost".to_string(),
         kind: ToolKindSpec::Builtin { builtin_id: "ghost@v1".to_string() },
-        runtime: ToolRuntime::default(),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("ghost@v1".to_string(), seeded_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "ghost@v1".to_string(),
+            seeded_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let state = MediaPmState::default();
     let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
@@ -624,11 +646,11 @@ async fn regression_a_generated_document_naming_an_unregistered_builtin_is_prune
 
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     assert!(
-        !doc.tools.contains_key("ghost@v1"),
+        !doc.tools.value().contains_key("ghost@v1"),
         "a builtin id no sync produces must not survive the rewrite"
     );
     assert!(
-        doc.tools.contains_key("echo@v1"),
+        doc.tools.value().contains_key("echo@v1"),
         "only the stale entry went: the production builtins are still registered"
     );
 }
@@ -658,9 +680,9 @@ async fn a_sync_writes_the_media_tagger_entry_as_a_payload_tool() {
     assert!(key.starts_with("mediapm.tools.media-tagger@"), "namespaced payload key: {key}");
     assert_eq!(spec.name, *key);
     assert!(
-        !spec.runtime.content_map.is_empty(),
+        !spec.runtime.value().content_map.value().is_empty(),
         "mediapm self-binary tool is provisioned as a payload tool (R43): {:?}",
-        spec.runtime.content_map
+        spec.runtime.value().content_map
     );
 }
 
@@ -692,5 +714,8 @@ async fn a_second_sync_keeps_the_media_tagger_entry() {
     );
     assert!(key.starts_with("mediapm.tools.media-tagger@"), "namespaced payload key: {key}");
     assert_eq!(spec.name, *key);
-    assert!(!spec.runtime.content_map.is_empty(), "payload tool content_map must remain");
+    assert!(
+        !spec.runtime.value().content_map.value().is_empty(),
+        "payload tool content_map must remain"
+    );
 }

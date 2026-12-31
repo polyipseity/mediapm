@@ -207,8 +207,8 @@ fn strict_v2_rejects_empty_env_var_name() {
 #[test]
 fn strict_v2_accepts_valid_minimal_document() {
     let doc = decode_document(r"{ version = 2 }".as_bytes()).expect("minimal v2 doc must decode");
-    assert_eq!(doc.tools.len(), 0);
-    assert_eq!(doc.workflows.len(), 0, "a minimal v2 document declares no workflow");
+    assert_eq!(doc.tools.value().len(), 0);
+    assert_eq!(doc.workflows.value().len(), 0, "a minimal v2 document declares no workflow");
 }
 
 /// S-A8: the v1→v2 migration output satisfies the tightened v2 envelope.
@@ -216,10 +216,10 @@ fn strict_v2_accepts_valid_minimal_document() {
 fn parity_v1_to_v2_migration_output_passes_tightened_envelope() {
     let doc = decode_document(REALISTIC_V1_DOC.as_bytes())
         .expect("realistic v1 doc must migrate and satisfy tightened v2 envelope");
-    assert!(doc.tools.contains_key("ffmpeg"), "ffmpeg tool migrated");
-    assert!(doc.tools.contains_key("echo"), "echo tool migrated");
-    assert_eq!(doc.workflows.len(), 1, "workflow array migrated");
-    let ffmpeg = &doc.tools["ffmpeg"];
+    assert!(doc.tools.value().contains_key("ffmpeg"), "ffmpeg tool migrated");
+    assert!(doc.tools.value().contains_key("echo"), "echo tool migrated");
+    assert_eq!(doc.workflows.value().len(), 1, "workflow array migrated");
+    let ffmpeg = &doc.tools.value()["ffmpeg"];
     let ToolKindSpec::Executable { env_vars, .. } = &ffmpeg.kind else {
         panic!("ffmpeg migrates as an executable tool");
     };
@@ -229,7 +229,7 @@ fn parity_v1_to_v2_migration_output_passes_tightened_envelope() {
         "tool_configs env_vars must migrate into the tool's own env_vars as values",
     );
     assert!(
-        ffmpeg.runtime.inherited_env_vars.iter().all(|name| name != "FFMPEG_HOME"),
+        ffmpeg.runtime.value().inherited_env_vars.value().iter().all(|name| name != "FFMPEG_HOME"),
         "the up-hop must not synthesise a host-inherited name from a value it carries",
     );
 }
@@ -249,7 +249,7 @@ fn parity_v1_to_v2_migration_output_passes_tightened_envelope() {
 fn parity_a_tool_config_env_value_survives_a_v1_round_trip() {
     let document =
         decode_document(REALISTIC_V1_DOC.as_bytes()).expect("realistic v1 doc must migrate");
-    let ToolKindSpec::Executable { env_vars, .. } = &document.tools["ffmpeg"].kind else {
+    let ToolKindSpec::Executable { env_vars, .. } = &document.tools.value()["ffmpeg"].kind else {
         panic!("ffmpeg migrates as an executable tool");
     };
     assert_eq!(
@@ -274,7 +274,7 @@ fn parity_a_tool_config_env_value_survives_a_v1_round_trip() {
     let source = mediapm_utils::nickel::render_document_as_nickel(&down, "v1 document")
         .expect("the returned v1 document must render as source");
     let again = decode_document(&source).expect("the returned v1 document must migrate again");
-    let ToolKindSpec::Executable { env_vars, .. } = &again.tools["ffmpeg"].kind else {
+    let ToolKindSpec::Executable { env_vars, .. } = &again.tools.value()["ffmpeg"].kind else {
         panic!("ffmpeg migrates as an executable tool");
     };
     assert_eq!(
@@ -504,12 +504,12 @@ fn regression_a_builtin_tool_config_entry_without_env_vars_still_loads() {
     let doc = decode_document(V1_DOC_WITH_BUILTIN_TOOL_CONFIG_NO_ENV.as_bytes())
         .expect("a builtin tool_configs entry without env_vars must load");
     assert_eq!(
-        doc.tools["echo"].kind,
+        doc.tools.value()["echo"].kind,
         ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
         "the builtin must decode as the builtin the document declared"
     );
     assert_eq!(
-        *doc.tools["echo"].runtime.max_retries.value(),
+        *doc.tools.value()["echo"].runtime.value().max_retries.value(),
         3,
         "the entry's non-environment content must survive the migration"
     );
@@ -572,7 +572,7 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
     let doc = decode_document(V1_DOC_WITH_BUILTIN_EMPTY_TOOLS_ENV.as_bytes())
         .expect("an empty tools-side env_vars map must load");
     assert_eq!(
-        doc.tools["echo"].kind,
+        doc.tools.value()["echo"].kind,
         ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
         "the builtin must decode as the builtin the document declared"
     );
@@ -735,12 +735,8 @@ fn regression_a_payload_carrying_tool_needs_no_recorded_root() {
         let doc = decode_document(document.as_bytes())
             .expect("a strategy that reads the payload derives its directory");
         assert_eq!(
-            doc.tools["t"].runtime.payload_staging.value().resolve(
-                *doc.runtime
-                    .conductor
-                    .provisioned_tools
-                    .payload_staging_strategy
-                    .value(),
+            doc.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+                *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
             ),
             if strategy == "in_place" { PayloadStaging::InPlace } else { PayloadStaging::HardLink },
             "the strategy the document names still applies",
@@ -760,9 +756,9 @@ fn regression_a_payload_carrying_tool_needs_no_recorded_root() {
 fn regression_a_copy_staged_tool_needs_no_payload_root() {
     let doc = decode_document(COPY_WITHOUT_ROOT_DOC.as_bytes())
         .expect("a copy-staged tool needs no payload root");
-    let runtime = &doc.tools["t"].runtime;
+    let runtime = &doc.tools.value()["t"].runtime;
     assert_eq!(
-        runtime.payload_staging,
+        runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy)
     );
 }
@@ -772,9 +768,9 @@ fn regression_a_copy_staged_tool_needs_no_payload_root() {
 fn regression_a_v2_document_migrates_to_copy() {
     let doc = decode_document(V2_DOC_WITH_PAYLOAD.as_bytes())
         .expect("a v2 document with a payload must migrate");
-    let runtime = &doc.tools["t"].runtime;
+    let runtime = &doc.tools.value()["t"].runtime;
     assert_eq!(
-        *runtime.payload_staging.value(),
+        *runtime.value().payload_staging.value(),
         ConfigPayloadStaging::Copy,
         "a v2 document copies its payload, so the migration records that strategy"
     );
@@ -799,9 +795,9 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
         },
     }"#;
     let doc = decode_document(source.as_bytes()).expect("hard-link document must decode");
-    let runtime = &doc.tools["t"].runtime;
+    let runtime = &doc.tools.value()["t"].runtime;
     assert_eq!(
-        runtime.payload_staging,
+        runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::HardLink)
     );
 
@@ -818,9 +814,9 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
     );
     assert!(!text.contains("payload_root"), "the migration drops the recorded root: {text}");
     let second = decode_document(&first).expect("decode the encoded document");
-    let reread = &second.tools["t"].runtime;
+    let reread = &second.tools.value()["t"].runtime;
     assert_eq!(
-        reread.payload_staging,
+        reread.value().payload_staging,
         mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::HardLink),
         "the encoded document has to read back as the strategy it was encoded from"
     );
@@ -850,7 +846,7 @@ fn regression_a_v7_payload_root_is_dropped_on_migration_to_v8() {
     }"#;
     let doc = decode_document(source.as_bytes()).expect("a v7 document migrates");
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging,
+        doc.tools.value()["t"].runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::HardLink)
     );
 
@@ -1027,21 +1023,20 @@ fn regression_a_document_naming_no_staging_decision_decodes_as_inheriting_in_pla
         },
     }"#;
     let doc = decode_document(source.as_bytes()).expect("a document staging nothing must decode");
-    let runtime = &doc.tools["t"].runtime;
+    let runtime = &doc.tools.value()["t"].runtime;
     assert_eq!(
-        runtime.payload_staging,
+        runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Default(ConfigPayloadStaging::Inherit)
     );
     assert_eq!(
-        *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
         PayloadStaging::InPlace,
         "a document naming no default stages in place",
     );
     assert_eq!(
-        runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::InPlace,
         "a tool that names nothing stages the way an absent default stages",
     );
@@ -1063,20 +1058,18 @@ fn parity_the_document_level_staging_default_round_trips() {
     }"#;
     let doc = decode_document(source.as_bytes()).expect("a document-level default must decode");
     assert_eq!(
-        *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
         PayloadStaging::HardLink
     );
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging,
+        doc.tools.value()["t"].runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Default(ConfigPayloadStaging::Inherit),
         "the tool names no strategy of its own, so it inherits",
     );
     assert_eq!(
-        doc.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::HardLink,
         "the strategy that applies is the document's",
     );
@@ -1094,16 +1087,14 @@ fn parity_the_document_level_staging_default_round_trips() {
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        *reread.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
         PayloadStaging::HardLink,
         "the encoded document has to read back as the default it was encoded from",
     );
     assert_eq!(
-        reread.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*reread.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        reread.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::HardLink,
         "the encoded document has to read back as the strategy that applied",
     );
@@ -1131,20 +1122,16 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
     }"#;
     let doc = decode_document(with_default.as_bytes()).expect("a document default must decode");
     assert_eq!(
-        doc.tools["inherits"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["inherits"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::HardLink,
         "a tool that names no strategy takes the document default"
     );
     assert_eq!(
-        doc.tools["overrides"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["overrides"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::Copy,
         "a tool that names a strategy keeps it against the default"
     );
@@ -1158,11 +1145,9 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
     let doc = decode_document(without_default.as_bytes())
         .expect("a document naming no default must decode");
     assert_eq!(
-        doc.tools["inherits"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["inherits"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::InPlace,
         "a document that names neither stages in place"
     );
@@ -1234,11 +1219,9 @@ fn regression_an_inherited_in_place_tool_derives_its_payload_directory() {
     )
     .expect("an inherited in-place tool derives its payload directory");
     assert_eq!(
-        doc.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::InPlace,
     );
 }
@@ -1263,11 +1246,9 @@ fn regression_a_tool_inheriting_copy_needs_no_payload_root() {
     )
     .expect("a tool inheriting copy needs no payload root");
     assert_eq!(
-        doc.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        doc.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::Copy,
         "the strategy that applies is the document's, which needs no root"
     );
@@ -1310,16 +1291,14 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*reread.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        reread.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::HardLink,
         "the strategy that applies survives the omission"
     );
     assert_eq!(
-        reread.tools["t"].runtime.payload_staging,
+        reread.tools.value()["t"].runtime.value().payload_staging,
         mediapm_utils::value::Resolved::Default(ConfigPayloadStaging::Inherit),
         "the tool reads back as inheriting, because the default gives it the same strategy"
     );
@@ -1357,11 +1336,9 @@ fn regression_a_generated_document_without_any_staging_decision_encodes_no_stagi
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.tools["t"]
-            .runtime
-            .payload_staging
-            .value()
-            .resolve(*reread.runtime.conductor.provisioned_tools.payload_staging_strategy.value(),),
+        reread.tools.value()["t"].runtime.value().payload_staging.value().resolve(
+            *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        ),
         PayloadStaging::InPlace,
         "the strategy that applies is the one the document staged by"
     );
@@ -1425,25 +1402,27 @@ fn parity_a_v4_document_migrates_down_to_v1_for_the_version_locked_validator() {
 #[test]
 fn regression_encoding_a_tool_that_stages_in_place_writes_no_root() {
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         "t".to_string(),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::value::Resolved::Explicit(None),
             name: "t".to_string(),
             kind: ToolKindSpec::Executable {
                 command: vec!["true".to_string()],
                 env_vars: std::collections::BTreeMap::new(),
                 success_codes: vec![0],
             },
-            runtime: ToolRuntime {
+            runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
                 // An inline value, not a hash, so the external-data invariant is
                 // satisfied and the staging rule is the one that fires.
-                content_map: std::collections::BTreeMap::from([(
-                    "tool".to_string(),
-                    "inline description".to_string(),
-                )]),
+                content_map: mediapm_utils::value::Resolved::Explicit(
+                    std::collections::BTreeMap::from([(
+                        "tool".to_string(),
+                        "inline description".to_string(),
+                    )]),
+                ),
                 ..ToolRuntime::default()
-            },
+            }),
             ..ToolSpec::default()
         },
     );
@@ -1788,7 +1767,7 @@ fn strict_v12_verify_on_read_object_round_trips() {
         },
     }";
     let decoded = decode_document(source.as_bytes()).expect("v12 document must decode");
-    let strategies = decoded.runtime.to_verify_strategies();
+    let strategies = decoded.runtime.value().to_verify_strategies();
     assert_eq!(
         strategies,
         vec![
@@ -1803,7 +1782,7 @@ fn strict_v12_verify_on_read_object_round_trips() {
 
     let encoded = encode_document(decoded).expect("document must encode");
     let again = decode_document(&encoded).expect("encoded document must decode");
-    assert_eq!(again.runtime.to_verify_strategies(), strategies);
+    assert_eq!(again.runtime.value().to_verify_strategies(), strategies);
 }
 
 /// An unknown strategy name is refused by the v12 contract rather than being
@@ -1875,6 +1854,7 @@ fn strict_v12_runtime_groups_carry_their_values() {
     let runtime = &decoded.runtime;
     assert!(
         runtime
+            .value()
             .conductor
             .environment
             .platform_inherited_env_vars
@@ -1884,44 +1864,47 @@ fn strict_v12_runtime_groups_carry_their_values() {
         "the environment group keeps its platform list"
     );
     assert_eq!(
-        *runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
+        *runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
         PayloadStaging::HardLink
     );
     assert_eq!(
-        *runtime.paths.conductor_step_outputs_dir.value(),
+        *runtime.value().paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from("custom/outputs")
     );
     assert_eq!(
-        runtime.conductor.instance_ttl_seconds,
+        runtime.value().conductor.instance_ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(17)
     );
     assert_eq!(
-        runtime.conductor.maintenance_interval_seconds,
+        runtime.value().conductor.maintenance_interval_seconds,
         mediapm_utils::value::Resolved::Explicit(18)
     );
     assert_eq!(
-        runtime.cas.maintenance_interval_seconds,
+        runtime.value().cas.maintenance_interval_seconds,
         mediapm_utils::value::Resolved::Explicit(19)
     );
     assert_eq!(
-        runtime.conductor.provisioned_tools.ttl_seconds,
+        runtime.value().conductor.provisioned_tools.ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(20)
     );
     assert_eq!(
-        runtime.cas.reconstructed_cache_ttl_seconds,
+        runtime.value().cas.reconstructed_cache_ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(21)
     );
-    assert!(runtime.to_verify_strategies().is_empty(), "false disables every verify strategy");
     assert!(
-        !*runtime.conductor.step_outputs.enabled.value(),
+        runtime.value().to_verify_strategies().is_empty(),
+        "false disables every verify strategy"
+    );
+    assert!(
+        !*runtime.value().conductor.step_outputs.enabled.value(),
         "the renamed policy keeps its fields"
     );
     assert_eq!(
-        runtime.conductor.step_outputs.retention_seconds,
+        runtime.value().conductor.step_outputs.retention_seconds,
         mediapm_utils::value::Resolved::Explicit(None)
     );
     assert!(
-        !*runtime.conductor.instance_key_secret.use_secret.value(),
+        !*runtime.value().conductor.instance_key_secret.use_secret.value(),
         "the secret policy is unchanged"
     );
 }
@@ -2013,7 +1996,7 @@ fn strict_platform_env_rejects_empty_env_name() {
 fn regression_valid_conductor_docs_still_round_trip() {
     let minimal =
         decode_document(r"{ version = 2 }".as_bytes()).expect("minimal v2 doc must still decode");
-    assert!(minimal.tools.is_empty() && minimal.workflows.is_empty());
+    assert!(minimal.tools.value().is_empty() && minimal.workflows.value().is_empty());
 
     // S-D3: a runtime record with platform-inherited env vars must still
     // decode through the typed `PlatformInheritedEnvVars` representation.
@@ -2027,7 +2010,14 @@ fn regression_valid_conductor_docs_still_round_trip() {
     )
     .expect("platform-runtime doc must still decode");
     assert_eq!(
-        platform_doc.runtime.conductor.environment.platform_inherited_env_vars.value().macos,
+        platform_doc
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .macos,
         vec!["PATH".to_string()],
         "platform env vars preserved"
     );
@@ -2123,6 +2113,6 @@ fn strict_step_runtime_overrides_retries_only() {
 fn strict_zero_retries_is_accepted_and_means_one_attempt() {
     let doc = with_step_runtime(r"runtime = { max_retries = 0 }");
     let decoded = decode_document(doc.as_bytes()).expect("0 retries is legal");
-    let step = &decoded.workflows[0].steps[0];
-    assert_eq!(step.runtime.as_ref().and_then(|r| r.max_retries), Some(0));
+    let step = &decoded.workflows.value()[0].steps.value()[0];
+    assert_eq!(step.runtime.value().as_ref().and_then(|r| *r.max_retries.value()), Some(0));
 }

@@ -231,13 +231,13 @@ pub(super) async fn resolve_identity(
 }
 
 fn identifiers_all_none(identifiers: &MediaIdentifiers) -> bool {
-    identifiers.musicbrainz_recording_id.is_none()
-        && identifiers.musicbrainz_release_id.is_none()
-        && identifiers.musicbrainz_release_group_id.is_none()
-        && identifiers.musicbrainz_track_id.is_none()
-        && identifiers.isrc.is_none()
-        && identifiers.discid.is_none()
-        && identifiers.iswc.is_none()
+    identifiers.musicbrainz_recording_id_effective().is_none()
+        && identifiers.musicbrainz_release_id_effective().is_none()
+        && identifiers.musicbrainz_release_group_id_effective().is_none()
+        && identifiers.musicbrainz_track_id_effective().is_none()
+        && identifiers.isrc_effective().is_none()
+        && identifiers.discid_effective().is_none()
+        && identifiers.iswc_effective().is_none()
 }
 
 #[derive(Debug, Default)]
@@ -287,18 +287,23 @@ fn set_field(
 }
 
 fn apply_explicit_identifiers(identifiers: &MediaIdentifiers, state: &mut ResolutionState) {
-    if let Some(mbid) = identifiers.musicbrainz_track_id.as_explicit() {
+    if let Some(mbid) = identifiers.musicbrainz_track_id.as_stated().and_then(|v| v.as_explicit()) {
         state.track_mbid = Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Track));
     }
-    if let Some(mbid) = identifiers.musicbrainz_recording_id.as_explicit() {
+    if let Some(mbid) =
+        identifiers.musicbrainz_recording_id.as_stated().and_then(|v| v.as_explicit())
+    {
         state.recording_mbid =
             Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Recording));
     }
-    if let Some(mbid) = identifiers.musicbrainz_release_id.as_explicit() {
+    if let Some(mbid) = identifiers.musicbrainz_release_id.as_stated().and_then(|v| v.as_explicit())
+    {
         state.release_mbid =
             Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Release));
     }
-    if let Some(mbid) = identifiers.musicbrainz_release_group_id.as_explicit() {
+    if let Some(mbid) =
+        identifiers.musicbrainz_release_group_id.as_stated().and_then(|v| v.as_explicit())
+    {
         state.release_group_mbid =
             Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::ReleaseGroup));
     }
@@ -307,11 +312,14 @@ fn apply_explicit_identifiers(identifiers: &MediaIdentifiers, state: &mut Resolu
 /// Returns true when AcoustID should run (D14): at least one Required field
 /// remains unresolved after non-AcoustID rungs. Infer/Never do not trigger it.
 fn acoustid_needed(identifiers: &MediaIdentifiers, state: &ResolutionState) -> bool {
-    (identifiers.musicbrainz_recording_id.is_required() && state.recording_mbid.is_none())
-        || (identifiers.musicbrainz_release_id.is_required() && state.release_mbid.is_none())
-        || (identifiers.musicbrainz_release_group_id.is_required()
+    (identifiers.musicbrainz_recording_id_effective().is_required()
+        && state.recording_mbid.is_none())
+        || (identifiers.musicbrainz_release_id_effective().is_required()
+            && state.release_mbid.is_none())
+        || (identifiers.musicbrainz_release_group_id_effective().is_required()
             && state.release_group_mbid.is_none())
-        || (identifiers.musicbrainz_track_id.is_required() && state.track_mbid.is_none())
+        || (identifiers.musicbrainz_track_id_effective().is_required()
+            && state.track_mbid.is_none())
 }
 
 async fn apply_acoustid(
@@ -324,13 +332,13 @@ async fn apply_acoustid(
     // even though `LadderLevel` ranks AcoustId highest, and explicit intent
     // always wins. AcoustID only fills fields that are still unresolved, so a
     // disagreeing hint is dropped instead of raised as a conflict.
-    if !identifiers.musicbrainz_recording_id.is_none()
+    if !identifiers.musicbrainz_recording_id_effective().is_none()
         && state.recording_mbid.is_none()
         && let Some(recording_mbid) = hint.recording_mbid
     {
         set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::AcoustId, "recording")?;
     }
-    if !identifiers.musicbrainz_release_id.is_none()
+    if !identifiers.musicbrainz_release_id_effective().is_none()
         && state.release_mbid.is_none()
         && let Some(release_mbid) = hint.release_mbid
     {
@@ -350,7 +358,8 @@ fn fail_unresolved_required_after_acoustid(
     // after this check; but release_group/track may be resolvable from
     // already-known release/recording MBIDs. Only fail here when the MBID is
     // still unknown and no later rung can produce it.
-    if identifiers.musicbrainz_release_group_id.is_required() && state.release_group_mbid.is_none()
+    if identifiers.musicbrainz_release_group_id_effective().is_required()
+        && state.release_group_mbid.is_none()
     {
         // release_group can be derived during hydration if release becomes known.
         // Defer only if release is already known or will be fetched.
@@ -361,7 +370,7 @@ fn fail_unresolved_required_after_acoustid(
             );
         }
     }
-    if identifiers.musicbrainz_track_id.is_required() && state.track_mbid.is_none() {
+    if identifiers.musicbrainz_track_id_effective().is_required() && state.track_mbid.is_none() {
         // track can be derived from release+recording during slot resolution.
         let resolvable_later = state.release_mbid.is_some()
             || state.release.is_some()
@@ -373,12 +382,15 @@ fn fail_unresolved_required_after_acoustid(
         }
     }
     // recording/release also must be named if still missing after acoustid.
-    if identifiers.musicbrainz_recording_id.is_required() && state.recording_mbid.is_none() {
+    if identifiers.musicbrainz_recording_id_effective().is_required()
+        && state.recording_mbid.is_none()
+    {
         bail!(
             "required identifier 'musicbrainz_recording_id' could not be resolved after AcoustID"
         );
     }
-    if identifiers.musicbrainz_release_id.is_required() && state.release_mbid.is_none() {
+    if identifiers.musicbrainz_release_id_effective().is_required() && state.release_mbid.is_none()
+    {
         bail!("required identifier 'musicbrainz_release_id' could not be resolved after AcoustID");
     }
     Ok(())
@@ -388,16 +400,16 @@ fn fail_unresolved_required_after_hydration(
     identifiers: &MediaIdentifiers,
     state: &ResolutionState,
 ) -> anyhow::Result<()> {
-    if identifiers.musicbrainz_release_group_id.is_required()
+    if identifiers.musicbrainz_release_group_id_effective().is_required()
         && state.release_group.is_none()
         && state.release_group_mbid.is_none()
     {
         bail!("required identifier 'musicbrainz_release_group_id' could not be resolved");
     }
-    if identifiers.musicbrainz_track_id.is_required() && state.track.is_none() {
+    if identifiers.musicbrainz_track_id_effective().is_required() && state.track.is_none() {
         bail!("required identifier 'musicbrainz_track_id' could not be resolved");
     }
-    if identifiers.musicbrainz_release_id.is_required()
+    if identifiers.musicbrainz_release_id_effective().is_required()
         && state.release.is_none()
         && state.release_mbid.is_none()
     {
@@ -413,7 +425,7 @@ async fn apply_discid(
     state: &mut ResolutionState,
     diagnostics: &mut Vec<ResolutionDiagnostic>,
 ) -> anyhow::Result<()> {
-    let Some(discid) = identifiers.discid.as_explicit() else {
+    let Some(discid) = identifiers.discid.as_stated().and_then(|v| v.as_explicit()) else {
         return Ok(());
     };
     let releases = fetch
@@ -421,10 +433,10 @@ async fn apply_discid(
         .await
         .with_context(|| format!("looking up discid '{}'", discid.as_str()))?;
     let release = select_discid_release(&releases, media_facts, discid.as_str(), diagnostics)?;
-    if !identifiers.musicbrainz_release_id.is_none() {
+    if !identifiers.musicbrainz_release_id_effective().is_none() {
         set_field(&mut state.release_mbid, release.id.clone(), LadderLevel::DiscId, "release")?;
     }
-    if !identifiers.musicbrainz_release_group_id.is_none()
+    if !identifiers.musicbrainz_release_group_id_effective().is_none()
         && let Some(rg) = release.release_group.as_ref()
     {
         set_field(
@@ -434,7 +446,7 @@ async fn apply_discid(
             "release_group",
         )?;
     }
-    if !identifiers.musicbrainz_recording_id.is_none()
+    if !identifiers.musicbrainz_recording_id_effective().is_none()
         && state.recording_mbid.is_none()
         && let Some(recording_mbid) = infer_recording_mbid_from_release(
             &release,
@@ -562,7 +574,7 @@ async fn apply_isrc(
     state: &mut ResolutionState,
     diagnostics: &mut Vec<ResolutionDiagnostic>,
 ) -> anyhow::Result<()> {
-    let Some(isrc) = identifiers.isrc.as_explicit() else {
+    let Some(isrc) = identifiers.isrc.as_stated().and_then(|v| v.as_explicit()) else {
         return Ok(());
     };
     let recordings = fetch
@@ -576,7 +588,7 @@ async fn apply_isrc(
         "isrc",
         isrc.as_str(),
     )?;
-    if !identifiers.musicbrainz_recording_id.is_none() {
+    if !identifiers.musicbrainz_recording_id_effective().is_none() {
         set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Isrc, "recording")?;
     }
     // Do not store the lookup candidate directly: ISRC lookup responses can be
@@ -592,7 +604,7 @@ async fn apply_iswc(
     state: &mut ResolutionState,
     diagnostics: &mut Vec<ResolutionDiagnostic>,
 ) -> anyhow::Result<()> {
-    let Some(iswc) = identifiers.iswc.as_explicit() else {
+    let Some(iswc) = identifiers.iswc.as_stated().and_then(|v| v.as_explicit()) else {
         return Ok(());
     };
     let recordings = fetch
@@ -606,7 +618,7 @@ async fn apply_iswc(
         "iswc",
         iswc.as_str(),
     )?;
-    if !identifiers.musicbrainz_recording_id.is_none() {
+    if !identifiers.musicbrainz_recording_id_effective().is_none() {
         set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Iswc, "recording")?;
     }
     // Do not store the lookup candidate directly: ISWC lookup responses can be
@@ -748,7 +760,7 @@ async fn hydrate_release(
         .context("recording must be hydrated before release selection")?
         .clone();
 
-    if identifiers.musicbrainz_release_id.is_none() {
+    if identifiers.musicbrainz_release_id_effective().is_none() {
         return Ok(());
     }
 
@@ -817,7 +829,7 @@ async fn hydrate_release(
 }
 
 fn hinted_release_mbid(identifiers: &MediaIdentifiers, state: &ResolutionState) -> Option<String> {
-    if identifiers.musicbrainz_release_id.is_explicit() {
+    if identifiers.explicit_musicbrainz_release_id().is_some() {
         return state.release_mbid.as_ref().map(|s| s.value.clone());
     }
     state
@@ -1465,10 +1477,8 @@ fn resolve_track_slot(
         return;
     };
 
-    let explicit_track = identifiers
-        .musicbrainz_track_id
-        .as_explicit()
-        .map(crate::config::source_types::Mbid::as_str);
+    let explicit_track =
+        identifiers.explicit_musicbrainz_track_id().map(crate::config::source_types::Mbid::as_str);
     if let Some(track_mbid) = explicit_track {
         if let Some(track) = find_track_by_track_mbid(release, track_mbid) {
             if let Some(track_recording) = track.recording_mbid.as_deref()
@@ -1964,7 +1974,9 @@ mod tests {
             .with_release_group(release_group(&rg_id, "RG"));
 
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(&rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(&rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2038,8 +2050,12 @@ mod tests {
         let rec = recording(&rec_id, "Recording");
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(&rec_id)),
-            musicbrainz_release_id: ReleaseChoice::Explicit(mbid(&rel_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(&rec_id)),
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(ReleaseChoice::Explicit(
+                mbid(&rel_id),
+            )),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2054,13 +2070,13 @@ mod tests {
     #[tokio::test]
     async fn all_identifiers_none_is_refused() {
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
-            musicbrainz_release_id: IdentifierIntent::None,
-            musicbrainz_release_group_id: IdentifierIntent::None,
-            musicbrainz_track_id: IdentifierIntent::None,
-            isrc: IdentifierIntent::None,
-            discid: IdentifierIntent::None,
-            iswc: IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
         };
         let fetch = FakeFetch::default();
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2084,8 +2100,8 @@ mod tests {
         // chosen deterministically is lowest MBID => rec_a
         fetch = fetch.with_recording(recording_with_releases(rec_a, "A", vec![]));
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
-            isrc: IdentifierIntent::Explicit(isrc),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(isrc)),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2123,7 +2139,9 @@ mod tests {
             .with_release(late_official)
             .with_release(early_official);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(&rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(&rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2158,8 +2176,12 @@ mod tests {
         let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
-            musicbrainz_track_id: IdentifierIntent::Explicit(mbid(track_b)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                mbid(track_b),
+            )),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2197,7 +2219,9 @@ mod tests {
         let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2241,7 +2265,9 @@ mod tests {
         let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2276,7 +2302,9 @@ mod tests {
         let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2322,7 +2350,9 @@ mod tests {
             Case {
                 name: "explicit recording_id",
                 identifiers: MediaIdentifiers {
-                    musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(mbid(rec_id)),
+                    ),
                     ..MediaIdentifiers::default()
                 },
                 fetch: FakeFetch::default()
@@ -2345,10 +2375,12 @@ mod tests {
             Case {
                 name: "discid",
                 identifiers: MediaIdentifiers {
-                    discid: IdentifierIntent::Explicit(
+                    discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                         DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+                    )),
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(mbid(rec_id)),
                     ),
-                    musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
                     ..MediaIdentifiers::default()
                 },
                 fetch: FakeFetch::default()
@@ -2360,10 +2392,14 @@ mod tests {
             Case {
                 name: "isrc sparse lookup hydrates full recording",
                 identifiers: MediaIdentifiers {
-                    isrc: IdentifierIntent::Explicit(Isrc::parse("USRB10603629").expect("isrc")),
+                    isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                        Isrc::parse("USRB10603629").expect("isrc"),
+                    )),
                     // Recording is infer (not required) so AcoustID is not attempted;
                     // the test exercises the ISRC rung.
-                    musicbrainz_recording_id: IdentifierIntent::Infer,
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Infer,
+                    ),
                     ..MediaIdentifiers::default()
                 },
                 fetch: FakeFetch::default()
@@ -2375,10 +2411,14 @@ mod tests {
             Case {
                 name: "iswc sparse lookup hydrates full recording",
                 identifiers: MediaIdentifiers {
-                    iswc: IdentifierIntent::Explicit(Iswc::parse("T-034.524.680-1").expect("iswc")),
+                    iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                        Iswc::parse("T-034.524.680-1").expect("iswc"),
+                    )),
                     // Recording is infer (not required) so AcoustID is not attempted;
                     // the test exercises the ISWC rung.
-                    musicbrainz_recording_id: IdentifierIntent::Infer,
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Infer,
+                    ),
                     ..MediaIdentifiers::default()
                 },
                 fetch: FakeFetch::default()
@@ -2425,10 +2465,12 @@ mod tests {
             .with_release(rel)
             .with_release_group(release_group(rg_id, "RG"));
         let identifiers = MediaIdentifiers {
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRB10603629").expect("isrc")),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRB10603629").expect("isrc"),
+            )),
             // Recording is infer (not required) so AcoustID is not attempted;
             // the test exercises the ISRC rung.
-            musicbrainz_recording_id: IdentifierIntent::Infer,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2455,10 +2497,12 @@ mod tests {
             .with_recording(rec)
             .with_release(late.clone());
         let identifiers = MediaIdentifiers {
-            discid: IdentifierIntent::Explicit(
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            )),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
             ),
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2487,11 +2531,15 @@ mod tests {
             .with_recording(rec)
             .with_release_group(release_group(rg_explicit, "RG explicit"));
         let identifiers = MediaIdentifiers {
-            discid: IdentifierIntent::Explicit(
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            )),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_id)),
             ),
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_id)),
-            musicbrainz_release_group_id: IdentifierIntent::Explicit(mbid(rg_explicit)),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rg_explicit)),
+            ),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2538,10 +2586,12 @@ mod tests {
             .with_release_group(release_group(rg_a, "RG A"));
 
         let identifiers = MediaIdentifiers {
-            discid: IdentifierIntent::Explicit(
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            )),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_a)),
             ),
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_a)),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2591,10 +2641,12 @@ mod tests {
             .with_release_group(release_group(rg_short, "RG short"));
 
         let identifiers = MediaIdentifiers {
-            discid: IdentifierIntent::Explicit(
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+            )),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_a)),
             ),
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_a)),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2629,10 +2681,10 @@ mod tests {
             .with_release(rel)
             .with_release_group(release_group(rg_id, "RG"));
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
-            discid: IdentifierIntent::Explicit(
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
-            ),
+            )),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2661,9 +2713,11 @@ mod tests {
             .with_release(rel)
             .with_release_group(release_group(rg_id, "RG"));
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
-            musicbrainz_release_id: IdentifierIntent::Required,
-            discid: IdentifierIntent::Explicit(DiscId::parse(discid).expect("discid")),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                DiscId::parse(discid).expect("discid"),
+            )),
             ..MediaIdentifiers::default()
         };
 
@@ -2686,7 +2740,9 @@ mod tests {
             release_mbid: Some(rel_hint.clone()),
         });
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(&rec_id)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(&rec_id)),
+            ),
             ..MediaIdentifiers::default()
         };
         let mut state = ResolutionState::default();
@@ -2714,7 +2770,7 @@ mod tests {
         let fetch = FakeFetch::default()
             .with_acoustid(AcoustIdHint { recording_mbid: Some(rec_hint), release_mbid: None });
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
             ..MediaIdentifiers::default()
         };
         let mut state = ResolutionState {
@@ -2758,9 +2814,13 @@ mod tests {
             .with_release_group(release_group(rg_id, "RG"));
 
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
-            iswc: IdentifierIntent::Explicit(Iswc::parse("T-034.524.680-1").expect("iswc")),
-            musicbrainz_release_id: ReleaseChoice::Explicit(mbid(rel_chosen)),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Iswc::parse("T-034.524.680-1").expect("iswc"),
+            )),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(ReleaseChoice::Explicit(
+                mbid(rel_chosen),
+            )),
             ..MediaIdentifiers::default()
         };
         let resolution =
@@ -2804,13 +2864,13 @@ mod tests {
     #[tokio::test]
     async fn none_everywhere_resolves_without_musicbrainz_and_without_acoustid_key() {
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
-            musicbrainz_release_id: IdentifierIntent::None,
-            musicbrainz_release_group_id: IdentifierIntent::None,
-            musicbrainz_track_id: IdentifierIntent::None,
-            isrc: IdentifierIntent::None,
-            discid: IdentifierIntent::None,
-            iswc: IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
         };
         let fetch = FakeFetch::default();
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2825,13 +2885,15 @@ mod tests {
     #[tokio::test]
     async fn infer_everywhere_never_calls_acoustid_seam() {
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Infer,
-            musicbrainz_release_id: IdentifierIntent::Infer,
-            musicbrainz_release_group_id: IdentifierIntent::Infer,
-            musicbrainz_track_id: IdentifierIntent::Infer,
-            isrc: IdentifierIntent::None,
-            discid: IdentifierIntent::None,
-            iswc: IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Infer,
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
         };
         let fetch = FakeFetch::default(); // no acoustid seeded
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2857,8 +2919,10 @@ mod tests {
             },
         );
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Required,
-            musicbrainz_release_group_id: IdentifierIntent::Required,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Required,
+            ),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
@@ -2896,8 +2960,10 @@ mod tests {
             .with_isrc(isrc.as_str(), vec![recording(rec_a, "A")])
             .with_recording(recording_with_releases(rec_b, "B", vec![]));
         let identifiers = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_b)),
-            isrc: IdentifierIntent::Explicit(isrc),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(mbid(rec_b)),
+            ),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(isrc)),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)

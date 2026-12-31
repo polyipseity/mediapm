@@ -220,6 +220,7 @@ async fn persist_boot_verifier<C: CasApi>(
     path: &std::path::Path,
     cas: &C,
     verifier: Option<KeyedHash>,
+    conductor_schemas_dir: &std::path::Path,
 ) -> Result<(), MediaPmError> {
     let mut state = match std::fs::read(path) {
         Ok(bytes) => {
@@ -235,13 +236,7 @@ async fn persist_boot_verifier<C: CasApi>(
         }
     };
     state.instance_key_secret_verifier = verifier;
-    let schema_file = path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("config")
-        .join("conductor")
-        .join("conductor-state")
-        .join("v7.schema.json");
+    let schema_file = conductor_schemas_dir.join("conductor-state").join("v7.schema.json");
     let schema_ref = mediapm_utils::path::relative_json_ref(path, &schema_file);
     let bytes = encode_state_json(&state, Some(schema_ref)).map_err(MediaPmError::Conductor)?;
     mediapm_utils::fs::write_bytes_if_changed(path, &bytes).map_err(|source| MediaPmError::Io {
@@ -525,7 +520,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// Creates a service whose metadata cache expires after `metadata_ttl_seconds`.
     ///
     /// The boot that resolved the document passes its merged
-    /// `lifecycle.mediapm_metadata_cache_ttl_seconds` here, so the cache's
+    /// `mediapm.metadata_cache_ttl_seconds` here, so the cache's
     /// expiry is the document's policy rather than the built-in default.
     #[must_use]
     fn new_with_runtime_storage_overrides_and_metadata_ttl(
@@ -664,9 +659,9 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let effective_paths = MediaPmPaths::from_root(&self.paths.root_dir);
         // Tools now live at the document level (not inside runtime).
         // Populate runtime.tools so merge_runtime_storage sees them.
-        let mut runtime = doc.runtime.clone();
-        runtime.tools = doc.tools.clone();
-        // doc.runtime is the boundary (grouped, Option) representation;
+        let mut runtime = doc.runtime_value();
+        runtime.tools = doc.tools_map().clone();
+        // doc.runtime is the boundary (grouped, Raw) representation;
         // resolve it into the typed MediaRuntimeStorage before merging.
         let base_paths = RuntimeBasePaths {
             workspace_root: self.paths.root_dir.clone(),
@@ -816,7 +811,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             // release, not against whatever is currently latest.
             match crate::tools::provider::resolve_tool_fetch(
                 tool_id,
-                &VersionSpec::from(&desired.unwrap().version_spec),
+                &VersionSpec::from(&desired.unwrap().version_spec_value()),
                 Some((&cache, TOOL_METADATA_DOMAIN)),
                 github_auth.as_ref(),
             )
@@ -1035,10 +1030,11 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        if document.media.contains_key(&media_id) {
+        if document.media_map().contains_key(&media_id) {
             if overwrite {
-                document.media.remove(&media_id);
-                let _ = remove_hierarchy_nodes_by_media_id(&mut document.hierarchy, &media_id);
+                document.media_map_mut().remove(&media_id);
+                let _ =
+                    remove_hierarchy_nodes_by_media_id(document.hierarchy_list_mut(), &media_id);
             } else {
                 return Err(MediaPmError::Workflow(format!(
                     "media source '{media_id}' already exists in config",
@@ -1049,14 +1045,14 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Build the source spec from the provided template and metadata.
         let mut source = media_source.clone();
         if let Some(t) = title.filter(|s| !s.is_empty()) {
-            source.title = t.to_string();
+            source.title = mediapm_utils::Value::Raw::Stated(t.to_string());
         }
         if let Some(d) = description.filter(|s| !s.is_empty()) {
-            source.description = d.to_string();
+            source.description = mediapm_utils::Value::Raw::Stated(d.to_string());
         }
         source.validate_identifier_intents().map_err(MediaPmError::Workflow)?;
 
-        document.media.insert(media_id.clone(), source);
+        document.media_map_mut().insert(media_id.clone(), source);
 
         // Save the document.
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
@@ -1130,11 +1126,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let resolved_media_id =
             media_id.filter(|s| !s.is_empty()).unwrap_or_else(|| media_id_from_local_path(&hash));
 
-        if document.media.contains_key(&resolved_media_id) {
+        if document.media_map().contains_key(&resolved_media_id) {
             if overwrite {
-                document.media.remove(&resolved_media_id);
-                let _ =
-                    remove_hierarchy_nodes_by_media_id(&mut document.hierarchy, &resolved_media_id);
+                document.media_map_mut().remove(&resolved_media_id);
+                let _ = remove_hierarchy_nodes_by_media_id(
+                    document.hierarchy_list_mut(),
+                    &resolved_media_id,
+                );
             } else {
                 return Err(MediaPmError::Workflow(format!(
                     "media source '{resolved_media_id}' already exists in config",
@@ -1161,26 +1159,32 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let steps = local_source_default_steps(&hash_text);
 
         let source = MediaSourceSpec {
-            title: title.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_default(),
-            description: description
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_default(),
-            artist: String::new(),
+            title: mediapm_utils::Value::Raw::Stated(
+                title.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_default(),
+            ),
+            description: mediapm_utils::Value::Raw::Stated(
+                description.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_default(),
+            ),
+            artist: mediapm_utils::Value::Raw::Stated(String::new()),
             identifiers,
-            metadata: BTreeMap::new(),
-            variant_hashes: BTreeMap::new(),
-            steps,
+            metadata: mediapm_utils::Value::Raw::Missing,
+            variant_hashes: mediapm_utils::Value::Raw::Missing,
+            steps: mediapm_utils::Value::Raw::Stated(steps),
         };
         source.validate_identifier_intents().map_err(MediaPmError::Workflow)?;
 
-        document.media.insert(resolved_media_id.clone(), source);
+        document.media_map_mut().insert(resolved_media_id.clone(), source);
 
         // Also insert a hierarchy preset node for this source.
-        if let Some(preset_node) = document.hierarchy.first_mut() {
+        if let Some(preset_node) = document.hierarchy_list_mut().first_mut() {
             // Append the media folder node to the first root folder.
             let media_node = crate::hierarchy::local_hierarchy_media_children();
-            preset_node.children.extend(media_node);
+            match preset_node.children.as_stated_mut() {
+                Some(children) => children.extend(media_node),
+                None => {
+                    preset_node.children = mediapm_utils::Value::Raw::Stated(media_node);
+                }
+            }
         }
 
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
@@ -1204,7 +1208,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        insert_hierarchy_preset_node(&mut document.hierarchy, preset, position)?;
+        insert_hierarchy_preset_node(document.hierarchy_list_mut(), preset, position)?;
 
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
         Ok(())
@@ -1235,12 +1239,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        if document.media.remove(media_id).is_none() {
+        if document.media_map_mut().remove(media_id).is_none() {
             return Err(MediaPmError::Workflow(format!("media source '{media_id}' not found")));
         }
 
         // Remove hierarchy nodes that reference this media id.
-        let _ = remove_hierarchy_nodes_by_media_id(&mut document.hierarchy, media_id);
+        let _ = remove_hierarchy_nodes_by_media_id(document.hierarchy_list_mut(), media_id);
 
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
 
@@ -1257,7 +1261,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        let removed = remove_hierarchy_nodes_by_id(&mut document.hierarchy, node_id);
+        let removed = remove_hierarchy_nodes_by_id(document.hierarchy_list_mut(), node_id);
         if removed == 0 {
             return Err(MediaPmError::Workflow(format!("hierarchy node '{node_id}' not found")));
         }
@@ -1282,7 +1286,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        let removed = remove_hierarchy_nodes_by_media_id(&mut document.hierarchy, media_id);
+        let removed = remove_hierarchy_nodes_by_media_id(document.hierarchy_list_mut(), media_id);
 
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
         Ok(removed)
@@ -1315,11 +1319,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
         let requirement = ToolRequirement {
-            version_spec: version_spec.unwrap_or(ConfigVersionSpec::Latest),
+            version_spec: mediapm_utils::Value::Raw::Stated(
+                version_spec.unwrap_or(ConfigVersionSpec::Latest),
+            ),
             ..ToolRequirement::default()
         };
 
-        document.tools.insert(tool_id.to_string(), requirement);
+        document.tools_map_mut().insert(tool_id.to_string(), requirement);
 
         save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
         Ok(())
@@ -1335,7 +1341,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;
 
-        if document.tools.remove(tool_id).is_none() {
+        if document.tools_map_mut().remove(tool_id).is_none() {
             return Err(MediaPmError::Workflow(format!("tool requirement '{tool_id}' not found")));
         }
 
@@ -1447,7 +1453,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ) -> Result<(String, Vec<String>), MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;
         let document = load_mediapm_document(&effective_paths.mediapm_ncl)?;
-        if !document.media.contains_key(media_id) {
+        if !document.media_map().contains_key(media_id) {
             return Err(MediaPmError::Workflow(format!(
                 "media source '{media_id}' not found in the document",
             )));
@@ -1457,6 +1463,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let generated_doc = load_conductor_generated_document(&effective_paths)?;
         let workflow = generated_doc
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == workflow_id)
             .ok_or_else(|| {
@@ -1467,7 +1474,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             })?;
 
         let targeted_step_ids = crate::tools::workflows::step_ids_for_index(
-            workflow.steps.iter().map(|step| step.id.clone()),
+            workflow.steps.value().iter().map(|step| step.id.clone()),
             step_index,
         );
         if targeted_step_ids.is_empty() {
@@ -1927,16 +1934,16 @@ impl MediaPmService<FileSystemCas> {
         // existing document untouched. This one load is also the document the
         // facade consumes below: `ensure_and_load_mediapm_document` returns
         // exactly what it wrote, so loading twice would only re-evaluate it.
-        let mut document = ensure_and_load_mediapm_document(&effective_paths)?;
+        let document = ensure_and_load_mediapm_document(&effective_paths)?;
         // Tools now live at the document level (not inside runtime).
         // Populate runtime.tools so merge_runtime_storage sees them.
-        document.runtime.tools = document.tools;
+        let mut runtime = document.runtime_value();
+        runtime.tools = document.tools_map().clone();
         let base_paths = RuntimeBasePaths {
             workspace_root: effective_paths.root_dir.clone(),
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
-        let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&document.runtime, &base_paths);
+        let resolved_doc_runtime = versions::resolve_runtime_storage(&runtime, &base_paths);
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
@@ -2004,7 +2011,13 @@ impl MediaPmService<FileSystemCas> {
             .filter(|config_source| config_source.path().exists())
             .collect::<Vec<_>>();
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
-        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        persist_boot_verifier(
+            &runtime_storage.state_file_path,
+            &cas,
+            boot.verifier,
+            &effective_paths.conductor_schemas_dir,
+        )
+        .await?;
         // Lifecycle, provisioned-tool TTL, and step-outputs root are read by the
         // conductor from the merged runtime config document (stamped above), so no
         // programmatic transport duplicates them here.
@@ -2346,6 +2359,7 @@ impl MediaPmService<FileSystemCas> {
             };
             let workflow_names: Vec<String> = generated_doc
                 .workflows
+                .value()
                 .iter()
                 .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
                 .map(|workflow| workflow.name.clone())
@@ -2871,7 +2885,13 @@ impl MediaPmService<InMemoryCas> {
             },
         );
         let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
-        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        persist_boot_verifier(
+            &runtime_storage.state_file_path,
+            &cas,
+            boot.verifier,
+            &paths.conductor_schemas_dir,
+        )
+        .await?;
 
         // Lifecycle/provisioned TTL come from the merged runtime config (defaults
         // when no document exists).
@@ -2956,7 +2976,7 @@ mod materialize_document_reloads {
     pub(super) fn record_mediapm_ncl(document: &MediaPmDocument) {
         MEDIAPM_NCL.with(|count| count.set(count.get() + 1));
         LAST_MEDIAPM_TOOLS
-            .with(|tools| *tools.borrow_mut() = document.tools.keys().cloned().collect());
+            .with(|tools| *tools.borrow_mut() = document.tools_map().keys().cloned().collect());
     }
 
     /// Records one reload of the generated conductor document in the
@@ -2965,7 +2985,7 @@ mod materialize_document_reloads {
         GENERATED.with(|count| count.set(count.get() + 1));
         LAST_GENERATED_WORKFLOWS.with(|workflows| {
             *workflows.borrow_mut() =
-                document.workflows.iter().map(|workflow| workflow.name.clone()).collect();
+                document.workflows.value().iter().map(|workflow| workflow.name.clone()).collect();
         });
     }
 
@@ -3002,14 +3022,15 @@ mod tests {
     use mediapm_conductor::cache::CacheDomainConfig;
 
     /// The document's metadata-cache TTL is the one the service's cache
-    /// applies, so `runtime.lifecycle.mediapm_metadata_cache_ttl_seconds` is a
+    /// applies, so `runtime.mediapm.metadata_cache_ttl_seconds` is a
     /// live setting and not a documented-but-unread field.
     #[tokio::test]
     async fn metadata_cache_ttl_comes_from_the_runtime_document() {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let mut document = MediaPmDocument::default();
-        document.runtime.mediapm.metadata_cache_ttl_seconds = mediapm_utils::Value::Raw::Stated(7);
+        document.runtime_mut().mediapm_mut().metadata_cache_ttl_seconds =
+            mediapm_utils::Value::Raw::Stated(7);
         save_mediapm_document(&root.path().join("mediapm.ncl"), &document)
             .expect("write the mediapm document");
         // Only the cache root is an override; the TTL has to travel from the
@@ -3066,10 +3087,18 @@ mod tests {
             format!("blake3-keyed:{}", "0".repeat(64)).parse().expect("verifier");
 
         let cas = InMemoryCas::new();
-        persist_boot_verifier(&path, &cas, Some(verifier))
+        let conductor_schemas_dir = dir.path().join("schemas").join("conductor");
+        persist_boot_verifier(&path, &cas, Some(verifier), &conductor_schemas_dir)
             .await
             .expect("the boot verifier write must migrate V1 state");
         let bytes = std::fs::read(&path).expect("read state");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("state is json");
+        let schema_ref = value["$schema"].as_str().expect("$schema is a string");
+        assert_eq!(schema_ref, "schemas/conductor/conductor-state/v7.schema.json");
+        assert!(
+            !schema_ref.contains("config/conductor"),
+            "schema ref must not use legacy config/conductor path: {schema_ref}"
+        );
         assert_eq!(
             decode_state_json(&bytes).expect("decode migrated state").instance_key_secret_verifier,
             Some(verifier)
@@ -3111,7 +3140,9 @@ mod tests {
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
-                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    recheck_seconds: mediapm_utils::Value::Raw::Stated(
+                        crate::config::ToolRecheck::Never,
+                    ),
                     ..ToolRequirement::default()
                 },
             )]),
@@ -3192,7 +3223,9 @@ mod tests {
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
-                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    recheck_seconds: mediapm_utils::Value::Raw::Stated(
+                        crate::config::ToolRecheck::Never,
+                    ),
                     ..ToolRequirement::default()
                 },
             )]),
@@ -3313,7 +3346,7 @@ mod tests {
         let mut service = MediaPmService::new_fs_at(dir.path()).await.expect("service opens");
         let source = MediaSourceSpec {
             identifiers: MediaIdentifiers {
-                isrc: IdentifierIntent::Required,
+                isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
                 ..MediaIdentifiers::default()
             },
             ..MediaSourceSpec::default()
@@ -3876,15 +3909,15 @@ mod tests {
         assert_eq!(materialize_document_reloads::take(), (0, 0));
 
         let mut rewritten = document.clone();
-        rewritten.tools.insert("import".to_string(), ToolRequirement::default());
+        rewritten.tools_map_mut().insert("import".to_string(), ToolRequirement::default());
         save_mediapm_document(&paths.mediapm_ncl, &rewritten).expect("rewrite mediapm.ncl");
         let reloaded = document_if_unchanged(&paths.mediapm_ncl, &document, fingerprint)
             .expect("rewritten file is loaded again");
         assert!(
-            reloaded.tools.contains_key("import"),
+            reloaded.tools_map().contains_key("import"),
             "the reload must see the rewritten document, not the evaluation the sync started with"
         );
-        assert!(!document.tools.contains_key("import"));
+        assert!(!document.tools_map().contains_key("import"));
         assert_eq!(materialize_document_reloads::take().0, 1);
     }
 
@@ -3915,16 +3948,16 @@ mod tests {
                 }
                 let mut document =
                     load_mediapm_document(&self.paths.mediapm_ncl).expect("read mediapm.ncl");
-                document.tools.insert("sd".to_string(), ToolRequirement::default());
+                document.tools_map_mut().insert("sd".to_string(), ToolRequirement::default());
                 save_mediapm_document(&self.paths.mediapm_ncl, &document)
                     .expect("rewrite mediapm.ncl");
                 let mut generated = load_conductor_generated_document(&self.paths)
                     .expect("read the generated document");
-                generated.workflows.push(mediapm_conductor::WorkflowSpec {
+                generated.workflows.value_mut().push(mediapm_conductor::WorkflowSpec {
                     name: "mediapm.media.rewrite_probe".to_string(),
                     ..mediapm_conductor::WorkflowSpec::default()
                 });
-                save_conductor_generated_document(&self.paths, &generated)
+                save_conductor_generated_document(&self.paths, &mut generated)
                     .expect("rewrite the generated document");
             }
         }
@@ -3937,7 +3970,9 @@ mod tests {
             tools: BTreeMap::from([(
                 "import".to_string(),
                 ToolRequirement {
-                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    recheck_seconds: mediapm_utils::Value::Raw::Stated(
+                        crate::config::ToolRecheck::Never,
+                    ),
                     ..ToolRequirement::default()
                 },
             )]),

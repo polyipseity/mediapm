@@ -36,21 +36,49 @@ use crate::orchestration::protocol::{UnifiedNickelDocument, UnifiedToolSpec};
 /// live inline on each [`ToolSpec`] via its
 /// [`ToolRuntime`](super::ToolRuntime) — there is no
 /// separate `tool_runtimes` map.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NickelDocument {
     /// Tool definitions in this document keyed by tool name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, ToolSpec>,
+    #[serde(default = "default_doc_tools_resolved")]
+    pub tools: mediapm_utils::Value::Resolved<BTreeMap<String, ToolSpec>>,
     /// Workflow definitions in this document.
-    #[serde(default)]
-    pub workflows: Vec<WorkflowSpec>,
+    #[serde(default = "default_doc_workflows_resolved")]
+    pub workflows: mediapm_utils::Value::Resolved<Vec<WorkflowSpec>>,
     /// Conductor-level runtime configuration.
-    #[serde(default)]
-    pub runtime: ConductorRuntimeConfig,
+    #[serde(default = "default_doc_runtime_resolved")]
+    pub runtime: mediapm_utils::Value::Resolved<ConductorRuntimeConfig>,
     /// External data entries keyed by CAS hash.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub external_data: BTreeMap<Hash, super::ExternalDataEntry>,
+    #[serde(default = "default_doc_external_data_resolved")]
+    pub external_data: mediapm_utils::Value::Resolved<BTreeMap<Hash, super::ExternalDataEntry>>,
+}
+
+fn default_doc_tools_resolved() -> mediapm_utils::Value::Resolved<BTreeMap<String, ToolSpec>> {
+    mediapm_utils::Value::Resolved::Default(BTreeMap::new())
+}
+
+fn default_doc_workflows_resolved() -> mediapm_utils::Value::Resolved<Vec<WorkflowSpec>> {
+    mediapm_utils::Value::Resolved::Default(Vec::new())
+}
+
+fn default_doc_runtime_resolved() -> mediapm_utils::Value::Resolved<ConductorRuntimeConfig> {
+    mediapm_utils::Value::Resolved::Default(ConductorRuntimeConfig::default())
+}
+
+fn default_doc_external_data_resolved()
+-> mediapm_utils::Value::Resolved<BTreeMap<Hash, super::ExternalDataEntry>> {
+    mediapm_utils::Value::Resolved::Default(BTreeMap::new())
+}
+
+impl Default for NickelDocument {
+    fn default() -> Self {
+        Self {
+            tools: default_doc_tools_resolved(),
+            workflows: default_doc_workflows_resolved(),
+            runtime: default_doc_runtime_resolved(),
+            external_data: default_doc_external_data_resolved(),
+        }
+    }
 }
 
 /// Prefix reserved for managed external-data descriptions that root tool
@@ -87,7 +115,7 @@ pub fn collect_config_content_hashes(
 ) -> BTreeSet<Hash> {
     let mut hashes: BTreeSet<Hash> = tools
         .values()
-        .flat_map(|spec| spec.runtime.content_map.values())
+        .flat_map(|spec| spec.runtime.value().content_map.value().values())
         .filter_map(|value| {
             // Attempt to parse each content_map value as a CAS hash.
             // Non-hash values (inline descriptions, base64) are skipped.
@@ -157,6 +185,7 @@ impl NickelDocument {
         // 1. Inherit env var names from the host, selected by current platform.
         if let Some(platform_names) = self
             .runtime
+            .value()
             .conductor
             .environment
             .platform_inherited_env_vars
@@ -171,7 +200,7 @@ impl NickelDocument {
         }
 
         // 2. Tool-level inherited env var names.
-        for name in &spec.runtime.inherited_env_vars {
+        for name in spec.runtime.value().inherited_env_vars.value() {
             if let Ok(val) = std::env::var(name) {
                 env_vars.insert(name.clone(), val);
             }
@@ -202,10 +231,12 @@ impl NickelDocument {
     /// and external-data hashes are collected into a deduplicated set.
     #[must_use]
     pub(crate) fn to_unified(&self) -> UnifiedNickelDocument {
-        let config_content_hashes = collect_config_content_hashes(&self.tools, &self.external_data);
+        let config_content_hashes =
+            collect_config_content_hashes(self.tools.value(), self.external_data.value());
 
         let tools: BTreeMap<String, UnifiedToolSpec> = self
             .tools
+            .value()
             .iter()
             .map(|(name, spec)| {
                 let id = name.clone();
@@ -222,16 +253,21 @@ impl NickelDocument {
                 };
                 let unified = UnifiedToolSpec {
                     name: spec.name.clone(),
-                    version: spec.version.clone(),
+                    version: spec.version.value().clone(),
                     is_impure: spec.effective_impure(),
-                    max_concurrent_calls: spec.runtime.max_concurrent_calls.value().to_owned(),
-                    max_retries: *spec.runtime.max_retries.value(),
+                    max_concurrent_calls: spec
+                        .runtime
+                        .value()
+                        .max_concurrent_calls
+                        .value()
+                        .to_owned(),
+                    max_retries: *spec.runtime.value().max_retries.value(),
                     builtin_id,
                     command_parts,
                     success_codes,
                     literal_env_vars: tool_literal_env_vars(spec),
-                    inputs: spec.inputs.clone(),
-                    default_inputs: spec.default_inputs.clone(),
+                    inputs: spec.inputs.value().clone(),
+                    default_inputs: spec.default_inputs.value().clone(),
                     execution_env_vars: self.execution_env_vars_for(spec),
                     // Bridged: a tool's capture defaults are live. The step
                     // worker merges them with the step's own declarations
@@ -242,8 +278,8 @@ impl NickelDocument {
                     // not key material: the v4 instance key derives from inputs
                     // alone, and a step reads the names it binds out of the
                     // instance it found.
-                    outputs: spec.outputs.clone(),
-                    tool_content_map: spec.runtime.content_map.clone(),
+                    outputs: spec.outputs.value().clone(),
+                    tool_content_map: spec.runtime.value().content_map.value().clone(),
                     // The choice is resolved here, so a tool that inherits
                     // reaches the worker with the document's strategy. The
                     // directory it reads is derived by the worker from the
@@ -256,17 +292,21 @@ impl NickelDocument {
             .collect();
 
         let workflows: BTreeMap<String, WorkflowSpec> =
-            self.workflows.iter().map(|w| (w.name.clone(), w.clone())).collect();
+            self.workflows.value().iter().map(|w| (w.name.clone(), w.clone())).collect();
 
-        let external_data_policies =
-            self.external_data.iter().map(|(hash, entry)| (*hash, entry.save_mode)).collect();
+        let external_data_policies = self
+            .external_data
+            .value()
+            .iter()
+            .map(|(hash, entry)| (*hash, *entry.save_mode.value()))
+            .collect();
 
         UnifiedNickelDocument {
             tools,
             workflows,
             tool_content_hashes: config_content_hashes,
             external_data_policies,
-            runtime: self.runtime.clone(),
+            runtime: self.runtime.value().clone(),
         }
     }
 
@@ -292,8 +332,8 @@ impl NickelDocument {
     /// never retire a declaration something else still names.
     fn named_external_data_hashes(&self) -> impl Iterator<Item = NamedExternalDataHash> + '_ {
         let mut named: Vec<NamedExternalDataHash> = Vec::new();
-        for (tool_name, spec) in &self.tools {
-            for (path, value) in &spec.runtime.content_map {
+        for (tool_name, spec) in self.tools.value() {
+            for (path, value) in spec.runtime.value().content_map.value() {
                 if let Ok(hash) = value.parse::<Hash>() {
                     named.push(NamedExternalDataHash {
                         location: format!("tool '{tool_name}' content_map entry '{path}'"),
@@ -303,9 +343,9 @@ impl NickelDocument {
                 }
             }
         }
-        for workflow in &self.workflows {
-            for step in &workflow.steps {
-                for (key, binding) in &step.inputs {
+        for workflow in self.workflows.value() {
+            for step in workflow.steps.value() {
+                for (key, binding) in step.inputs.value() {
                     push_named_input(
                         format!("workflow '{}' step '{}' input '{key}'", workflow.name, step.id),
                         binding,
@@ -314,7 +354,7 @@ impl NickelDocument {
                 }
             }
         }
-        for (tool_name, spec) in &self.tools {
+        for (tool_name, spec) in self.tools.value() {
             if let ToolKindSpec::Executable { command, .. } = &spec.kind {
                 for (index, part) in command.iter().enumerate() {
                     push_named_references(
@@ -325,8 +365,8 @@ impl NickelDocument {
                 }
             }
         }
-        for (tool_name, spec) in &self.tools {
-            for (key, binding) in &spec.default_inputs {
+        for (tool_name, spec) in self.tools.value() {
+            for (key, binding) in spec.default_inputs.value() {
                 push_named_input(
                     format!("tool '{tool_name}' default input '{key}'"),
                     binding,
@@ -384,7 +424,7 @@ impl NickelDocument {
         let mut missing: Vec<String> = Vec::new();
 
         for named in self.named_external_data_hashes() {
-            if self.external_data.contains_key(&named.hash) {
+            if self.external_data.value().contains_key(&named.hash) {
                 continue;
             }
             let NamedExternalDataHash { location, kind, hash } = named;
@@ -436,13 +476,13 @@ impl NickelDocument {
             }
         };
 
-        for (tool_name, spec) in &self.tools {
+        for (tool_name, spec) in self.tools.value() {
             if let ToolKindSpec::Executable { command, .. } = &spec.kind {
                 for (index, part) in command.iter().enumerate() {
                     check(format!("tool '{tool_name}' command part {index}"), part);
                 }
             }
-            for (key, binding) in &spec.default_inputs {
+            for (key, binding) in spec.default_inputs.value() {
                 match binding {
                     InputBinding::String(value) => {
                         check(format!("tool '{tool_name}' default input '{key}'"), value);
@@ -459,9 +499,9 @@ impl NickelDocument {
             }
         }
 
-        for workflow in &self.workflows {
-            for step in &workflow.steps {
-                for (key, binding) in &step.inputs {
+        for workflow in self.workflows.value() {
+            for step in workflow.steps.value() {
+                for (key, binding) in step.inputs.value() {
                     match binding {
                         InputBinding::String(value) => {
                             check(
@@ -507,10 +547,9 @@ impl NickelDocument {
     /// `in_place` when the document states no default.
     #[must_use]
     pub(crate) fn effective_payload_staging(&self, spec: &ToolSpec) -> PayloadStaging {
-        spec.runtime
-            .payload_staging
-            .value()
-            .resolve(*self.runtime.conductor.provisioned_tools.payload_staging_strategy.value())
+        spec.runtime.value().payload_staging.value().resolve(
+            *self.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        )
     }
 
     /// Validates that every tool whose payload staging reads a payload
@@ -531,14 +570,14 @@ impl NickelDocument {
     pub(crate) fn validate_payload_staging_invariant(&self) -> Result<(), ConductorError> {
         let mut unusable: Vec<String> = Vec::new();
 
-        for (tool_name, spec) in &self.tools {
+        for (tool_name, spec) in self.tools.value() {
             let staging = self.effective_payload_staging(spec);
             let needs_payload = matches!(
                 staging,
                 crate::config::PayloadStaging::InPlace | crate::config::PayloadStaging::HardLink
             );
             if needs_payload
-                && !spec.runtime.content_map.is_empty()
+                && !spec.runtime.value().content_map.value().is_empty()
                 && crate::provision::helpers::sanitize_tool_id(tool_name).is_empty()
             {
                 unusable.push(format!(
@@ -565,16 +604,16 @@ impl NickelDocument {
     /// contract from the registry.
     pub(crate) fn validate_builtin_tool_contracts(&self) -> Result<(), ConductorError> {
         let mut errors: Vec<String> = Vec::new();
-        for (tool_name, spec) in &self.tools {
+        for (tool_name, spec) in self.tools.value() {
             let super::ToolKindSpec::Builtin { builtin_id } = &spec.kind else {
                 continue;
             };
-            if !spec.inputs.is_empty() {
+            if !spec.inputs.value().is_empty() {
                 errors.push(format!(
                     "builtin tool '{tool_name}' ({builtin_id}) declares `inputs`; builtin input contract is owned by the builtin registry"
                 ));
             }
-            if !spec.default_inputs.is_empty() {
+            if !spec.default_inputs.value().is_empty() {
                 errors.push(format!(
                     "builtin tool '{tool_name}' ({builtin_id}) declares `default_inputs`; builtin input contract is owned by the builtin registry"
                 ));
@@ -603,17 +642,17 @@ impl NickelDocument {
                     })
                 }
                 super::ToolKindSpec::Executable { .. } => {
-                    spec.inputs.get(input_name).map(|i| i.kind)
+                    spec.inputs.value().get(input_name).map(|i| i.kind)
                 }
             }
         }
 
         let mut errors: Vec<String> = Vec::new();
 
-        for workflow in &self.workflows {
-            for step in &workflow.steps {
-                if let Some(tool_spec) = self.tools.get(&step.tool) {
-                    for (input_name, binding) in &step.inputs {
+        for workflow in self.workflows.value() {
+            for step in workflow.steps.value() {
+                if let Some(tool_spec) = self.tools.value().get(&step.tool) {
+                    for (input_name, binding) in step.inputs.value() {
                         if let Some(kind) = declared_kind(tool_spec, input_name) {
                             match (&kind, binding) {
                                 (
@@ -644,8 +683,8 @@ impl NickelDocument {
             }
         }
 
-        for (tool_name, tool_spec) in &self.tools {
-            for (input_name, binding) in &tool_spec.default_inputs {
+        for (tool_name, tool_spec) in self.tools.value() {
+            for (input_name, binding) in tool_spec.default_inputs.value() {
                 if let Some(kind) = declared_kind(tool_spec, input_name) {
                     match (&kind, binding) {
                         (crate::config::ToolInputKind::StringList, InputBinding::String(_)) => {
@@ -772,19 +811,25 @@ mod tests {
     fn workflow_with_inputs(inputs: &[(&str, &str)]) -> WorkflowSpec {
         WorkflowSpec {
             name: "default".to_string(),
-            steps: vec![WorkflowStepSpec {
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "s1".to_string(),
                 tool: "echo".to_string(),
-                inputs: inputs
-                    .iter()
-                    .map(|(key, value)| {
-                        ((*key).to_string(), super::InputBinding::String((*value).to_string()))
-                    })
-                    .collect(),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
-            }],
+                inputs: mediapm_utils::value::Resolved::Explicit(
+                    inputs
+                        .iter()
+                        .map(|(key, value)| {
+                            ((*key).to_string(), super::InputBinding::String((*value).to_string()))
+                        })
+                        .collect(),
+                ),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            }]),
             ..WorkflowSpec::default()
         }
     }
@@ -793,21 +838,25 @@ mod tests {
     /// the given `external_data` declarations.
     fn document_with_step_inputs(inputs: &[(&str, &str)], declared: &[Hash]) -> NickelDocument {
         NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![workflow_with_inputs(inputs)],
-            runtime: ConductorRuntimeConfig::default(),
-            external_data: declared
-                .iter()
-                .map(|hash| {
-                    (
-                        *hash,
-                        super::super::ExternalDataEntry {
-                            description: None,
-                            save_mode: crate::state::OutputSaveMode::Saved,
-                        },
-                    )
-                })
-                .collect(),
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![workflow_with_inputs(inputs)]),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig::default()),
+            external_data: mediapm_utils::value::Resolved::Explicit(
+                declared
+                    .iter()
+                    .map(|hash| {
+                        (
+                            *hash,
+                            super::super::ExternalDataEntry {
+                                description: mediapm_utils::value::Resolved::Explicit(None),
+                                save_mode: mediapm_utils::value::Resolved::Explicit(
+                                    crate::state::OutputSaveMode::Saved,
+                                ),
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -822,45 +871,45 @@ mod tests {
             (
                 "tool-a".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["tool-a".to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "tool-a".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                             ("file-a.bin".to_string(), hash_a.to_string()),
                             ("file-b.bin".to_string(), hash_b.to_string()),
-                        ]),
+                        ])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
             ),
             (
                 "tool-b".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["tool-b".to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "tool-b".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "file-c.bin".to_string(),
                             hash_a.to_string(),
-                        )]),
+                        )])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
             ),
         ]);
@@ -877,19 +926,19 @@ mod tests {
         let tools = BTreeMap::from([(
             "echo".to_string(),
             ToolSpec {
-                version: None,
+                version: mediapm_utils::value::Resolved::Explicit(None),
                 kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                 name: "echo".to_string(),
-                inputs: BTreeMap::new(),
-                default_inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                runtime: ToolRuntime {
-                    content_map: BTreeMap::from([(
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                         "payload.txt".to_string(),
                         "not-a-hash".to_string(),
-                    )]),
+                    )])),
                     ..ToolRuntime::default()
-                },
+                }),
             },
         )]);
 
@@ -911,8 +960,8 @@ mod tests {
     #[test]
     fn nickel_document_default_is_empty() {
         let doc = NickelDocument::default();
-        assert!(doc.tools.is_empty());
-        assert_eq!(doc.workflows.len(), 0, "a default document declares no workflows");
+        assert!(doc.tools.value().is_empty());
+        assert_eq!(doc.workflows.value().len(), 0, "a default document declares no workflows");
     }
 
     /// Verifies `validate_external_data_invariant` passes when all
@@ -921,34 +970,43 @@ mod tests {
     fn validate_external_data_invariant_passes_when_all_hashes_covered() {
         let hash_a = Hash::from_content(b"payload-a");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "tool-a".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["tool-a".to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "tool-a".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([("file.bin".to_string(), hash_a.to_string())]),
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+                            "file.bin".to_string(),
+                            hash_a.to_string(),
+                        )])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
-            )]),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::from([(
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 hash_a,
                 super::super::ExternalDataEntry {
-                    description: Some("test payload".to_string()),
-                    save_mode: crate::state::OutputSaveMode::Saved,
+                    description: mediapm_utils::value::Resolved::Explicit(Some(
+                        "test payload".to_string(),
+                    )),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(
+                        crate::state::OutputSaveMode::Saved,
+                    ),
                 },
-            )]),
+            )])),
         };
 
         assert!(doc.validate_external_data_invariant().is_ok());
@@ -961,38 +1019,44 @@ mod tests {
         let hash_a = Hash::from_content(b"payload-a");
         let hash_b = Hash::from_content(b"payload-b");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "tool-a".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["tool-a".to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "tool-a".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                             ("file-a.bin".to_string(), hash_a.to_string()),
                             ("file-b.bin".to_string(), hash_b.to_string()),
-                        ]),
+                        ])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
-            )]),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
             // Only hash_a is declared — hash_b is missing.
-            external_data: BTreeMap::from([(
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 hash_a,
                 super::super::ExternalDataEntry {
-                    description: Some("test payload".to_string()),
-                    save_mode: crate::state::OutputSaveMode::Saved,
+                    description: mediapm_utils::value::Resolved::Explicit(Some(
+                        "test payload".to_string(),
+                    )),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(
+                        crate::state::OutputSaveMode::Saved,
+                    ),
                 },
-            )]),
+            )])),
         };
 
         let err = doc.validate_external_data_invariant().unwrap_err();
@@ -1006,27 +1070,29 @@ mod tests {
     #[test]
     fn validate_external_data_invariant_skips_non_hash_values() {
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "echo".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                     name: "echo".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "payload.txt".to_string(),
                             "not-a-hash".to_string(),
-                        )]),
+                        )])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
-            )]),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         assert!(doc.validate_external_data_invariant().is_ok());
@@ -1096,34 +1162,37 @@ mod tests {
         let hash_a = Hash::from_content(b"payload-a");
         let reference = format!("${{external_data.{hash_a}}}");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "tool-a".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec![reference.clone()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "tool-a".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::from([
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                         ("bare".to_string(), InputBinding::String(hash_a.to_string())),
                         ("ref".to_string(), InputBinding::String(reference.clone())),
-                    ]),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([("file.bin".to_string(), hash_a.to_string())]),
+                    ])),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+                            "file.bin".to_string(),
+                            hash_a.to_string(),
+                        )])),
                         ..ToolRuntime::default()
-                    },
+                    }),
                 },
-            )]),
-            workflows: vec![workflow_with_inputs(&[
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![workflow_with_inputs(&[
                 ("bare", hash_a.to_string().as_str()),
                 ("ref", reference.as_str()),
-            ])],
-            runtime: ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            ])]),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig::default()),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         assert!(doc.names_external_data_hash(hash_a));
@@ -1151,24 +1220,24 @@ mod tests {
         let hash_a = Hash::from_content(b"payload-a");
         let reference = format!("${{external_data.{hash_a}}}");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "echo".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                     name: "echo".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::from([(
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                         "text".to_string(),
                         InputBinding::String(reference),
-                    )]),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime::default(),
+                    )])),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
                 },
-            )]),
-            workflows: vec![],
-            runtime: ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig::default()),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         let err = doc.validate_external_data_invariant().unwrap_err();
@@ -1219,25 +1288,25 @@ mod tests {
         let hash_a = Hash::from_content(b"payload-a");
         let reference = format!("${{external_data.{hash_a}}}");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "probe".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["probe".to_string(), reference],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "probe".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime::default(),
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
                 },
-            )]),
-            workflows: vec![],
-            runtime: ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig::default()),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         let err = doc.validate_external_data_invariant().unwrap_err();
@@ -1259,25 +1328,25 @@ mod tests {
     fn validate_external_data_invariant_ignores_bare_hash_command_parts() {
         let hash_a = Hash::from_content(b"payload-a");
         let doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "probe".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Executable {
                         command: vec!["probe".to_string(), hash_a.to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
                     name: "probe".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime::default(),
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
                 },
-            )]),
-            workflows: vec![],
-            runtime: ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            )])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig::default()),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         doc.validate_external_data_invariant()
@@ -1326,49 +1395,51 @@ mod tests {
     #[test]
     fn collect_config_content_hashes_deduplicates_across_tools() {
         let hash_a = Hash::from_content(b"same-payload");
-        let tools = BTreeMap::from([
-            (
-                "tool-a".to_string(),
-                ToolSpec {
-                    version: None,
-                    kind: ToolKindSpec::Executable {
-                        command: vec!["tool-a".to_string()],
-                        env_vars: BTreeMap::new(),
-                        success_codes: vec![0],
+        let tools =
+            BTreeMap::from([
+                (
+                    "tool-a".to_string(),
+                    ToolSpec {
+                        version: mediapm_utils::value::Resolved::Explicit(None),
+                        kind: ToolKindSpec::Executable {
+                            command: vec!["tool-a".to_string()],
+                            env_vars: BTreeMap::new(),
+                            success_codes: vec![0],
+                        },
+                        name: "tool-a".to_string(),
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                            content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from(
+                                [("file.bin".to_string(), hash_a.to_string())],
+                            )),
+                            ..ToolRuntime::default()
+                        }),
                     },
-                    name: "tool-a".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([("file.bin".to_string(), hash_a.to_string())]),
-                        ..ToolRuntime::default()
+                ),
+                (
+                    "tool-b".to_string(),
+                    ToolSpec {
+                        version: mediapm_utils::value::Resolved::Explicit(None),
+                        kind: ToolKindSpec::Executable {
+                            command: vec!["tool-b".to_string()],
+                            env_vars: BTreeMap::new(),
+                            success_codes: vec![0],
+                        },
+                        name: "tool-b".to_string(),
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                            content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::from(
+                                [("other.bin".to_string(), hash_a.to_string())],
+                            )),
+                            ..ToolRuntime::default()
+                        }),
                     },
-                },
-            ),
-            (
-                "tool-b".to_string(),
-                ToolSpec {
-                    version: None,
-                    kind: ToolKindSpec::Executable {
-                        command: vec!["tool-b".to_string()],
-                        env_vars: BTreeMap::new(),
-                        success_codes: vec![0],
-                    },
-                    name: "tool-b".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
-                            "other.bin".to_string(),
-                            hash_a.to_string(),
-                        )]),
-                        ..ToolRuntime::default()
-                    },
-                },
-            ),
-        ]);
+                ),
+            ]);
         let hashes = collect_config_content_hashes(&tools, &BTreeMap::new());
         assert_eq!(hashes.len(), 1);
     }
@@ -1380,8 +1451,12 @@ mod tests {
         let external_data = BTreeMap::from([(
             hash_a,
             super::super::ExternalDataEntry {
-                description: Some("external data".to_string()),
-                save_mode: crate::state::OutputSaveMode::Saved,
+                description: mediapm_utils::value::Resolved::Explicit(Some(
+                    "external data".to_string(),
+                )),
+                save_mode: mediapm_utils::value::Resolved::Explicit(
+                    crate::state::OutputSaveMode::Saved,
+                ),
             },
         )]);
         let hashes = collect_config_content_hashes(&BTreeMap::new(), &external_data);
@@ -1404,16 +1479,19 @@ mod tests {
             ..super::super::OutputCaptureSpec::default()
         };
         let document = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "ffmpeg".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Builtin { builtin_id: "ffmpeg@v1".to_string() },
                     name: "ffmpeg".to_string(),
-                    outputs: BTreeMap::from([("content".to_string(), content.clone())]),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+                        "content".to_string(),
+                        content.clone(),
+                    )])),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         };
 
@@ -1438,14 +1516,17 @@ mod tests {
         inherited_env_vars: Vec<String>,
     ) -> ToolSpec {
         ToolSpec {
-            version: None,
+            version: mediapm_utils::value::Resolved::Explicit(None),
             kind: ToolKindSpec::Executable {
                 command: vec![name.to_string()],
                 env_vars,
                 success_codes: vec![0],
             },
             name: name.to_string(),
-            runtime: ToolRuntime { inherited_env_vars, ..ToolRuntime::default() },
+            runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                inherited_env_vars: mediapm_utils::value::Resolved::Explicit(inherited_env_vars),
+                ..ToolRuntime::default()
+            }),
             ..ToolSpec::default()
         }
     }
@@ -1483,14 +1564,14 @@ mod tests {
     #[test]
     fn to_unified_carries_a_tools_literal_env_vars() {
         let document = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "ffmpeg".to_string(),
                 executable_tool(
                     "ffmpeg",
                     BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
                     Vec::new(),
                 ),
-            )]),
+            )])),
             ..NickelDocument::default()
         };
 
@@ -1513,7 +1594,7 @@ mod tests {
     #[test]
     fn to_unified_carries_only_non_empty_env_vars_as_literal_env_vars() {
         let document = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 "ffmpeg".to_string(),
                 executable_tool(
                     "ffmpeg",
@@ -1523,7 +1604,7 @@ mod tests {
                     ]),
                     Vec::new(),
                 ),
-            )]),
+            )])),
             ..NickelDocument::default()
         };
 
@@ -1777,7 +1858,7 @@ mod tests {
         let _lock = HOST_ENV_LOCK.lock().expect("host environment lock");
         let _host = HostEnvValue::set(PRECEDENCE_ENV_NAME, "from-host");
         let document = NickelDocument {
-            tools: BTreeMap::from([
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                 (
                     "literal".to_string(),
                     executable_tool(
@@ -1813,7 +1894,7 @@ mod tests {
                         Vec::new(),
                     ),
                 ),
-            ]),
+            ])),
             ..NickelDocument::default()
         };
 
@@ -1860,23 +1941,23 @@ mod tests {
             (
                 name.to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::value::Resolved::Explicit(None),
                     kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                     name: name.to_string(),
-                    runtime: ToolRuntime {
+                    runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
                         payload_staging: mediapm_utils::Value::Resolved::Explicit(staging),
                         ..ToolRuntime::default()
-                    },
+                    }),
                     ..ToolSpec::default()
                 },
             )
         };
         let document = NickelDocument {
-            tools: BTreeMap::from([
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                 tool("inheriting", ConfigPayloadStaging::Inherit),
                 tool("overriding", ConfigPayloadStaging::Copy),
-            ]),
-            runtime: ConductorRuntimeConfig {
+            ])),
+            runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig {
                 conductor: crate::config::RuntimeConductorConfig {
                     provisioned_tools: crate::config::RuntimeConductorProvisionedToolsConfig {
                         payload_staging_strategy: mediapm_utils::Value::Resolved::Explicit(
@@ -1887,7 +1968,7 @@ mod tests {
                     ..crate::config::RuntimeConductorConfig::default()
                 },
                 ..ConductorRuntimeConfig::default()
-            },
+            }),
             ..NickelDocument::default()
         };
 
@@ -1913,13 +1994,13 @@ mod tests {
     #[test]
     fn declared_tool_version_reaches_the_unified_spec() {
         let document = NickelDocument {
-            tools: BTreeMap::from([
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                 (
                     "ffmpeg".to_string(),
                     ToolSpec {
-                        version: Some(
+                        version: mediapm_utils::value::Resolved::Explicit(Some(
                             "autobuild-2025-07-15+1759500000_N-127260-g7bc3576910".to_string(),
-                        ),
+                        )),
                         kind: ToolKindSpec::Executable {
                             command: vec!["ffmpeg".to_string()],
                             env_vars: BTreeMap::new(),
@@ -1932,13 +2013,13 @@ mod tests {
                 (
                     "echo".to_string(),
                     ToolSpec {
-                        version: None,
+                        version: mediapm_utils::value::Resolved::Default(None),
                         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                         name: "echo".to_string(),
                         ..ToolSpec::default()
                     },
                 ),
-            ]),
+            ])),
             ..NickelDocument::default()
         };
 
@@ -1946,8 +2027,14 @@ mod tests {
             .expect("encode document declaring a version");
         let decoded = super::super::versions::decode_document(&bytes).expect("decode document");
 
-        assert_eq!(decoded.tools["ffmpeg"].version, document.tools["ffmpeg"].version);
-        assert_eq!(decoded.tools["echo"].version, None);
+        assert_eq!(
+            decoded.tools.value()["ffmpeg"].version,
+            document.tools.value()["ffmpeg"].version
+        );
+        assert_eq!(
+            decoded.tools.value()["echo"].version,
+            mediapm_utils::value::Resolved::Default(None)
+        );
         let unified = decoded.to_unified();
         assert_eq!(
             unified.tools["ffmpeg"].version.as_deref(),
@@ -2006,7 +2093,7 @@ mod tests {
         // Stated list wins: only PATH is inherited from the platform layer.
         let mut doc = NickelDocument::default();
         let defaults =
-            doc.runtime.conductor.environment.platform_inherited_env_vars.value().clone();
+            doc.runtime.value().conductor.environment.platform_inherited_env_vars.value().clone();
         let platform_vars = defaults.env_names_for(platform).expect("current platform");
         // Pick a name from the defaults that is not PATH and is unlikely to be
         // contributed by other layers, to prove the stated list replaced the
@@ -2029,7 +2116,7 @@ mod tests {
             }
             _ => unreachable!("known platform"),
         }
-        doc.runtime.conductor.environment.platform_inherited_env_vars =
+        doc.runtime.value_mut().conductor.environment.platform_inherited_env_vars =
             mediapm_utils::Value::Resolved::Explicit(stated);
         let env = doc.execution_env_vars_for(&empty_executable_tool());
         assert!(env.contains_key("PATH"), "the stated list must still inherit its names");
@@ -2041,7 +2128,7 @@ mod tests {
         // Explicitly empty array yields an empty environment for that platform.
         let mut doc = NickelDocument::default();
         let mut empty =
-            doc.runtime.conductor.environment.platform_inherited_env_vars.value().clone();
+            doc.runtime.value().conductor.environment.platform_inherited_env_vars.value().clone();
         match platform {
             "windows" => {
                 empty.windows.clear();
@@ -2050,7 +2137,7 @@ mod tests {
             "macos" => empty.macos.clear(),
             _ => unreachable!("known platform"),
         }
-        doc.runtime.conductor.environment.platform_inherited_env_vars =
+        doc.runtime.value_mut().conductor.environment.platform_inherited_env_vars =
             mediapm_utils::Value::Resolved::Explicit(empty);
         let env = doc.execution_env_vars_for(&empty_executable_tool());
         assert!(

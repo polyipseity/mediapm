@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use mediapm_conductor::{
     InputBinding, OutputCaptureSpec, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec,
 };
+use mediapm_utils::Value::Resolved;
 
 use super::definition::ToolDefinition;
 
@@ -116,21 +117,21 @@ pub(crate) fn assemble_tool_spec(
     pure: bool,
 ) -> ToolDefinition {
     ToolDefinition::new(ToolSpec {
-        version: None,
+        version: Resolved::Default(None),
         kind: ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: tool_name.to_string(),
-        inputs,
-        default_inputs,
-        outputs,
-        runtime: ToolRuntime {
-            content_map,
-            pure: Some(pure),
-            inherited_env_vars: Vec::new(),
+        inputs: Resolved::Explicit(inputs),
+        default_inputs: Resolved::Explicit(default_inputs),
+        outputs: Resolved::Explicit(outputs),
+        runtime: Resolved::Explicit(ToolRuntime {
+            content_map: Resolved::Explicit(content_map),
+            pure: Resolved::Explicit(Some(pure)),
+            inherited_env_vars: Resolved::Explicit(Vec::new()),
             ..ToolRuntime::default()
-        },
+        }),
     })
 }

@@ -26,7 +26,10 @@ const RELATIVE_PATH: &str = "song";
 #[test]
 fn the_fixture_entry_is_the_one_these_tests_re_sync() {
     let document = resolvable_media_document("ignored");
-    assert_eq!(document.hierarchy[0].media_id.as_deref(), Some(MEDIA_ID));
+    assert_eq!(
+        document.hierarchy_list()[0].media_id.as_stated().map(String::as_str),
+        Some(MEDIA_ID)
+    );
 }
 
 /// A second `sync_hierarchy` over an unchanged entry counts a normal skip,

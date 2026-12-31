@@ -234,12 +234,6 @@ pub enum PlaylistFormat {
     Asx,
 }
 
-/// Returns true when the serializer can omit the playlist format field.
-#[must_use]
-pub fn playlist_format_is_default(format: &PlaylistFormat) -> bool {
-    matches!(format, PlaylistFormat::M3u8)
-}
-
 /// One playlist item reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -281,45 +275,88 @@ pub struct HierarchyFolderRenameRule {
 }
 
 /// One node in the ordered hierarchy declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct HierarchyNode {
     /// Relative path from hierarchy root.
-    #[serde(default)]
-    pub path: HierarchyPath,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub path: mediapm_utils::Value::Raw<HierarchyPath>,
     /// Node kind.
-    #[serde(default)]
-    pub kind: HierarchyNodeKind,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub kind: mediapm_utils::Value::Raw<HierarchyNodeKind>,
     /// Optional stable hierarchy id for playlist reference.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub id: mediapm_utils::Value::Raw<String>,
     /// Media id this node binds to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub media_id: mediapm_utils::Value::Raw<String>,
     /// Single variant name (for `media` kind).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub variant: mediapm_utils::Value::Raw<String>,
     /// Multiple variant names or selectors (for `media_folder` kind).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub variants: mediapm_utils::Value::Raw<Vec<String>>,
     /// Optional rename rules for folder members.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rename_files: Vec<HierarchyFolderRenameRule>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub rename_files: mediapm_utils::Value::Raw<Vec<HierarchyFolderRenameRule>>,
     /// Playlist output format.
-    #[serde(default, skip_serializing_if = "playlist_format_is_default")]
-    pub format: PlaylistFormat,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub format: mediapm_utils::Value::Raw<PlaylistFormat>,
     /// Playlist item references.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ids: Vec<PlaylistItemRef>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub ids: mediapm_utils::Value::Raw<Vec<PlaylistItemRef>>,
     /// Sanitization policy for path components declared by this node.
-    ///
-    /// `"inherit"` (default) follows the active path policy, `"default"` uses the
-    /// built-in map, `false` disables, and an object replaces the map directly.
-    #[serde(default = "crate::config::defaults::default_sanitize_names")]
-    pub sanitize_names: SanitizeNamesConfig,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub sanitize_names: mediapm_utils::Value::Raw<SanitizeNamesConfig>,
     /// Recursive children.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<HierarchyNode>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub children: mediapm_utils::Value::Raw<Vec<HierarchyNode>>,
+}
+
+impl HierarchyNode {
+    /// Effective path (default: empty).
+    #[must_use]
+    pub fn path_value(&self) -> HierarchyPath {
+        self.path.clone().resolve(HierarchyPath::default).into_value()
+    }
+    /// Effective kind (default: folder).
+    #[must_use]
+    pub fn kind_value(&self) -> HierarchyNodeKind {
+        self.kind.clone().resolve(HierarchyNodeKind::default).into_value()
+    }
+    /// Effective format (default: m3u8).
+    #[must_use]
+    pub fn format_value(&self) -> PlaylistFormat {
+        self.format.clone().resolve(PlaylistFormat::default).into_value()
+    }
+    /// Effective sanitize_names (default: inherit).
+    #[must_use]
+    pub fn sanitize_names_value(&self) -> SanitizeNamesConfig {
+        self.sanitize_names
+            .clone()
+            .resolve(crate::config::defaults::default_sanitize_names)
+            .into_value()
+    }
+    /// Effective variants list.
+    #[must_use]
+    pub fn variants_list(&self) -> &[String] {
+        self.variants.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Effective rename rules.
+    #[must_use]
+    pub fn rename_files_list(&self) -> &[HierarchyFolderRenameRule] {
+        self.rename_files.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Effective playlist ids.
+    #[must_use]
+    pub fn ids_list(&self) -> &[PlaylistItemRef] {
+        self.ids.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Effective children.
+    #[must_use]
+    pub fn children_list(&self) -> &[HierarchyNode] {
+        self.children.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
 }
 
 /// Runtime hierarchy entry kind (post-flattening).
@@ -631,6 +668,45 @@ pub fn regex_variant_selector(pattern: &str) -> String {
     encode_regex_variant_selector(pattern)
 }
 
+/// Deserializes selector arrays from an already-parsed JSON value.
+pub fn deserialize_variant_selector_list_value(
+    value: serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let selectors: Vec<VariantSelectorSerde> =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    decode_selector_list(selectors).map_err(|e| e)
+}
+
+fn decode_selector_list(selectors: Vec<VariantSelectorSerde>) -> Result<Vec<String>, String> {
+    let mut decoded = Vec::with_capacity(selectors.len());
+
+    for selector in selectors {
+        match selector {
+            VariantSelectorSerde::Literal(value) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    return Err("variant selector strings must be non-empty".to_string());
+                }
+                decoded.push(trimmed.to_string());
+            }
+            VariantSelectorSerde::Regex { regex } => {
+                let pattern = regex.trim();
+                if pattern.is_empty() {
+                    return Err("variant regex selectors must define non-empty 'regex'".to_string());
+                }
+
+                Regex::new(pattern).map_err(|error| {
+                    format!("variant regex selector '{pattern}' is invalid: {error}")
+                })?;
+
+                decoded.push(encode_regex_variant_selector(pattern));
+            }
+        }
+    }
+
+    Ok(decoded)
+}
+
 /// Deserializes selector arrays that accept literal strings or regex objects.
 ///
 /// # Errors
@@ -642,39 +718,18 @@ where
     D: Deserializer<'de>,
 {
     let selectors = Vec::<VariantSelectorSerde>::deserialize(deserializer)?;
-    let mut decoded = Vec::with_capacity(selectors.len());
+    decode_selector_list(selectors).map_err(serde::de::Error::custom)
+}
 
-    for selector in selectors {
-        match selector {
-            VariantSelectorSerde::Literal(value) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    return Err(serde::de::Error::custom(
-                        "variant selector strings must be non-empty",
-                    ));
-                }
-                decoded.push(trimmed.to_string());
-            }
-            VariantSelectorSerde::Regex { regex } => {
-                let pattern = regex.trim();
-                if pattern.is_empty() {
-                    return Err(serde::de::Error::custom(
-                        "variant regex selectors must define non-empty 'regex'",
-                    ));
-                }
-
-                Regex::new(pattern).map_err(|error| {
-                    serde::de::Error::custom(format!(
-                        "variant regex selector '{pattern}' is invalid: {error}"
-                    ))
-                })?;
-
-                decoded.push(encode_regex_variant_selector(pattern));
-            }
-        }
-    }
-
-    Ok(decoded)
+/// Serializes selector arrays back to string-or-object wire representation.
+pub fn serialize_variant_selector_list_items<S>(
+    selectors: &[String],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serialize_variant_selector_list(selectors, serializer)
 }
 
 /// Serializes selector arrays back to string-or-object wire representation.
@@ -972,11 +1027,11 @@ struct ConsumedVariant {
 /// Returns [`MediaPmError::Workflow`] when flattening rejects the hierarchy, and
 /// when a selector resolves to nothing while no `default` variant exists.
 fn consumed_variants(document: &MediaPmDocument) -> Result<Vec<ConsumedVariant>, MediaPmError> {
-    let flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
+    let flattened = flatten_hierarchy_nodes_for_runtime(document.hierarchy_list())?;
     let mut consumed = Vec::<ConsumedVariant>::new();
 
     for entry in &flattened {
-        let Some(source) = document.media.get(&entry.entry.media_id) else {
+        let Some(source) = document.media_map().get(&entry.entry.media_id) else {
             continue;
         };
         let available = source.available_variants();
@@ -1031,15 +1086,15 @@ fn flatten_hierarchy_nodes_inner(
     output: &mut Vec<FlattenedHierarchyEntry>,
 ) -> Result<(), MediaPmError> {
     for node in nodes {
-        let effective_sanitize = if node.sanitize_names == SanitizeNamesConfig::Inherit {
+        let effective_sanitize = if node.sanitize_names_value() == SanitizeNamesConfig::Inherit {
             parent_effective.clone()
         } else {
-            node.sanitize_names.clone()
+            node.sanitize_names_value()
         };
 
         let resolved_components = {
             let mut components = parent_path.to_vec();
-            for component in node.path.components() {
+            for component in node.path_value().components() {
                 // Validate each path component.
                 validate_hierarchy_path_component(component)?;
                 components.push(FlattenedPathComponent::new(
@@ -1050,27 +1105,27 @@ fn flatten_hierarchy_nodes_inner(
             components
         };
 
-        match node.kind {
+        match node.kind_value() {
             HierarchyNodeKind::Folder => {
                 flatten_hierarchy_nodes_inner(
-                    &node.children,
+                    node.children_list(),
                     &resolved_components,
                     &effective_sanitize,
                     output,
                 )?;
             }
             HierarchyNodeKind::Media => {
-                let media_id = node.media_id.clone().ok_or_else(|| {
+                let media_id = node.media_id.as_stated().cloned().ok_or_else(|| {
                     MediaPmError::Workflow("media node must define media_id".into())
                 })?;
                 validate_media_id(&media_id)?;
-                let variant = node.variant.clone().ok_or_else(|| {
+                let variant = node.variant.as_stated().cloned().ok_or_else(|| {
                     MediaPmError::Workflow("media node must define variant".into())
                 })?;
 
                 output.push(FlattenedHierarchyEntry {
                     path_components: resolved_components.clone(),
-                    hierarchy_id: node.id.clone(),
+                    hierarchy_id: node.id.as_stated().cloned(),
                     entry: HierarchyEntry {
                         kind: HierarchyEntryKind::Media,
                         media_id,
@@ -1082,19 +1137,19 @@ fn flatten_hierarchy_nodes_inner(
                 });
             }
             HierarchyNodeKind::MediaFolder => {
-                let media_id = node.media_id.clone().ok_or_else(|| {
+                let media_id = node.media_id.as_stated().cloned().ok_or_else(|| {
                     MediaPmError::Workflow("media_folder node must define media_id".into())
                 })?;
                 validate_media_id(&media_id)?;
 
                 output.push(FlattenedHierarchyEntry {
                     path_components: resolved_components.clone(),
-                    hierarchy_id: node.id.clone(),
+                    hierarchy_id: node.id.as_stated().cloned(),
                     entry: HierarchyEntry {
                         kind: HierarchyEntryKind::MediaFolder,
                         media_id,
-                        variants: node.variants.clone(),
-                        rename_files: node.rename_files.clone(),
+                        variants: node.variants_list().to_vec(),
+                        rename_files: node.rename_files_list().to_vec(),
                         format: PlaylistFormat::M3u8,
                         ids: Vec::new(),
                     },
@@ -1103,23 +1158,25 @@ fn flatten_hierarchy_nodes_inner(
             HierarchyNodeKind::Playlist => {
                 output.push(FlattenedHierarchyEntry {
                     path_components: resolved_components.clone(),
-                    hierarchy_id: node.id.clone(),
+                    hierarchy_id: node.id.as_stated().cloned(),
                     entry: HierarchyEntry {
                         kind: HierarchyEntryKind::Playlist,
                         media_id: String::new(),
                         variants: Vec::new(),
                         rename_files: Vec::new(),
-                        format: node.format,
-                        ids: node.ids.clone(),
+                        format: node.format_value(),
+                        ids: node.ids_list().to_vec(),
                     },
                 });
             }
         }
 
         // Recurse into children for non-folder kinds too (playlists may have children).
-        if !matches!(node.kind, HierarchyNodeKind::Folder) && !node.children.is_empty() {
+        if !matches!(node.kind_value(), HierarchyNodeKind::Folder)
+            && !node.children_list().is_empty()
+        {
             flatten_hierarchy_nodes_inner(
-                &node.children,
+                node.children_list(),
                 &resolved_components,
                 &effective_sanitize,
                 output,
@@ -1267,7 +1324,7 @@ pub(crate) fn validate_media_id(media_id: &str) -> Result<(), MediaPmError> {
 /// Returns the first [`validate_media_id`] failure, in the map's sorted key
 /// order so the diagnostic is deterministic for a given document.
 pub(crate) fn validate_media_ids(document: &MediaPmDocument) -> Result<(), MediaPmError> {
-    for media_id in document.media.keys() {
+    for media_id in document.media_map().keys() {
         validate_media_id(media_id)?;
     }
     Ok(())
@@ -1377,16 +1434,16 @@ fn validate_hierarchy_node_templates(
     node: &HierarchyNode,
     context: &str,
 ) -> Result<(), MediaPmError> {
-    for (component_index, component) in node.path.components().iter().enumerate() {
+    for (component_index, component) in node.path_value().components().iter().enumerate() {
         validate_path_template_field(component, &format!("{context}.path[{component_index}]"))?;
     }
-    for (rule_index, rule) in node.rename_files.iter().enumerate() {
+    for (rule_index, rule) in node.rename_files_list().iter().enumerate() {
         validate_rename_replacement_field(
             &rule.replacement,
             &format!("{context}.rename_files[{rule_index}].replacement"),
         )?;
     }
-    for (child_index, child) in node.children.iter().enumerate() {
+    for (child_index, child) in node.children_list().iter().enumerate() {
         validate_hierarchy_node_templates(child, &format!("{context}.children[{child_index}]"))?;
     }
     Ok(())
@@ -1529,17 +1586,19 @@ mod tests {
 
     fn base_node() -> HierarchyNode {
         HierarchyNode {
-            path: HierarchyPath::default(),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
-            children: Vec::new(),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::default()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Inherit,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         }
     }
 
@@ -1552,19 +1611,21 @@ mod tests {
     /// full contract-valid document.
     fn document_with(seeded_variants: &[&str], hierarchy: Vec<HierarchyNode>) -> MediaPmDocument {
         let source = MediaSourceSpec {
-            variant_hashes: seeded_variants
-                .iter()
-                .map(|variant| ((*variant).to_string(), "hash".to_string()))
-                .collect(),
+            variant_hashes: mediapm_utils::Value::Raw::Stated(
+                seeded_variants
+                    .iter()
+                    .map(|variant| ((*variant).to_string(), "hash".to_string()))
+                    .collect(),
+            ),
             ..MediaSourceSpec::default()
         };
 
         MediaPmDocument {
             version: crate::config::defaults::MEDIAPM_DOCUMENT_VERSION,
-            media: BTreeMap::from([("m".to_string(), source)]),
-            hierarchy,
-            tools: BTreeMap::new(),
-            runtime: MediaRuntimeStorageLatest::default(),
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([("m".to_string(), source)])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(hierarchy),
+            tools: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Raw::Stated(MediaRuntimeStorageLatest::default()),
             state: None,
         }
     }
@@ -1577,16 +1638,16 @@ mod tests {
     fn hierarchy_consumed_variants_unions_selectors_per_media() {
         let hierarchy = vec![
             HierarchyNode {
-                kind: HierarchyNodeKind::MediaFolder,
-                path: HierarchyPath::simple("selected"),
-                media_id: Some("m".into()),
-                variants: vec!["a".into()],
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("selected")),
+                media_id: mediapm_utils::Value::Raw::Stated("m".into()),
+                variants: mediapm_utils::Value::Raw::Stated(vec!["a".into()]),
                 ..base_node()
             },
             HierarchyNode {
-                kind: HierarchyNodeKind::MediaFolder,
-                path: HierarchyPath::simple("everything"),
-                media_id: Some("m".into()),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("everything")),
+                media_id: mediapm_utils::Value::Raw::Stated("m".into()),
                 ..base_node()
             },
         ];
@@ -1608,10 +1669,10 @@ mod tests {
     #[test]
     fn hierarchy_consumed_variants_takes_one_variant_for_a_media_entry() {
         let hierarchy = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("single"),
-            media_id: Some("m".into()),
-            variant: Some("a".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("single")),
+            media_id: mediapm_utils::Value::Raw::Stated("m".into()),
+            variant: mediapm_utils::Value::Raw::Stated("a".into()),
             ..base_node()
         }];
 
@@ -1631,9 +1692,9 @@ mod tests {
     #[test]
     fn hierarchy_consumed_variants_ignores_a_playlist_entry() {
         let hierarchy = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Playlist,
-            path: HierarchyPath::simple("list.m3u8"),
-            media_id: Some("m".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Playlist),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("list.m3u8")),
+            media_id: mediapm_utils::Value::Raw::Stated("m".into()),
             ..base_node()
         }];
 
@@ -1649,10 +1710,10 @@ mod tests {
     #[test]
     fn hierarchy_consumed_variants_rejects_an_invalid_selector() {
         let hierarchy = vec![HierarchyNode {
-            kind: HierarchyNodeKind::MediaFolder,
-            path: HierarchyPath::simple("folder"),
-            media_id: Some("m".into()),
-            variants: vec![regex_variant_selector("(")],
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("folder")),
+            media_id: mediapm_utils::Value::Raw::Stated("m".into()),
+            variants: mediapm_utils::Value::Raw::Stated(vec![regex_variant_selector("(")]),
             ..base_node()
         }];
 
@@ -1676,10 +1737,10 @@ mod tests {
     #[test]
     fn flatten_single_media_node() {
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("video"),
-            media_id: Some("vid1".into()),
-            variant: Some("1080p".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("video")),
+            media_id: mediapm_utils::Value::Raw::Stated("vid1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("1080p".into()),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1693,10 +1754,10 @@ mod tests {
     #[test]
     fn flatten_single_media_folder_node() {
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::MediaFolder,
-            path: HierarchyPath::simple("folder"),
-            media_id: Some("mf1".into()),
-            variants: vec!["v1".into(), "v2".into()],
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("folder")),
+            media_id: mediapm_utils::Value::Raw::Stated("mf1".into()),
+            variants: mediapm_utils::Value::Raw::Stated(vec!["v1".into(), "v2".into()]),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1710,23 +1771,23 @@ mod tests {
     #[test]
     fn flatten_folder_with_children() {
         let child1 = HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("ep1"),
-            media_id: Some("ep1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("ep1")),
+            media_id: mediapm_utils::Value::Raw::Stated("ep1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         };
         let child2 = HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("ep2"),
-            media_id: Some("ep2".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("ep2")),
+            media_id: mediapm_utils::Value::Raw::Stated("ep2".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         };
         let nodes = vec![HierarchyNode {
-            path: HierarchyPath::simple("series"),
-            kind: HierarchyNodeKind::Folder,
-            children: vec![child1, child2],
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("series")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            children: mediapm_utils::Value::Raw::Stated(vec![child1, child2]),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1738,22 +1799,22 @@ mod tests {
     #[test]
     fn flatten_nested_folder_media() {
         let media = HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("c"),
-            media_id: Some("c1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("c")),
+            media_id: mediapm_utils::Value::Raw::Stated("c1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         };
         let inner = HierarchyNode {
-            path: HierarchyPath::simple("b"),
-            kind: HierarchyNodeKind::Folder,
-            children: vec![media],
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("b")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            children: mediapm_utils::Value::Raw::Stated(vec![media]),
             ..base_node()
         };
         let nodes = vec![HierarchyNode {
-            path: HierarchyPath::simple("a"),
-            kind: HierarchyNodeKind::Folder,
-            children: vec![inner],
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("a")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            children: mediapm_utils::Value::Raw::Stated(vec![inner]),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1764,8 +1825,8 @@ mod tests {
     #[test]
     fn flatten_playlist_node() {
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Playlist,
-            path: HierarchyPath::simple("playlist1"),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Playlist),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("playlist1")),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1777,10 +1838,10 @@ mod tests {
     #[test]
     fn flatten_media_without_media_id_errors() {
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("orphan"),
-            media_id: None,
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("orphan")),
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         }];
         let err = flatten_default(&nodes).unwrap_err();
@@ -1796,10 +1857,10 @@ mod tests {
         // "Café" in NFC (\u{00e9}) is not NFD-normalized; its NFD form is
         // "Cafe\u{301}" (e + combining acute accent).
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("Caf\u{00e9}"),
-            media_id: Some("vid1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("Caf\u{00e9}")),
+            media_id: mediapm_utils::Value::Raw::Stated("vid1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         }];
         let err = flatten_default(&nodes).unwrap_err();
@@ -1814,10 +1875,10 @@ mod tests {
     #[test]
     fn flatten_accepts_nfd_config_path_component() {
         let nodes = vec![HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("Cafe\u{301}"),
-            media_id: Some("vid1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("Cafe\u{301}")),
+            media_id: mediapm_utils::Value::Raw::Stated("vid1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -1829,17 +1890,17 @@ mod tests {
     fn flatten_rejects_duplicate_hierarchy_ids() {
         let nodes = vec![
             HierarchyNode {
-                kind: HierarchyNodeKind::MediaFolder,
-                path: HierarchyPath::simple("a"),
-                id: Some("dup".into()),
-                media_id: Some("m1".into()),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("a")),
+                id: mediapm_utils::Value::Raw::Stated("dup".into()),
+                media_id: mediapm_utils::Value::Raw::Stated("m1".into()),
                 ..base_node()
             },
             HierarchyNode {
-                kind: HierarchyNodeKind::MediaFolder,
-                path: HierarchyPath::simple("b"),
-                id: Some("dup".into()),
-                media_id: Some("m2".into()),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("b")),
+                id: mediapm_utils::Value::Raw::Stated("dup".into()),
+                media_id: mediapm_utils::Value::Raw::Stated("m2".into()),
                 ..base_node()
             },
         ];
@@ -1856,10 +1917,10 @@ mod tests {
     #[test]
     fn config_component_rejection_messages_are_distinguishable() {
         let node = |path: &str| HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple(path),
-            media_id: Some("vid1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(path)),
+            media_id: mediapm_utils::Value::Raw::Stated("vid1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         };
 
@@ -2012,10 +2073,10 @@ mod tests {
     /// literal so a rejection can only come from the media id itself.
     fn media_node_with_id(media_id: &str) -> HierarchyNode {
         HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("video"),
-            media_id: Some(media_id.to_string()),
-            variant: Some("hq".to_string()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("video")),
+            media_id: mediapm_utils::Value::Raw::Stated(media_id.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".to_string()),
             ..base_node()
         }
     }
@@ -2175,17 +2236,17 @@ mod tests {
     #[test]
     fn flatten_path_inheritance() {
         let child = HierarchyNode {
-            kind: HierarchyNodeKind::Media,
-            path: HierarchyPath::simple("c"),
-            media_id: Some("c1".into()),
-            variant: Some("hq".into()),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("c")),
+            media_id: mediapm_utils::Value::Raw::Stated("c1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("hq".into()),
             ..base_node()
         };
         // HierarchyPath::from("a/b") splits by '/' → vec!["a", "b"]
         let nodes = vec![HierarchyNode {
-            path: HierarchyPath::from("a/b"),
-            kind: HierarchyNodeKind::Folder,
-            children: vec![child],
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from("a/b")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            children: mediapm_utils::Value::Raw::Stated(vec![child]),
             ..base_node()
         }];
         let result = flatten_default(&nodes).unwrap();
@@ -2351,7 +2412,7 @@ mod tests {
             r#"{"path": ["x"], "kind": "media", "media_id": "m1", "variant": "v1"}"#,
         )
         .unwrap();
-        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Inherit);
+        assert_eq!(node.sanitize_names_value(), SanitizeNamesConfig::Inherit);
 
         let mut out = Vec::new();
         flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Inherit, &mut out)
@@ -2364,19 +2425,19 @@ mod tests {
     fn hierarchy_node_sanitize_names_explicit_overrides() {
         // Explicit non-inherit value applies to components declared by this node.
         let node = HierarchyNode {
-            path: HierarchyPath::simple("x"),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some("m1".into()),
-            variant: Some("v1".into()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Disabled,
-            children: Vec::new(),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("x")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated("m1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("v1".into()),
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Disabled),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         };
-        assert_eq!(node.sanitize_names, SanitizeNamesConfig::Disabled);
+        assert_eq!(node.sanitize_names_value(), SanitizeNamesConfig::Disabled);
 
         let mut out = Vec::new();
         flatten_hierarchy_nodes_inner(&[node], &[], &SanitizeNamesConfig::Inherit, &mut out)
@@ -2387,22 +2448,22 @@ mod tests {
     #[test]
     fn hierarchy_flatten_applies_folder_policy_only_to_folder_component() {
         let hierarchy = vec![HierarchyNode {
-            path: HierarchyPath::simple("folder"),
-            kind: HierarchyNodeKind::Folder,
-            sanitize_names: SanitizeNamesConfig::Disabled,
-            children: vec![HierarchyNode {
-                path: HierarchyPath::simple("leaf"),
-                kind: HierarchyNodeKind::Media,
-                id: None,
-                media_id: Some("m1".into()),
-                variant: Some("v1".into()),
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
-            }],
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("folder")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Disabled),
+            children: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("leaf")),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Stated("m1".into()),
+                variant: mediapm_utils::Value::Raw::Stated("v1".into()),
+                variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            }]),
             ..base_node()
         }];
 
@@ -2532,20 +2593,24 @@ mod tests {
     #[test]
     fn validate_hierarchy_templates_names_the_offending_field() {
         let node = HierarchyNode {
-            path: HierarchyPath::simple("${media.metadata.title}"),
-            kind: HierarchyNodeKind::Folder,
-            rename_files: vec![HierarchyFolderRenameRule {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(
+                "${media.metadata.title}",
+            )),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![HierarchyFolderRenameRule {
                 pattern: "a".into(),
                 replacement: "${media.title}".into(),
-            }],
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
-            children: Vec::new(),
+            }]),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Inherit,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         };
         let error = validate_hierarchy_templates(&[node])
             .expect_err("an unsupported placeholder must be rejected early");
@@ -2559,36 +2624,40 @@ mod tests {
     #[test]
     fn rename_replacement_accepts_regex_capture_expansions() {
         let replacement_node = HierarchyNode {
-            path: HierarchyPath::simple("x"),
-            kind: HierarchyNodeKind::Folder,
-            rename_files: vec![HierarchyFolderRenameRule {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("x")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![HierarchyFolderRenameRule {
                 pattern: "(?P<name>.+)".into(),
                 replacement: "${name}-${1}".into(),
-            }],
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
-            children: Vec::new(),
+            }]),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Inherit,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         };
         validate_hierarchy_templates(&[replacement_node])
             .expect("a regex capture expansion in a rename replacement must keep loading");
 
         let path_node = HierarchyNode {
-            path: HierarchyPath::simple("${1}"),
-            kind: HierarchyNodeKind::Folder,
-            rename_files: Vec::new(),
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Inherit,
-            children: Vec::new(),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("${1}")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Inherit,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         };
         let error = validate_hierarchy_templates(&[path_node])
             .expect_err("a path component is interpolated, not regex-expanded");

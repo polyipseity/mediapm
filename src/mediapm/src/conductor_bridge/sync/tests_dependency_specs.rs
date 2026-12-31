@@ -28,8 +28,8 @@ fn tool_requirement_dependencies_round_trip_flat() {
     dependencies.insert("deno".to_string(), ConfigVersionSpec::Inherit);
     dependencies.insert("sd".to_string(), ConfigVersionSpec::Latest);
     let requirement = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: dependencies.clone(),
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(dependencies.clone()),
         ..Default::default()
     };
 
@@ -67,7 +67,11 @@ fn tool_requirement_dependencies_round_trip_flat() {
 
     let decoded: ToolRequirement =
         serde_json::from_value(encoded.clone()).expect("the encoded requirement decodes");
-    assert_eq!(decoded.dependencies, dependencies, "every dependency spec survives the round trip");
+    assert_eq!(
+        decoded.dependencies,
+        mediapm_utils::Value::Raw::Stated(dependencies),
+        "every dependency spec survives the round trip"
+    );
     assert_eq!(
         serde_json::to_value(&decoded).expect("the decoded requirement re-encodes"),
         encoded,
@@ -88,7 +92,7 @@ fn tool_requirement_without_dependencies_decodes_to_an_empty_map() {
     let decoded: ToolRequirement =
         serde_json::from_value(omitted.clone()).expect("an omitted map falls back to the default");
     assert!(
-        decoded.dependencies.is_empty(),
+        decoded.dependencies.as_stated().is_none_or(|m| m.is_empty()),
         "no dependencies declared means no dependencies: {:?}",
         decoded.dependencies
     );
@@ -108,8 +112,12 @@ fn resolve_dep_version_spec_inherit_resolves() {
     globals.insert(
         "ffmpeg".to_string(),
         ToolRequirement {
-            version_spec: mediapm_conductor::tools::provider::ConfigVersionSpec::Exact(
-                VersionSpecFields { vcs_hash: Some("abc".into()), version: None, tag: None },
+            version_spec: mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::tools::provider::ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: Some("abc".into()),
+                    version: None,
+                    tag: None,
+                }),
             ),
             ..Default::default()
         },
@@ -186,7 +194,9 @@ fn resolve_dep_version_spec_circular_inherit_error() {
     globals.insert(
         "foo".to_string(),
         ToolRequirement {
-            version_spec: mediapm_conductor::tools::provider::ConfigVersionSpec::Inherit,
+            version_spec: mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::tools::provider::ConfigVersionSpec::Inherit,
+            ),
             ..Default::default()
         },
     );

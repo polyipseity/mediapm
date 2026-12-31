@@ -84,7 +84,6 @@ use mediapm::{
     load_mediapm_state_document, save_mediapm_document,
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
-use mediapm_conductor::{NickelDocument, decode_document, encode_document};
 use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
@@ -555,51 +554,53 @@ fn configure_document_for_local_tool_chain(
     let mediapm_ncl = workspace_root.join("mediapm.ncl");
     let mut document = load_mediapm_document(&mediapm_ncl)?;
 
-    document.tools = local_demo_tool_requirements();
+    document.tools = mediapm_utils::value::Raw::Stated(local_demo_tool_requirements());
 
     let steps = vec![
         MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 "scratch".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String(IMPORT_KIND_CAS_HASH.to_string())),
                 ("hash".to_string(), TransformInputValue::String(scratch_hash.to_string())),
-            ]),
+            ])),
         },
         MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 "video_untagged".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String(IMPORT_KIND_CAS_HASH.to_string())),
                 ("hash".to_string(), TransformInputValue::String(source_hash.to_string())),
-            ]),
+            ])),
         },
     ];
 
     let configured_step_count = steps.len();
 
-    document.media = BTreeMap::from([(
+    document.media = mediapm_utils::value::Raw::Stated(BTreeMap::from([(
         DEMO_MEDIA_ID.to_string(),
         MediaSourceSpec {
             identifiers: mediapm::config::MediaIdentifiers::default(),
-            description: "Local demo pipeline exercising import".to_string(),
-            title: DEMO_METADATA_TITLE.to_string(),
-            artist: String::new(),
-            metadata: BTreeMap::from([
+            description: mediapm_utils::value::Raw::Stated(
+                "Local demo pipeline exercising import".to_string(),
+            ),
+            title: mediapm_utils::value::Raw::Stated(DEMO_METADATA_TITLE.to_string()),
+            artist: mediapm_utils::value::Raw::Stated(String::new()),
+            metadata: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 ("title".to_string(), MediaMetadataValue::Literal(DEMO_METADATA_TITLE.to_string())),
                 (
                     "artist".to_string(),
@@ -614,75 +615,75 @@ fn configure_document_for_local_tool_chain(
                     MediaMetadataValue::Literal(DEMO_METADATA_SOURCE_LITERAL.to_string()),
                 ),
                 ("video_ext_untagged".to_string(), MediaMetadataValue::Literal(".mp4".to_string())),
-            ]),
-            variant_hashes: BTreeMap::new(),
-            steps,
+            ])),
+            variant_hashes: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            steps: mediapm_utils::value::Raw::Stated(steps),
         },
-    )]);
+    )]));
 
     let media_hierarchy_children = vec![HierarchyNode {
-        path: HierarchyPath::from(DEMO_MEDIA_FOLDER_TEMPLATE),
-        kind: HierarchyNodeKind::Folder,
-        id: Some(DEMO_MEDIA_FOLDER_HIERARCHY_ID.to_string()),
-        media_id: None,
-        variant: None,
-        variants: Vec::new(),
-        rename_files: Vec::new(),
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: vec![HierarchyNode {
-            path: HierarchyPath::from(
+        path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(DEMO_MEDIA_FOLDER_TEMPLATE)),
+        kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+        id: mediapm_utils::Value::Raw::Stated(DEMO_MEDIA_FOLDER_HIERARCHY_ID.to_string()),
+        media_id: mediapm_utils::Value::Raw::Missing,
+        variant: mediapm_utils::Value::Raw::Missing,
+        variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+        rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+        format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
                 "${media.metadata.artist} - ${media.metadata.title} [${media.id}].untagged${media.metadata.video_ext_untagged}",
-            ),
-            kind: HierarchyNodeKind::Media,
-            id: Some(DEMO_UNTAGGED_HIERARCHY_ID.to_string()),
-            media_id: Some(DEMO_MEDIA_ID.to_string()),
-            variant: Some("video_untagged".to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
-        }],
+            )),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Stated(DEMO_UNTAGGED_HIERARCHY_ID.to_string()),
+            media_id: mediapm_utils::Value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated("video_untagged".to_string()),
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(Vec::new()),
+        }]),
     }];
 
-    document.hierarchy = vec![
+    document.hierarchy = mediapm_utils::Value::Raw::Stated(vec![
         HierarchyNode {
-            path: HierarchyPath::from(DEMO_LIBRARY_ROOT),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: media_hierarchy_children,
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(DEMO_LIBRARY_ROOT)),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(media_hierarchy_children),
         },
         HierarchyNode {
-            path: HierarchyPath::from("playlists"),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                path: HierarchyPath::from("local-demo.m3u8"),
-                kind: HierarchyNodeKind::Playlist,
-                id: None,
-                media_id: None,
-                variant: None,
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: vec![
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from("playlists")),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from("local-demo.m3u8")),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Playlist),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Missing,
+                variant: mediapm_utils::Value::Raw::Missing,
+                variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(vec![
                     // Shorthand: the id alone, rendered as a path relative to the
                     // playlist.
                     PlaylistItemRef::Shorthand(DEMO_UNTAGGED_HIERARCHY_ID.to_string()),
@@ -698,33 +699,34 @@ fn configure_document_for_local_tool_chain(
                         id: DEMO_UNTAGGED_HIERARCHY_ID.to_string(),
                         path: Some(PlaylistOutputMode::Relative),
                     },
-                ],
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
-            }],
+                ]),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(Vec::new()),
+            }]),
         },
-    ];
+    ]);
 
     // Expose all runtime-storage fields with explicit default values so the
     // written mediapm.ncl documents every runtime knob by default.
     // `runtime_boundary` spells the whole surface out; the deviations below are
     // the only knobs this demo moves away from it.
-    document.runtime = runtime_boundary(RuntimeBoundaryDeviations {
-        // Materialized hierarchy root directory.
-        // Default: workspace root containing `mediapm.ncl`.
-        hierarchy_root_dir: Some("media".to_string()),
-        // Machine-managed mediapm state path relative to workspace root.
-        // Default: `.mediapm/state.json` (JSON always-write).
-        // Spelled out as explicitly unset so the written document demonstrates
-        // the unset state rather than silently receiving the default.
-        mediapm_state_config: None,
-        // Write every platform so the document can be synced from any host.
-        platform_inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
-        ..RuntimeBoundaryDeviations::default()
-    });
+    document.runtime =
+        mediapm_utils::value::Raw::Stated(runtime_boundary(RuntimeBoundaryDeviations {
+            // Materialized hierarchy root directory.
+            // Default: workspace root containing `mediapm.ncl`.
+            hierarchy_root_dir: Some("media".to_string()),
+            // Machine-managed mediapm state path relative to workspace root.
+            // Default: `.mediapm/state.json` (JSON always-write).
+            // Spelled out as explicitly unset so the written document demonstrates
+            // the unset state rather than silently receiving the default.
+            mediapm_state_config: None,
+            // Write every platform so the document can be synced from any host.
+            platform_inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
+            ..RuntimeBoundaryDeviations::default()
+        }));
 
     save_mediapm_document(&mediapm_ncl, &document)?;
-    Ok((document.tools.len(), configured_step_count))
+    Ok((document.tools_map().len(), configured_step_count))
 }
 
 /// Tool requirements for the offline demo.
@@ -738,10 +740,12 @@ fn local_demo_tool_requirements() -> BTreeMap<String, ToolRequirement> {
     BTreeMap::from([(
         "import".to_string(),
         ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: BTreeMap::new(),
-            recheck_seconds: mediapm::config::ToolRecheck::Always,
-            payload_staging: ConfigPayloadStaging::Inherit,
+            version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            recheck_seconds: mediapm_utils::value::Raw::Stated(
+                mediapm::config::ToolRecheck::Always,
+            ),
+            payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
             ..ToolRequirement::default()
         },
     )])
@@ -750,11 +754,11 @@ fn local_demo_tool_requirements() -> BTreeMap<String, ToolRequirement> {
 fn configure_document_for_tools_only_precheck(workspace_root: &Path) -> ExampleResult<usize> {
     let mediapm_ncl = workspace_root.join("mediapm.ncl");
     let mut document = load_mediapm_document(&mediapm_ncl)?;
-    document.tools = local_demo_tool_requirements();
-    document.media.clear();
-    document.hierarchy.clear();
+    document.tools = mediapm_utils::value::Raw::Stated(local_demo_tool_requirements());
+    document.media_map_mut().clear();
+    document.hierarchy_list_mut().clear();
     save_mediapm_document(&mediapm_ncl, &document)?;
-    Ok(document.tools.len())
+    Ok(document.tools_map().len())
 }
 
 /// Pre-seeds GitHub metadata cache entries so tool-update precheck does not
@@ -853,7 +857,7 @@ async fn run_tools_update_precheck(
     // the precheck only needs the written `mediapm.ncl` contents, and
     // `sync_tools_with_tag_update_checks` re-reads the document itself.
     let document = load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-    if !document.media.is_empty() || !document.hierarchy.is_empty() {
+    if !document.media_map().is_empty() || !document.hierarchy_list().is_empty() {
         return Err("tools-update precheck must start with empty media/hierarchy".into());
     }
 
@@ -875,19 +879,10 @@ async fn run_tools_update_precheck(
 
     Ok((summary.updated_tools, summary.added_tools))
 }
-
-fn clear_machine_workflows(machine_path: &Path) -> ExampleResult<()> {
-    let mut machine: NickelDocument = decode_document(fs::read(machine_path)?.as_slice())?;
-    machine.workflows.clear();
-    fs::write(machine_path, encode_document(machine)?)?;
-    Ok(())
-}
-
 /// Generates the demo workspace and, when `run_sync` is set, its materialized tree.
 ///
-/// Shuts the conductor the service owns down before returning:
-/// `Conductor::shutdown` awaits the background pass that would otherwise write
-/// into the caller's removed directory.
+/// Each service-using phase opens a fresh `MediaPmService` and shuts it down
+/// before the next phase, matching independent `mediapm sync` invocations.
 async fn generate_demo_outputs(
     run_sync: bool,
     roots: &ExampleRoots,
@@ -898,169 +893,192 @@ async fn generate_demo_outputs(
     let source_path = workspace_root.join("input").join("sample-av.mp4");
     let source_bytes = write_local_av_fixture(&source_path)?;
 
-    let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+    let runtime_storage = example_runtime_storage(roots);
+
+    // Setup phase: precheck (optional), seed CAS objects, add local source,
+    // and write the demo document through public service/config APIs.
+    let mut setup_service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         &workspace_root,
-        example_runtime_storage(roots),
+        runtime_storage.clone(),
     )
     .await?;
-    let run_result = Box::pin(generate_demo_outputs_body(
-        &mut service,
-        run_sync,
-        roots,
-        &root,
-        &workspace_root,
-        &source_bytes,
-    ))
-    .await;
-    let shutdown_result = service.shutdown().await;
-    drop(service);
-    let demo_run_paths = run_result?;
-    shutdown_result?;
-    Ok(demo_run_paths)
-}
+    let setup_result = async {
+        let paths = setup_service.paths().clone();
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "this demo keeps end-to-end orchestration and manifest wiring in one place for maintainability"
-)]
-async fn generate_demo_outputs_body(
-    service: &mut MediaPmService<mediapm_cas::FileSystemCas>,
-    run_sync: bool,
-    roots: &ExampleRoots,
-    root: &Path,
-    workspace_root: &Path,
-    source_bytes: &[u8],
-) -> ExampleResult<DemoRunPaths> {
-    let paths = service.paths().clone();
-
-    if run_sync {
-        print_lines(&[format_rule("first sync")]);
-    }
-
-    let (_precheck_updated_tools, _precheck_added_tools) = if run_sync {
-        run_tools_update_precheck(service, workspace_root, roots).await?
-    } else {
-        (0, 0)
-    };
-
-    let source_path = workspace_root.join("input").join("sample-av.mp4");
-    let (source_hash_text, scratch_hash_text) = {
-        // Clone the service's CAS handle instead of reopening the same root:
-        // `FileSystemCas::open` would re-acquire the directory lock and hit
-        // `LockContention` because the service already holds it. Cloning the
-        // `Arc<FileSystemCas>` shares the same `DirectoryLockGuard`.
-        let cas = service.conductor().cas().clone();
-        let source_hash = seed_object_into_cas(&cas, source_bytes).await?;
-        let scratch_hash = seed_object_into_cas(&cas, OFFLINE_DEMO_SCRATCH_PAYLOAD).await?;
-        (source_hash.to_string(), scratch_hash.to_string())
-    };
-
-    let auto_added_media_id =
-        service.add_local_source(&source_path, "ffprobe", None, AddInsertPosition::End).await?;
-    let auto_added_document = load_mediapm_document(&paths.mediapm_ncl)?;
-    let auto_added_source = auto_added_document.media.get(&auto_added_media_id).ok_or_else(|| {
-        std::io::Error::other(format!(
-            "demo preflight add_local_source media '{auto_added_media_id}' missing from mediapm.ncl"
-        ))
-    })?;
-    let auto_added_source_title = auto_added_source.title.clone();
-    if auto_added_source_title.trim().is_empty() {
-        return Err(
-            std::io::Error::other("demo preflight add_local_source produced empty title").into()
-        );
-    }
-    let auto_added_source_description = auto_added_source.description.clone();
-    if auto_added_source_description.trim().is_empty() {
-        return Err(std::io::Error::other(
-            "demo preflight add_local_source produced empty description",
-        )
-        .into());
-    }
-
-    let (configured_tool_count, configured_step_count) = configure_document_for_local_tool_chain(
-        workspace_root,
-        &source_hash_text,
-        &scratch_hash_text,
-    )?;
-
-    // No runtime refresh is needed here: `sync_library_with_options` performs
-    // the dotenv load, runtime env-file creation, and schema export itself as
-    // its first step, and in config-only mode nothing downstream reads them.
-    if run_sync {
-        clear_machine_workflows(&service.paths().conductor_generated_ncl)?;
-    }
-
-    let effective_paths = service
-        .resolve_effective_paths()
-        .map_err(|e| std::io::Error::other(format!("resolve effective paths: {e}")))?;
-    if run_sync {
-        mediapm::output::print_auth_in_use(&effective_paths.auth_file)?;
-    }
-
-    let maybe_summary = if run_sync {
-        let diagnostic_sink = std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
-        let options = mediapm::SyncLibraryOptions {
-            observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
-            diagnostic_sink: Some(diagnostic_sink.clone()),
-            summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
-            ..Default::default()
-        };
-        Some({
-            let started = std::time::Instant::now();
-            let summary = service.sync_library_with_options(options).await?;
-            if cfg!(test) {
-                eprintln!(
-                    "{}",
-                    format_note_line(format!(
-                        "demo sync timing: first sync took {:?}",
-                        started.elapsed()
-                    ))
-                );
-            }
-            summary
-        })
-    } else {
-        None
-    };
-    if let Some(summary) = &maybe_summary
-        && summary.warnings.iter().any(|w| w.contains("failed step"))
-    {
-        return Err(format!("sync_library workflow warnings: {:?}", summary.warnings).into());
-    }
-    // Second sync: the demo's idempotency re-run, mirroring the online demo
-    // (`mediapm_demo_online.rs`). A full run re-syncs in the same process so
-    // the artifact a human inspects shows the no-op guarantee rather than
-    // claiming it, and the run refuses to finish if the re-run did work.
-    if maybe_summary.is_some() {
-        print_lines(&[format_rule("second sync (idempotency)")]);
-        let diagnostic_sink = std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
-        let second_options = mediapm::SyncLibraryOptions {
-            observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
-            diagnostic_sink: Some(diagnostic_sink.clone()),
-            summary_sink: Some(std::sync::Arc::new(mediapm_utils::report::StdoutSummarySink)),
-            ..Default::default()
-        };
-        let started = std::time::Instant::now();
-        let second = service.sync_library_with_options(second_options).await?;
-        if cfg!(test) {
-            eprintln!(
-                "{}",
-                format_note_line(format!(
-                    "demo sync timing: second sync took {:?}",
-                    started.elapsed()
-                ))
-            );
+        if run_sync {
+            print_lines(&[format_rule("first sync")]);
         }
-        if second.workflow.executed != 0 {
-            return Err(format!(
-                "idempotency re-run executed {} steps, want 0; warnings: {:?}",
-                second.workflow.executed, second.warnings
+
+        let (_precheck_updated_tools, _precheck_added_tools) = if run_sync {
+            run_tools_update_precheck(&mut setup_service, &workspace_root, roots).await?
+        } else {
+            (0, 0)
+        };
+
+        let source_path = workspace_root.join("input").join("sample-av.mp4");
+        let (source_hash_text, scratch_hash_text) = {
+            // Clone the service's CAS handle instead of reopening the same root:
+            // `FileSystemCas::open` would re-acquire the directory lock and hit
+            // `LockContention` because the service already holds it.
+            let cas = setup_service.conductor().cas().clone();
+            let source_hash = seed_object_into_cas(&cas, &source_bytes).await?;
+            let scratch_hash = seed_object_into_cas(&cas, OFFLINE_DEMO_SCRATCH_PAYLOAD).await?;
+            (source_hash.to_string(), scratch_hash.to_string())
+        };
+
+        let auto_added_media_id = setup_service
+            .add_local_source(&source_path, "ffprobe", None, AddInsertPosition::End)
+            .await?;
+        let auto_added_document = load_mediapm_document(&paths.mediapm_ncl)?;
+        let auto_added_source =
+            auto_added_document.media_map().get(&auto_added_media_id).ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "demo preflight add_local_source media '{auto_added_media_id}' missing from mediapm.ncl"
+                ))
+            })?;
+        if auto_added_source.title_text().trim().is_empty() {
+            return Err(std::io::Error::other(
+                "demo preflight add_local_source produced empty title",
             )
             .into());
         }
+        if auto_added_source.description_text().trim().is_empty() {
+            return Err(std::io::Error::other(
+                "demo preflight add_local_source produced empty description",
+            )
+            .into());
+        }
+
+        let (configured_tool_count, configured_step_count) =
+            configure_document_for_local_tool_chain(
+                &workspace_root,
+                &source_hash_text,
+                &scratch_hash_text,
+            )?;
+        Ok::<_, Box<dyn Error>>((configured_tool_count, configured_step_count))
     }
+    .await;
+    let setup_shutdown = setup_service.shutdown().await;
+    drop(setup_service);
+    let (configured_tool_count, configured_step_count) = match (setup_result, setup_shutdown) {
+        (Ok(value), Ok(())) => value,
+        (Ok(_), Err(error)) => return Err(error.into()),
+        (Err(error), Ok(()) | Err(_)) => return Err(error),
+    };
+
+    let (executed_steps, cached_steps, materialized_paths, removed_paths, warning_count) =
+        if run_sync {
+            // First sync: fresh service.
+            let mut first_service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+                &workspace_root,
+                runtime_storage.clone(),
+            )
+            .await?;
+            let first_result = async {
+                let effective_paths = first_service
+                    .resolve_effective_paths()
+                    .map_err(|e| std::io::Error::other(format!("resolve effective paths: {e}")))?;
+                mediapm::output::print_auth_in_use(&effective_paths.auth_file)?;
+                let diagnostic_sink =
+                    std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
+                let options = mediapm::SyncLibraryOptions {
+                    observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
+                    diagnostic_sink: Some(diagnostic_sink.clone()),
+                    summary_sink: Some(std::sync::Arc::new(
+                        mediapm_utils::report::StdoutSummarySink,
+                    )),
+                    ..Default::default()
+                };
+                let started = std::time::Instant::now();
+                let summary = first_service.sync_library_with_options(options).await?;
+                if cfg!(test) {
+                    eprintln!(
+                        "{}",
+                        format_note_line(format!(
+                            "demo sync timing: first sync took {:?}",
+                            started.elapsed()
+                        ))
+                    );
+                }
+                Ok::<_, Box<dyn Error>>(summary)
+            }
+            .await;
+            let first_shutdown = first_service.shutdown().await;
+            drop(first_service);
+            let summary = match (first_result, first_shutdown) {
+                (Ok(value), Ok(())) => value,
+                (Ok(_), Err(error)) => return Err(error.into()),
+                (Err(error), Ok(()) | Err(_)) => return Err(error),
+            };
+            if summary.warnings.iter().any(|w| w.contains("failed step")) {
+                return Err(
+                    format!("sync_library workflow warnings: {:?}", summary.warnings).into()
+                );
+            }
+
+            // Second sync: fresh service, independent invocation.
+            print_lines(&[format_rule("second sync (idempotency)")]);
+            let mut second_service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+                &workspace_root,
+                runtime_storage.clone(),
+            )
+            .await?;
+            let second_result = async {
+                let diagnostic_sink =
+                    std::sync::Arc::new(mediapm_utils::report::StderrDiagnosticSink);
+                let second_options = mediapm::SyncLibraryOptions {
+                    observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
+                    diagnostic_sink: Some(diagnostic_sink.clone()),
+                    summary_sink: Some(std::sync::Arc::new(
+                        mediapm_utils::report::StdoutSummarySink,
+                    )),
+                    ..Default::default()
+                };
+                let started = std::time::Instant::now();
+                let second = second_service.sync_library_with_options(second_options).await?;
+                if cfg!(test) {
+                    eprintln!(
+                        "{}",
+                        format_note_line(format!(
+                            "demo sync timing: second sync took {:?}",
+                            started.elapsed()
+                        ))
+                    );
+                }
+                Ok::<_, Box<dyn Error>>(second)
+            }
+            .await;
+            let second_shutdown = second_service.shutdown().await;
+            drop(second_service);
+            let second = match (second_result, second_shutdown) {
+                (Ok(value), Ok(())) => value,
+                (Ok(_), Err(error)) => return Err(error.into()),
+                (Err(error), Ok(()) | Err(_)) => return Err(error),
+            };
+            if second.workflow.executed != 0 {
+                return Err(format!(
+                    "idempotency re-run executed {} steps, want 0; warnings: {:?}",
+                    second.workflow.executed, second.warnings
+                )
+                .into());
+            }
+            (
+                summary.workflow.executed,
+                summary.workflow.cached,
+                summary.materialize.paths,
+                summary.materialize.removed,
+                summary.warnings.len(),
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
+
+    // Verification reads persisted outputs after the independent runs.
+    let effective_paths =
+        mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage);
     let cas_root = effective_paths.runtime_root.join("store");
-    let store_size_stats = summarize_store_sizes(service.conductor().cas(), &cas_root).await?;
+    let cas = FileSystemCas::open(&cas_root).await?;
+    let store_size_stats = summarize_store_sizes(&cas, &cas_root).await?;
 
     let materialized = effective_paths
         .hierarchy_root_dir
@@ -1071,23 +1089,23 @@ async fn generate_demo_outputs_body(
         ));
 
     let lock = load_mediapm_state_document(&effective_paths.mediapm_state_json)?;
-    if maybe_summary.is_some() {
+    if run_sync {
         let hierarchy_root = &effective_paths.hierarchy_root_dir;
-        let cas = service.conductor().cas();
-        assert_materialized_output_hardlinked_to_cas(cas, hierarchy_root, &lock, &materialized)
+        assert_materialized_output_hardlinked_to_cas(&cas, hierarchy_root, &lock, &materialized)
             .await?;
     }
+    drop(cas);
 
     let manifest = DemoManifest {
         schema: "manifest.v1.schema.json".to_owned(),
         generated_unix_epoch_seconds: unix_timestamp_seconds(),
         configured_tool_count,
         configured_step_count,
-        executed_steps: maybe_summary.as_ref().map_or(0, |summary| summary.workflow.executed),
-        cached_steps: maybe_summary.as_ref().map_or(0, |summary| summary.workflow.cached),
-        materialized_paths: maybe_summary.as_ref().map_or(0, |summary| summary.materialize.paths),
-        removed_paths: maybe_summary.as_ref().map_or(0, |summary| summary.materialize.removed),
-        warning_count: maybe_summary.as_ref().map_or(0, |summary| summary.warnings.len()),
+        executed_steps,
+        cached_steps,
+        materialized_paths,
+        removed_paths,
+        warning_count,
         store_size_bytes: store_size_stats.with_delta_bytes,
         store_size_without_delta_bytes: store_size_stats.without_delta_bytes,
         store_size_with_delta_bytes: store_size_stats.with_delta_bytes,

@@ -61,9 +61,10 @@ fn active_tool_spec<'a>(doc: &'a NickelDocument, tool_id: &str) -> &'a ToolSpec 
     let managed_prefix = format!("mediapm.tools.{tool_id}@");
     let legacy_prefix = format!("{tool_id}@");
     doc.tools
+        .value()
         .iter()
         .find(|(key, spec)| {
-            !spec.runtime.content_map.is_empty()
+            !spec.runtime.value().content_map.value().is_empty()
                 && (spec.name == tool_id
                     || key.as_str() == tool_id
                     || key.starts_with(&managed_prefix)
@@ -71,7 +72,7 @@ fn active_tool_spec<'a>(doc: &'a NickelDocument, tool_id: &str) -> &'a ToolSpec 
         })
         .map_or_else(
             || {
-                let names: Vec<String> = doc.tools.keys().cloned().collect();
+                let names: Vec<String> = doc.tools.value().keys().cloned().collect();
                 panic!(
                     "tool {tool_id}: no generated spec carries a payload (document holds {names:?})"
                 )
@@ -84,7 +85,7 @@ fn active_tool_spec<'a>(doc: &'a NickelDocument, tool_id: &str) -> &'a ToolSpec 
 fn assert_every_downloaded_tool_covers_every_os(doc: &NickelDocument) {
     for tool_id in DOWNLOADED_TOOLS {
         let spec = active_tool_spec(doc, tool_id);
-        let content_map = &spec.runtime.content_map;
+        let content_map = spec.runtime.value().content_map.value();
 
         let mut hashes_by_os: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for os in MANAGED_OS_SLOTS {
@@ -132,15 +133,15 @@ fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
     for tool_id in SELF_PAYLOAD_TOOLS {
         let spec = active_tool_spec(doc, tool_id);
         assert!(
-            !spec.runtime.content_map.is_empty(),
+            !spec.runtime.value().content_map.value().is_empty(),
             "tool {tool_id}: self payload must not be empty"
         );
         for os in MANAGED_OS_SLOTS {
             let prefix = format!("{os}/");
             assert!(
-                spec.runtime.content_map.keys().any(|key| key.starts_with(&prefix)),
+                spec.runtime.value().content_map.value().keys().any(|key| key.starts_with(&prefix)),
                 "tool {tool_id}: self payload missing {os} content_map key; keys are {:?}",
-                spec.runtime.content_map.keys().collect::<Vec<_>>(),
+                spec.runtime.value().content_map.value().keys().collect::<Vec<_>>(),
             );
         }
         let ToolKindSpec::Executable { command, .. } = &spec.kind else {
@@ -210,7 +211,7 @@ async fn self_binary_override_provisions_without_the_env_hook() -> Result<(), me
     let doc = read_generated_doc(&service);
     let spec = active_tool_spec(&doc, "media-tagger");
     assert!(
-        !spec.runtime.content_map.is_empty(),
+        !spec.runtime.value().content_map.value().is_empty(),
         "the override must provision the self-binary payload",
     );
     service.shutdown().await.expect("service shutdown");

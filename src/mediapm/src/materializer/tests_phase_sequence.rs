@@ -99,7 +99,9 @@ async fn a_zip_folder_variant_opens_one_row_per_member() {
         .expect("the archive enters the store");
 
     let mut document = folder_and_playlist_document(&hash.to_string());
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
+    document.hierarchy_list_mut().retain(|node| {
+        matches!(node.kind, mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder))
+    });
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
     sync_hierarchy(
@@ -239,7 +241,9 @@ async fn a_written_media_entry_row_advances_and_finishes() {
     let payload = b"phase-sequence-bytes";
     let hash = cas.put(bytes::Bytes::from_static(payload)).await.unwrap();
     let mut document = folder_and_playlist_document(&hash.to_string());
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::Media));
+    document.hierarchy_list_mut().retain(|node| {
+        matches!(node.kind, mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media))
+    });
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
     sync_hierarchy(

@@ -46,17 +46,19 @@ mod tests {
                 success_codes: vec![0],
             },
             name: name.to_string(),
-            version: None,
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: ToolRuntime {
-                content_map: content_map
-                    .iter()
-                    .map(|(path, hash)| ((*path).to_string(), (*hash).to_string()))
-                    .collect(),
+            version: mediapm_utils::Value::Resolved::Default(None),
+            inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(
+                    content_map
+                        .iter()
+                        .map(|(path, hash)| ((*path).to_string(), (*hash).to_string()))
+                        .collect(),
+                ),
                 ..ToolRuntime::default()
-            },
+            }),
         }
     }
 
@@ -68,9 +70,10 @@ mod tests {
         let mut doc = NickelDocument::default();
         // A stale/pruned key kept its name but no longer names an active payload;
         // the active key is the one with a content map.
-        doc.tools.insert("yt-dlp@v1".to_string(), spec("yt-dlp", &[]));
-        doc.tools.insert("yt-dlp@v2".to_string(), spec("yt-dlp", &[("linux/yt-dlp", "new")]));
-        doc.tools.insert("ffmpeg@v1".to_string(), spec("ffmpeg", &[("linux/ffmpeg", "kept")]));
+        let tools = doc.tools.value_mut();
+        tools.insert("yt-dlp@v1".to_string(), spec("yt-dlp", &[]));
+        tools.insert("yt-dlp@v2".to_string(), spec("yt-dlp", &[("linux/yt-dlp", "new")]));
+        tools.insert("ffmpeg@v1".to_string(), spec("ffmpeg", &[("linux/ffmpeg", "kept")]));
 
         let live = live_tool_specs(&doc, &ToolDeployments::empty(), &["yt-dlp".to_string()]);
         assert_eq!(live.keys().collect::<Vec<_>>(), vec!["yt-dlp@v2"], "the active spec wins");
@@ -85,7 +88,7 @@ mod tests {
     #[test]
     fn a_no_content_map_builtin_entry_still_resolves() {
         let mut doc = NickelDocument::default();
-        doc.tools.insert("import".to_string(), spec("import", &[]));
+        doc.tools.value_mut().insert("import".to_string(), spec("import", &[]));
 
         let live = live_tool_specs(&doc, &ToolDeployments::empty(), &["import".to_string()]);
         assert_eq!(live.keys().collect::<Vec<_>>(), vec!["import"]);

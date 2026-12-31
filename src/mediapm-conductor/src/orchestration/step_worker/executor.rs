@@ -231,8 +231,13 @@ fn prepare_step_execution<'a>(
     let tool_call_id = request.step.tool.clone();
 
     // Key material (argv/inputs) and current material for v9 lookup/derivation.
-    let mut raw_bindings: BTreeMap<String, String> =
-        request.step.inputs.iter().map(|(k, v)| (k.clone(), input_binding_to_string(v))).collect();
+    let mut raw_bindings: BTreeMap<String, String> = request
+        .step
+        .inputs
+        .value()
+        .iter()
+        .map(|(k, v)| (k.clone(), input_binding_to_string(v)))
+        .collect();
     for (key, binding) in &tool_spec.default_inputs {
         raw_bindings.entry(key.clone()).or_insert_with(|| input_binding_to_string(binding));
     }
@@ -243,12 +248,12 @@ fn prepare_step_execution<'a>(
 
     // One declaration of what this step would run, shared with mediapm's
     // materializer, so the key both derive cannot drift.
-    warn_discarded_step_fields(&tool_spec.outputs, &request.step.outputs);
+    warn_discarded_step_fields(&tool_spec.outputs, request.step.outputs.value());
     let material = StepWorkMaterial::for_step(
         &tool_spec.command_parts,
         &tool_spec.literal_env_vars,
         &tool_spec.outputs,
-        &request.step.outputs,
+        request.step.outputs.value(),
         &raw_bindings,
         &input_values,
         &request.instance_key_mode,
@@ -270,7 +275,7 @@ fn prepare_step_execution<'a>(
 
     // Tool-level capture defaults merged with the step's own declarations, for
     // the capture and probe paths.
-    let merged_outputs = merge_output_specs(&tool_spec.outputs, &request.step.outputs);
+    let merged_outputs = merge_output_specs(&tool_spec.outputs, request.step.outputs.value());
     let producible_outputs = producible_output_specs(&merged_outputs);
 
     let executed_at = request.impure_timestamp.unwrap_or_else(Timestamp::now);
@@ -705,8 +710,8 @@ mod tests {
             name: "content".to_string(),
             capture: crate::config::CaptureKind::parse_token("file:out.bin")
                 .expect("valid capture"),
-            save: SaveMode::False,
-            allow_empty: true,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::False),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
         };
 
         assert_eq!(discarded_step_fields(&tool, &step), vec!["capture"]);
@@ -719,7 +724,10 @@ mod tests {
     #[test]
     fn a_save_only_step_declaration_discards_nothing() {
         let tool = stream_spec("content", "stdout");
-        let step = OutputCaptureSpec { save: SaveMode::Full, ..tool.clone() };
+        let step = OutputCaptureSpec {
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+            ..tool.clone()
+        };
 
         assert_eq!(
             discarded_step_fields(&tool, &step).len(),
@@ -795,13 +803,17 @@ mod tests {
             step: WorkflowStepSpec {
                 id: step_id.to_string(),
                 tool: tool_id.to_string(),
-                inputs: BTreeMap::from([(
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                     "text".to_string(),
                     crate::config::InputBinding::String("hi".to_string()),
-                )]),
-                outputs: step_outputs,
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                )])),
+                outputs: mediapm_utils::value::Resolved::Explicit(step_outputs),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             impure_timestamp: None,
             state_snapshot: Arc::new(state),
@@ -862,7 +874,7 @@ mod tests {
             step: WorkflowStepSpec {
                 id: "step-deadline".to_string(),
                 tool: tool_id.to_string(),
-                inputs: BTreeMap::from([
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                     ("log".to_string(), crate::config::InputBinding::String(log)),
                     ("label".to_string(), crate::config::InputBinding::String("deadline".into())),
                     (
@@ -873,10 +885,14 @@ mod tests {
                         "hold_timeout_ms".to_string(),
                         crate::config::InputBinding::String("60000".into()),
                     ),
-                ]),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                ])),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             impure_timestamp: None,
             state_snapshot: Arc::new(ConductorState::new_empty()),
@@ -1288,7 +1304,7 @@ mod tests {
                     name: "links".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:downloads/links.list")
                         .expect("valid capture"),
-                    allow_empty: true,
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(true),
                     ..OutputCaptureSpec::default()
                 },
             ),
@@ -1298,7 +1314,7 @@ mod tests {
                     name: "thumbnails".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:downloads/thumbs.list")
                         .expect("valid capture"),
-                    allow_empty: true,
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(true),
                     ..OutputCaptureSpec::default()
                 },
             ),
@@ -1315,7 +1331,7 @@ mod tests {
                     name: "links".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:downloads/links.list")
                         .expect("valid capture"),
-                    allow_empty: true,
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(true),
                     ..OutputCaptureSpec::default()
                 },
             )]),
@@ -1338,7 +1354,7 @@ mod tests {
                     name: "thumbnails".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:downloads/thumbs.list")
                         .expect("valid capture"),
-                    allow_empty: true,
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(true),
                     ..OutputCaptureSpec::default()
                 },
             )]),
@@ -1409,15 +1425,15 @@ mod tests {
             name: "links".to_string(),
             capture: crate::config::CaptureKind::parse_token("folder_regex:^downloads/links/.+$")
                 .expect("valid capture"),
-            save: SaveMode::True,
-            allow_empty: true,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
         };
         let step_spec = OutputCaptureSpec {
             name: "links".to_string(),
             capture: crate::config::CaptureKind::parse_token("folder:downloads/links")
                 .expect("valid capture"),
-            save: SaveMode::False,
-            allow_empty: false,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::False),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
         };
 
         let merged = merge_output_specs(
@@ -1446,8 +1462,8 @@ mod tests {
         let step_spec = OutputCaptureSpec {
             name: "scratch".to_string(),
             capture: crate::config::CaptureKind::Stderr,
-            save: SaveMode::False,
-            allow_empty: true,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::False),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
         };
 
         let merged = merge_output_specs(
@@ -1465,7 +1481,7 @@ mod tests {
     fn a_tool_only_name_is_unchanged() {
         let content = stream_spec("content", "file:out.mkv");
         let links = OutputCaptureSpec {
-            allow_empty: true,
+            allow_empty: mediapm_utils::value::Resolved::Explicit(true),
             ..stream_spec("links", "folder_regex:^downloads/links/.+$")
         };
 
@@ -1707,8 +1723,8 @@ mod tests {
                     name: "content".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file_regex:^.*\\.mkv$")
                         .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: true,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(true),
                 },
             ),
             (
@@ -1717,8 +1733,8 @@ mod tests {
                     name: "sidecar".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:sidecar.txt")
                         .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             ),
         ]);
@@ -1759,10 +1775,14 @@ mod tests {
             step: WorkflowStepSpec {
                 id: "step-0-writer".to_string(),
                 tool: tool_id.to_string(),
-                inputs: BTreeMap::new(),
-                outputs: step_outputs,
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::value::Resolved::Explicit(step_outputs),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             impure_timestamp: None,
             state_snapshot: Arc::new(ConductorState::new_empty()),
@@ -1794,8 +1814,8 @@ mod tests {
                     name: "sidecar".to_string(),
                     capture: crate::config::CaptureKind::parse_token("file:sidecar.txt")
                         .expect("valid capture"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                 },
             )]),
         )
@@ -1831,8 +1851,8 @@ mod tests {
                         name: "sidecar".to_string(),
                         capture: crate::config::CaptureKind::parse_token("file:sidecar.txt")
                             .expect("valid capture"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                     },
                 ),
                 (
@@ -1841,8 +1861,8 @@ mod tests {
                         name: "content".to_string(),
                         capture: crate::config::CaptureKind::parse_token("file_regex:^.*\\.mkv$")
                             .expect("valid capture"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                     },
                 ),
             ]),
@@ -1894,13 +1914,17 @@ mod tests {
             step: WorkflowStepSpec {
                 id: "step-1".to_string(),
                 tool: "echo".to_string(), // bare logical id, not the exact key
-                inputs: BTreeMap::from([(
+                inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                     "text".to_string(),
                     crate::config::InputBinding::String("hi".to_string()),
-                )]),
-                outputs: BTreeMap::new(),
-                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
+                )])),
+                outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
             },
             impure_timestamp: None,
             state_snapshot: Arc::new(ConductorState::new_empty()),

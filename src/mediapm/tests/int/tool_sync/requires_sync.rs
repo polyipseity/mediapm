@@ -47,7 +47,10 @@ async fn sync_tool_requires_sync_false_when_present() -> Result<(), mediapm::Med
     };
     overrides.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), overrides).await?;
@@ -94,7 +97,10 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
     };
     overrides.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), overrides).await?;
@@ -149,7 +155,10 @@ async fn sync_tool_registry_entry_version_matches_canonical() -> Result<(), medi
         "media-tagger".to_string(),
         // `ToolRegistryEntry.canonical_version` uses the resolved canonical
         // version (git hash), not the requirement's version_spec.
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
@@ -198,12 +207,10 @@ async fn sync_collects_missing_tool() -> Result<(), mediapm::MediaPmError> {
     overrides.tools.insert(
         "media-tagger".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                version: Some("2.0.0".to_string()),
-                vcs_hash: None,
-                tag: None,
-            }),
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields { version: Some("2.0.0".to_string()), vcs_hash: None, tag: None },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -227,7 +234,10 @@ async fn sync_no_pruning_for_configured_tools() -> Result<(), mediapm::MediaPmEr
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
     let summary = service
@@ -336,7 +346,10 @@ async fn regression_warning_check_uses_sync_cache() -> Result<(), mediapm::Media
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "ffmpeg".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (service, _root, cache_root) = service_with_cache(runtime).await?;
 
@@ -421,11 +434,11 @@ async fn sync_leaves_no_tool_requiring_sync() -> Result<(), mediapm::MediaPmErro
     runtime.tools.insert(
         "yt-dlp".to_string(),
         ToolRequirement {
-            dependencies: std::collections::BTreeMap::from([(
+            dependencies: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
                 "deno".to_string(),
                 mediapm::ConfigVersionSpec::Latest,
-            )]),
-            recheck_seconds: ToolRecheck::Never,
+            )])),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -433,7 +446,10 @@ async fn sync_leaves_no_tool_requiring_sync() -> Result<(), mediapm::MediaPmErro
     // requirement to resolve it against rather than skipping it as undeclared.
     runtime.tools.insert(
         "deno".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;

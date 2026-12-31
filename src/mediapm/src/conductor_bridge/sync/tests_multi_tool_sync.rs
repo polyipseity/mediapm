@@ -207,7 +207,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     desired_tools.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
             ..Default::default()
         })
         .unwrap(),
@@ -215,7 +215,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     desired_tools.insert(
         "media-tagger".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
             ..Default::default()
         })
         .unwrap(),
@@ -389,7 +389,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         desired_tools.insert(
             tool.to_string(),
             serde_json::to_value(ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
+                version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
                 ..Default::default()
             })
             .unwrap(),
@@ -514,7 +514,7 @@ async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
         desired_tools.insert(
             tool.to_string(),
             serde_json::to_value(ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
+                version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
                 ..Default::default()
             })
             .unwrap(),
@@ -641,7 +641,7 @@ async fn sync_parallel_fetch_is_deterministic() {
     desired_tools.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
             ..Default::default()
         })
         .unwrap(),
@@ -649,7 +649,7 @@ async fn sync_parallel_fetch_is_deterministic() {
     desired_tools.insert(
         "media-tagger".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
             ..Default::default()
         })
         .unwrap(),
@@ -861,14 +861,20 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     let spec_content_map = BTreeMap::new();
     let spec = ToolSpec {
         name: "yt-dlp".to_string(),
-        runtime: ToolRuntime { content_map: spec_content_map.clone(), ..Default::default() },
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(spec_content_map.clone()),
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("yt-dlp".to_string(), spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "yt-dlp".to_string(),
+            spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let mut state = MediaPmState::default();
     state.managed_tools.push(ToolRegistryEntry {
@@ -886,12 +892,14 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     let desired_tools = BTreeMap::from([(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Exact(VersionSpecFields {
-                version: None,
-                vcs_hash: Some(YT_DLP_SEEDED_COMMIT.to_string()),
-                tag: None,
-            }),
-            recheck_seconds,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Exact(
+                VersionSpecFields {
+                    version: None,
+                    vcs_hash: Some(YT_DLP_SEEDED_COMMIT.to_string()),
+                    tag: None,
+                },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(recheck_seconds),
             ..Default::default()
         })
         .unwrap(),

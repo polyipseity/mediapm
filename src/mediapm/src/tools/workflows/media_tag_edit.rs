@@ -99,8 +99,8 @@ pub(crate) fn build_media_tag_edit_spec(
                 name: OUTPUT_CONTENT.to_string(),
                 capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"))
                     .expect("valid media-tag-edit output capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -109,8 +109,8 @@ pub(crate) fn build_media_tag_edit_spec(
                 name: OUTPUT_REPORT.to_string(),
                 capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_REPORT_FILE}"))
                     .expect("valid media-tag-edit report capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ]);
@@ -150,17 +150,21 @@ pub(crate) fn build_media_tag_edit_spec(
     ];
 
     ToolDefinition::new(ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         kind: ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: MEDIA_TAG_EDIT_TOOL_ID.to_string(),
-        inputs,
-        default_inputs,
-        outputs,
-        runtime: ToolRuntime { pure: Some(true), content_map, ..ToolRuntime::default() },
+        inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+        default_inputs: mediapm_utils::Value::Resolved::Explicit(default_inputs),
+        outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            pure: mediapm_utils::Value::Resolved::Explicit(Some(true)),
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            ..ToolRuntime::default()
+        }),
     })
 }
 
@@ -191,22 +195,22 @@ mod tests {
             build_media_tag_edit_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
         assert!(matches!(spec.kind, ToolKindSpec::Executable { .. }));
         assert_eq!(spec.name, MEDIA_TAG_EDIT_TOOL_ID);
-        assert_eq!(runtime.content_map.len(), 4);
-        assert_eq!(runtime.pure, Some(true));
-        assert!(spec.inputs[INPUT_CONTENT].required);
-        assert!(!spec.inputs.contains_key("tag_payload_content"));
-        assert!(!spec.inputs[INPUT_COVER_ART_CONTENT].required);
-        assert!(!spec.inputs[INPUT_ACTION].required);
-        assert!(!spec.inputs[INPUT_FFMETADATA_CONTENT].required);
-        assert!(!spec.inputs[INPUT_METADATA].required);
+        assert_eq!(runtime.content_map.value().len(), 4);
+        assert_eq!(runtime.pure, mediapm_utils::Value::Resolved::Explicit(Some(true)));
+        assert!(spec.inputs.value()[INPUT_CONTENT].required);
+        assert!(!spec.inputs.value().contains_key("tag_payload_content"));
+        assert!(!spec.inputs.value()[INPUT_COVER_ART_CONTENT].required);
+        assert!(!spec.inputs.value()[INPUT_ACTION].required);
+        assert!(!spec.inputs.value()[INPUT_FFMETADATA_CONTENT].required);
+        assert!(!spec.inputs.value()[INPUT_METADATA].required);
         assert_eq!(
-            spec.default_inputs.get(INPUT_ACTION),
+            spec.default_inputs.value().get(INPUT_ACTION),
             Some(&mediapm_conductor::InputBinding::String("apply".to_string()))
         );
-        assert!(spec.outputs.contains_key(OUTPUT_CONTENT));
-        assert!(spec.outputs.contains_key(OUTPUT_REPORT));
+        assert!(spec.outputs.value().contains_key(OUTPUT_CONTENT));
+        assert!(spec.outputs.value().contains_key(OUTPUT_REPORT));
         assert_eq!(
-            spec.outputs[OUTPUT_REPORT].capture,
+            spec.outputs.value()[OUTPUT_REPORT].capture,
             CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_REPORT_FILE}"))
                 .expect("valid report capture token")
         );

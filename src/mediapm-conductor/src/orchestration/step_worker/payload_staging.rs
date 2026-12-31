@@ -276,8 +276,8 @@ fn script_tool(content_map: BTreeMap<String, String>, staging: PayloadStaging) -
                 name: "out".to_string(),
                 capture: crate::config::CaptureKind::parse_token("file:downloads/out.txt")
                     .expect("valid capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
             },
         )]),
         tool_content_map: content_map,
@@ -331,10 +331,12 @@ async fn run_step_in(
         step: WorkflowStepSpec {
             id: step_id.to_string(),
             tool: tool_id,
-            inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(Some(crate::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            })),
+            depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
         },
         workflow_id: "test-workflow".to_string(),
         impure_timestamp: None,
@@ -454,7 +456,10 @@ async fn a_step_using_a_generated_env_path_has_its_payload_materialized_first() 
     ]);
     let runtimes = BTreeMap::from([(
         tool_id,
-        ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
+        ToolRuntime {
+            content_map: mediapm_utils::value::Resolved::Explicit(content_map.clone()),
+            ..ToolRuntime::default()
+        },
     )]);
     std::fs::create_dir_all(&fixture.runtime_root).expect("create the runtime root");
     write_generated_dotenv(
@@ -489,8 +494,8 @@ async fn a_step_using_a_generated_env_path_has_its_payload_materialized_first() 
         OutputCaptureSpec {
             name: "out".to_string(),
             capture: CaptureKind::parse_token("file:out.txt").expect("valid capture"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
         },
     )]);
 

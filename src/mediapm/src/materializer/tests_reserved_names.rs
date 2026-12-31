@@ -52,15 +52,18 @@ async fn a_media_folder_variant_name_the_sanitizer_would_rewrite_is_refused() {
     let hash = cas.put(bytes::Bytes::from_static(b"variant-name-guard-bytes")).await.unwrap();
 
     let mut document = folder_and_playlist_document(&hash.to_string());
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
-    let source = document.media.get_mut("src1").unwrap();
-    source.steps[0].output_variants = BTreeMap::from([(
-        UNSAFE_VARIANT_NAME.to_string(),
-        OutputVariantValue::Generic(GenericOutputVariantConfig {
-            kind: "primary".to_string(),
-            ..Default::default()
-        }),
-    )]);
+    document.hierarchy_list_mut().retain(|node| {
+        matches!(node.kind, mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder))
+    });
+    let source = document.media_map_mut().get_mut("src1").unwrap();
+    source.steps.as_stated_mut().unwrap()[0].output_variants =
+        mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+            UNSAFE_VARIANT_NAME.to_string(),
+            OutputVariantValue::Generic(GenericOutputVariantConfig {
+                kind: "primary".to_string(),
+                ..Default::default()
+            }),
+        )]));
 
     let result = sync_hierarchy(
         &paths,
@@ -131,13 +134,15 @@ async fn a_rename_rule_output_is_refused_even_when_sanitize_names_is_enabled() {
         .expect("the archive enters the store");
 
     let mut document = folder_and_playlist_document(&hash.to_string());
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
-    let folder = document.hierarchy.first_mut().expect("the folder node is retained");
-    folder.sanitize_names = SanitizeNamesConfig::Default;
-    folder.rename_files = vec![HierarchyFolderRenameRule {
+    document.hierarchy_list_mut().retain(|node| {
+        matches!(node.kind, mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder))
+    });
+    let folder = document.hierarchy_list_mut().first_mut().expect("the folder node is retained");
+    folder.sanitize_names = mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default);
+    folder.rename_files = mediapm_utils::Value::Raw::Stated(vec![HierarchyFolderRenameRule {
         pattern: "^cover".to_string(),
         replacement: UNSAFE_REPLACEMENT.to_string(),
-    }];
+    }]);
 
     let result = sync_hierarchy(
         &paths,

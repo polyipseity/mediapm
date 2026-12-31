@@ -45,10 +45,17 @@ fn step(id: &str, tool: &str, text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.into(),
         tool: tool.into(),
-        inputs: BTreeMap::from([("text".into(), text.into())]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+            "text".into(),
+            text.into(),
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -57,10 +64,19 @@ fn step_depends(id: &str, tool: &str, text: &str, depends_on: &[&str]) -> Workfl
     WorkflowStepSpec {
         id: id.into(),
         tool: tool.into(),
-        inputs: BTreeMap::from([("text".into(), text.into())]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: depends_on.iter().map(ToString::to_string).collect(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+            "text".into(),
+            text.into(),
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(
+            depends_on.iter().map(ToString::to_string).collect(),
+        ),
     }
 }
 
@@ -78,13 +94,17 @@ fn flaky_step(
     WorkflowStepSpec {
         id: id.into(),
         tool: tool.into(),
-        inputs: BTreeMap::from([
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
             ("failures".into(), mediapm_conductor::InputBinding::from(failures.to_string())),
             ("key".into(), mediapm_conductor::InputBinding::from(key.to_string())),
-        ]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(max_retries) }),
-        depends_on: Vec::new(),
+        ])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(max_retries)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
@@ -96,17 +116,17 @@ fn flaky_step(
 /// an invented id is rejected when it loads and never reaches a worker.
 fn broken_tool(name: &str) -> mediapm_conductor::ToolSpec {
     mediapm_conductor::ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command: vec!["mediapm-tool-that-does-not-exist".to_string()],
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -596,9 +616,12 @@ async fn two_step_same_level_success_progress_ops() {
         BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "echo@v1", "a"), step("s2", "echo@v1", "b")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
+                step("s1", "echo@v1", "a"),
+                step("s2", "echo@v1", "b"),
+            ]),
         }],
     ));
 
@@ -690,13 +713,13 @@ async fn three_step_same_level_progress_ops() {
         BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 step("s1", "echo@v1", "a"),
                 step("s2", "echo@v1", "b"),
                 step("s3", "echo@v1", "c"),
-            ],
+            ]),
         }],
     ));
 
@@ -770,14 +793,18 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
             // Two retries, so the slot passes through PendingRetry before it
             // fails for good and all three non-active states are recorded.
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(2)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -852,12 +879,12 @@ async fn two_step_sequential_levels_progress_ops() {
         BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 step("s1", "echo@v1", "first"),
                 step_depends("s2", "echo@v1", "second", &["s1"]),
-            ],
+            ]),
         }],
     ));
 
@@ -932,13 +959,13 @@ async fn regression_no_per_step_flicker() {
         BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 step("s1", "echo@v1", "a"),
                 step("s2", "echo@v1", "b"),
                 step("s3", "echo@v1", "c"),
-            ],
+            ]),
         }],
     ));
 
@@ -975,12 +1002,16 @@ async fn regression_worker_invariant_holds() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(2)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1027,9 +1058,15 @@ async fn regression_overall_advances_only_on_final_terminal() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "overall_terminal")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1",
+                "flaky@v1",
+                1,
+                1,
+                "overall_terminal",
+            )]),
         }],
     ));
 
@@ -1065,9 +1102,15 @@ async fn regression_pending_retry_trends_to_zero() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "pending_zero")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1",
+                "flaky@v1",
+                1,
+                1,
+                "pending_zero",
+            )]),
         }],
     ));
 
@@ -1102,9 +1145,11 @@ async fn retry_then_succeed_progress_ops() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "retry_ok")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1", "flaky@v1", 1, 1, "retry_ok",
+            )]),
         }],
     ));
 
@@ -1140,12 +1185,16 @@ async fn retry_exhausted_progress_ops() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(2)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1190,9 +1239,9 @@ async fn no_retry_when_max_retries_zero() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "broken", "")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![step("s1", "broken", "")]),
         }],
     ));
 
@@ -1240,9 +1289,13 @@ async fn failed_step_details_name_workflow_step_and_error() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "diagnostics".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("step-2-ffmpeg", "broken", "")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![step(
+                "step-2-ffmpeg",
+                "broken",
+                "",
+            )]),
         }],
     ));
 
@@ -1269,23 +1322,27 @@ async fn impure_retries_like_any_other_tool() {
     let tc = TestConductor::new();
     let impure_broken = {
         let mut t = broken_tool("broken");
-        t.runtime = ToolRuntime {
-            pure: Some(false),
+        t.runtime = mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+            pure: mediapm_utils::value::Resolved::Explicit(Some(false)),
             max_retries: mediapm_utils::value::Resolved::Explicit(2),
             ..Default::default()
-        };
+        });
         t
     };
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("broken".into(), impure_broken)]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(2) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(2)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1308,9 +1365,9 @@ async fn overall_bar_suffix_status_list() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "broken", "")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![step("s1", "broken", "")]),
         }],
     ));
 
@@ -1383,9 +1440,12 @@ async fn overall_bar_shows_only_cached_failed_and_to_retry() {
         ]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "echo@v1", "hello"), flaky_step("s2", "flaky@v1", 1, 1, "seed")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
+                step("s1", "echo@v1", "hello"),
+                flaky_step("s2", "flaky@v1", 1, 1, "seed"),
+            ]),
         }],
     ));
     tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await.expect("seed run");
@@ -1398,13 +1458,13 @@ async fn overall_bar_shows_only_cached_failed_and_to_retry() {
         ]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 step("s1", "echo@v1", "hello"),
                 step("s2", "broken", ""),
                 step("s3", "echo-new@v1", "fresh"),
-            ],
+            ]),
         }],
     ));
     let (tracker, summary) = run_with_progress(&tc, "default").await;
@@ -1434,9 +1494,9 @@ async fn overall_row_marks_a_failed_run_and_leaves_a_clean_run_unmarked() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "broken", "")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![step("s1", "broken", "")]),
         }],
     ));
     let (tracker, summary) = run_with_progress(&failed, "default").await;
@@ -1483,12 +1543,16 @@ async fn overall_bar_finishes_error_when_a_step_failed() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1546,9 +1610,15 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "tally_retry")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1",
+                "flaky@v1",
+                1,
+                1,
+                "tally_retry",
+            )]),
         }],
     ));
 
@@ -1623,9 +1693,9 @@ async fn terminal_failure_finishes_error_with_a_red_marker() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![step("s1", "broken", "")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![step("s1", "broken", "")]),
         }],
     ));
 
@@ -1655,9 +1725,15 @@ async fn pending_retry_finishes_warning_with_a_yellow_marker() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "yellow_retry")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1",
+                "flaky@v1",
+                1,
+                1,
+                "yellow_retry",
+            )]),
         }],
     ));
 
@@ -1702,12 +1778,16 @@ async fn worker_bar_counts_a_retry_and_a_terminal_failure() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(1)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1731,9 +1811,15 @@ async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
         BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "live_retry")],
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![flaky_step(
+                "s1",
+                "flaky@v1",
+                1,
+                1,
+                "live_retry",
+            )]),
         }],
     ));
 
@@ -1759,12 +1845,16 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
         BTreeMap::from([("broken".into(), broken_tool("broken"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
+                runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::value::Resolved::Explicit(Some(1)),
+                    },
+                )),
                 ..step("s1", "broken", "")
-            }],
+            }]),
         }],
     ));
 
@@ -1840,16 +1930,16 @@ async fn worker_elapsed_accumulates_across_short_tasks() {
         BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
         vec![WorkflowSpec {
             name: "default".into(),
-            display_name: None,
-            description: None,
-            steps: vec![
+            display_name: mediapm_utils::value::Resolved::Explicit(None),
+            description: mediapm_utils::value::Resolved::Explicit(None),
+            steps: mediapm_utils::value::Resolved::Explicit(vec![
                 step("s1", "echo@v1", "a"),
                 step_depends("s2", "echo@v1", "b", &["s1"]),
                 step_depends("s3", "echo@v1", "c", &["s2"]),
                 step_depends("s4", "echo@v1", "d", &["s3"]),
                 step_depends("s5", "echo@v1", "e", &["s4"]),
                 step_depends("s6", "echo@v1", "f", &["s5"]),
-            ],
+            ]),
         }],
     ));
 
@@ -1917,9 +2007,11 @@ async fn a_failed_state_save_finishes_the_overall_row_red() {
             BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
             vec![WorkflowSpec {
                 name: "default".into(),
-                display_name: None,
-                description: None,
-                steps: vec![step("s1", "echo@v1", "save")],
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![step(
+                    "s1", "echo@v1", "save",
+                )]),
             }],
         ),
     );
@@ -1980,9 +2072,11 @@ async fn a_failed_state_load_finishes_the_overall_row_red() {
             BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
             vec![WorkflowSpec {
                 name: "default".into(),
-                display_name: None,
-                description: None,
-                steps: vec![step("s1", "echo@v1", "load")],
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![step(
+                    "s1", "echo@v1", "load",
+                )]),
             }],
         ),
     );

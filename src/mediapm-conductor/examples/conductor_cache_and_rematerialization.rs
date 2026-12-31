@@ -33,27 +33,34 @@ use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_f
 
 fn build_document() -> NickelDocument {
     NickelDocument {
-        tools: BTreeMap::from([("echo@v1".to_string(), echo_tool())]),
-        workflows: vec![
+        tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
+            "echo@v1".to_string(),
+            echo_tool(),
+        )])),
+        workflows: mediapm_utils::value::Resolved::Explicit(vec![
             WorkflowSpec {
                 name: "workflow_a".to_string(),
-                display_name: None,
-                description: Some("no declared outputs".to_string()),
-                steps: vec![
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(Some(
+                    "no declared outputs".to_string(),
+                )),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![
                     WorkflowStepSpec {
                         id: "shared_a".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: BTreeMap::from([(
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "text".to_string(),
                             InputBinding::String("hello".to_string()),
-                        )]),
+                        )])),
                         // Declares nothing, so its instance records no output
                         // and cannot serve a caller that requires one.
-                        outputs: BTreeMap::new(),
-                        runtime: Some(mediapm_conductor::config::StepRuntime {
-                            max_retries: Some(0),
-                        }),
-                        depends_on: Vec::new(),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::StepRuntime {
+                                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                            },
+                        )),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                     },
                     WorkflowStepSpec {
                         id: "consumer_a".to_string(),
@@ -61,64 +68,78 @@ fn build_document() -> NickelDocument {
                         // A literal input: there is no recorded output to bind,
                         // and a `${step_output["shared_a"][...]}` reference would
                         // fail to resolve on every run.
-                        inputs: BTreeMap::from([(
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "text".to_string(),
                             InputBinding::String(
                                 "consumer after a run that declared no outputs".to_string(),
                             ),
-                        )]),
-                        outputs: BTreeMap::new(),
-                        runtime: Some(mediapm_conductor::config::StepRuntime {
-                            max_retries: Some(0),
-                        }),
-                        depends_on: vec!["shared_a".to_string()],
+                        )])),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::StepRuntime {
+                                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                            },
+                        )),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(vec![
+                            "shared_a".to_string(),
+                        ]),
                     },
-                ],
+                ]),
             },
             WorkflowSpec {
                 name: "workflow_b".to_string(),
-                display_name: None,
-                description: Some("declares the output its consumer binds".to_string()),
-                steps: vec![
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(Some(
+                    "declares the output its consumer binds".to_string(),
+                )),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![
                     WorkflowStepSpec {
                         id: "shared_b".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: BTreeMap::from([(
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "text".to_string(),
                             InputBinding::String("hello".to_string()),
-                        )]),
-                        outputs: BTreeMap::from([(
+                        )])),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "result".to_string(),
                             mediapm_conductor::OutputCaptureSpec {
                                 name: "result".to_string(),
                                 capture: mediapm_conductor::config::CaptureKind::Stdout,
-                                save: mediapm_conductor::SaveMode::True,
-                                allow_empty: false,
+                                save: mediapm_utils::value::Resolved::Explicit(
+                                    mediapm_conductor::SaveMode::True,
+                                ),
+                                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                             },
-                        )]),
-                        runtime: Some(mediapm_conductor::config::StepRuntime {
-                            max_retries: Some(0),
-                        }),
-                        depends_on: Vec::new(),
+                        )])),
+                        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::StepRuntime {
+                                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                            },
+                        )),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                     },
                     WorkflowStepSpec {
                         id: "consumer_b".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: BTreeMap::from([(
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "text".to_string(),
                             InputBinding::String(
                                 "${step_output[\"shared_b\"][\"result\"]}".to_string(),
                             ),
-                        )]),
-                        outputs: BTreeMap::new(),
-                        runtime: Some(mediapm_conductor::config::StepRuntime {
-                            max_retries: Some(0),
-                        }),
-                        depends_on: vec!["shared_b".to_string()],
+                        )])),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::StepRuntime {
+                                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+                            },
+                        )),
+                        depends_on: mediapm_utils::value::Resolved::Explicit(vec![
+                            "shared_b".to_string(),
+                        ]),
                     },
-                ],
+                ]),
             },
-        ],
+        ]),
         ..NickelDocument::default()
     }
 }
@@ -157,25 +178,34 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     let encoded = String::from_utf8(encode_document(doc)?)?;
     write_text_file(&config_path, &encoded)?;
 
+    println!("{}", format_example_start("conductor_cache_and_rematerialization"));
+    println!(
+        "{}",
+        format_example_section("start", [format!("workspace root: {}", root.display())])
+    );
+
+    // Each workflow run uses a fresh conductor lifecycle on the same root.
+    println!("{}", format_rule("workflow_a: first run"));
     let conductor = Conductor::new(
         RuntimeStoragePaths::new(root),
         FileSystemCas::open(&cas_root).await?,
         ResolvedSecretMode::Unkeyed,
         None,
     );
-
-    println!("{}", format_example_start("conductor_cache_and_rematerialization"));
-    println!(
-        "{}",
-        format_example_section("start", [format!("workspace root: {}", root.display())])
-    );
-    println!("{}", format_rule("workflow_a: first run"));
     let first_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
     print_run_summary(&first_run);
+    conductor.shutdown().await?;
 
     println!("{}", format_rule("workflow_a: second run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let second_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
     print_run_summary(&second_run);
+    conductor.shutdown().await?;
 
     // Idempotency contract: an immediate second run against an unchanged
     // workspace is fully cached. Instance keys are content-derived, so the
@@ -200,8 +230,15 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     );
 
     println!("{}", format_rule("workflow_b: first run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let third_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
     print_run_summary(&third_run);
+    conductor.shutdown().await?;
 
     // `shared_b` derives the same instance key as `shared_a`, yet it cannot
     // reuse that instance: the caller binds `result`, and the cached instance
@@ -219,8 +256,16 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     // same workflow is fully cached on its next run. Without this half, an
     // example that re-executed forever would look identical.
     println!("{}", format_rule("workflow_b: second run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let fourth_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
     print_run_summary(&fourth_run);
+    conductor.shutdown().await?;
+
     assert!(
         fourth_run.failed_steps == 0
             && fourth_run.executed_steps == 0
@@ -228,8 +273,6 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
         "once the required output is recorded, the workflow must be served from cache; summary: \
          {fourth_run:?}"
     );
-
-    conductor.shutdown().await?;
 
     println!("{}", format_example_section("result", ["re-materialization: converged"]));
     println!("{}", format_example_end("conductor_cache_and_rematerialization"));

@@ -154,12 +154,13 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let metadata_export_step_id = allocated.export_metadata;
         let apply_step_id = allocated.apply;
 
-        let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
-            MediaPmError::Workflow(format!(
-                "missing output variant '{}' while resolving output policy",
-                mapping.output
-            ))
-        })?;
+        let output_variant_value =
+            step.output_variants_map().get(&mapping.output).ok_or_else(|| {
+                MediaPmError::Workflow(format!(
+                    "missing output variant '{}' while resolving output policy",
+                    mapping.output
+                ))
+            })?;
         if !matches!(output_variant_value, OutputVariantValue::Generic(_)) {
             return Err(MediaPmError::Workflow(format!(
                 "media '{media_id}' step #{step_index} output variant '{}' must decode as rsgain generic output config",
@@ -172,12 +173,14 @@ pub(crate) fn synthesize_rsgain_step_chain(
 
         let output_binding = resolve_step_output_binding(
             MediaStepTool::Rsgain,
-            &step.output_variants,
+            step.output_variants_map(),
             &mapping.output,
             ffmpeg_slot_limits,
         )?;
-        let apply_output_extension =
-            resolve_rsgain_output_extension(Some(&output_config.extension), producer);
+        let apply_output_extension = resolve_rsgain_output_extension(
+            output_config.extension.as_stated().map(String::as_str),
+            producer,
+        );
         if let (Some(requested), Some(source_ext)) =
             (apply_output_extension.as_deref(), producer.output_extension())
             && !requested.eq_ignore_ascii_case(source_ext)
@@ -217,16 +220,16 @@ pub(crate) fn synthesize_rsgain_step_chain(
             extract_depends_on.push(step_dependency);
         }
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: extract_step_id.clone(),
             tool: ffmpeg_tool_id.clone(),
-            inputs: extract_inputs,
-            depends_on: extract_depends_on,
-            outputs: BTreeMap::from([(
+            inputs: mediapm_utils::Value::Resolved::Explicit(extract_inputs),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(extract_depends_on),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 apply_output_capture.clone(),
                 ffmpeg_slot_output_capture(0),
-            )]),
-            runtime: None,
+            )])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
         let mut rsgain_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
@@ -259,22 +262,22 @@ pub(crate) fn synthesize_rsgain_step_chain(
             }
         }
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: rsgain_step_id.clone(),
             tool: rsgain_tool_id.clone(),
-            inputs: rsgain_inputs,
-            depends_on: vec![extract_step_id.clone()],
-            outputs: BTreeMap::from([(
+            inputs: mediapm_utils::Value::Resolved::Explicit(rsgain_inputs),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(vec![extract_step_id.clone()]),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 output_binding.output_name.clone(),
                 rsgain_workflow_output_capture(&output_binding.output_name),
-            )]),
-            runtime: None,
+            )])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: metadata_export_step_id.clone(),
             tool: media_tag_edit_tool_id.clone(),
-            inputs: BTreeMap::from([
+            inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                 (
                     INPUT_CONTENT.to_string(),
                     InputBinding::String(format!(
@@ -286,9 +289,9 @@ pub(crate) fn synthesize_rsgain_step_chain(
                     INPUT_MEDIA_TAG_EDIT_ACTION.to_string(),
                     InputBinding::String("export_ffmetadata".to_string()),
                 ),
-            ]),
-            depends_on: vec![rsgain_step_id.clone()],
-            outputs: BTreeMap::from([(
+            ])),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(vec![rsgain_step_id.clone()]),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 OUTPUT_CONTENT.to_string(),
                 OutputCaptureSpec {
                     name: OUTPUT_CONTENT.to_string(),
@@ -297,11 +300,11 @@ pub(crate) fn synthesize_rsgain_step_chain(
                         super::media_tag_edit::MEDIA_TAG_EDIT_OUTPUT_FILE
                     ))
                     .expect("valid media-tag-edit ffmetadata export capture token"),
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                    allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                 },
-            )]),
-            runtime: None,
+            )])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
         let mut apply_depends_on = vec![metadata_export_step_id.clone()];
@@ -309,10 +312,10 @@ pub(crate) fn synthesize_rsgain_step_chain(
             apply_depends_on.push(step_dependency);
         }
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: apply_step_id.clone(),
             tool: media_tag_edit_tool_id.clone(),
-            inputs: BTreeMap::from([
+            inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                 (INPUT_CONTENT.to_string(), InputBinding::String(input_binding)),
                 (
                     INPUT_FFMETADATA_CONTENT.to_string(),
@@ -328,9 +331,9 @@ pub(crate) fn synthesize_rsgain_step_chain(
                     INPUT_MEDIA_TAG_EDIT_METADATA.to_string(),
                     InputBinding::String("replaygain_reference_loudness=89.0 dB".to_string()),
                 ),
-            ]),
-            depends_on: apply_depends_on,
-            outputs: BTreeMap::from([(
+            ])),
+            depends_on: mediapm_utils::Value::Resolved::Explicit(apply_depends_on),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 OUTPUT_CONTENT.to_string(),
                 OutputCaptureSpec {
                     name: OUTPUT_CONTENT.to_string(),
@@ -339,11 +342,11 @@ pub(crate) fn synthesize_rsgain_step_chain(
                         super::media_tag_edit::MEDIA_TAG_EDIT_OUTPUT_FILE
                     ))
                     .expect("valid rsgain apply capture token"),
-                    save: apply_save_mode,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Explicit(apply_save_mode),
+                    allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                 },
-            )]),
-            runtime: None,
+            )])),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
         });
 
         variant_producers.insert(
@@ -473,8 +476,8 @@ fn ffmpeg_slot_output_capture(index: usize) -> OutputCaptureSpec {
             ffmpeg_output_file_regex(index)
         ))
         .expect("valid rsgain ffmpeg slot capture token"),
-        save: SaveMode::True,
-        allow_empty: false,
+        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
     }
 }
 
@@ -485,14 +488,14 @@ fn rsgain_workflow_output_capture(output_name: &str) -> OutputCaptureSpec {
         name: output_name.to_string(),
         capture: CaptureKind::parse_token(&format!("file_regex:{}", rsgain_output_file_regex()))
             .expect("valid rsgain workflow output capture token"),
-        save: SaveMode::True,
-        allow_empty: false,
+        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
     }
 }
 
 #[cfg(feature = "media-tag-edit")]
 fn step_option_json_list(step: &MediaStep, key: &str) -> Option<Vec<String>> {
-    match step.options.get(key) {
+    match step.options_map().get(key) {
         Some(TransformInputValue::String(value)) => {
             let items: Vec<String> = value.split_whitespace().map(ToString::to_string).collect();
             Some(items)
@@ -666,8 +669,8 @@ fn build_rsgain_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                     rsgain_output_file_regex()
                 ))
                 .expect("valid rsgain workflow output capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -676,8 +679,8 @@ fn build_rsgain_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                 capture: CaptureKind::parse_token("folder:inputs")
                     .expect("valid rsgain folder capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -686,8 +689,8 @@ fn build_rsgain_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("stdout")
                     .expect("valid rsgain stdout capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -696,8 +699,8 @@ fn build_rsgain_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stderr".to_string(),
                 capture: CaptureKind::parse_token("stderr")
                     .expect("valid rsgain stderr capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -706,8 +709,8 @@ fn build_rsgain_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "process_code".to_string(),
                 capture: CaptureKind::parse_token("process_code")
                     .expect("valid rsgain process_code capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ])
@@ -748,7 +751,13 @@ pub(crate) fn build_rsgain_spec(
     // Declaring them lets whitelisted rsgain steps receive the invocation log
     // when a run mounts the chain.
     for name in ["MEDIAPM_STUB_MANIFEST", "MEDIAPM_STUB_INVOCATIONS"] {
-        definition.spec_mut().runtime.inherited_env_vars.push(name.to_owned());
+        definition
+            .spec_mut()
+            .runtime
+            .value_mut()
+            .inherited_env_vars
+            .value_mut()
+            .push(name.to_owned());
     }
     definition
 }
@@ -811,7 +820,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "rsgain".into())]);
         let runtime = build_rsgain_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.pure, Some(true));
+        assert_eq!(runtime.pure, mediapm_utils::Value::Resolved::Explicit(Some(true)));
     }
 
     #[test]

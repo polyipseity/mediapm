@@ -181,14 +181,14 @@ fn leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String
 /// a `skip_serializing_if` when the enumeration runs.
 fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     let mut boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    boundary.paths.conductor_step_outputs_dir =
+    boundary.paths_mut().conductor_step_outputs_dir =
         mediapm_utils::Value::Raw::Stated("outputs".to_string());
-    boundary.conductor.provisioned_tools.payload_staging_strategy =
-        mediapm_utils::value::Resolved::Explicit(mediapm_conductor::PayloadStaging::InPlace);
-    boundary.mediapm.materialization.sanitize_paths =
+    boundary.conductor_mut().provisioned_tools.payload_staging_strategy =
+        mediapm_utils::Value::Resolved::Explicit(mediapm_conductor::PayloadStaging::InPlace);
+    boundary.mediapm_mut().materialization.sanitize_paths =
         mediapm_utils::Value::Raw::Stated(crate::config::SanitizePathsConfig::Default);
-    boundary.conductor.environment.platform_inherited_env_vars =
-        mediapm_utils::value::Resolved::Explicit(
+    boundary.conductor_mut().environment.platform_inherited_env_vars =
+        mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
                 windows: vec!["PATH".to_string()],
                 linux: vec!["PATH".to_string()],

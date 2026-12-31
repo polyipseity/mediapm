@@ -543,31 +543,11 @@ in
 # ||| migration into that version; `mod.ncl` only dispatches).
 # |||
 # ||| V8 adds `musicbrainz_release_id` literal values `auto` and `none`.
-# ||| An absent field in v7 maps to `auto`.
+# ||| An absent field in v7 still means "auto" under v8's contract default, so
+# ||| omission is preserved rather than materialized as an explicit field.
 let migrate_v7_to_v8_fn = fun data =>
   let without_version = drop_field_v8 "version" data in
-  let with_media =
-    if std.record.has_field "media" without_version then
-      (drop_field_v8 "media" without_version)
-      & {
-        media = std.record.map (fun _id source =>
-          let identifiers_v8 =
-            if std.record.has_field "identifiers" source then
-              let ids = source.identifiers in
-              if std.record.has_field "musicbrainz_release_id" ids then
-                ids
-              else
-                ids & { musicbrainz_release_id = "auto" }
-            else
-              { musicbrainz_release_id = "auto" }
-          in
-          (drop_field_v8 "identifiers" source) & { identifiers = identifiers_v8 }
-        ) without_version.media
-      }
-    else
-      without_version
-  in
-  with_media & { version = 8 }
+  without_version & { version = 8 }
 in
 
 

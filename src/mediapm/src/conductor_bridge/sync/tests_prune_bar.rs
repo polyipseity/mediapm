@@ -23,21 +23,24 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
     let mut content_map = BTreeMap::new();
     content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
     let tool_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "user_script".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "user_script@somehash".to_string(),
+            tool_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let tracker = RecordingProgressTracker::new();
     let state = MediaPmState::default();
@@ -112,21 +115,24 @@ async fn prune_bar_reaches_the_display() {
     let mut content_map = BTreeMap::new();
     content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
     let tool_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "user_script".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "user_script@somehash".to_string(),
+            tool_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     // The caller-owned screen, drawing into a captured grid. The gate is
     // paired with the very `InMemoryTerm` the assertions read (`with_term_like`),
@@ -269,21 +275,24 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
     let mut content_map = BTreeMap::new();
     content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
     let tool_spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "user_script".to_string(),
         kind: ToolKindSpec::default(),
-        runtime: ToolRuntime {
-            content_map,
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "user_script@somehash".to_string(),
+            tool_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     let screen = RecordingDisabledScreen::new();
     let state = MediaPmState::default();

@@ -28,7 +28,7 @@ fn default_policy() -> InstanceKeySecretPolicy {
 /// Writes one conductor config document beside the state file.
 fn write_config(path: &PathBuf, use_secret: bool, require_generated_format: bool) {
     let document = NickelDocument {
-        runtime: ConductorRuntimeConfig {
+        runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig {
             conductor: RuntimeConductorConfig {
                 instance_key_secret: InstanceKeySecretConfig {
                     use_secret: mediapm_utils::value::Resolved::Explicit(use_secret),
@@ -39,7 +39,7 @@ fn write_config(path: &PathBuf, use_secret: bool, require_generated_format: bool
                 ..RuntimeConductorConfig::default()
             },
             ..ConductorRuntimeConfig::default()
-        },
+        }),
         ..NickelDocument::default()
     };
     std::fs::write(path, encode_document(document).expect("encode config document"))

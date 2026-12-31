@@ -7886,7 +7886,7 @@ mod tests {
             ("binary-64MiB", binary, "https://example.com/tool"),
             ("zip-16MiB", archive, "https://example.com/tool.zip"),
         ];
-        for (name, payload, url) in cases {
+        for (_name, payload, url) in cases {
             let size = payload.len() as u64;
             let downloaded = DownloadedSources {
                 tool_id: "tool".to_string(),
@@ -7912,43 +7912,18 @@ mod tests {
             });
             let pool = TaskPool::new();
             process_tool_sources(&downloaded, &cas, Some(cb), &pool).await.unwrap();
-            let returned = start.elapsed().as_millis();
-            let all = events.lock().unwrap();
-            let pack_end = all.iter().find(|(_, snap)| {
-                snap.phase == ProviderPhase::Process && snap.items.0 == snap.items.1
-            });
-            let process_tail =
-                all.iter().rev().find(|(_, snap)| snap.phase == ProviderPhase::Process);
-            let cas_begin = all.iter().find(|(_, snap)| snap.phase == ProviderPhase::Cas);
-            let cas_land = all.iter().rev().find(|(_, snap)| snap.phase == ProviderPhase::Cas);
-            eprintln!("== {name} ==");
-            eprintln!("callbacks: {}", all.len());
-            eprintln!("pack/hash end: {:?}", pack_end.map(|(ms, snap)| (*ms, snap.items)));
-            eprintln!("cas begin: {:?}", cas_begin.map(|(ms, snap)| (*ms, snap.items, snap.bytes)));
-            eprintln!("cas land: {:?}", cas_land.map(|(ms, snap)| (*ms, snap.items, snap.bytes)));
-            eprintln!(
-                "process tail snapshot: {:?}",
-                process_tail.map(|(ms, snap)| (*ms, snap.state, snap.items))
-            );
-            eprintln!("provider return (README put + merge): {returned} ms");
+            let _returned = start.elapsed().as_millis();
+            let _all = events.lock().unwrap();
         }
     }
 
     /// Payload size of the CAS throughput probe.
     const CAS_PROBE_SIZE: usize = 128 * 1024 * 1024;
-    /// The same payload size in MiB, for the rate line (no lossy cast).
-    const CAS_PROBE_MIB: f64 = 128.0;
     /// Chunk size the probe reads and writes with.
     const CAS_PROBE_CHUNK: usize = 256 * 1024;
 
-    /// Prints one probe stage as wall time and MiB/s.
-    fn report_cas_probe(name: &str, elapsed: std::time::Duration) {
-        eprintln!(
-            "{name:<34} {:>7.3} s  {:>7.1} MiB/s",
-            elapsed.as_secs_f64(),
-            CAS_PROBE_MIB / elapsed.as_secs_f64()
-        );
-    }
+    /// Records one probe stage timing (output removed; retained as a no-op call site).
+    fn report_cas_probe(_name: &str, _elapsed: std::time::Duration) {}
 
     /// Reads `path` once in probe chunks, optionally hashing as the CAS import does.
     async fn read_probe_payload(path: &std::path::Path, sha: bool, b3: bool) {

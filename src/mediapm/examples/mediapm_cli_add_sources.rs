@@ -9,7 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use mediapm::{AddInsertPosition, MediaPmService, MediaSourceSpec, example_isolation};
+use mediapm::{
+    AddInsertPosition, MediaPmService, MediaRuntimeStorage, MediaSourceSpec, example_isolation,
+};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
     format_example_end, format_example_section, format_example_start, print_error,
@@ -60,11 +62,23 @@ fn write_dummy_local_source(root: &Path) -> ExampleResult<PathBuf> {
 /// Shuts the service down before returning: `MediaPmService::shutdown`
 /// quiesces the conductor's background pass, which would otherwise write into
 /// the caller's removed directory.
+fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
+    MediaRuntimeStorage {
+        user_cache_dir_override: Some(roots.cache_root.clone()),
+        user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
+        ..MediaRuntimeStorage::default()
+    }
+}
+
 async fn run_add_sources_example(roots: &ExampleRoots) -> ExampleResult<()> {
     reset_output_root(roots)?;
     let root = &roots.workspace_root;
 
-    let mut service = MediaPmService::new_fs_at(&root).await?;
+    let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+        root,
+        example_runtime_storage(roots),
+    )
+    .await?;
 
     let local_source_path = write_dummy_local_source(root)?;
     service.add_local_source(&local_source_path, "ffprobe", None, AddInsertPosition::End).await?;
@@ -176,18 +190,22 @@ mod tests {
         assert!(mediapm_ncl.exists(), "mediapm config should exist");
 
         let document = load_mediapm_document(&mediapm_ncl).expect("load mediapm.ncl");
-        assert_eq!(document.media.len(), 2, "example should register exactly two media sources");
+        assert_eq!(
+            document.media_map().len(),
+            2,
+            "example should register exactly two media sources"
+        );
 
         let (remote_media_id, remote_source) = document
             .media
             .iter()
-            .find(|(_, source)| source.steps.is_empty() && source.metadata.is_empty())
+            .find(|(_, source)| source.steps.value().is_empty() && source.metadata.is_empty())
             .expect("remote add registers a bare source spec");
         let (local_media_id, local_source) = document
             .media
             .iter()
             .find(|(_, source)| {
-                source.steps.first().is_some_and(|step| step.tool == MediaStepTool::Import)
+                source.steps.value().first().is_some_and(|step| step.tool == MediaStepTool::Import)
             })
             .expect("local add registers an imported source spec");
         assert_ne!(
@@ -211,7 +229,7 @@ mod tests {
             "local add should synthesize import cas-hash kind"
         );
 
-        assert_eq!(remote_source.steps.len(), 0, "remote add registers a bare source spec");
+        assert_eq!(remote_source.steps.value().len(), 0, "remote add registers a bare source spec");
         assert!(
             remote_source.metadata.is_empty(),
             "remote add registers a bare source spec with no metadata"

@@ -137,13 +137,13 @@ impl HostBuiltin for SeededBlobRunner {
 /// `name` is the map key the steps reference, which is how a step names a tool.
 fn host_tool(builtin_id: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: builtin_id.to_string() },
         name: builtin_id.to_string(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -152,33 +152,37 @@ fn capturing_step(id: &str, tool: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.to_string(),
         tool: tool.to_string(),
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "text".to_string(),
             mediapm_conductor::InputBinding::from("hi".to_string()),
-        )]),
-        outputs: BTreeMap::from([(
+        )])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
                 name: "result".to_string(),
                 capture: mediapm_conductor::config::CaptureKind::Stdout,
                 ..OutputCaptureSpec::default()
             },
-        )]),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        )])),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 
 /// The test-only `slow@v1` tool: it appends to an event log when it runs.
 fn slow_tool() -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "slow@v1".to_string() },
         name: "slow".to_string(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -187,13 +191,17 @@ fn slow_step(id: &str, log: &Path) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.to_string(),
         tool: "slow".to_string(),
-        inputs: BTreeMap::from([
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
             ("log".to_string(), mediapm_conductor::InputBinding::from(log.display().to_string())),
             ("label".to_string(), mediapm_conductor::InputBinding::from(id.to_string())),
-        ]),
-        outputs: BTreeMap::new(),
-        runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-        depends_on: Vec::new(),
+        ])),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(Some(
+            mediapm_conductor::config::StepRuntime {
+                max_retries: mediapm_utils::value::Resolved::Explicit(Some(0)),
+            },
+        )),
+        depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
     }
 }
 

@@ -29,29 +29,38 @@ use mediapm_utils::progress::ProgressTerminal;
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
 
 fn build_document() -> NickelDocument {
+    use mediapm_utils::Value::Resolved;
+
     NickelDocument {
-        tools: BTreeMap::from([("echo@v1".into(), echo_tool())]),
-        workflows: vec![WorkflowSpec {
+        tools: Resolved::Explicit(BTreeMap::from([("echo@v1".into(), echo_tool())])),
+        workflows: Resolved::Explicit(vec![WorkflowSpec {
             name: "demo_workflow".into(),
-            display_name: Some("Demo Workflow".into()),
-            description: Some("A simple demo workflow with an echo step".into()),
-            steps: vec![WorkflowStepSpec {
+            display_name: Resolved::Explicit(Some("Demo Workflow".into())),
+            description: Resolved::Explicit(Some(
+                "A simple demo workflow with an echo step".into(),
+            )),
+            steps: Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "greeting".into(),
                 tool: "echo@v1".into(),
-                inputs: BTreeMap::from([("text".into(), "Hello from conductor demo!".into())]),
-                outputs: BTreeMap::from([(
+                inputs: Resolved::Explicit(BTreeMap::from([(
+                    "text".into(),
+                    "Hello from conductor demo!".into(),
+                )])),
+                outputs: Resolved::Explicit(BTreeMap::from([(
                     "result".into(),
                     mediapm_conductor::OutputCaptureSpec {
                         name: "result".into(),
                         capture: mediapm_conductor::config::CaptureKind::Stdout,
-                        save: mediapm_conductor::SaveMode::Full,
-                        allow_empty: false,
+                        save: Resolved::Explicit(mediapm_conductor::SaveMode::Full),
+                        allow_empty: Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
-            }],
-        }],
+                )])),
+                runtime: Resolved::Explicit(Some(mediapm_conductor::config::StepRuntime {
+                    max_retries: Resolved::Explicit(Some(0)),
+                })),
+                depends_on: Resolved::Explicit(Vec::new()),
+            }]),
+        }]),
         ..NickelDocument::default()
     }
 }
@@ -71,24 +80,22 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     let encoded = String::from_utf8(encode_document(doc)?)?;
     write_text_file(&config_path, &encoded)?;
 
-    let conductor = Conductor::new(
-        RuntimeStoragePaths::new(root),
-        FileSystemCas::open(&cas_root).await?,
-        ResolvedSecretMode::Unkeyed,
-        None,
-    );
-
-    // Hold each terminal for the rest of `run_demo`: a terminal owns the draw
-    // target its screen draws into, so dropping it early would finalize the
-    // workflow screen while the conductor still writes to it.
-    let (first_options, _first_terminal) = run_options_with_progress();
     println!("{}", format_example_start("conductor_demo"));
     println!(
         "{}",
         format_example_section("start", [format!("workspace root: {}", root.display())])
     );
+
+    // First run: fresh conductor lifecycle.
+    let (first_options, _first_terminal) = run_options_with_progress();
     println!("{}", format_rule("first run"));
-    let first_summary = conductor.run_workflow("demo_workflow", first_options).await?;
+    let first_conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    let first_summary = first_conductor.run_workflow("demo_workflow", first_options).await?;
     let first_failed = first_summary.failed_steps + first_summary.blocked_steps;
     println!(
         "{}",
@@ -101,10 +108,19 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
             ],
         )
     );
+    first_conductor.shutdown().await?;
+    drop(_first_terminal);
 
+    // Second run: fresh conductor lifecycle, same workspace root.
     let (second_options, _second_terminal) = run_options_with_progress();
     println!("{}", format_rule("second run"));
-    let second_summary = conductor.run_workflow("demo_workflow", second_options).await?;
+    let second_conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    let second_summary = second_conductor.run_workflow("demo_workflow", second_options).await?;
     let second_failed = second_summary.failed_steps + second_summary.blocked_steps;
     println!(
         "{}",
@@ -117,6 +133,8 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
             ],
         )
     );
+    second_conductor.shutdown().await?;
+    drop(_second_terminal);
 
     // The demo's contract is that a second run against an unchanged workspace
     // is fully cached. Instance keys are content-derived (the wall-clock term
@@ -139,8 +157,6 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
         first_summary.executed_steps > 0,
         "first demo run must execute the workflow; summary: {first_summary:?}"
     );
-
-    conductor.shutdown().await?;
 
     println!("{}", format_example_section("result", ["second run: fully cached"]));
     println!("{}", format_example_end("conductor_demo"));

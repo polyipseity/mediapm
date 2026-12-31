@@ -624,18 +624,18 @@ mod tests {
         let media_id = media_id_from_uri(&uri);
         let source = MediaSourceSpec {
             identifiers: mediapm::config::MediaIdentifiers::default(),
-            steps: vec![MediaStep {
+            steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                 tool: MediaStepTool::Import,
-                input_variants: Vec::new(),
-                output_variants: BTreeMap::from([(
+                input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "primary".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-                )]),
-                options: BTreeMap::from([
+                )])),
+                options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                     ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                     ("hash".to_string(), TransformInputValue::String("x".to_string())),
-                ]),
-            }],
+                ])),
+            }]),
             ..MediaSourceSpec::default()
         };
         service

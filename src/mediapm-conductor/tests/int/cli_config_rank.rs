@@ -29,7 +29,7 @@ const OTHER_RETENTION: u64 = 200;
 /// retention.
 fn write_retention_doc(path: &Path, retention_seconds: u64) {
     let document = NickelDocument {
-        runtime: ConductorRuntimeConfig {
+        runtime: mediapm_utils::value::Resolved::Explicit(ConductorRuntimeConfig {
             conductor: RuntimeConductorConfig {
                 step_outputs: StepOutputPolicy {
                     enabled: mediapm_utils::value::Resolved::Explicit(true),
@@ -40,7 +40,7 @@ fn write_retention_doc(path: &Path, retention_seconds: u64) {
                 ..RuntimeConductorConfig::default()
             },
             ..ConductorRuntimeConfig::default()
-        },
+        }),
         ..NickelDocument::default()
     };
     std::fs::write(path, encode_document(document).expect("encode config document"))

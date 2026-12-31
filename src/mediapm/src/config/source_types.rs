@@ -8,7 +8,36 @@ use std::fmt;
 
 use serde::de::Error as DeError;
 
-use super::hierarchy_types::{deserialize_variant_selector_list, serialize_variant_selector_list};
+fn deserialize_optional_variant_selector_list<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Field presence is handled by Option default; when present, decode as selector list.
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let list = super::hierarchy_types::deserialize_variant_selector_list_value(value)
+        .map_err(serde::de::Error::custom)?;
+    Ok(Some(list))
+}
+
+fn serialize_raw_variant_selector_list<S>(
+    value: &mediapm_utils::Value::Raw<Vec<String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match value {
+        mediapm_utils::Value::Raw::Missing => serializer.serialize_none(),
+        mediapm_utils::Value::Raw::Stated(items) => {
+            super::hierarchy_types::serialize_variant_selector_list_items(items, serializer)
+        }
+    }
+}
 use super::output_types::OutputVariantValue;
 
 /// One media metadata value source declared under `media.<id>.metadata`.
@@ -489,13 +518,13 @@ where
 /// `infer` replaces the legacy `auto` spelling via config migration.
 pub type ReleaseChoice = IdentifierIntent<Mbid>;
 
-/// Returns the default identifier intent for a recording id: `required`.
+/// Default identifier intent for a recording id: `required`.
 #[must_use]
 pub const fn default_recording_identifier_intent() -> IdentifierIntent<Mbid> {
     IdentifierIntent::Required
 }
 
-/// Returns the default identifier intent for optional/inferable fields: `infer`.
+/// Default identifier intent for optional/inferable fields: `infer`.
 #[must_use]
 pub const fn default_infer_identifier_intent<T>() -> IdentifierIntent<T> {
     IdentifierIntent::Infer
@@ -520,122 +549,115 @@ pub fn is_producible_identifier_field(field: &str) -> bool {
     PRODUCIBLE_IDENTIFIER_FIELDS.contains(&field)
 }
 
-/// Returns `true` when an identifier intent is the default `infer` value.
-#[must_use]
-pub fn is_infer_identifier_intent<T>(intent: &IdentifierIntent<T>) -> bool {
-    intent.is_infer()
-}
-
-/// Returns `true` when an identifier intent is the default `required` recording value.
-#[must_use]
-pub fn is_required_identifier_intent<T>(intent: &IdentifierIntent<T>) -> bool {
-    intent.is_required()
-}
-
 /// Flat source-level identifier record.
 ///
 /// Each field is an intent: `none`, `infer`, `required`, or an explicit typed
-/// identifier. Effective defaults when neither media `identifiers` nor a
-/// media-tagger step option sets a key: `musicbrainz_recording_id` is
-/// `required`; the other six (`musicbrainz_release_id`,
-/// `musicbrainz_release_group_id`, `musicbrainz_track_id`, `isrc`, `discid`,
-/// `iswc`) are `infer`. Absent inputs inject no literals; sandbox parsing
-/// applies those defaults.
-///
-/// Precedence is per key: a media-tagger step option wins over the media value
-/// for the same key (`none`, `infer`, `required`, or an explicit value), and
-/// each absent step key inherits the media value independently.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// identifier. Omitted fields keep omission on wire/save and resolve to typed
+/// defaults at runtime (`musicbrainz_recording_id` => `required`, others => `infer`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MediaIdentifiers {
     /// `MusicBrainz` recording identifier intent.
-    #[serde(
-        default = "default_recording_identifier_intent",
-        skip_serializing_if = "is_required_identifier_intent"
-    )]
-    pub musicbrainz_recording_id: IdentifierIntent<Mbid>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub musicbrainz_recording_id: mediapm_utils::Value::Raw<IdentifierIntent<Mbid>>,
     /// `MusicBrainz` release identifier intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub musicbrainz_release_id: IdentifierIntent<Mbid>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub musicbrainz_release_id: mediapm_utils::Value::Raw<IdentifierIntent<Mbid>>,
     /// `MusicBrainz` release-group identifier intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub musicbrainz_release_group_id: IdentifierIntent<Mbid>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub musicbrainz_release_group_id: mediapm_utils::Value::Raw<IdentifierIntent<Mbid>>,
     /// `MusicBrainz` track identifier intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub musicbrainz_track_id: IdentifierIntent<Mbid>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub musicbrainz_track_id: mediapm_utils::Value::Raw<IdentifierIntent<Mbid>>,
     /// International Standard Recording Code intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub isrc: IdentifierIntent<Isrc>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub isrc: mediapm_utils::Value::Raw<IdentifierIntent<Isrc>>,
     /// `MusicBrainz` disc ID intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub discid: IdentifierIntent<DiscId>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub discid: mediapm_utils::Value::Raw<IdentifierIntent<DiscId>>,
     /// International Standard Musical Work Code intent.
-    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
-    pub iswc: IdentifierIntent<Iswc>,
-}
-
-impl Default for MediaIdentifiers {
-    fn default() -> Self {
-        Self {
-            musicbrainz_recording_id: default_recording_identifier_intent(),
-            musicbrainz_release_id: IdentifierIntent::Infer,
-            musicbrainz_release_group_id: IdentifierIntent::Infer,
-            musicbrainz_track_id: IdentifierIntent::Infer,
-            isrc: IdentifierIntent::Infer,
-            discid: IdentifierIntent::Infer,
-            iswc: IdentifierIntent::Infer,
-        }
-    }
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub iswc: mediapm_utils::Value::Raw<IdentifierIntent<Iswc>>,
 }
 
 impl MediaIdentifiers {
+    fn effective_recording(&self) -> IdentifierIntent<Mbid> {
+        self.musicbrainz_recording_id
+            .clone()
+            .resolve(default_recording_identifier_intent)
+            .into_value()
+    }
+    fn effective_release(&self) -> IdentifierIntent<Mbid> {
+        self.musicbrainz_release_id.clone().resolve(default_infer_identifier_intent).into_value()
+    }
+    fn effective_release_group(&self) -> IdentifierIntent<Mbid> {
+        self.musicbrainz_release_group_id
+            .clone()
+            .resolve(default_infer_identifier_intent)
+            .into_value()
+    }
+    fn effective_track(&self) -> IdentifierIntent<Mbid> {
+        self.musicbrainz_track_id.clone().resolve(default_infer_identifier_intent).into_value()
+    }
+    fn effective_isrc(&self) -> IdentifierIntent<Isrc> {
+        self.isrc.clone().resolve(default_infer_identifier_intent).into_value()
+    }
+    fn effective_discid(&self) -> IdentifierIntent<DiscId> {
+        self.discid.clone().resolve(default_infer_identifier_intent).into_value()
+    }
+    fn effective_iswc(&self) -> IdentifierIntent<Iswc> {
+        self.iswc.clone().resolve(default_infer_identifier_intent).into_value()
+    }
+
     /// Returns true when no explicit identifier value is set.
     ///
     /// `none`, `infer`, and `required` are intents, not pinned values.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        !self.musicbrainz_recording_id.is_explicit()
-            && !self.musicbrainz_release_id.is_explicit()
-            && !self.musicbrainz_release_group_id.is_explicit()
-            && !self.musicbrainz_track_id.is_explicit()
-            && !self.isrc.is_explicit()
-            && !self.discid.is_explicit()
-            && !self.iswc.is_explicit()
+        !self.effective_recording().is_explicit()
+            && !self.effective_release().is_explicit()
+            && !self.effective_release_group().is_explicit()
+            && !self.effective_track().is_explicit()
+            && !self.effective_isrc().is_explicit()
+            && !self.effective_discid().is_explicit()
+            && !self.effective_iswc().is_explicit()
     }
 
-    /// Returns true when the record equals [`MediaIdentifiers::default`].
-    ///
-    /// The save path skips the field only for this record: `none` and
-    /// `required` are intents a caller set deliberately, so they must be
-    /// written even though they carry no explicit identifier value.
+    /// Returns true when every field is omitted (wire default).
     #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
+    pub fn is_missing(&self) -> bool {
+        self.musicbrainz_recording_id.is_missing()
+            && self.musicbrainz_release_id.is_missing()
+            && self.musicbrainz_release_group_id.is_missing()
+            && self.musicbrainz_track_id.is_missing()
+            && self.isrc.is_missing()
+            && self.discid.is_missing()
+            && self.iswc.is_missing()
     }
 
     /// Returns the names of identifier fields that carry explicit values.
     #[must_use]
     pub fn set_field_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
-        if self.musicbrainz_recording_id.is_explicit() {
+        if self.effective_recording().is_explicit() {
             names.push("musicbrainz_recording_id");
         }
-        if self.musicbrainz_release_id.is_explicit() {
+        if self.effective_release().is_explicit() {
             names.push("musicbrainz_release_id");
         }
-        if self.musicbrainz_release_group_id.is_explicit() {
+        if self.effective_release_group().is_explicit() {
             names.push("musicbrainz_release_group_id");
         }
-        if self.musicbrainz_track_id.is_explicit() {
+        if self.effective_track().is_explicit() {
             names.push("musicbrainz_track_id");
         }
-        if self.isrc.is_explicit() {
+        if self.effective_isrc().is_explicit() {
             names.push("isrc");
         }
-        if self.discid.is_explicit() {
+        if self.effective_discid().is_explicit() {
             names.push("discid");
         }
-        if self.iswc.is_explicit() {
+        if self.effective_iswc().is_explicit() {
             names.push("iswc");
         }
         names
@@ -644,13 +666,79 @@ impl MediaIdentifiers {
     /// Returns the explicit recording MBID, if present.
     #[must_use]
     pub fn explicit_musicbrainz_recording_id(&self) -> Option<&Mbid> {
-        self.musicbrainz_recording_id.as_explicit()
+        self.musicbrainz_recording_id.as_stated().and_then(IdentifierIntent::as_explicit)
     }
 
     /// Returns the explicit release MBID, if present.
     #[must_use]
     pub fn explicit_musicbrainz_release_id(&self) -> Option<&Mbid> {
-        self.musicbrainz_release_id.as_explicit()
+        self.musicbrainz_release_id.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Returns the explicit release-group MBID, if present.
+    #[must_use]
+    pub fn explicit_musicbrainz_release_group_id(&self) -> Option<&Mbid> {
+        self.musicbrainz_release_group_id.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Returns the explicit track MBID, if present.
+    #[must_use]
+    pub fn explicit_musicbrainz_track_id(&self) -> Option<&Mbid> {
+        self.musicbrainz_track_id.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Returns the explicit ISRC, if present.
+    #[must_use]
+    pub fn explicit_isrc(&self) -> Option<&Isrc> {
+        self.isrc.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Returns the explicit discid, if present.
+    #[must_use]
+    pub fn explicit_discid(&self) -> Option<&DiscId> {
+        self.discid.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Returns the explicit ISWC, if present.
+    #[must_use]
+    pub fn explicit_iswc(&self) -> Option<&Iswc> {
+        self.iswc.as_stated().and_then(IdentifierIntent::as_explicit)
+    }
+
+    /// Effective recording intent (default: required).
+    #[must_use]
+    pub fn musicbrainz_recording_id_effective(&self) -> IdentifierIntent<Mbid> {
+        self.effective_recording()
+    }
+    /// Effective release intent (default: infer).
+    #[must_use]
+    pub fn musicbrainz_release_id_effective(&self) -> IdentifierIntent<Mbid> {
+        self.effective_release()
+    }
+    /// Effective release-group intent (default: infer).
+    #[must_use]
+    pub fn musicbrainz_release_group_id_effective(&self) -> IdentifierIntent<Mbid> {
+        self.effective_release_group()
+    }
+    /// Effective track intent (default: infer).
+    #[must_use]
+    pub fn musicbrainz_track_id_effective(&self) -> IdentifierIntent<Mbid> {
+        self.effective_track()
+    }
+    /// Effective ISRC intent (default: infer).
+    #[must_use]
+    pub fn isrc_effective(&self) -> IdentifierIntent<Isrc> {
+        self.effective_isrc()
+    }
+    /// Effective discid intent (default: infer).
+    #[must_use]
+    pub fn discid_effective(&self) -> IdentifierIntent<DiscId> {
+        self.effective_discid()
+    }
+    /// Effective ISWC intent (default: infer).
+    #[must_use]
+    pub fn iswc_effective(&self) -> IdentifierIntent<Iswc> {
+        self.effective_iswc()
     }
 
     /// Validates R76: `required` is refused for identifiers the ladder cannot produce.
@@ -661,13 +749,13 @@ impl MediaIdentifiers {
     /// marked `required`.
     pub fn validate_required_producible(&self) -> Result<(), String> {
         for (field, is_required) in [
-            ("musicbrainz_recording_id", self.musicbrainz_recording_id.is_required()),
-            ("musicbrainz_release_id", self.musicbrainz_release_id.is_required()),
-            ("musicbrainz_release_group_id", self.musicbrainz_release_group_id.is_required()),
-            ("musicbrainz_track_id", self.musicbrainz_track_id.is_required()),
-            ("isrc", self.isrc.is_required()),
-            ("discid", self.discid.is_required()),
-            ("iswc", self.iswc.is_required()),
+            ("musicbrainz_recording_id", self.effective_recording().is_required()),
+            ("musicbrainz_release_id", self.effective_release().is_required()),
+            ("musicbrainz_release_group_id", self.effective_release_group().is_required()),
+            ("musicbrainz_track_id", self.effective_track().is_required()),
+            ("isrc", self.effective_isrc().is_required()),
+            ("discid", self.effective_discid().is_required()),
+            ("iswc", self.effective_iswc().is_required()),
         ] {
             if is_required && !is_producible_identifier_field(field) {
                 return Err(format!(
@@ -684,46 +772,45 @@ impl MediaIdentifiers {
 #[serde(deny_unknown_fields)]
 pub struct MediaSourceSpec {
     /// Human-readable description.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub description: String,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub description: mediapm_utils::Value::Raw<String>,
     /// Human-readable title.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub title: mediapm_utils::Value::Raw<String>,
     /// Artist.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub artist: String,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub artist: mediapm_utils::Value::Raw<String>,
     /// Explicit identifiers / identifier intents for this media source.
-    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_default")]
+    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_missing")]
     pub identifiers: MediaIdentifiers,
     /// Metadata keyed by attribute name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub metadata: BTreeMap<String, MediaMetadataValue>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub metadata: mediapm_utils::Value::Raw<BTreeMap<String, MediaMetadataValue>>,
     /// Optional pre-seeded CAS hash pointers keyed by variant name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub variant_hashes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub variant_hashes: mediapm_utils::Value::Raw<BTreeMap<String, String>>,
     /// Ordered media-processing steps.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<MediaStep>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub steps: mediapm_utils::Value::Raw<Vec<MediaStep>>,
 }
 
-/// Wire shape for [`MediaSourceSpec`] deserialization.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaSourceSpecWire {
     #[serde(default)]
-    description: String,
+    description: mediapm_utils::Value::Raw<String>,
     #[serde(default)]
-    title: String,
+    title: mediapm_utils::Value::Raw<String>,
     #[serde(default)]
-    artist: String,
+    artist: mediapm_utils::Value::Raw<String>,
     #[serde(default)]
     identifiers: MediaIdentifiers,
     #[serde(default)]
-    metadata: BTreeMap<String, MediaMetadataValue>,
+    metadata: mediapm_utils::Value::Raw<BTreeMap<String, MediaMetadataValue>>,
     #[serde(default)]
-    variant_hashes: BTreeMap<String, String>,
+    variant_hashes: mediapm_utils::Value::Raw<BTreeMap<String, String>>,
     #[serde(default)]
-    steps: Vec<MediaStep>,
+    steps: mediapm_utils::Value::Raw<Vec<MediaStep>>,
 }
 
 impl<'de> serde::Deserialize<'de> for MediaSourceSpec {
@@ -741,7 +828,7 @@ impl<'de> serde::Deserialize<'de> for MediaSourceSpec {
             variant_hashes: wire.variant_hashes,
             steps: wire.steps,
         };
-        spec.validate_identifier_intents().map_err(DeError::custom)?;
+        spec.validate_identifier_intents().map_err(serde::de::Error::custom)?;
         Ok(spec)
     }
 }
@@ -756,6 +843,58 @@ impl MediaSourceSpec {
         self.identifiers.validate_required_producible()
     }
 
+    /// Trims stated text fields and validates identifier intents.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an identifier intent is invalid.
+    pub fn normalize_and_validate(&mut self) -> Result<(), String> {
+        if let Some(value) = self.description.as_stated_mut() {
+            *value = value.trim().to_string();
+        }
+        if let Some(value) = self.title.as_stated_mut() {
+            *value = value.trim().to_string();
+        }
+        if let Some(value) = self.artist.as_stated_mut() {
+            *value = value.trim().to_string();
+        }
+        self.validate_identifier_intents()
+    }
+
+    /// Returns stated description or empty string.
+    #[must_use]
+    pub fn description_text(&self) -> &str {
+        self.description.as_stated().map(String::as_str).unwrap_or("")
+    }
+    /// Returns stated title or empty string.
+    #[must_use]
+    pub fn title_text(&self) -> &str {
+        self.title.as_stated().map(String::as_str).unwrap_or("")
+    }
+    /// Returns stated artist or empty string.
+    #[must_use]
+    pub fn artist_text(&self) -> &str {
+        self.artist.as_stated().map(String::as_str).unwrap_or("")
+    }
+    /// Returns metadata map (empty when omitted).
+    #[must_use]
+    pub fn metadata_map(&self) -> &BTreeMap<String, MediaMetadataValue> {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, MediaMetadataValue>> =
+            std::sync::OnceLock::new();
+        self.metadata.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+    }
+    /// Returns variant hashes (empty when omitted).
+    #[must_use]
+    pub fn variant_hashes_map(&self) -> &BTreeMap<String, String> {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
+        self.variant_hashes.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+    }
+    /// Returns steps (empty when omitted).
+    #[must_use]
+    pub fn steps_list(&self) -> &[MediaStep] {
+        self.steps.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Collects all available variant names for this media source.
     ///
     /// A variant is available when the source seeds it or when any of its steps
@@ -765,12 +904,16 @@ impl MediaSourceSpec {
     #[must_use]
     pub(crate) fn available_variants(&self) -> BTreeSet<String> {
         let mut variants = BTreeSet::new();
-        for variant_name in self.variant_hashes.keys() {
-            variants.insert(variant_name.clone());
-        }
-        for step in &self.steps {
-            for variant_name in step.output_variants.keys() {
+        if let Some(hashes) = self.variant_hashes.as_stated() {
+            for variant_name in hashes.keys() {
                 variants.insert(variant_name.clone());
+            }
+        }
+        if let Some(steps) = self.steps.as_stated() {
+            for step in steps {
+                for variant_name in step.output_variants_map().keys() {
+                    variants.insert(variant_name.clone());
+                }
             }
         }
         variants
@@ -778,7 +921,7 @@ impl MediaSourceSpec {
 }
 
 /// One ordered media-processing step.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaStep {
     /// Tool kind used for this step.
@@ -786,17 +929,74 @@ pub struct MediaStep {
     /// Input variants consumed by this step.
     #[serde(
         default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deserialize_variant_selector_list",
-        serialize_with = "serialize_variant_selector_list"
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        serialize_with = "serialize_raw_variant_selector_list"
     )]
-    pub input_variants: Vec<String>,
+    pub input_variants: mediapm_utils::Value::Raw<Vec<String>>,
     /// Output variants produced by this step.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub output_variants: BTreeMap<String, OutputVariantValue>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub output_variants: mediapm_utils::Value::Raw<BTreeMap<String, OutputVariantValue>>,
     /// Operation-specific option map.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub options: BTreeMap<String, TransformInputValue>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub options: mediapm_utils::Value::Raw<BTreeMap<String, TransformInputValue>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaStepWire {
+    tool: MediaStepTool,
+    #[serde(default, deserialize_with = "deserialize_optional_variant_selector_list")]
+    input_variants: Option<Vec<String>>,
+    #[serde(default)]
+    output_variants: Option<BTreeMap<String, OutputVariantValue>>,
+    #[serde(default)]
+    options: Option<BTreeMap<String, TransformInputValue>>,
+}
+
+impl<'de> serde::Deserialize<'de> for MediaStep {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = MediaStepWire::deserialize(deserializer)?;
+        Ok(Self {
+            tool: wire.tool,
+            input_variants: wire
+                .input_variants
+                .map(mediapm_utils::Value::Raw::Stated)
+                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+            output_variants: wire
+                .output_variants
+                .map(mediapm_utils::Value::Raw::Stated)
+                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+            options: wire
+                .options
+                .map(mediapm_utils::Value::Raw::Stated)
+                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+        })
+    }
+}
+
+impl MediaStep {
+    /// Returns output variants (empty when omitted).
+    #[must_use]
+    pub fn output_variants_map(&self) -> &BTreeMap<String, OutputVariantValue> {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, OutputVariantValue>> =
+            std::sync::OnceLock::new();
+        self.output_variants.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+    }
+    /// Returns input variants (empty when omitted).
+    #[must_use]
+    pub fn input_variants_list(&self) -> &[String] {
+        self.input_variants.as_stated().map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Returns options (empty when omitted).
+    #[must_use]
+    pub fn options_map(&self) -> &BTreeMap<String, TransformInputValue> {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, TransformInputValue>> =
+            std::sync::OnceLock::new();
+        self.options.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+    }
 }
 
 /// Supported media-step tool kinds.
@@ -866,7 +1066,7 @@ pub enum TransformInputValue {
 /// Resolves one option key to a scalar string value when present.
 #[must_use]
 pub fn step_option_scalar<'a>(step: &'a MediaStep, key: &str) -> Option<&'a str> {
-    match step.options.get(key) {
+    match step.options_map().get(key) {
         Some(TransformInputValue::String(value)) => Some(value.as_str()),
         _ => None,
     }
@@ -966,7 +1166,7 @@ mod tests {
     fn non_explicit_identifier_intents_survive_save_and_reload() {
         let spec = MediaSourceSpec {
             identifiers: MediaIdentifiers {
-                isrc: IdentifierIntent::None,
+                isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
                 ..MediaIdentifiers::default()
             },
             ..MediaSourceSpec::default()
@@ -978,7 +1178,10 @@ mod tests {
         );
         let reloaded: MediaSourceSpec = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(reloaded.identifiers, spec.identifiers);
-        assert!(reloaded.identifiers.isrc.is_none(), "`none` must survive the round trip");
+        assert!(
+            reloaded.identifiers.isrc_effective().is_none(),
+            "`none` must survive the round trip"
+        );
 
         let default_json = serde_json::to_string(&MediaSourceSpec::default()).expect("serialize");
         assert!(
@@ -996,13 +1199,13 @@ mod tests {
     #[test]
     fn media_identifiers_defaults_match_plan() {
         let ids = MediaIdentifiers::default();
-        assert!(ids.musicbrainz_recording_id.is_required());
-        assert!(ids.musicbrainz_release_id.is_infer());
-        assert!(ids.musicbrainz_release_group_id.is_infer());
-        assert!(ids.musicbrainz_track_id.is_infer());
-        assert!(ids.isrc.is_infer());
-        assert!(ids.discid.is_infer());
-        assert!(ids.iswc.is_infer());
+        assert!(ids.effective_recording().is_required());
+        assert!(ids.effective_release().is_infer());
+        assert!(ids.effective_release_group().is_infer());
+        assert!(ids.effective_track().is_infer());
+        assert!(ids.effective_isrc().is_infer());
+        assert!(ids.effective_discid().is_infer());
+        assert!(ids.effective_iswc().is_infer());
         assert!(ids.is_empty());
         assert_eq!(ids.set_field_names(), Vec::<&str>::new());
     }
@@ -1013,21 +1216,21 @@ mod tests {
             (
                 "isrc",
                 MediaIdentifiers {
-                    isrc: IdentifierIntent::Required,
+                    isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
                     ..MediaIdentifiers::default()
                 },
             ),
             (
                 "discid",
                 MediaIdentifiers {
-                    discid: IdentifierIntent::Required,
+                    discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
                     ..MediaIdentifiers::default()
                 },
             ),
             (
                 "iswc",
                 MediaIdentifiers {
-                    iswc: IdentifierIntent::Required,
+                    iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
                     ..MediaIdentifiers::default()
                 },
             ),
@@ -1037,10 +1240,12 @@ mod tests {
         }
 
         let ok = MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Required,
-            musicbrainz_release_id: IdentifierIntent::Required,
-            musicbrainz_release_group_id: IdentifierIntent::Required,
-            musicbrainz_track_id: IdentifierIntent::Required,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Required,
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
             ..MediaIdentifiers::default()
         };
         ok.validate_required_producible().expect("producible required fields are allowed");
@@ -1049,10 +1254,26 @@ mod tests {
     #[test]
     fn explicit_identifier_counts_as_set() {
         let ids = MediaIdentifiers {
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("valid isrc")),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRC17607839").expect("valid isrc"),
+            )),
             ..MediaIdentifiers::default()
         };
         assert!(!ids.is_empty());
         assert_eq!(ids.set_field_names(), vec!["isrc"]);
+    }
+
+    #[test]
+    fn identifier_omission_and_explicit_default_are_preserved() {
+        let omitted = MediaIdentifiers::default();
+        let json = serde_json::to_value(&omitted).expect("serialize");
+        assert_eq!(json, serde_json::json!({}));
+
+        let explicit_default = MediaIdentifiers {
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            ..MediaIdentifiers::default()
+        };
+        let json = serde_json::to_value(&explicit_default).expect("serialize");
+        assert_eq!(json.get("musicbrainz_recording_id").and_then(|v| v.as_str()), Some("required"));
     }
 }

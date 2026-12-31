@@ -15,26 +15,26 @@ pub fn apply(os_exec_paths: &BTreeMap<String, String>) -> (ToolSpec, ToolRuntime
         vec![command_path, "${*inputs.args}".into()]
     };
     let spec = ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         name: "fs".into(),
         kind: crate::ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        inputs: BTreeMap::from([(
+        inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "args".into(),
             ToolInputSpec { kind: ToolInputKind::String, required: false },
-        )]),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::from([
+        )])),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
             (
                 "stdout".into(),
                 OutputCaptureSpec {
                     name: "stdout".into(),
                     capture: crate::config::CaptureKind::Stdout,
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                    allow_empty: mediapm_utils::Value::Resolved::Default(false),
                 },
             ),
             (
@@ -42,12 +42,12 @@ pub fn apply(os_exec_paths: &BTreeMap<String, String>) -> (ToolSpec, ToolRuntime
                 OutputCaptureSpec {
                     name: "stderr".into(),
                     capture: crate::config::CaptureKind::Stderr,
-                    save: SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Default(SaveMode::True),
+                    allow_empty: mediapm_utils::Value::Resolved::Default(false),
                 },
             ),
-        ]),
-        runtime: ToolRuntime::default(),
+        ])),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
     };
     (spec, ToolRuntime::default())
 }

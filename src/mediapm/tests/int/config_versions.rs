@@ -24,8 +24,10 @@ fn parse_document(source: &str) -> Result<MediaPmDocument, mediapm::MediaPmError
 #[test]
 fn mediapm_v6_secret_policy_defaults_are_true() {
     let doc = parse_document("{}").expect("parse document");
-    assert!(*doc.runtime.conductor.instance_key_secret.use_secret.value());
-    assert!(*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
+    assert!(*doc.runtime_value().conductor_value().instance_key_secret.use_secret.value());
+    assert!(
+        *doc.runtime_value().conductor_value().instance_key_secret.require_generated_format.value()
+    );
 }
 
 /// Both policy booleans survive a strict v6 document as written.
@@ -38,8 +40,15 @@ fn mediapm_v6_secret_policy_false_survives_load() {
         }",
     )
     .expect("parse v6 document");
-    assert!(!*doc.runtime.conductor.instance_key_secret.use_secret.value());
-    assert!(!*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
+    assert!(!*doc.runtime_value().conductor_value().instance_key_secret.use_secret.value());
+    assert!(
+        !*doc
+            .runtime_value()
+            .conductor_value()
+            .instance_key_secret
+            .require_generated_format
+            .value()
+    );
 }
 
 /// The v6 boundary is closed: a misspelt policy field is an error, not a field
@@ -69,10 +78,12 @@ fn mediapm_v5_document_migrates_to_active_with_secret_defaults() {
     )
     .expect("v5 document migrates");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
-    assert!(*doc.runtime.conductor.instance_key_secret.use_secret.value());
-    assert!(*doc.runtime.conductor.instance_key_secret.require_generated_format.value());
+    assert!(*doc.runtime_value().conductor_value().instance_key_secret.use_secret.value());
+    assert!(
+        *doc.runtime_value().conductor_value().instance_key_secret.require_generated_format.value()
+    );
     let resolved = resolve_runtime_storage(
-        &doc.runtime,
+        &doc.runtime_value(),
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
     assert_eq!(*resolved.conductor.instance_ttl_seconds.value(), 17);
@@ -107,8 +118,8 @@ fn mediapm_v6_contract_rejects_non_boolean_secret_policy() {
 #[test]
 fn mediapm_runtime_boundary_spells_out_secret_policy() {
     let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
-    assert!(*boundary.conductor.instance_key_secret.use_secret.value());
-    assert!(*boundary.conductor.instance_key_secret.require_generated_format.value());
+    assert!(*boundary.conductor_value().instance_key_secret.use_secret.value());
+    assert!(*boundary.conductor_value().instance_key_secret.require_generated_format.value());
 }
 
 /// The resolved model mirrors the boundary and its defaults.
@@ -116,7 +127,7 @@ fn mediapm_runtime_boundary_spells_out_secret_policy() {
 fn mediapm_v6_secret_policy_resolves_into_runtime_storage() {
     let doc = parse_document("{}").expect("parse document");
     let resolved = resolve_runtime_storage(
-        &doc.runtime,
+        &doc.runtime_value(),
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
     assert!(*resolved.conductor.instance_key_secret.use_secret.value());
@@ -130,8 +141,8 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
     let off = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: mediapm_utils::value::Resolved::Explicit(false),
-                require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
+                use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+                require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
             },
             ..Default::default()
         },
@@ -155,7 +166,7 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
     let document = MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             provisioned_tools: mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig {
-                ttl_seconds: mediapm_utils::value::Resolved::Explicit(3_600),
+                ttl_seconds: mediapm_utils::Value::Resolved::Explicit(3_600),
                 ..Default::default()
             },
             ..Default::default()
@@ -194,13 +205,13 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
 fn document_values_survive_an_empty_override() {
     let document = MediaRuntimeStorage {
         paths: mediapm::config::RuntimePathsConfig {
-            mediapm_state_config_file: mediapm_utils::value::Resolved::Explicit(PathBuf::from(
+            mediapm_state_config_file: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
                 "state/custom.json",
             )),
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm_utils::value::Resolved::Explicit(
+            sanitize_paths: mediapm_utils::Value::Resolved::Explicit(
                 mediapm::config::SanitizePathsConfig::Disabled,
             ),
             ..Default::default()
@@ -222,13 +233,13 @@ fn document_values_survive_an_empty_override() {
 
     let override_value = MediaRuntimeStorage {
         paths: mediapm::config::RuntimePathsConfig {
-            mediapm_state_config_file: mediapm_utils::value::Resolved::Explicit(PathBuf::from(
+            mediapm_state_config_file: mediapm_utils::Value::Resolved::Explicit(PathBuf::from(
                 "cli/state.json",
             )),
             ..Default::default()
         },
         materialization: mediapm::config::RuntimeMaterializationConfig {
-            sanitize_paths: mediapm_utils::value::Resolved::Explicit(
+            sanitize_paths: mediapm_utils::Value::Resolved::Explicit(
                 mediapm::config::SanitizePathsConfig::Custom(std::collections::BTreeMap::from([(
                     '/', '_',
                 )])),
@@ -387,9 +398,9 @@ fn mediapm_v6_to_v7_migration_absent_or_empty_becomes_acoustid() {
         }"#,
     )
     .expect("v6 document should migrate");
-    let a = doc.media.get("a").expect("media a");
+    let a = doc.media_map().get("a").expect("media a");
     assert_eq!(a.identifiers, mediapm::config::MediaIdentifiers::default());
-    let b = doc.media.get("b").expect("media b");
+    let b = doc.media_map().get("b").expect("media b");
     assert_eq!(b.identifiers, mediapm::config::MediaIdentifiers::default());
 }
 
@@ -405,7 +416,7 @@ fn mediapm_v6_to_v7_migration_auto_becomes_acoustid() {
         }"#,
     )
     .expect("v6 document should migrate");
-    let demo = doc.media.get("demo").expect("demo");
+    let demo = doc.media_map().get("demo").expect("demo");
     assert_eq!(demo.identifiers, mediapm::config::MediaIdentifiers::default());
 }
 
@@ -421,17 +432,25 @@ fn mediapm_v6_to_v7_migration_none_becomes_none() {
         }"#,
     )
     .expect("v6 document should migrate");
-    let demo = doc.media.get("demo").expect("demo");
+    let demo = doc.media_map().get("demo").expect("demo");
     assert_eq!(
         demo.identifiers,
         mediapm::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
-            isrc: mediapm::config::IdentifierIntent::None,
-            discid: mediapm::config::IdentifierIntent::None,
-            iswc: mediapm::config::IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None
+            ),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None
+            ),
+            isrc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
         }
     );
 }
@@ -448,13 +467,21 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
         }"#,
     )
     .expect("v6 document should migrate");
-    let demo = doc.media.get("demo").expect("demo");
+    let demo = doc.media_map().get("demo").expect("demo");
     assert_eq!(
-        demo.identifiers.musicbrainz_recording_id.as_explicit().map(mediapm::Mbid::as_str),
+        demo.identifiers
+            .musicbrainz_recording_id
+            .as_stated()
+            .and_then(|v| v.as_explicit())
+            .map(mediapm::Mbid::as_str),
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
     );
     assert_eq!(
-        demo.identifiers.musicbrainz_release_id.as_explicit().map(mediapm::Mbid::as_str),
+        demo.identifiers
+            .musicbrainz_release_id
+            .as_stated()
+            .and_then(|v| v.as_explicit())
+            .map(mediapm::Mbid::as_str),
         Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")
     );
 }

@@ -585,7 +585,12 @@ let migrate_v6_to_v7_fn = fun data =>
             )
           in
           let with_steps = base & { steps = migrated_steps } in
-          let with_identity = with_steps & { musicbrainz_identity = identity } in
+          let with_identity =
+            if identity == "acoustid" then
+              with_steps
+            else
+              with_steps & { musicbrainz_identity = identity }
+          in
           if identity == "explicit" then
             with_identity & { identifiers = collected_identifiers }
           else

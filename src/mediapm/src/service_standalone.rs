@@ -114,8 +114,8 @@ pub fn resolve_effective_runtime_storage_for_root(
 ) -> Result<MediaRuntimeStorage, MediaPmError> {
     let effective_paths = MediaPmPaths::from_root(root_dir);
     let doc = ensure_and_load_mediapm_document(&effective_paths)?;
-    let mut runtime = doc.runtime.clone();
-    runtime.tools = doc.tools.clone();
+    let mut runtime = doc.runtime_value();
+    runtime.tools = doc.tools_map().clone();
     let base_paths = crate::config::RuntimeBasePaths {
         workspace_root: root_dir.to_path_buf(),
         mediapm_dir: effective_paths.runtime_root.clone(),
@@ -171,7 +171,18 @@ mod tests {
 
         let document = ensure_and_load_mediapm_document(&paths).expect("create the default");
         assert!(paths.mediapm_ncl.exists(), "the default document must be written");
-        assert!(document.runtime.paths.mediapm_dir.is_stated(), "the default is fully stated");
+        assert!(
+            document
+                .runtime
+                .as_stated()
+                .expect("runtime stated")
+                .paths
+                .as_stated()
+                .expect("paths stated")
+                .mediapm_dir
+                .is_stated(),
+            "the default is fully stated"
+        );
 
         let source = std::fs::read_to_string(&paths.mediapm_ncl).expect("read the default");
         assert!(

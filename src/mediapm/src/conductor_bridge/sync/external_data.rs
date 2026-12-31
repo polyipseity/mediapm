@@ -39,9 +39,9 @@ use mediapm_conductor::{InputBinding, NickelDocument, ToolKindSpec};
 #[must_use]
 pub(crate) fn referenced_hashes(document: &NickelDocument) -> BTreeSet<Hash> {
     let mut hashes = BTreeSet::new();
-    for workflow in &document.workflows {
-        for step in &workflow.steps {
-            for value in step.inputs.values() {
+    for workflow in document.workflows.value() {
+        for step in workflow.steps.value() {
+            for value in step.inputs.value().values() {
                 match value {
                     InputBinding::String(value) => collect_input_hash(value, &mut hashes),
                     InputBinding::Vec(values) => {
@@ -51,18 +51,18 @@ pub(crate) fn referenced_hashes(document: &NickelDocument) -> BTreeSet<Hash> {
                     }
                 }
             }
-            for capture in step.outputs.values() {
+            for capture in step.outputs.value().values() {
                 hashes.extend(external_data_reference_hashes(&capture.capture.to_token()));
             }
         }
     }
-    for spec in document.tools.values() {
+    for spec in document.tools.value().values() {
         if let ToolKindSpec::Executable { command, .. } = &spec.kind {
             for part in command {
                 hashes.extend(external_data_reference_hashes(part));
             }
         }
-        for binding in spec.default_inputs.values() {
+        for binding in spec.default_inputs.value().values() {
             match binding {
                 InputBinding::String(value) => collect_input_hash(value, &mut hashes),
                 InputBinding::Vec(values) => {
@@ -153,8 +153,8 @@ impl DataUsageTracker {
                 (
                     hash,
                     ExternalDataEntry {
-                        description: Some(description),
-                        save_mode: OutputSaveMode::Saved,
+                        description: mediapm_utils::Value::Resolved::Explicit(Some(description)),
+                        save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
                     },
                 )
             })
@@ -176,23 +176,29 @@ mod tests {
         let step = mediapm_conductor::WorkflowStepSpec {
             id: "step-0".to_string(),
             tool: "import".to_string(),
-            inputs,
-            outputs: BTreeMap::from([(
+            inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+            outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "primary".to_string(),
                 mediapm_conductor::OutputCaptureSpec {
                     name: "primary".to_string(),
                     capture: mediapm_conductor::config::CaptureKind::parse_token(capture)
                         .expect("valid test capture token"),
-                    save: mediapm_conductor::SaveMode::True,
-                    allow_empty: false,
+                    save: mediapm_utils::Value::Resolved::Explicit(
+                        mediapm_conductor::SaveMode::True,
+                    ),
+                    allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                 },
-            )]),
-            runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-            depends_on: Vec::new(),
+            )])),
+            runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                mediapm_conductor::config::StepRuntime {
+                    max_retries: mediapm_utils::Value::Resolved::Explicit(Some(0)),
+                },
+            )),
+            depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
         };
-        document.workflows.push(mediapm_conductor::WorkflowSpec {
+        document.workflows.value_mut().push(mediapm_conductor::WorkflowSpec {
             name: "mediapm.media.probe".to_string(),
-            steps: vec![step],
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![step]),
             ..mediapm_conductor::WorkflowSpec::default()
         });
         document
@@ -252,11 +258,11 @@ mod tests {
     fn a_command_part_reference_is_referenced() {
         let hash = Hash::from([11u8; 32]);
         let mut document = NickelDocument::default();
-        document.tools.insert(
+        document.tools.value_mut().insert(
             "probe".to_string(),
             mediapm_conductor::ToolSpec {
                 name: "probe".to_string(),
-                version: Some("1".to_string()),
+                version: mediapm_utils::Value::Resolved::Explicit(Some("1".to_string())),
                 kind: ToolKindSpec::Executable {
                     command: vec![format!("${{external_data.{hash}}}")],
                     env_vars: BTreeMap::new(),
@@ -276,16 +282,16 @@ mod tests {
     fn a_default_input_reference_is_referenced() {
         let hash = Hash::from([12u8; 32]);
         let mut document = NickelDocument::default();
-        document.tools.insert(
+        document.tools.value_mut().insert(
             "probe".to_string(),
             mediapm_conductor::ToolSpec {
                 name: "probe".to_string(),
-                version: Some("1".to_string()),
+                version: mediapm_utils::Value::Resolved::Explicit(Some("1".to_string())),
                 kind: ToolKindSpec::Builtin { builtin_id: "probe@v1".to_string() },
-                default_inputs: BTreeMap::from([(
+                default_inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "payload".to_string(),
                     InputBinding::String(format!("${{external_data.{hash}}}")),
-                )]),
+                )])),
                 ..mediapm_conductor::ToolSpec::default()
             },
         );
@@ -299,19 +305,19 @@ mod tests {
     fn a_default_input_list_reference_is_referenced() {
         let hash = Hash::from([13u8; 32]);
         let mut document = NickelDocument::default();
-        document.tools.insert(
+        document.tools.value_mut().insert(
             "probe".to_string(),
             mediapm_conductor::ToolSpec {
                 name: "probe".to_string(),
-                version: Some("1".to_string()),
+                version: mediapm_utils::Value::Resolved::Explicit(Some("1".to_string())),
                 kind: ToolKindSpec::Builtin { builtin_id: "probe@v1".to_string() },
-                default_inputs: BTreeMap::from([(
+                default_inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "flags".to_string(),
                     InputBinding::Vec(vec![
                         "--plain".to_string(),
                         format!("${{external_data.{hash}}}"),
                     ]),
-                )]),
+                )])),
                 ..mediapm_conductor::ToolSpec::default()
             },
         );
@@ -361,8 +367,11 @@ mod tests {
         let map = tracker.finalize();
         assert_eq!(map.len(), 1);
         let entry = map.get(&hash).expect("hash should exist");
-        assert_eq!(entry.description.as_deref(), Some("tool content root"));
-        assert_eq!(entry.save_mode, OutputSaveMode::Saved);
+        assert_eq!(entry.description.value().as_deref(), Some("tool content root"));
+        assert_eq!(
+            entry.save_mode,
+            mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved)
+        );
     }
 
     #[test]
@@ -374,7 +383,10 @@ mod tests {
         let map = tracker.finalize();
         assert_eq!(map.len(), 1);
         let entry = map.get(&hash).expect("hash should exist");
-        assert_eq!(entry.description.as_deref(), Some("first description\nsecond description"));
+        assert_eq!(
+            entry.description.value().as_deref(),
+            Some("first description\nsecond description")
+        );
     }
 
     /// Duplicate descriptions collapse, preserving the first-seen order of the
@@ -391,7 +403,7 @@ mod tests {
         let map = tracker.finalize();
         assert_eq!(map.len(), 1);
         let entry = map.get(&hash).expect("hash should exist");
-        assert_eq!(entry.description.as_deref(), Some("first\nsecond\nthird"));
+        assert_eq!(entry.description.value().as_deref(), Some("first\nsecond\nthird"));
     }
 
     #[test]
@@ -415,7 +427,7 @@ mod tests {
         let map = tracker.finalize();
         assert_eq!(map.len(), 1);
         let entry = map.get(&hash).expect("hash should still exist");
-        assert_eq!(entry.description.as_deref(), Some("first"));
+        assert_eq!(entry.description.value().as_deref(), Some("first"));
     }
 
     #[test]
@@ -438,11 +450,14 @@ mod tests {
         tracker.record(hash, "first fragment");
         tracker.record(hash, "second fragment");
         let entry = tracker.finalize().remove(&hash).expect("entry");
-        let description = entry.description.clone().expect("description");
+        let description = entry.description.value().clone().expect("description");
         assert_eq!(description, "first fragment\nsecond fragment");
 
         let mut document = NickelDocument::default();
-        document.external_data.insert(hash, entry);
+        document.external_data.value_mut().insert(hash, entry);
+        // T2: top-level fields keep origin; mutating a Default wrapper leaves it
+        // omitted by minimal encoding. Mark external_data as explicitly present.
+        document.external_data = document.external_data.clone().materialized();
         let encoded = mediapm_conductor::encode_document(document).expect("encode");
         let encoded_text = String::from_utf8(encoded.clone()).expect("utf8");
         assert!(
@@ -450,8 +465,11 @@ mod tests {
             "multiline description should use Nickel multiline string form: {encoded_text}"
         );
         let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
-        let decoded_entry = decoded.external_data.get(&hash).expect("decoded entry");
-        assert_eq!(decoded_entry.description.as_deref(), Some("first fragment\nsecond fragment"));
+        let decoded_entry = decoded.external_data.value().get(&hash).expect("decoded entry");
+        assert_eq!(
+            decoded_entry.description.value().as_deref(),
+            Some("first fragment\nsecond fragment")
+        );
     }
 
     #[test]

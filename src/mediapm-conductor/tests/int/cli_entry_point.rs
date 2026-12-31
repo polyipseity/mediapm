@@ -38,17 +38,17 @@ fn stub_tool(name: &str, args: &[&str]) -> ToolSpec {
     let mut command = vec![mediapm_test_support::stub_tool_path().to_string_lossy().into_owned()];
     command.extend(args.iter().map(|arg| (*arg).to_string()));
     ToolSpec {
-        version: None,
+        version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Executable {
             command,
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
         name: name.into(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
 }
 
@@ -574,10 +574,22 @@ async fn import_tool_prints_an_exact_result_line() {
     write_conductor_config(
         dir.path(),
         NickelDocument {
-            external_data: BTreeMap::from([
-                (a, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
-                (b, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
-            ]),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
+                (
+                    a,
+                    ExternalDataEntry {
+                        description: mediapm_utils::value::Resolved::Explicit(None),
+                        save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved),
+                    },
+                ),
+                (
+                    b,
+                    ExternalDataEntry {
+                        description: mediapm_utils::value::Resolved::Explicit(None),
+                        save_mode: mediapm_utils::value::Resolved::Explicit(OutputSaveMode::Saved),
+                    },
+                ),
+            ])),
             ..NickelDocument::default()
         },
     );
@@ -655,13 +667,14 @@ fn import_tool_declares_imported_content_map_hashes() {
     // for: `conductor.ncl` under the conductor directory.
     let saved = std::fs::read(dir.path().join("conductor.ncl")).expect("read saved document");
     let document = decode_document(&saved).expect("the saved document satisfies the invariant");
-    let tool = document.tools.get("acme").expect("the imported tool is in the document");
-    assert_eq!(tool.runtime.content_map.len(), 2);
-    for value in tool.runtime.content_map.values() {
+    let tool = document.tools.value().get("acme").expect("the imported tool is in the document");
+    assert_eq!(tool.runtime.value().content_map.value().len(), 2);
+    for value in tool.runtime.value().content_map.value().values() {
         let hash: Hash = value.parse().expect("content-map value is a hash");
-        let entry = document.external_data.get(&hash).expect("the import declared the hash");
-        assert_eq!(entry.save_mode, OutputSaveMode::Saved);
-        assert_eq!(entry.description, None);
+        let entry =
+            document.external_data.value().get(&hash).expect("the import declared the hash");
+        assert_eq!(*entry.save_mode.value(), OutputSaveMode::Saved);
+        assert_eq!(entry.description.value().as_deref(), None);
     }
 }
 
@@ -699,8 +712,11 @@ fn remove_tool_retires_imported_external_data_declarations() {
 
     let saved = std::fs::read(dir.path().join("conductor.ncl")).expect("read saved document");
     let document = decode_document(&saved).expect("the saved document is still valid");
-    assert!(!document.tools.contains_key("acme"));
-    assert!(document.external_data.is_empty(), "the removed tool's declarations were retired");
+    assert!(!document.tools.value().contains_key("acme"));
+    assert!(
+        document.external_data.value().is_empty(),
+        "the removed tool's declarations were retired"
+    );
 }
 
 /// A boot with no configuration seeds both standalone documents, so a project
@@ -731,11 +747,13 @@ fn boot_creates_the_standalone_config_documents() {
         decode_document(&generated).expect("the created generated document satisfies v12");
     assert_eq!(
         user_document.runtime,
-        mediapm_conductor::config::ConductorRuntimeConfig::default(),
+        mediapm_utils::value::Resolved::Explicit(
+            mediapm_conductor::config::ConductorRuntimeConfig::default()
+        ),
         "the user document states nothing the owner did not choose"
     );
     assert_eq!(
-        generated_document.runtime.paths.conductor_step_outputs_dir,
+        generated_document.runtime.value().paths.conductor_step_outputs_dir,
         mediapm_utils::value::Resolved::Explicit(std::path::PathBuf::from("outputs")),
         "the generated document states the resolved step-output path"
     );

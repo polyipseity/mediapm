@@ -135,31 +135,11 @@ pub(crate) struct OutputCaptureSpecLatest {
     /// Capture source selector token.
     pub(crate) capture: String,
     /// Whether to persist this output to CAS.
-    #[serde(default = "default_save_output", skip_serializing_if = "is_save_mode_true_latest")]
-    pub(crate) save: SaveModeLatest,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) save: mediapm_utils::Value::Raw<SaveModeLatest>,
     /// Whether an empty capture result is acceptable.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub(crate) allow_empty: bool,
-}
-
-const fn default_save_output() -> SaveModeLatest {
-    SaveModeLatest::True
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if invokes the predicate with &T"
-)]
-const fn is_save_mode_true_latest(v: &SaveModeLatest) -> bool {
-    matches!(*v, SaveModeLatest::True)
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if invokes the predicate with &T"
-)]
-const fn is_false(v: &bool) -> bool {
-    !*v
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) allow_empty: mediapm_utils::Value::Raw<bool>,
 }
 
 /// Latest persisted tool input kind.
@@ -311,14 +291,14 @@ impl From<ConfigPayloadStagingLatest> for ConfigPayloadStaging {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolRuntimeLatest {
     /// Content map.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) content_map: BTreeMap<String, String>,
-    /// Explicit purity override. `None` means "use the kind default".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pure: Option<bool>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) content_map: mediapm_utils::Value::Raw<BTreeMap<String, String>>,
+    /// Explicit purity override. Absent means "use the kind default".
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) pure: mediapm_utils::Value::Raw<bool>,
     /// Inherited env var names to resolve from host environment.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) inherited_env_vars: Vec<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) inherited_env_vars: mediapm_utils::Value::Raw<Vec<String>>,
     /// Maximum concurrent calls allowed for this tool.
     ///
     /// Absent/unlimited by default. Explicit `null` means unlimited.
@@ -663,19 +643,18 @@ pub(crate) struct ToolSpecLatest {
     pub(crate) name: String,
     /// Human-readable tool version, absent when the document makes no claim.
     ///
-    /// `None` is the wire shape for an omitted Nickel `| optional` field, the
-    /// same convention `WorkflowSpecLatest::display_name` uses. An empty
-    /// string is not representable: the Nickel contract types this as
+    /// `Missing` is the wire shape for an omitted Nickel `| optional` field.
+    /// An empty string is not representable: the Nickel contract types this as
     /// `NonEmptyStringV2 | optional`.
-    pub(crate) version: Option<String>,
+    pub(crate) version: mediapm_utils::Value::Raw<String>,
     /// Declared inputs.
-    pub(crate) inputs: BTreeMap<String, ToolInputSpecLatest>,
+    pub(crate) inputs: mediapm_utils::Value::Raw<BTreeMap<String, ToolInputSpecLatest>>,
     /// Default input values.
-    pub(crate) default_inputs: BTreeMap<String, InputBindingLatest>,
+    pub(crate) default_inputs: mediapm_utils::Value::Raw<BTreeMap<String, InputBindingLatest>>,
     /// Declared output specs keyed by output name.
-    pub(crate) outputs: BTreeMap<String, OutputCaptureSpecLatest>,
+    pub(crate) outputs: mediapm_utils::Value::Raw<BTreeMap<String, OutputCaptureSpecLatest>>,
     /// Runtime config.
-    pub(crate) runtime: ToolRuntimeLatest,
+    pub(crate) runtime: mediapm_utils::Value::Raw<ToolRuntimeLatest>,
 }
 
 /// Flat-record keys accepted by `ToolSpecLatest`'s custom Deserialize (S-D2).
@@ -718,19 +697,21 @@ impl Serialize for ToolSpecLatest {
 
         map.serialize_entry("name", &self.name)?;
 
-        if let Some(version) = &self.version {
+        if let Some(version) = self.version.as_stated() {
             map.serialize_entry("version", version)?;
         }
-        if !self.inputs.is_empty() {
-            map.serialize_entry("inputs", &self.inputs)?;
+        if let Some(inputs) = self.inputs.as_stated() {
+            map.serialize_entry("inputs", inputs)?;
         }
-        if !self.default_inputs.is_empty() {
-            map.serialize_entry("default_inputs", &self.default_inputs)?;
+        if let Some(default_inputs) = self.default_inputs.as_stated() {
+            map.serialize_entry("default_inputs", default_inputs)?;
         }
-        if !self.outputs.is_empty() {
-            map.serialize_entry("outputs", &self.outputs)?;
+        if let Some(outputs) = self.outputs.as_stated() {
+            map.serialize_entry("outputs", outputs)?;
         }
-        map.serialize_entry("runtime", &self.runtime)?;
+        if let Some(runtime) = self.runtime.as_stated() {
+            map.serialize_entry("runtime", runtime)?;
+        }
 
         map.end()
     }
@@ -810,7 +791,8 @@ impl<'de> Deserialize<'de> for ToolSpecLatest {
                     .ok_or_else(|| D::Error::custom("expected version to be a string"))
                     .map(String::from)
             })
-            .transpose()?;
+            .transpose()?
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated);
 
         let kind = match kind_str {
             "builtin" => {
@@ -865,28 +847,28 @@ impl<'de> Deserialize<'de> for ToolSpecLatest {
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
             .map_err(|e| D::Error::custom(format!("invalid inputs: {e}")))?
-            .unwrap_or_default();
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated);
 
         let default_inputs = map
             .get("default_inputs")
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
             .map_err(|e| D::Error::custom(format!("invalid default_inputs: {e}")))?
-            .unwrap_or_default();
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated);
 
         let outputs = map
             .get("outputs")
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
             .map_err(|e| D::Error::custom(format!("invalid outputs: {e}")))?
-            .unwrap_or_default();
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated);
 
         let runtime = map
             .get("runtime")
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
             .map_err(|e| D::Error::custom(format!("invalid runtime: {e}")))?
-            .unwrap_or_default();
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated);
 
         // S-D2: reject unknown keys on the flat record.  Derive-based
         // `deny_unknown_fields` does not apply to custom Deserialize impls,
@@ -905,9 +887,9 @@ impl<'de> Deserialize<'de> for ToolSpecLatest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StepRuntimeLatest {
-    /// Retries after the first failed attempt; `None` inherits the tool's value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) max_retries: Option<usize>,
+    /// Retries after the first failed attempt; absent or explicit `null` inherits the tool's value.
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) max_retries: mediapm_utils::Value::Raw<Option<usize>>,
 }
 
 /// Latest persisted workflow step spec.
@@ -919,17 +901,17 @@ pub(crate) struct WorkflowStepSpecLatest {
     /// Referenced tool name.
     pub(crate) tool: String,
     /// Input values (string or array of strings).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) inputs: BTreeMap<String, InputBindingLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) inputs: mediapm_utils::Value::Raw<BTreeMap<String, InputBindingLatest>>,
     /// Output capture specs keyed by output name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) outputs: BTreeMap<String, OutputCaptureSpecLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) outputs: mediapm_utils::Value::Raw<BTreeMap<String, OutputCaptureSpecLatest>>,
     /// Runtime overrides for this step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) runtime: Option<StepRuntimeLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) runtime: mediapm_utils::Value::Raw<StepRuntimeLatest>,
     /// Explicit dependencies.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) depends_on: mediapm_utils::Value::Raw<Vec<String>>,
 }
 
 /// Latest persisted workflow spec.
@@ -942,14 +924,14 @@ pub(crate) struct WorkflowSpecLatest {
     ///
     /// Omitted when absent: the v2 Nickel contract types these fields as
     /// `| NonEmptyStringV2 | optional`, which rejects empty strings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) display_name: mediapm_utils::Value::Raw<String>,
     /// Description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) description: mediapm_utils::Value::Raw<String>,
     /// Ordered steps.
-    #[serde(default)]
-    pub(crate) steps: Vec<WorkflowStepSpecLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) steps: mediapm_utils::Value::Raw<Vec<WorkflowStepSpecLatest>>,
 }
 
 /// Latest persisted external data entry.
@@ -958,17 +940,21 @@ pub(crate) struct WorkflowSpecLatest {
 pub(crate) struct ExternalDataEntryLatest {
     /// CAS hash of the external blob (redundant with map key; kept for
     /// compatibility).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) hash: Option<mediapm_cas::Hash>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) hash: mediapm_utils::Value::Raw<mediapm_cas::Hash>,
     /// Human-readable description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) description: mediapm_utils::Value::Raw<String>,
     /// Save policy for this blob.
     ///
     /// Optional: absent defaults to `Saved` at the decode boundary (explicit
     /// beats implicit).
-    #[serde(rename = "save", default, skip_serializing_if = "Option::is_none")]
-    pub(crate) save_mode: Option<SaveModeLatest>,
+    #[serde(
+        rename = "save",
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing"
+    )]
+    pub(crate) save_mode: mediapm_utils::Value::Raw<SaveModeLatest>,
 }
 
 /// Top-level Nickel envelope for the latest schema version.
@@ -981,17 +967,18 @@ pub(crate) struct NickelEnvelopeLatest {
     /// Schema version marker.
     pub(crate) version: u32,
     /// Tool definitions keyed by tool name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) tools: BTreeMap<String, ToolSpecLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) tools: mediapm_utils::Value::Raw<BTreeMap<String, ToolSpecLatest>>,
     /// Workflow definitions.
-    #[serde(default)]
-    pub(crate) workflows: Vec<WorkflowSpecLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) workflows: mediapm_utils::Value::Raw<Vec<WorkflowSpecLatest>>,
     /// External data entries keyed by CAS hash.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) external_data: BTreeMap<mediapm_cas::Hash, ExternalDataEntryLatest>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) external_data:
+        mediapm_utils::Value::Raw<BTreeMap<mediapm_cas::Hash, ExternalDataEntryLatest>>,
     /// Conductor-level runtime configuration.
-    #[serde(default)]
-    pub(crate) runtime: ConductorRuntimeConfigLatest,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) runtime: mediapm_utils::Value::Raw<ConductorRuntimeConfigLatest>,
 }
 
 /// Envelope serializer that states every top-level field, empty collections
@@ -1014,10 +1001,17 @@ impl Serialize for NickelEnvelopeExplicit {
 
         let mut map = serializer.serialize_map(Some(5))?;
         map.serialize_entry("version", &self.0.version)?;
-        map.serialize_entry("tools", &self.0.tools)?;
-        map.serialize_entry("workflows", &self.0.workflows)?;
-        map.serialize_entry("external_data", &self.0.external_data)?;
-        map.serialize_entry("runtime", &self.0.runtime)?;
+        // Generated documents explicitize the envelope groups even when empty.
+        // Per-entry contents keep their own omission rules (tools.* and
+        // external_data entries preserve merge-safe omission).
+        let tools = self.0.tools.as_stated().cloned().unwrap_or_default();
+        let workflows = self.0.workflows.as_stated().cloned().unwrap_or_default();
+        let external_data = self.0.external_data.as_stated().cloned().unwrap_or_default();
+        let runtime = self.0.runtime.as_stated().cloned().unwrap_or_default();
+        map.serialize_entry("tools", &tools)?;
+        map.serialize_entry("workflows", &workflows)?;
+        map.serialize_entry("external_data", &external_data)?;
+        map.serialize_entry("runtime", &runtime)?;
         map.end()
     }
 }
@@ -1030,35 +1024,42 @@ impl TryFrom<NickelEnvelopeLatest> for NickelDocument {
     type Error = ConductorError;
 
     fn try_from(envelope: NickelEnvelopeLatest) -> Result<Self, Self::Error> {
-        let tools = envelope
-            .tools
-            .into_iter()
-            .map(|(name, spec)| Ok::<_, ConductorError>((name, tool_spec_from_latest(spec)?)))
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let workflows = envelope
-            .workflows
-            .into_iter()
-            .map(workflow_spec_from_latest)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(NickelDocument {
-            tools,
-            workflows,
-            external_data: envelope
-                .external_data
+        let tools = envelope.tools.try_map_stated(|tools| {
+            tools
                 .into_iter()
-                .map(|(hash, entry)| {
-                    (
-                        hash,
-                        super::super::ExternalDataEntry {
-                            description: entry.description,
-                            save_mode: entry
-                                .save_mode
-                                .map_or(crate::state::OutputSaveMode::Saved, Into::into),
-                        },
-                    )
-                })
-                .collect(),
-            runtime: envelope.runtime.try_into()?,
+                .map(|(name, spec)| Ok::<_, ConductorError>((name, tool_spec_from_latest(spec)?)))
+                .collect::<Result<BTreeMap<_, _>, _>>()
+        })?;
+        let workflows = envelope.workflows.try_map_stated(|workflows| {
+            workflows.into_iter().map(workflow_spec_from_latest).collect::<Result<Vec<_>, _>>()
+        })?;
+        let external_data = envelope.external_data.try_map_stated(|external_data| {
+            Ok::<_, ConductorError>(
+                external_data
+                    .into_iter()
+                    .map(|(hash, entry)| {
+                        let save_mode = entry
+                            .save_mode
+                            .map_stated(crate::state::OutputSaveMode::from)
+                            .resolve(|| crate::state::OutputSaveMode::Saved);
+                        (
+                            hash,
+                            super::super::ExternalDataEntry {
+                                description: entry.description.map_stated(Some).resolve(|| None),
+                                save_mode,
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+        })?;
+        let runtime =
+            envelope.runtime.try_map_stated(super::super::ConductorRuntimeConfig::try_from)?;
+        Ok(NickelDocument {
+            tools: tools.resolve(BTreeMap::new),
+            workflows: workflows.resolve(Vec::new),
+            external_data: external_data.resolve(BTreeMap::new),
+            runtime: runtime.resolve(super::super::ConductorRuntimeConfig::default),
         })
     }
 }
@@ -1069,30 +1070,72 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
         // choice is resolved against it, and the encoder omits the choices that
         // repeat it.
         let document_default =
-            *doc.runtime.conductor.provisioned_tools.payload_staging_strategy.value();
+            *doc.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value();
+        let tools = match doc.tools {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(tools) => mediapm_utils::Value::Raw::Stated(
+                tools
+                    .into_iter()
+                    .map(|(name, spec)| (name, tool_spec_to_latest(spec, document_default)))
+                    .collect(),
+            ),
+        };
+        let workflows = match doc.workflows {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(workflows) => {
+                mediapm_utils::Value::Raw::Stated(
+                    workflows.into_iter().map(workflow_spec_to_latest).collect(),
+                )
+            }
+        };
+        let external_data = match doc.external_data {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(external_data) => {
+                mediapm_utils::Value::Raw::Stated(
+                    external_data
+                        .into_iter()
+                        .map(|(hash, entry)| {
+                            (
+                                hash,
+                                ExternalDataEntryLatest {
+                                    // Redundant with the map key; kept for wire compatibility.
+                                    hash: mediapm_utils::Value::Raw::Stated(hash),
+                                    description: match entry.description {
+                                        mediapm_utils::Value::Resolved::Default(_)
+                                        | mediapm_utils::Value::Resolved::Explicit(None) => {
+                                            mediapm_utils::Value::Raw::Missing
+                                        }
+                                        mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
+                                            mediapm_utils::Value::Raw::Stated(v)
+                                        }
+                                    },
+                                    save_mode: match entry.save_mode {
+                                        mediapm_utils::Value::Resolved::Default(_) => {
+                                            mediapm_utils::Value::Raw::Missing
+                                        }
+                                        mediapm_utils::Value::Resolved::Explicit(v) => {
+                                            mediapm_utils::Value::Raw::Stated(v.into())
+                                        }
+                                    },
+                                },
+                            )
+                        })
+                        .collect(),
+                )
+            }
+        };
+        let runtime = match doc.runtime {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(runtime) => {
+                mediapm_utils::Value::Raw::Stated(runtime.into())
+            }
+        };
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
-            tools: doc
-                .tools
-                .into_iter()
-                .map(|(name, spec)| (name, tool_spec_to_latest(spec, document_default)))
-                .collect(),
-            workflows: doc.workflows.into_iter().map(workflow_spec_to_latest).collect(),
-            external_data: doc
-                .external_data
-                .into_iter()
-                .map(|(hash, entry)| {
-                    (
-                        hash,
-                        ExternalDataEntryLatest {
-                            hash: Some(hash),
-                            description: entry.description,
-                            save_mode: Some(entry.save_mode.into()),
-                        },
-                    )
-                })
-                .collect(),
-            runtime: doc.runtime.into(),
+            tools,
+            workflows,
+            external_data,
+            runtime,
         }
     }
 }
@@ -1462,32 +1505,27 @@ fn output_capture_spec_from_latest(
     Ok(OutputCaptureSpec {
         name: o.name,
         capture,
-        save: match o.save {
-            SaveModeLatest::False => SaveMode::False,
-            SaveModeLatest::True => SaveMode::True,
-            SaveModeLatest::Full => SaveMode::Full,
-        },
-        allow_empty: o.allow_empty,
+        save: o
+            .save
+            .map_stated(|v| match v {
+                SaveModeLatest::False => SaveMode::False,
+                SaveModeLatest::True => SaveMode::True,
+                SaveModeLatest::Full => SaveMode::Full,
+            })
+            .resolve(|| SaveMode::True),
+        allow_empty: o.allow_empty.resolve(|| false),
     })
 }
 
 fn tool_spec_from_latest(spec: ToolSpecLatest) -> Result<ToolSpec, ConductorError> {
-    let outputs = spec
-        .outputs
-        .into_iter()
-        .map(|(name, o)| Ok::<_, ConductorError>((name, output_capture_spec_from_latest(o)?)))
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    Ok(ToolSpec {
-        kind: match spec.kind {
-            ToolKindLatest::Builtin { builtin_id } => ToolKindSpec::Builtin { builtin_id },
-            ToolKindLatest::Executable { command, env_vars, success_codes } => {
-                ToolKindSpec::Executable { command, env_vars, success_codes }
-            }
-        },
-        name: spec.name,
-        version: spec.version,
-        inputs: spec
-            .inputs
+    let outputs = spec.outputs.try_map_stated(|outputs| {
+        outputs
+            .into_iter()
+            .map(|(name, o)| Ok::<_, ConductorError>((name, output_capture_spec_from_latest(o)?)))
+            .collect::<Result<BTreeMap<_, _>, _>>()
+    })?;
+    let inputs = spec.inputs.map_stated(|inputs| {
+        inputs
             .into_iter()
             .map(|(name, input)| {
                 (
@@ -1503,14 +1541,28 @@ fn tool_spec_from_latest(spec: ToolSpecLatest) -> Result<ToolSpec, ConductorErro
                     },
                 )
             })
-            .collect(),
-        default_inputs: spec
-            .default_inputs
+            .collect::<BTreeMap<_, _>>()
+    });
+    let default_inputs = spec.default_inputs.map_stated(|default_inputs| {
+        default_inputs
             .into_iter()
             .map(|(k, v)| (k, super::super::InputBinding::from(v)))
-            .collect(),
-        outputs,
-        runtime: tool_runtime_from_latest(spec.runtime),
+            .collect::<BTreeMap<_, _>>()
+    });
+    let runtime = spec.runtime.map_stated(tool_runtime_from_latest).resolve(ToolRuntime::default);
+    Ok(ToolSpec {
+        kind: match spec.kind {
+            ToolKindLatest::Builtin { builtin_id } => ToolKindSpec::Builtin { builtin_id },
+            ToolKindLatest::Executable { command, env_vars, success_codes } => {
+                ToolKindSpec::Executable { command, env_vars, success_codes }
+            }
+        },
+        name: spec.name,
+        version: spec.version.map_stated(Some).resolve(|| None),
+        inputs: inputs.resolve(BTreeMap::new),
+        default_inputs: default_inputs.resolve(BTreeMap::new),
+        outputs: outputs.resolve(BTreeMap::new),
+        runtime,
     })
 }
 
@@ -1518,12 +1570,15 @@ fn output_capture_spec_to_latest(o: OutputCaptureSpec) -> OutputCaptureSpecLates
     OutputCaptureSpecLatest {
         name: o.name,
         capture: o.capture.to_token(),
-        save: match o.save {
-            SaveMode::False => SaveModeLatest::False,
-            SaveMode::True => SaveModeLatest::True,
-            SaveMode::Full => SaveModeLatest::Full,
-        },
-        allow_empty: o.allow_empty,
+        save: o
+            .save
+            .map(|v| match v {
+                SaveMode::False => SaveModeLatest::False,
+                SaveMode::True => SaveModeLatest::True,
+                SaveMode::Full => SaveModeLatest::Full,
+            })
+            .into_raw(),
+        allow_empty: o.allow_empty.into_raw(),
     }
 }
 
@@ -1540,44 +1595,80 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
             }
         },
         name: spec.name,
-        version: spec.version,
-        inputs: spec
-            .inputs
-            .into_iter()
-            .map(|(name, input)| {
-                (
-                    name,
-                    ToolInputSpecLatest {
-                        kind: match input.kind {
-                            ToolInputKind::String => ToolInputKindLatest::String,
-                            ToolInputKind::Content => ToolInputKindLatest::Content,
-                            ToolInputKind::Env => ToolInputKindLatest::Env,
-                            ToolInputKind::StringList => ToolInputKindLatest::StringList,
-                        },
-                        required: input.required,
-                    },
+        version: match spec.version {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
+                mediapm_utils::Value::Raw::Stated(v)
+            }
+            mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+        },
+        inputs: match spec.inputs {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(inputs) => mediapm_utils::Value::Raw::Stated(
+                inputs
+                    .into_iter()
+                    .map(|(name, input)| {
+                        (
+                            name,
+                            ToolInputSpecLatest {
+                                kind: match input.kind {
+                                    ToolInputKind::String => ToolInputKindLatest::String,
+                                    ToolInputKind::Content => ToolInputKindLatest::Content,
+                                    ToolInputKind::Env => ToolInputKindLatest::Env,
+                                    ToolInputKind::StringList => ToolInputKindLatest::StringList,
+                                },
+                                required: input.required,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        },
+        default_inputs: match spec.default_inputs {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(default_inputs) => {
+                mediapm_utils::Value::Raw::Stated(
+                    default_inputs
+                        .into_iter()
+                        .map(|(k, v)| (k, InputBindingLatest::from(v)))
+                        .collect(),
                 )
-            })
-            .collect(),
-        default_inputs: spec
-            .default_inputs
-            .into_iter()
-            .map(|(k, v)| (k, InputBindingLatest::from(v)))
-            .collect(),
-        outputs: spec
-            .outputs
-            .into_iter()
-            .map(|(name, o)| (name, output_capture_spec_to_latest(o)))
-            .collect(),
-        runtime: tool_runtime_to_latest(spec.runtime, document_default),
+            }
+        },
+        outputs: match spec.outputs {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(outputs) => mediapm_utils::Value::Raw::Stated(
+                outputs
+                    .into_iter()
+                    .map(|(name, o)| (name, output_capture_spec_to_latest(o)))
+                    .collect(),
+            ),
+        },
+        runtime: match spec.runtime {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(runtime) => {
+                let latest = tool_runtime_to_latest(runtime, document_default);
+                let empty = latest.content_map.is_missing()
+                    && latest.pure.is_missing()
+                    && latest.inherited_env_vars.is_missing()
+                    && latest.max_concurrent_calls.is_missing()
+                    && latest.max_retries.is_missing()
+                    && latest.payload_staging.is_missing();
+                if empty {
+                    mediapm_utils::Value::Raw::Missing
+                } else {
+                    mediapm_utils::Value::Raw::Stated(latest)
+                }
+            }
+        },
     }
 }
 
 fn tool_runtime_from_latest(rt: ToolRuntimeLatest) -> ToolRuntime {
     ToolRuntime {
-        content_map: rt.content_map,
-        pure: rt.pure,
-        inherited_env_vars: rt.inherited_env_vars,
+        content_map: rt.content_map.resolve(BTreeMap::new),
+        pure: rt.pure.map_stated(Some).resolve(|| None),
+        inherited_env_vars: rt.inherited_env_vars.resolve(Vec::new),
         max_concurrent_calls: rt.max_concurrent_calls.resolve(|| None),
         max_retries: rt
             .max_retries
@@ -1600,9 +1691,21 @@ fn tool_runtime_from_latest(rt: ToolRuntimeLatest) -> ToolRuntime {
 fn tool_runtime_to_latest(rt: ToolRuntime, document_default: PayloadStaging) -> ToolRuntimeLatest {
     let resolved_staging = rt.payload_staging.value().resolve(document_default);
     ToolRuntimeLatest {
-        content_map: rt.content_map,
-        pure: rt.pure,
-        inherited_env_vars: rt.inherited_env_vars,
+        content_map: match rt.content_map {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(v) => mediapm_utils::Value::Raw::Stated(v),
+        },
+        pure: match rt.pure {
+            mediapm_utils::Value::Resolved::Default(_)
+            | mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
+                mediapm_utils::Value::Raw::Stated(v)
+            }
+        },
+        inherited_env_vars: match rt.inherited_env_vars {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(v) => mediapm_utils::Value::Raw::Stated(v),
+        },
         max_concurrent_calls: mediapm_utils::Value::Raw::from(rt.max_concurrent_calls),
         max_retries: match rt.max_retries {
             mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
@@ -1622,36 +1725,64 @@ fn tool_runtime_to_latest(rt: ToolRuntime, document_default: PayloadStaging) -> 
 }
 
 fn workflow_spec_from_latest(spec: WorkflowSpecLatest) -> Result<WorkflowSpec, ConductorError> {
+    let steps = spec.steps.try_map_stated(|steps| {
+        steps.into_iter().map(step_spec_from_latest).collect::<Result<Vec<_>, _>>()
+    })?;
     Ok(WorkflowSpec {
         name: spec.name,
-        display_name: spec.display_name,
-        description: spec.description,
-        steps: spec.steps.into_iter().map(step_spec_from_latest).collect::<Result<Vec<_>, _>>()?,
+        display_name: spec.display_name.map_stated(Some).resolve(|| None),
+        description: spec.description.map_stated(Some).resolve(|| None),
+        steps: steps.resolve(Vec::new),
     })
 }
 
 fn workflow_spec_to_latest(spec: WorkflowSpec) -> WorkflowSpecLatest {
     WorkflowSpecLatest {
         name: spec.name,
-        display_name: spec.display_name,
-        description: spec.description,
-        steps: spec.steps.into_iter().map(step_spec_to_latest).collect(),
+        display_name: match spec.display_name {
+            mediapm_utils::Value::Resolved::Default(_)
+            | mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
+                mediapm_utils::Value::Raw::Stated(v)
+            }
+        },
+        description: match spec.description {
+            mediapm_utils::Value::Resolved::Default(_)
+            | mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
+                mediapm_utils::Value::Raw::Stated(v)
+            }
+        },
+        steps: match spec.steps {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(steps) => mediapm_utils::Value::Raw::Stated(
+                steps.into_iter().map(step_spec_to_latest).collect(),
+            ),
+        },
     }
 }
 
 fn step_spec_from_latest(step: WorkflowStepSpecLatest) -> Result<WorkflowStepSpec, ConductorError> {
-    let outputs = step
-        .outputs
-        .into_iter()
-        .map(|(name, o)| Ok::<_, ConductorError>((name, output_capture_spec_from_latest(o)?)))
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let outputs = step.outputs.try_map_stated(|outputs| {
+        outputs
+            .into_iter()
+            .map(|(name, o)| Ok::<_, ConductorError>((name, output_capture_spec_from_latest(o)?)))
+            .collect::<Result<BTreeMap<_, _>, _>>()
+    })?;
     Ok(WorkflowStepSpec {
         id: step.id,
         tool: step.tool,
-        inputs: step.inputs.into_iter().map(|(k, v)| (k, v.into())).collect(),
-        outputs,
-        runtime: step.runtime.map(step_runtime_from_latest),
-        depends_on: step.depends_on,
+        inputs: step
+            .inputs
+            .map_stated(|inputs| inputs.into_iter().map(|(k, v)| (k, v.into())).collect())
+            .resolve(BTreeMap::new),
+        outputs: outputs.resolve(BTreeMap::new),
+        runtime: step
+            .runtime
+            .map_stated(step_runtime_from_latest)
+            .map_stated(Some)
+            .resolve(|| None),
+        depends_on: step.depends_on.resolve(Vec::new),
     })
 }
 
@@ -1659,23 +1790,41 @@ fn step_spec_to_latest(step: WorkflowStepSpec) -> WorkflowStepSpecLatest {
     WorkflowStepSpecLatest {
         id: step.id,
         tool: step.tool,
-        inputs: step.inputs.into_iter().map(|(k, v)| (k, v.into())).collect(),
-        outputs: step
-            .outputs
-            .into_iter()
-            .map(|(name, o)| (name, output_capture_spec_to_latest(o)))
-            .collect(),
-        runtime: step.runtime.map(step_runtime_to_latest),
-        depends_on: step.depends_on,
+        inputs: match step.inputs {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(inputs) => mediapm_utils::Value::Raw::Stated(
+                inputs.into_iter().map(|(k, v)| (k, v.into())).collect(),
+            ),
+        },
+        outputs: match step.outputs {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(outputs) => mediapm_utils::Value::Raw::Stated(
+                outputs
+                    .into_iter()
+                    .map(|(name, o)| (name, output_capture_spec_to_latest(o)))
+                    .collect(),
+            ),
+        },
+        runtime: match step.runtime {
+            mediapm_utils::Value::Resolved::Default(_)
+            | mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(Some(runtime)) => {
+                mediapm_utils::Value::Raw::Stated(step_runtime_to_latest(runtime))
+            }
+        },
+        depends_on: match step.depends_on {
+            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Explicit(v) => mediapm_utils::Value::Raw::Stated(v),
+        },
     }
 }
 
 fn step_runtime_from_latest(runtime: StepRuntimeLatest) -> crate::config::StepRuntime {
-    crate::config::StepRuntime { max_retries: runtime.max_retries }
+    crate::config::StepRuntime { max_retries: runtime.max_retries.resolve(|| None) }
 }
 
 fn step_runtime_to_latest(runtime: crate::config::StepRuntime) -> StepRuntimeLatest {
-    StepRuntimeLatest { max_retries: runtime.max_retries }
+    StepRuntimeLatest { max_retries: mediapm_utils::Value::Raw::from(runtime.max_retries) }
 }
 
 #[cfg(test)]
@@ -1690,30 +1839,31 @@ mod tests {
     fn envelope_round_trip() {
         let envelope = NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "echo@v1".to_string(),
                 ToolSpecLatest {
-                    version: None,
+                    version: mediapm_utils::Value::Raw::Missing,
                     kind: ToolKindLatest::Builtin { builtin_id: "echo@v1".to_string() },
                     name: "echo".to_string(),
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntimeLatest::default(),
+                    inputs: mediapm_utils::Value::Raw::Missing,
+                    default_inputs: mediapm_utils::Value::Raw::Missing,
+                    outputs: mediapm_utils::Value::Raw::Missing,
+                    runtime: mediapm_utils::Value::Raw::Missing,
                 },
-            )]),
-            workflows: vec![],
-            runtime: ConductorRuntimeConfigLatest::default(),
-            external_data: BTreeMap::new(),
+            )])),
+            workflows: mediapm_utils::Value::Raw::Stated(vec![]),
+            runtime: mediapm_utils::Value::Raw::Stated(ConductorRuntimeConfigLatest::default()),
+            external_data: mediapm_utils::Value::Raw::Missing,
         };
 
         let doc = NickelDocument::try_from(envelope.clone()).expect("envelope converts");
         let back: NickelEnvelopeLatest = doc.into();
 
         assert_eq!(envelope.version, back.version);
-        assert_eq!(envelope.tools.len(), back.tools.len());
-        assert!(back.tools.contains_key("echo@v1"));
-        assert_eq!(back.tools["echo@v1"].name, "echo".to_string());
+        assert_eq!(envelope.tools.as_stated().map(BTreeMap::len), Some(1));
+        let back_tools = back.tools.as_stated().expect("tools stated");
+        assert!(back_tools.contains_key("echo@v1"));
+        assert_eq!(back_tools["echo@v1"].name, "echo".to_string());
 
         // S-D4: the tightened serde schema must be lossless — serialize the
         // bridge envelope and re-decode it through the strict structs.
@@ -1847,10 +1997,12 @@ mod tests {
     #[test]
     fn encode_document_banner_round_trip_byte_stable() {
         let doc = NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         let first = super::super::encode_document(doc.clone()).expect("encode");
@@ -1945,7 +2097,10 @@ mod tests {
 }}"#
         );
         let decoded = super::super::decode_document(text.as_bytes()).expect("decode");
-        assert_eq!(decoded.external_data[&hash].save_mode, crate::state::OutputSaveMode::Saved);
+        assert_eq!(
+            decoded.external_data.value()[&hash].save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+        );
     }
 
     /// Every save mode survives `encode_document` → `decode_document` through
@@ -1954,7 +2109,7 @@ mod tests {
     fn every_save_mode_survives_a_nickel_encode_decode_round_trip() {
         for save in [SaveMode::False, SaveMode::True, SaveMode::Full] {
             let doc = NickelDocument {
-                tools: BTreeMap::from([(
+                tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                     "t".to_string(),
                     ToolSpec {
                         kind: ToolKindSpec::Executable {
@@ -1963,21 +2118,23 @@ mod tests {
                             success_codes: vec![0],
                         },
                         name: "t".to_string(),
-                        outputs: BTreeMap::from([(
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "o".to_string(),
                             OutputCaptureSpec {
                                 name: "o".to_string(),
                                 capture: CaptureKind::Stdout,
-                                save,
-                                allow_empty: false,
+                                save: mediapm_utils::value::Resolved::Explicit(save),
+                                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                             },
-                        )]),
+                        )])),
                         ..ToolSpec::default()
                     },
-                )]),
-                workflows: vec![],
-                runtime: crate::config::ConductorRuntimeConfig::default(),
-                external_data: BTreeMap::new(),
+                )])),
+                workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+                runtime: mediapm_utils::value::Resolved::Explicit(
+                    crate::config::ConductorRuntimeConfig::default(),
+                ),
+                external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
             };
 
             let bytes = super::super::encode_document(doc).expect("encode");
@@ -2007,7 +2164,7 @@ mod tests {
                 }
             }
             let decoded = super::super::decode_document(&bytes).expect("decode");
-            assert_eq!(decoded.tools["t"].outputs["o"].save, save);
+            assert_eq!(*decoded.tools.value()["t"].outputs.value()["o"].save.value(), save);
         }
     }
 
@@ -2017,53 +2174,62 @@ mod tests {
     fn external_data_full_save_round_trips_through_nickel() {
         let hash = mediapm_cas::Hash::from_content(b"external");
         let doc = NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::from([(
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                 hash,
                 super::super::super::ExternalDataEntry {
-                    description: Some("blob".to_string()),
-                    save_mode: crate::state::OutputSaveMode::Full,
+                    description: mediapm_utils::value::Resolved::Explicit(Some("blob".to_string())),
+                    save_mode: mediapm_utils::value::Resolved::Explicit(
+                        crate::state::OutputSaveMode::Full,
+                    ),
                 },
-            )]),
+            )])),
         };
 
         let bytes = super::super::encode_document(doc).expect("encode");
         let text = String::from_utf8(bytes.clone()).expect("encoded document is UTF-8");
         assert!(text.contains("save = \"full\""), "full is written as a string: {text}");
         let decoded = super::super::decode_document(&bytes).expect("decode");
-        assert_eq!(decoded.external_data[&hash].save_mode, crate::state::OutputSaveMode::Full);
+        assert_eq!(
+            decoded.external_data.value()[&hash].save_mode,
+            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Full)
+        );
     }
 
     #[test]
     fn workflow_output_save_full_nickel_roundtrips() {
         let doc = NickelDocument {
-            tools: BTreeMap::new(),
-            workflows: vec![WorkflowSpec {
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+            workflows: mediapm_utils::value::Resolved::Explicit(vec![WorkflowSpec {
                 name: "test.workflow".to_string(),
-                description: None,
-                display_name: None,
-                steps: vec![WorkflowStepSpec {
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![WorkflowStepSpec {
                     id: "step-0".to_string(),
                     tool: "import".to_string(),
-                    inputs: BTreeMap::new(),
-                    outputs: BTreeMap::from([(
+                    inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                    outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                         "content".to_string(),
                         OutputCaptureSpec {
                             name: "content".to_string(),
                             capture: CaptureKind::parse_token("file:metadata/output.ffmeta")
                                 .expect("valid capture"),
-                            save: SaveMode::Full,
-                            allow_empty: false,
+                            save: mediapm_utils::value::Resolved::Explicit(SaveMode::Full),
+                            allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                         },
-                    )]),
-                    runtime: None,
-                    depends_on: vec![],
-                }],
-            }],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+                    )])),
+                    runtime: mediapm_utils::value::Resolved::Explicit(None),
+                    depends_on: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+                }]),
+            }]),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         let bytes = super::super::encode_document(doc).expect("encode");
@@ -2076,23 +2242,19 @@ mod tests {
     #[test]
     fn tool_spec_encode_decode_round_trip() {
         let doc = NickelDocument {
-            tools: BTreeMap::from([
+            tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([
                 (
                     "echo@v1".to_string(),
                     ToolSpec {
-                        version: None,
                         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
                         name: "echo".to_string(),
-                        inputs: BTreeMap::new(),
-                        default_inputs: BTreeMap::new(),
-                        outputs: BTreeMap::new(),
-                        runtime: ToolRuntime::default(),
+                        ..ToolSpec::default()
                     },
                 ),
                 (
                     "ffmpeg".to_string(),
                     ToolSpec {
-                        version: None,
+                        version: mediapm_utils::value::Resolved::Explicit(None),
                         kind: ToolKindSpec::Executable {
                             command: vec!["ffmpeg".to_string()],
                             env_vars: BTreeMap::from([(
@@ -2102,50 +2264,52 @@ mod tests {
                             success_codes: vec![0, 1],
                         },
                         name: "ffmpeg".to_string(),
-                        inputs: BTreeMap::from([(
+                        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "input_file".to_string(),
                             ToolInputSpec { kind: ToolInputKind::Content, required: true },
-                        )]),
-                        default_inputs: BTreeMap::new(),
-                        outputs: BTreeMap::from([(
+                        )])),
+                        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                        outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "output".to_string(),
                             OutputCaptureSpec {
                                 name: "output".to_string(),
                                 capture: CaptureKind::Stdout,
-                                save: SaveMode::False,
-                                allow_empty: false,
+                                save: mediapm_utils::value::Resolved::Explicit(SaveMode::False),
+                                allow_empty: mediapm_utils::value::Resolved::Explicit(false),
                             },
-                        )]),
-                        runtime: ToolRuntime {
-                            content_map: BTreeMap::new(),
-                            pure: Some(false),
-                            inherited_env_vars: Vec::new(),
+                        )])),
+                        runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime {
+                            content_map: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+                            pure: mediapm_utils::value::Resolved::Explicit(Some(false)),
+                            inherited_env_vars: mediapm_utils::value::Resolved::Explicit(Vec::new()),
                             max_concurrent_calls: mediapm_utils::Value::Resolved::Explicit(Some(2)),
                             max_retries: mediapm_utils::Value::Resolved::Explicit(1),
                             ..ToolRuntime::default()
-                        },
+                        }),
                     },
                 ),
-            ]),
-            workflows: vec![],
-            runtime: crate::config::ConductorRuntimeConfig::default(),
-            external_data: BTreeMap::new(),
+            ])),
+            workflows: mediapm_utils::value::Resolved::Explicit(Vec::new()),
+            runtime: mediapm_utils::value::Resolved::Explicit(
+                crate::config::ConductorRuntimeConfig::default(),
+            ),
+            external_data: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         };
 
         let encoded = super::super::encode_document(doc.clone()).expect("encode");
         let decoded = super::super::decode_document(&encoded).expect("decode");
 
-        assert_eq!(doc.tools.len(), decoded.tools.len(), "tool count mismatch");
+        assert_eq!(doc.tools.value().len(), decoded.tools.value().len(), "tool count mismatch");
 
         // Verify Builtin tool round-trip.
-        let echo_orig = doc.tools.get("echo@v1").expect("echo in original");
-        let echo_decoded = decoded.tools.get("echo@v1").expect("echo in decoded");
+        let echo_orig = doc.tools.value().get("echo@v1").expect("echo in original");
+        let echo_decoded = decoded.tools.value().get("echo@v1").expect("echo in decoded");
         assert_eq!(echo_orig.kind, echo_decoded.kind, "echo kind mismatch");
         assert_eq!(echo_orig.name, echo_decoded.name, "echo name mismatch");
 
         // Verify Executable tool round-trip.
-        let ffmpeg_orig = doc.tools.get("ffmpeg").expect("ffmpeg in original");
-        let ffmpeg_decoded = decoded.tools.get("ffmpeg").expect("ffmpeg in decoded");
+        let ffmpeg_orig = doc.tools.value().get("ffmpeg").expect("ffmpeg in original");
+        let ffmpeg_decoded = decoded.tools.value().get("ffmpeg").expect("ffmpeg in decoded");
         assert_eq!(ffmpeg_orig.kind, ffmpeg_decoded.kind, "ffmpeg kind mismatch");
         assert_eq!(ffmpeg_orig.name, ffmpeg_decoded.name, "ffmpeg name mismatch");
     }

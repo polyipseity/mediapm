@@ -35,39 +35,54 @@ fn single_media_document(
     metadata: BTreeMap<String, String>,
 ) -> MediaPmDocument {
     let mut document = MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                metadata: metadata
-                    .into_iter()
-                    .map(|(key, value)| (key, MediaMetadataValue::Literal(value)))
-                    .collect(),
-                variant_hashes: BTreeMap::from([("default".to_string(), variant_hash.to_string())]),
+                metadata: mediapm_utils::Value::Raw::Stated(
+                    metadata
+                        .into_iter()
+                        .map(|(key, value)| (key, MediaMetadataValue::Literal(value)))
+                        .collect(),
+                ),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                    "default".to_string(),
+                    variant_hash.to_string(),
+                )])),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy,
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(hierarchy),
         ..MediaPmDocument::default()
     };
-    document.runtime.mediapm.materialization.sanitize_paths =
-        mediapm_utils::Value::Raw::Stated(sanitize_paths);
+    {
+        let runtime = document.runtime_mut();
+        if runtime.mediapm.is_missing() {
+            runtime.mediapm = mediapm_utils::Value::Raw::Stated(Default::default());
+        }
+        runtime
+            .mediapm
+            .as_stated_mut()
+            .expect("runtime.mediapm stated")
+            .materialization
+            .sanitize_paths = mediapm_utils::Value::Raw::Stated(sanitize_paths);
+    }
     document
 }
 
 fn media_leaf(path: &str, sanitize_names: SanitizeNamesConfig) -> HierarchyNode {
     HierarchyNode {
-        path: HierarchyPath::from(path),
-        kind: HierarchyNodeKind::Media,
-        id: None,
-        media_id: Some(MEDIA_ID.to_string()),
-        variant: Some("default".to_string()),
-        variants: Vec::new(),
-        rename_files: Vec::new(),
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names,
-        children: Vec::new(),
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(path)),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
+        variant: mediapm_utils::Value::Raw::Stated("default".to_string()),
+        variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(sanitize_names),
+        children: mediapm_utils::Value::Raw::Stated(Vec::new()),
     }
 }
 
@@ -77,17 +92,17 @@ fn folder(
     children: Vec<HierarchyNode>,
 ) -> HierarchyNode {
     HierarchyNode {
-        path: HierarchyPath::from(path),
-        kind: HierarchyNodeKind::Folder,
-        id: None,
-        media_id: None,
-        variant: None,
-        variants: Vec::new(),
-        rename_files: Vec::new(),
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names,
-        children,
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(path)),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Missing,
+        variant: mediapm_utils::Value::Raw::Missing,
+        variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(sanitize_names),
+        children: mediapm_utils::Value::Raw::Stated(children),
     }
 }
 

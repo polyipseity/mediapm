@@ -34,7 +34,10 @@ fn composite_canonical_version_multi_dep_alphabetical() {
 
 #[test]
 fn compute_composite_canonical_version_no_deps() {
-    let req = ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() };
+    let req = ToolRequirement {
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+        ..Default::default()
+    };
     let dep_segments = BTreeMap::new();
     let result = compute_composite_canonical_version("v1.0", "ffmpeg", &req, &dep_segments);
     assert_eq!(result, "v1.0");
@@ -64,9 +67,9 @@ fn compute_composite_canonical_version_non_transitive() {
     // never leak transitively.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
-        recheck_seconds: ToolRecheck::Never,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     // The dep's own stored canonical version is a composite (`ffmpeg-v7.1;x:y`).
@@ -86,9 +89,9 @@ fn compute_composite_canonical_version_non_transitive() {
 fn compute_composite_canonical_version_with_same_step_deps() {
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
-        recheck_seconds: ToolRecheck::Never,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     let dep_segments = BTreeMap::from([("ffmpeg".to_string(), "ffmpeg-v7.1".to_string())]);
@@ -115,9 +118,9 @@ fn dep_segments_from_live_state_inherit_matches_any_active_entry() {
     // values — whatever version is active IS the version to include.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Inherit)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
-        recheck_seconds: ToolRecheck::Never,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     let live_state: HashMap<String, Vec<ToolRegistryEntry>> = HashMap::from([(
@@ -137,29 +140,29 @@ fn dep_segments_from_live_state_exact_requires_spec_match() {
     // Exact dep specs must match the stored entry's resolved fields; a
     // mismatching spec contributes no segment.
     let matching = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: BTreeMap::from([(
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "ffmpeg".to_string(),
             ConfigVersionSpec::Exact(VersionSpecFields {
                 tag: Some("v7.1".to_string()),
                 version: None,
                 vcs_hash: None,
             }),
-        )]),
-        recheck_seconds: ToolRecheck::Never,
+        )])),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     let mismatching = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: BTreeMap::from([(
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "ffmpeg".to_string(),
             ConfigVersionSpec::Exact(VersionSpecFields {
                 tag: Some("v9.9".to_string()),
                 version: None,
                 vcs_hash: None,
             }),
-        )]),
-        recheck_seconds: ToolRecheck::Never,
+        )])),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     let live_state: HashMap<String, Vec<ToolRegistryEntry>> = HashMap::from([(
@@ -182,9 +185,12 @@ fn dep_segments_from_live_state_skips_empty_content_map() {
     // An entry whose content map is empty is not a provisioned payload, so it
     // must not contribute a segment.
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]),
-        recheck_seconds: ToolRecheck::Never,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+            "ffmpeg".to_string(),
+            ConfigVersionSpec::Latest,
+        )])),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
         ..Default::default()
     };
     let live_state: HashMap<String, Vec<ToolRegistryEntry>> =

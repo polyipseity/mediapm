@@ -73,17 +73,25 @@ fn node(
     children: Vec<HierarchyNode>,
 ) -> HierarchyNode {
     HierarchyNode {
-        path: if path.is_empty() { HierarchyPath::default() } else { HierarchyPath::from(path) },
-        kind,
-        id: None,
-        media_id: Some(ONLINE_DEMO_MEDIA_ID.to_string()),
-        variant: variant.map(str::to_string),
-        variants: variants.into_iter().map(str::to_string).collect(),
-        rename_files,
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children,
+        path: mediapm_utils::Value::Raw::Stated(if path.is_empty() {
+            HierarchyPath::default()
+        } else {
+            HierarchyPath::from(path)
+        }),
+        kind: mediapm_utils::Value::Raw::Stated(kind),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Stated(ONLINE_DEMO_MEDIA_ID.to_string()),
+        variant: variant
+            .map(str::to_string)
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
+        variants: mediapm_utils::Value::Raw::Stated(
+            variants.into_iter().map(str::to_string).collect(),
+        ),
+        rename_files: mediapm_utils::Value::Raw::Stated(rename_files),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::Value::Raw::Stated(children),
     }
 }
 
@@ -340,7 +348,7 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
             Vec::new(),
         ),
         HierarchyNode {
-            id: Some(ONLINE_DEMO_MEDIA_ID.to_string()),
+            id: mediapm_utils::Value::Raw::Stated(ONLINE_DEMO_MEDIA_ID.to_string()),
             ..node(
                 ONLINE_TAGGED_MEDIA_FILE_NAME,
                 HierarchyNodeKind::Media,
@@ -391,7 +399,9 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
             Vec::new(),
         ),
         HierarchyNode {
-            id: Some(format!("{ONLINE_DEMO_MEDIA_ID}.thumbnails.folder")),
+            id: mediapm_utils::Value::Raw::Stated(format!(
+                "{ONLINE_DEMO_MEDIA_ID}.thumbnails.folder"
+            )),
             ..node(
                 "",
                 HierarchyNodeKind::MediaFolder,
@@ -405,7 +415,7 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
 
     vec![
         HierarchyNode {
-            media_id: None,
+            media_id: mediapm_utils::Value::Raw::Missing,
             ..node(
                 DEMO_LIBRARY_ROOT,
                 HierarchyNodeKind::Folder,
@@ -413,8 +423,10 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
                 Vec::new(),
                 Vec::new(),
                 vec![HierarchyNode {
-                    id: Some(format!("{ONLINE_DEMO_MEDIA_ID}.media_folder")),
-                    media_id: None,
+                    id: mediapm_utils::Value::Raw::Stated(format!(
+                        "{ONLINE_DEMO_MEDIA_ID}.media_folder"
+                    )),
+                    media_id: mediapm_utils::Value::Raw::Missing,
                     ..node(
                         ONLINE_HIERARCHY_MEDIA_ROOT_TEMPLATE,
                         HierarchyNodeKind::Folder,
@@ -427,7 +439,7 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
             )
         },
         HierarchyNode {
-            media_id: None,
+            media_id: mediapm_utils::Value::Raw::Missing,
             ..node(
                 "playlists",
                 HierarchyNodeKind::Folder,
@@ -435,8 +447,8 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
                 Vec::new(),
                 Vec::new(),
                 vec![HierarchyNode {
-                    media_id: None,
-                    ids: vec![
+                    media_id: mediapm_utils::Value::Raw::Missing,
+                    ids: mediapm_utils::Value::Raw::Stated(vec![
                         PlaylistItemRef::Object {
                             id: ONLINE_DEMO_MEDIA_ID.to_string(),
                             path: Some(PlaylistOutputMode::Relative),
@@ -445,7 +457,7 @@ fn build_online_hierarchy() -> Vec<HierarchyNode> {
                             id: ONLINE_DEMO_MEDIA_ID.to_string(),
                             path: Some(PlaylistOutputMode::Absolute),
                         },
-                    ],
+                    ]),
                     ..node(
                         "rickroll.m3u8",
                         HierarchyNodeKind::Playlist,
@@ -516,15 +528,15 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
     let links_hash = seed_cas(&service, Bytes::from(links_zip), "links").await?;
 
     let document = MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             ONLINE_DEMO_MEDIA_ID.to_string(),
             MediaSourceSpec {
-                description: String::new(),
-                title: DEMO_METADATA_TITLE.to_string(),
-                artist: DEMO_METADATA_ARTIST.to_string(),
+                description: mediapm_utils::Value::Raw::Stated(String::new()),
+                title: mediapm_utils::Value::Raw::Stated(DEMO_METADATA_TITLE.to_string()),
+                artist: mediapm_utils::Value::Raw::Stated(DEMO_METADATA_ARTIST.to_string()),
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                metadata: demo_metadata_literals(),
-                variant_hashes: BTreeMap::from([
+                metadata: mediapm_utils::Value::Raw::Stated(demo_metadata_literals()),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                     ("video_untagged".to_string(), video_hash.to_string()),
                     ("video".to_string(), video_hash.to_string()),
                     ("description".to_string(), description_hash.to_string()),
@@ -533,37 +545,42 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
                     ("subtitles".to_string(), subtitles_folder_hash.to_string()),
                     ("thumbnails".to_string(), thumbnail_hash.to_string()),
                     ("links".to_string(), links_hash.to_string()),
-                ]),
-                steps: vec![MediaStep {
+                ])),
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::Import,
-                    input_variants: Vec::new(),
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "subtitles_en".to_string(),
                         OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                             kind: YtDlpOutputKind::Subtitles,
-                            save: OutputSaveConfig::Full,
+                            save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Full),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::from([
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                         ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                         (
                             "hash".to_string(),
                             TransformInputValue::String(subtitle_file_hash.to_string()),
                         ),
-                    ]),
-                }],
+                    ])),
+                }]),
             },
-        )]),
-        hierarchy: build_online_hierarchy(),
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(build_online_hierarchy()),
         ..MediaPmDocument::default()
     };
 
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
     let reloaded = mediapm::load_mediapm_document(&service.paths().mediapm_ncl)?;
-    let reloaded_source = reloaded.media.get(ONLINE_DEMO_MEDIA_ID).expect("reloaded media source");
+    let reloaded_source =
+        reloaded.media_map().get(ONLINE_DEMO_MEDIA_ID).expect("reloaded media source");
     assert!(
-        reloaded_source.variant_hashes.contains_key("subtitles"),
+        reloaded_source
+            .variant_hashes
+            .as_stated()
+            .expect("variant_hashes stated")
+            .contains_key("subtitles"),
         "expected subtitles variant hash to round-trip through mediapm.ncl"
     );
 

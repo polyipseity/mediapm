@@ -4,8 +4,9 @@
 //! variant decoding (yt-dlp vs generic) is dispatched at decode time so
 //! downstream code works with uniformly typed variant configs.
 
+use mediapm_utils::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::Value as JsonValue;
 
 use super::source_types::MediaStep;
 
@@ -94,21 +95,6 @@ impl<'de> Deserialize<'de> for OutputSaveConfig {
     }
 }
 
-/// Returns true when `save` holds the default `Auto` persistence policy, which
-/// is the value serialization omits.
-#[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref)]
-fn is_default_save(save: &OutputSaveConfig) -> bool {
-    *save == OutputSaveConfig::Auto
-}
-
-/// Returns true when `idx` holds the default zero index.
-#[must_use]
-#[expect(clippy::trivially_copy_pass_by_ref)]
-fn is_zero_idx(idx: &u32) -> bool {
-    *idx == 0
-}
-
 /// Output capture kind for one variant's artifact type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,20 +112,20 @@ pub struct GenericOutputVariantConfig {
     /// Output kind label.
     pub kind: String,
     /// Persistence policy.
-    #[serde(default, skip_serializing_if = "is_default_save")]
-    pub save: OutputSaveConfig,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub save: Value::Raw<OutputSaveConfig>,
     /// Optional explicit capture kind override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture_kind: Option<OutputCaptureKind>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub capture_kind: Value::Raw<OutputCaptureKind>,
     /// Archive member name for zip-folder variants.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub zip_member: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub zip_member: Value::Raw<String>,
     /// Numeric index (used by ffmpeg output slots).
-    #[serde(default, skip_serializing_if = "is_zero_idx")]
-    pub idx: u32,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub idx: Value::Raw<u32>,
     /// File extension override.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub extension: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub extension: Value::Raw<String>,
 }
 
 /// yt-dlp output variant kind identifiers.
@@ -175,39 +161,39 @@ pub struct YtDlpOutputVariantConfig {
     /// yt-dlp output kind.
     pub kind: YtDlpOutputKind,
     /// Persistence policy.
-    #[serde(default, skip_serializing_if = "is_default_save")]
-    pub save: OutputSaveConfig,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub save: Value::Raw<OutputSaveConfig>,
     /// Optional explicit capture kind override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture_kind: Option<OutputCaptureKind>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub capture_kind: Value::Raw<OutputCaptureKind>,
     /// Language filter hint (for subtitle variants).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub langs: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub langs: Value::Raw<String>,
     /// Thumbnail id filter (for thumbnail variants).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub thumbnail_ids: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub thumbnail_ids: Value::Raw<String>,
     /// Subtitle format override.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub sub_format: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub sub_format: Value::Raw<String>,
     /// Subtitle conversion format.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub convert: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub convert: Value::Raw<String>,
     /// Archive member name.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub zip_member: String,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub zip_member: Value::Raw<String>,
 }
 
 impl Default for YtDlpOutputVariantConfig {
     fn default() -> Self {
         Self {
             kind: YtDlpOutputKind::Primary,
-            save: OutputSaveConfig::default(),
-            capture_kind: None,
-            langs: String::new(),
-            thumbnail_ids: String::new(),
-            sub_format: String::new(),
-            convert: String::new(),
-            zip_member: String::new(),
+            save: Value::Raw::Missing,
+            capture_kind: Value::Raw::Missing,
+            langs: Value::Raw::Missing,
+            thumbnail_ids: Value::Raw::Missing,
+            sub_format: Value::Raw::Missing,
+            convert: Value::Raw::Missing,
+            zip_member: Value::Raw::Missing,
         }
     }
 }
@@ -229,15 +215,21 @@ pub enum OutputVariantValue {
 impl OutputVariantValue {
     /// The save policy this variant declares, whichever tool shape carries it.
     ///
-    /// Both shapes spell the field the same way, so a reader that has to ask
-    /// every declared variant the same question — refusing the ones the
-    /// hierarchy materializes yet nothing keeps — asks it here rather than
-    /// matching the shapes itself.
+    /// Missing resolves to the typed default (`Auto`).
     #[must_use]
     pub fn declared_save(&self) -> OutputSaveConfig {
         match self {
-            Self::YtDlp(config) => config.save,
-            Self::Generic(config) => config.save,
+            Self::YtDlp(config) => config.save.resolve(OutputSaveConfig::default).into_value(),
+            Self::Generic(config) => config.save.resolve(OutputSaveConfig::default).into_value(),
+        }
+    }
+
+    /// The raw save policy this variant declares, preserving stated-vs-missing.
+    #[must_use]
+    pub fn save_policy(&self) -> mediapm_utils::Value::Raw<OutputSaveConfig> {
+        match self {
+            Self::YtDlp(config) => config.save.clone(),
+            Self::Generic(config) => config.save.clone(),
         }
     }
 }
@@ -253,7 +245,7 @@ pub struct OutputVariantPolicyConfig {
 
 impl From<&GenericOutputVariantConfig> for OutputVariantPolicyConfig {
     fn from(config: &GenericOutputVariantConfig) -> Self {
-        match config.save {
+        match config.save.resolve(OutputSaveConfig::default).into_value() {
             OutputSaveConfig::Bool(true) | OutputSaveConfig::Auto => {
                 Self { save: true, keep_all: false }
             }
@@ -265,7 +257,7 @@ impl From<&GenericOutputVariantConfig> for OutputVariantPolicyConfig {
 
 impl From<&YtDlpOutputVariantConfig> for OutputVariantPolicyConfig {
     fn from(config: &YtDlpOutputVariantConfig) -> Self {
-        match config.save {
+        match config.save.resolve(OutputSaveConfig::default).into_value() {
             OutputSaveConfig::Bool(true) | OutputSaveConfig::Auto => {
                 Self { save: true, keep_all: false }
             }
@@ -318,7 +310,7 @@ pub fn default_yt_dlp_capture_kind_for_kind(kind: YtDlpOutputKind) -> OutputCapt
 pub fn decode_output_variant_config(
     tool: &MediaStep,
     variant_key: &str,
-    value: &Value,
+    value: &JsonValue,
 ) -> Result<OutputVariantValue, String> {
     if tool.tool.is_online_media_downloader() {
         serde_json::from_value::<YtDlpOutputVariantConfig>(value.clone())
@@ -342,7 +334,7 @@ pub fn decode_output_variant_config(
 pub fn decode_output_variant_policy(
     tool: &MediaStep,
     variant_key: &str,
-    value: &Value,
+    value: &JsonValue,
 ) -> Result<OutputVariantPolicyConfig, String> {
     match decode_output_variant_config(tool, variant_key, value)? {
         OutputVariantValue::Generic(config) => Ok(OutputVariantPolicyConfig::from(&config)),
@@ -360,7 +352,7 @@ pub fn decode_output_variant_policy(
 /// declares no input variant, when `output_variants` is empty, or when the
 /// input and output counts cannot be paired.
 pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVariantFlow>, String> {
-    for output in step.output_variants.keys() {
+    for output in step.output_variants_map().keys() {
         let output = output.trim();
         if output.is_empty() {
             return Err("contains an empty output variant".to_string());
@@ -372,36 +364,36 @@ pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVar
         }
     }
 
-    for input in &step.input_variants {
+    for input in step.input_variants_list() {
         let input = input.trim();
         if input.is_empty() {
             return Err("contains an empty input variant".to_string());
         }
     }
 
-    if step.tool.is_source_ingest_tool() && !step.input_variants.is_empty() {
+    if step.tool.is_source_ingest_tool() && !step.input_variants_list().is_empty() {
         return Err(format!(
             "must not define input_variants for source-ingest tool '{}'",
             step.tool.as_str()
         ));
     }
 
-    if !step.tool.is_source_ingest_tool() && step.input_variants.is_empty() {
+    if !step.tool.is_source_ingest_tool() && step.input_variants_list().is_empty() {
         return Err("must define at least one input variant".to_string());
     }
-    if step.output_variants.is_empty() {
+    if step.output_variants_map().is_empty() {
         return Err("must define at least one output variant".to_string());
     }
 
     // ffmpeg: single input fans out to all outputs.
     if matches!(step.tool, crate::config::source_types::MediaStepTool::Ffmpeg) {
         let outputs = step
-            .output_variants
+            .output_variants_map()
             .keys()
             .map(|output| Ok(output.trim().to_string()))
             .collect::<Result<Vec<_>, String>>()?;
         let primary_input = step
-            .input_variants
+            .input_variants_list()
             .first()
             .map(|value| value.trim().to_string())
             .ok_or_else(|| "must define at least one input variant".to_string())?;
@@ -412,24 +404,24 @@ pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVar
             .collect());
     }
 
-    if !step.input_variants.is_empty()
-        && step.input_variants.len() != 1
-        && step.input_variants.len() != step.output_variants.len()
+    if !step.input_variants_list().is_empty()
+        && step.input_variants_list().len() != 1
+        && step.input_variants_list().len() != step.output_variants_map().len()
     {
         return Err(format!(
             "must define one input variant or equal counts of input_variants ({}) and output_variants ({})",
-            step.input_variants.len(),
-            step.output_variants.len()
+            step.input_variants_list().len(),
+            step.output_variants_map().len()
         ));
     }
 
     let outputs = step
-        .output_variants
+        .output_variants_map()
         .keys()
         .map(|output| Ok(output.trim().to_string()))
         .collect::<Result<Vec<_>, String>>()?;
 
-    if step.input_variants.is_empty() {
+    if step.input_variants_list().is_empty() {
         return Ok(outputs
             .into_iter()
             .map(|output| ResolvedStepVariantFlow { input: output.clone(), output })
@@ -437,7 +429,7 @@ pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVar
     }
 
     let inputs = step
-        .input_variants
+        .input_variants_list()
         .iter()
         .map(|input| Ok(input.trim().to_string()))
         .collect::<Result<Vec<_>, String>>()?;
@@ -454,4 +446,29 @@ pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVar
         .zip(outputs)
         .map(|(input, output)| ResolvedStepVariantFlow { input, output })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mediapm_utils::Value;
+
+    #[test]
+    fn generic_output_save_omission_and_explicit_default_are_preserved() {
+        let omitted = GenericOutputVariantConfig {
+            kind: "audio".to_string(),
+            ..GenericOutputVariantConfig::default()
+        };
+        let json = serde_json::to_value(&omitted).expect("serialize");
+        let obj = json.as_object().expect("object");
+        assert!(!obj.contains_key("save"));
+
+        let explicit_default = GenericOutputVariantConfig {
+            kind: "audio".to_string(),
+            save: Value::Raw::Stated(OutputSaveConfig::Auto),
+            ..GenericOutputVariantConfig::default()
+        };
+        let json = serde_json::to_value(&explicit_default).expect("serialize");
+        assert_eq!(json.get("save").and_then(|v| v.as_str()), Some("auto"));
+    }
 }

@@ -74,8 +74,8 @@ fn build_deno_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_CONTENT.to_string(),
                 capture: CaptureKind::parse_token(&format!("file:{SANDBOX_INPUT_FILE}"))
                     .expect("valid deno capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -84,8 +84,8 @@ fn build_deno_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
                 capture: CaptureKind::parse_token("folder:inputs")
                     .expect("valid deno folder capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         ),
         (
@@ -94,8 +94,8 @@ fn build_deno_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stdout".to_string(),
                 capture: CaptureKind::parse_token("stdout")
                     .expect("valid deno stdout capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -104,8 +104,8 @@ fn build_deno_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "stderr".to_string(),
                 capture: CaptureKind::parse_token("stderr")
                     .expect("valid deno stderr capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
         (
@@ -114,8 +114,8 @@ fn build_deno_outputs() -> BTreeMap<String, OutputCaptureSpec> {
                 name: "process_code".to_string(),
                 capture: CaptureKind::parse_token("process_code")
                     .expect("valid deno process_code capture token"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         ),
     ])
@@ -157,7 +157,13 @@ pub(crate) fn build_deno_spec(
     // Declaring them lets whitelisted deno steps receive the invocation log when
     // a run mounts the chain.
     for name in ["MEDIAPM_STUB_MANIFEST", "MEDIAPM_STUB_INVOCATIONS"] {
-        definition.spec_mut().runtime.inherited_env_vars.push(name.to_owned());
+        definition
+            .spec_mut()
+            .runtime
+            .value_mut()
+            .inherited_env_vars
+            .value_mut()
+            .push(name.to_owned());
     }
     definition
 }
@@ -199,7 +205,7 @@ mod tests {
         let content_map = BTreeMap::from([("bin/deno".to_string(), "abc123".to_string())]);
         let os_exec_paths = BTreeMap::from([("linux".into(), "deno".into())]);
         let runtime = build_deno_spec(content_map, &os_exec_paths).runtime();
-        assert_eq!(runtime.pure, Some(true));
+        assert_eq!(runtime.pure, mediapm_utils::Value::Resolved::Explicit(Some(true)));
         assert_eq!(*runtime.max_concurrent_calls.value(), None);
         assert_eq!(
             *runtime.max_retries.value(),

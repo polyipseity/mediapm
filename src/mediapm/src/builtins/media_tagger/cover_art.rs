@@ -2624,10 +2624,6 @@ mod tests {
         if std::fs::write(&probe, b"x").is_ok() {
             drop(std::fs::remove_file(&probe));
             unseal_dir(root.path());
-            eprintln!(
-                "skipping eviction_fails_loudly_when_the_index_cannot_be_persisted: \
-                 this process can write into the sealed cache directory"
-            );
             return;
         }
 

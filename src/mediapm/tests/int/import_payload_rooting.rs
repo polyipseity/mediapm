@@ -54,16 +54,16 @@ fn assert_every_hash_reference_is_declared(service: &mediapm::MediaPmService<Fil
     let document = read_generated_doc(service);
 
     let mut bare_hash_inputs = 0;
-    for workflow in &document.workflows {
-        for step in &workflow.steps {
-            for (key, value) in &step.inputs {
+    for workflow in document.workflows.value() {
+        for step in workflow.steps.value() {
+            for (key, value) in step.inputs.value() {
                 let mediapm_conductor::config::InputBinding::String(value) = value else {
                     continue;
                 };
                 let Ok(hash) = value.parse::<Hash>() else { continue };
                 bare_hash_inputs += 1;
                 assert!(
-                    document.external_data.contains_key(&hash),
+                    document.external_data.value().contains_key(&hash),
                     "workflow '{}' step '{}' input '{key}' names CAS hash {hash}, which \
                      external_data does not declare",
                     workflow.name,
@@ -78,7 +78,7 @@ fn assert_every_hash_reference_is_declared(service: &mediapm::MediaPmService<Fil
         "the fixture must produce at least one bare-hash step input, or this test proves nothing",
     );
     assert!(
-        !document.external_data.is_empty(),
+        !document.external_data.value().is_empty(),
         "a document whose steps name CAS hashes must declare them",
     );
 }
