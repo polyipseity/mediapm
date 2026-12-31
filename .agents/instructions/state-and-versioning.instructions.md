@@ -34,6 +34,7 @@ The goal is stable, deterministic, strict evolution of versioned state/config/da
 - `config/versions/vN.ncl` is the exact vN contract. `mod.ncl` owns `current_version`/`supported_versions` and migration/validation dispatch.
 - Runtime loads via schema-versioned flow only. Every supported version has vN + migration metadata + tests.
 - Bump: add `v(N+1).ncl`, add `vN_to_vN_plus_1`, update mod metadata/aliases/tests, update defaults/runtime. No legacy unversioned contract file.
+- Narrow exception: `v13.ncl` `v14->v13` migration injects `verify_on_read` knob fields for whole-policy `true`/`false` and partial-object cases to preserve historical v13 behavior. Keep it documented and test-guarded until an owner-approved contract revision removes it.
 
 ## State schema versioning (`state.ncl` / state JSON)
 
