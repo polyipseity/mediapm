@@ -61,8 +61,11 @@ jobs:
           version: "0.12.17"
 
       # .python-versions is the desired-Python input; no version is hardcoded in ci.yml.
+      # Place the default-python shims in the install dir setup-uv already adds to PATH.
       - name: Install Python
         shell: bash
+        env:
+          UV_PYTHON_BIN_DIR: ${{ env.UV_PYTHON_INSTALL_DIR }}
         run: uv python install --default
 
       # Cheap checks run before tests and builds so formatting or lint failures
