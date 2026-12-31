@@ -21,4 +21,4 @@ Dependencies only optional `clap`, `indicatif`/`console`. `StringMap` (`BTreeMap
 - Enables `indicatif` + `console`, provides `ProgressGroup`, `TrackedHandle`, `format_bytes`, `format_count`; `DownloadProgressSnapshot`/`ProgressCallback` always available.
 - Conductor library must not enable it (`Fn` callbacks); conductor CLI and `mediapm` do.
 - SI prefixes 1000-based: `format_count`/`format_rate` use `k`/`M`/`G` = 1,000/1,000,000/1,000,000,000, not `Ki` = 1,024; byte counts/rates follow suit.
-- Rendering, truncation, budgets: `workflow-runtime.instructions.md`. Debug JSONL format there (`MEDIAPM_PROGRESS_DEBUG`); rendered format tested in `src/mediapm-utils/tests/progress_output/*.rs`.
+- Rendering, truncation, budgets: `.agents/skills/mediapm-progress-rendering/SKILL.md`. Debug JSONL format: `.agents/skills/progress-bar-debug/SKILL.md`; rendered format tested in `src/mediapm-utils/tests/progress_output/*.rs`.

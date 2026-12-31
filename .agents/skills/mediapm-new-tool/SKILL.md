@@ -15,7 +15,7 @@ Document the contract in `src/mediapm/AGENTS.md`: tool identity, version sources
 
 Create tests in `src/mediapm/src/tools/provider/<tool_name>.rs` (or add to the existing test module): `resolve_tool_fetch()` returns the expected fetch for sample version selectors, canonical version resolution, source URL construction. Run: `cargo test -p mediapm -- provider::<tool_name>`
 
-Provider progress must report measured totals, not a hint-clamped denominator: the opening hint is a seed, the final row reconciles to the measured total. Keep metadata prefetch/concurrency rules in `tool-provisioning.instructions.md` (independent lookups may overlap under configured `TaskPool` concurrency; never bypass the `http_gate` 4-per-host cap or add concurrency knobs). For truncation/label direction, keep variant prefix and media id/name tail; see `progress_labels.rs` tests.
+Provider progress must report measured totals, not a hint-clamped denominator: the opening hint is a seed, the final row reconciles to the measured total. Keep metadata prefetch/concurrency rules in `.agents/skills/mediapm-tool-provisioning/SKILL.md` (independent lookups may overlap under configured `TaskPool` concurrency; never bypass the `http_gate` 4-per-host cap or add concurrency knobs). For truncation/label direction, keep variant prefix and media id/name tail; see `progress_labels.rs` tests.
 
 ## 3. Implement provider
 
