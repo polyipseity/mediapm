@@ -58,7 +58,10 @@ fn single_media_document(
     {
         let runtime = document.runtime_mut();
         if runtime.mediapm.is_missing() {
-            runtime.mediapm = mediapm_utils::Value::Raw::Stated(Default::default());
+            #[allow(clippy::default_trait_access)]
+            {
+                runtime.mediapm = mediapm_utils::Value::Raw::Stated(Default::default());
+            }
         }
         runtime
             .mediapm

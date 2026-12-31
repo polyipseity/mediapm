@@ -154,14 +154,14 @@ pub(crate) fn synthesize_ffmpeg_step(
         }
 
         let output_name = ffmpeg_output_capture_name(output_index);
-        let extension = config.extension.as_stated().map(String::as_str).unwrap_or("");
+        let extension = config.extension.as_stated().map_or("", String::as_str);
         inputs.insert(
             ffmpeg_output_path_input_name(output_index),
             InputBinding::String(ffmpeg_output_path_for_variant(output_index, extension)),
         );
 
         let save = resolve_variant_save(
-            config.save.clone(),
+            config.save,
             &mapping.output,
             step_index,
             context,

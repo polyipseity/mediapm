@@ -97,7 +97,6 @@ where
 /// Deserializes `recheck_seconds` from the three forms a document may state: the
 /// string `always`, the string `never`, or a positive integer of seconds.
 ///
-
 /// A fraction, a zero, a negative, or any other string is refused rather than
 /// mapped onto a nearby meaning: `0` in particular used to mean "use the
 /// heuristic", and silently reading it as `always` would change when every
@@ -144,6 +143,11 @@ where
 }
 
 /// Deserializes one non-negative integral number into `Raw<u32>`.
+///
+/// # Errors
+///
+/// Returns a deserialization error when the value is not a non-negative
+/// integral number representable as `u32`.
 pub fn deserialize_raw_u32_from_number<'de, D>(
     deserializer: D,
 ) -> Result<mediapm_utils::Value::Raw<u32>, D::Error>
@@ -154,6 +158,11 @@ where
 }
 
 /// Deserializes one non-negative integral number into `Raw<usize>`.
+///
+/// # Errors
+///
+/// Returns a deserialization error when the value is not a non-negative
+/// integral number representable as `usize`.
 pub fn deserialize_raw_usize<'de, D>(
     deserializer: D,
 ) -> Result<mediapm_utils::Value::Raw<usize>, D::Error>
@@ -174,6 +183,11 @@ where
 }
 
 /// Deserializes `null | positive integer` into `Raw<Option<usize>>`.
+///
+/// # Errors
+///
+/// Returns a deserialization error when the value is not `null` or a positive
+/// integer representable as `usize`.
 pub fn deserialize_raw_optional_positive_usize<'de, D>(
     deserializer: D,
 ) -> Result<mediapm_utils::Value::Raw<Option<usize>>, D::Error>

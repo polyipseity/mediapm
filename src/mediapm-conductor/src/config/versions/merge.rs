@@ -104,10 +104,8 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
                 .value()
                 .get(hash)
                 .is_some_and(|entry| entry.description.value().is_none());
-            if needs_copy {
-                if let Some(entry) = outgoing.external_data.value_mut().get_mut(hash) {
-                    entry.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                }
+            if needs_copy && let Some(entry) = outgoing.external_data.value_mut().get_mut(hash) {
+                entry.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
             }
         }
     }
@@ -135,16 +133,11 @@ pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &Nick
                 continue;
             };
             let workflow = &mut outgoing.workflows.value_mut()[idx];
-            if set_name {
-                if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
-                    workflow.display_name =
-                        mediapm_utils::Value::Resolved::Explicit(Some(old_name));
-                }
+            if set_name && let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
+                workflow.display_name = mediapm_utils::Value::Resolved::Explicit(Some(old_name));
             }
-            if set_desc {
-                if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
-                    workflow.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                }
+            if set_desc && let Some(old_desc) = old_workflow.description.as_stated().cloned() {
+                workflow.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
             }
         }
     }
@@ -800,6 +793,7 @@ impl MergeState {
     }
 
     /// Applies boundary defaults once and returns the merged live document.
+    #[allow(clippy::too_many_lines)]
     fn finish(mut self) -> Result<NickelDocument, ConductorError> {
         // Workflows are the one merged collection that is a sequence, so the
         // order sources were folded in would otherwise decide their order in

@@ -1303,14 +1303,14 @@ fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::T
     if let Some(v) = o.pure.as_stated() {
         runtime.pure = mediapm_utils::Value::Resolved::Explicit(Some(*v));
     }
-    if let Some(extra) = o.inherited_env_vars.as_stated() {
-        if !extra.is_empty() {
-            let mut merged: BTreeSet<String> =
-                runtime.inherited_env_vars.value().iter().cloned().collect();
-            merged.extend(extra.iter().cloned());
-            runtime.inherited_env_vars =
-                mediapm_utils::Value::Resolved::Explicit(merged.into_iter().collect());
-        }
+    if let Some(extra) = o.inherited_env_vars.as_stated()
+        && !extra.is_empty()
+    {
+        let mut merged: BTreeSet<String> =
+            runtime.inherited_env_vars.value().iter().cloned().collect();
+        merged.extend(extra.iter().cloned());
+        runtime.inherited_env_vars =
+            mediapm_utils::Value::Resolved::Explicit(merged.into_iter().collect());
     }
     if let Some(v) = o.max_concurrent_calls.as_stated() {
         runtime.max_concurrent_calls = mediapm_utils::Value::Resolved::Explicit(*v);
@@ -2948,7 +2948,6 @@ pub(crate) async fn reconcile_desired_tools_until(
                 tool_id.clone(),
                 requirement
                     .payload_staging
-                    .clone()
                     .resolve(mediapm_conductor::ConfigPayloadStaging::default)
                     .into_value(),
             )

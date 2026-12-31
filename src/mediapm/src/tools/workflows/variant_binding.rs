@@ -75,8 +75,7 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
 ) -> Result<Option<ResolvedVariantOutputBinding>, MediaPmError> {
     let mut variant_producers = BTreeMap::<String, VariantProducer>::new();
 
-    for (local_variant, hash_text) in source.variant_hashes.as_stated().into_iter().flat_map(|m| m)
-    {
+    for (local_variant, hash_text) in source.variant_hashes.as_stated().into_iter().flatten() {
         let hash = Hash::from_str(hash_text).map_err(|_| {
             MediaPmError::Workflow(format!(
                 "local variant '{local_variant}' has invalid CAS hash '{hash_text}'"
@@ -361,7 +360,7 @@ fn register_rsgain_variant_producers(
 fn generic_output_extension(value: Option<&OutputVariantValue>) -> Option<String> {
     match value {
         Some(OutputVariantValue::Generic(config)) => {
-            let trimmed = config.extension.as_stated().map(String::as_str).unwrap_or("").trim();
+            let trimmed = config.extension.as_stated().map_or("", String::as_str).trim();
             if trimmed.is_empty() {
                 None
             } else {

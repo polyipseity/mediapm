@@ -864,17 +864,17 @@ impl MediaSourceSpec {
     /// Returns stated description or empty string.
     #[must_use]
     pub fn description_text(&self) -> &str {
-        self.description.as_stated().map(String::as_str).unwrap_or("")
+        self.description.as_stated().map_or("", String::as_str)
     }
     /// Returns stated title or empty string.
     #[must_use]
     pub fn title_text(&self) -> &str {
-        self.title.as_stated().map(String::as_str).unwrap_or("")
+        self.title.as_stated().map_or("", String::as_str)
     }
     /// Returns stated artist or empty string.
     #[must_use]
     pub fn artist_text(&self) -> &str {
-        self.artist.as_stated().map(String::as_str).unwrap_or("")
+        self.artist.as_stated().map_or("", String::as_str)
     }
     /// Returns metadata map (empty when omitted).
     #[must_use]
@@ -892,7 +892,7 @@ impl MediaSourceSpec {
     /// Returns steps (empty when omitted).
     #[must_use]
     pub fn steps_list(&self) -> &[MediaStep] {
-        self.steps.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.steps.as_stated().map_or(&[], Vec::as_slice)
     }
 
     /// Collects all available variant names for this media source.
@@ -963,16 +963,13 @@ impl<'de> serde::Deserialize<'de> for MediaStep {
             tool: wire.tool,
             input_variants: wire
                 .input_variants
-                .map(mediapm_utils::Value::Raw::Stated)
-                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+                .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
             output_variants: wire
                 .output_variants
-                .map(mediapm_utils::Value::Raw::Stated)
-                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+                .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
             options: wire
                 .options
-                .map(mediapm_utils::Value::Raw::Stated)
-                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+                .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
         })
     }
 }
@@ -988,7 +985,7 @@ impl MediaStep {
     /// Returns input variants (empty when omitted).
     #[must_use]
     pub fn input_variants_list(&self) -> &[String] {
-        self.input_variants.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.input_variants.as_stated().map_or(&[], Vec::as_slice)
     }
     /// Returns options (empty when omitted).
     #[must_use]

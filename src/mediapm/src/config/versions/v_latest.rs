@@ -262,6 +262,10 @@ impl MediaRuntimeStorageLatest {
         self.paths.clone().resolve(RuntimePathsConfigLatest::default).into_value()
     }
     /// Mutable paths, creating explicit default when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the paths value is missing after initialization.
     pub fn paths_mut(&mut self) -> &mut RuntimePathsConfigLatest {
         if self.paths.is_missing() {
             self.paths = Value::Raw::Stated(RuntimePathsConfigLatest::default());
@@ -274,6 +278,10 @@ impl MediaRuntimeStorageLatest {
         self.mediapm.clone().resolve(RuntimeMediapmConfigLatest::default).into_value()
     }
     /// Mutable mediapm group.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the mediapm value is missing after initialization.
     pub fn mediapm_mut(&mut self) -> &mut RuntimeMediapmConfigLatest {
         if self.mediapm.is_missing() {
             self.mediapm = Value::Raw::Stated(RuntimeMediapmConfigLatest::default());
@@ -286,6 +294,10 @@ impl MediaRuntimeStorageLatest {
         self.conductor.clone().resolve(RuntimeConductorConfig::default).into_value()
     }
     /// Mutable conductor group.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the conductor value is missing after initialization.
     pub fn conductor_mut(&mut self) -> &mut RuntimeConductorConfig {
         if self.conductor.is_missing() {
             self.conductor = Value::Raw::Stated(RuntimeConductorConfig::default());
@@ -298,6 +310,10 @@ impl MediaRuntimeStorageLatest {
         self.cas.clone().resolve(RuntimeCasConfig::default).into_value()
     }
     /// Mutable cas group.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the CAS value is missing after initialization.
     pub fn cas_mut(&mut self) -> &mut RuntimeCasConfig {
         if self.cas.is_missing() {
             self.cas = Value::Raw::Stated(RuntimeCasConfig::default());

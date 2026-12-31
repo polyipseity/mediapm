@@ -172,7 +172,11 @@ fn build_provisioning_entries_level_split_ordering() {
     let ffmpeg_deps: Vec<_> = entries.iter().filter(|e| e.tool_id == "ffmpeg").collect();
     assert_eq!(ffmpeg_deps.len(), 1, "exactly one ffmpeg dep entry");
     assert!(
-        ffmpeg_deps[0].tool_requirement.dependencies.as_stated().is_none_or(|m| m.is_empty()),
+        ffmpeg_deps[0]
+            .tool_requirement
+            .dependencies
+            .as_stated()
+            .is_none_or(std::collections::BTreeMap::is_empty),
         "dep entry must have empty dependencies (non-transitive)",
     );
     assert!(matches!(ffmpeg_deps[0].kind, EntryKind::Dep));

@@ -363,7 +363,7 @@ pub(crate) fn resolve_variant_capture(
         .as_stated()
         .copied()
         .unwrap_or_else(|| default_yt_dlp_capture_kind_for_kind(config.kind));
-    let langs = config.langs.as_stated().map(String::as_str).unwrap_or("").trim();
+    let langs = config.langs.as_stated().map_or("", String::as_str).trim();
     let explicit_member = config
         .zip_member
         .as_stated()

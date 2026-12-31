@@ -505,7 +505,7 @@ impl ToolRequirement {
     /// Effective recheck (default: always).
     #[must_use]
     pub fn recheck_seconds_value(&self) -> ToolRecheck {
-        self.recheck_seconds.clone().resolve(ToolRecheck::default).into_value()
+        self.recheck_seconds.resolve(ToolRecheck::default).into_value()
     }
     /// Effective max input slots (default: 64).
     #[must_use]
@@ -520,7 +520,7 @@ impl ToolRequirement {
     /// Effective payload staging (default: inherit).
     #[must_use]
     pub fn payload_staging_value(&self) -> ConfigPayloadStaging {
-        self.payload_staging.clone().resolve(defaults::default_config_payload_staging).into_value()
+        self.payload_staging.resolve(defaults::default_config_payload_staging).into_value()
     }
     /// Effective runtime override (default: empty).
     #[must_use]

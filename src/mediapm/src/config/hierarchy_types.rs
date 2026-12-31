@@ -322,14 +322,14 @@ impl HierarchyNode {
     /// Effective kind (default: folder).
     #[must_use]
     pub fn kind_value(&self) -> HierarchyNodeKind {
-        self.kind.clone().resolve(HierarchyNodeKind::default).into_value()
+        self.kind.resolve(HierarchyNodeKind::default).into_value()
     }
     /// Effective format (default: m3u8).
     #[must_use]
     pub fn format_value(&self) -> PlaylistFormat {
-        self.format.clone().resolve(PlaylistFormat::default).into_value()
+        self.format.resolve(PlaylistFormat::default).into_value()
     }
-    /// Effective sanitize_names (default: inherit).
+    /// Effective `sanitize_names` (default: inherit).
     #[must_use]
     pub fn sanitize_names_value(&self) -> SanitizeNamesConfig {
         self.sanitize_names
@@ -340,22 +340,22 @@ impl HierarchyNode {
     /// Effective variants list.
     #[must_use]
     pub fn variants_list(&self) -> &[String] {
-        self.variants.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.variants.as_stated().map_or(&[], Vec::as_slice)
     }
     /// Effective rename rules.
     #[must_use]
     pub fn rename_files_list(&self) -> &[HierarchyFolderRenameRule] {
-        self.rename_files.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.rename_files.as_stated().map_or(&[], Vec::as_slice)
     }
     /// Effective playlist ids.
     #[must_use]
     pub fn ids_list(&self) -> &[PlaylistItemRef] {
-        self.ids.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.ids.as_stated().map_or(&[], Vec::as_slice)
     }
     /// Effective children.
     #[must_use]
     pub fn children_list(&self) -> &[HierarchyNode] {
-        self.children.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.children.as_stated().map_or(&[], Vec::as_slice)
     }
 }
 
@@ -669,12 +669,17 @@ pub fn regex_variant_selector(pattern: &str) -> String {
 }
 
 /// Deserializes selector arrays from an already-parsed JSON value.
+///
+/// # Errors
+///
+/// Returns an error when the value is not a selector array or when a selector
+/// entry is invalid.
 pub fn deserialize_variant_selector_list_value(
     value: serde_json::Value,
 ) -> Result<Vec<String>, String> {
     let selectors: Vec<VariantSelectorSerde> =
         serde_json::from_value(value).map_err(|e| e.to_string())?;
-    decode_selector_list(selectors).map_err(|e| e)
+    decode_selector_list(selectors)
 }
 
 fn decode_selector_list(selectors: Vec<VariantSelectorSerde>) -> Result<Vec<String>, String> {
@@ -722,6 +727,11 @@ where
 }
 
 /// Serializes selector arrays back to string-or-object wire representation.
+///
+/// # Errors
+///
+/// Returns a serialization error when the selector array cannot be written to
+/// `serializer`.
 pub fn serialize_variant_selector_list_items<S>(
     selectors: &[String],
     serializer: S,

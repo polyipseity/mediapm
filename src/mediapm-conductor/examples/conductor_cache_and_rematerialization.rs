@@ -31,6 +31,7 @@ use mediapm_utils::report::{
 
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
 
+#[allow(clippy::too_many_lines)]
 fn build_document() -> NickelDocument {
     NickelDocument {
         tools: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(

@@ -1467,15 +1467,15 @@ mod tests {
                 }
                 "isrc" => {
                     source.isrc =
-                        mediapm_utils::Value::Raw::Stated(value.parse().expect("isrc intent"))
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("isrc intent"));
                 }
                 "discid" => {
                     source.discid =
-                        mediapm_utils::Value::Raw::Stated(value.parse().expect("discid intent"))
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("discid intent"));
                 }
                 "iswc" => {
                     source.iswc =
-                        mediapm_utils::Value::Raw::Stated(value.parse().expect("iswc intent"))
+                        mediapm_utils::Value::Raw::Stated(value.parse().expect("iswc intent"));
                 }
                 other => panic!("unknown identifier key: {other}"),
             }

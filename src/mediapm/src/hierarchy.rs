@@ -113,7 +113,7 @@ pub(crate) fn hierarchy_media_folder_node(media_id: Option<String>) -> Hierarchy
         id: Raw::Stated(HIERARCHY_MEDIA_FOLDER_TEMPLATE.to_string()),
         kind: Raw::Stated(HierarchyNodeKind::MediaFolder),
         path: Raw::Stated(HierarchyPath::simple("{{title}}.{{ext}}")),
-        media_id: media_id.map(Raw::Stated).unwrap_or(Raw::Missing),
+        media_id: media_id.map_or(Raw::Missing, Raw::Stated),
         rename_files: Raw::Stated(vec![HierarchyFolderRenameRule {
             pattern: "{{title}}.{{ext}}".to_string(),
             replacement: "{{title}}".to_string(),
@@ -134,7 +134,7 @@ pub(crate) fn hierarchy_media_file_node(media_id: Option<String>) -> HierarchyNo
         id: Raw::Stated(HIERARCHY_MEDIA_FILE_TEMPLATE.to_string()),
         kind: Raw::Stated(HierarchyNodeKind::Media),
         path: Raw::Stated(HierarchyPath::simple("{{title}}.{{ext}}")),
-        media_id: media_id.map(Raw::Stated).unwrap_or(Raw::Missing),
+        media_id: media_id.map_or(Raw::Missing, Raw::Stated),
         rename_files: Raw::Missing,
         variant: Raw::Missing,
         variants: Raw::Missing,
@@ -176,10 +176,10 @@ pub(crate) fn insert_hierarchy_preset_node(
     let insert_index = match &position {
         AddInsertPosition::Sorted => {
             // Insert alphabetically based on id or empty-string fallback.
-            let new_id = node.id.as_stated().map(String::as_str).unwrap_or("");
+            let new_id = node.id.as_stated().map_or("", String::as_str);
             hierarchy
                 .iter()
-                .position(|n| n.id.as_stated().map(String::as_str).unwrap_or("") > new_id)
+                .position(|n| n.id.as_stated().map_or("", String::as_str) > new_id)
                 .unwrap_or(hierarchy.len())
         }
         AddInsertPosition::Beginning => 0,
