@@ -1423,11 +1423,11 @@ mod tests {
         // Merged entry carries no human fields (rule 1: never merged).
         assert_eq!(
             result.workflows.value()[0].display_name,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             result.workflows.value()[0].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
     }
 
@@ -1463,11 +1463,11 @@ mod tests {
         // Implicit `save` defaults to Saved (definite final document).
         assert_eq!(
             result.external_data.value().get(&hash_a).unwrap().save_mode,
-            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+            mediapm_utils::value::Resolved::Default(crate::state::OutputSaveMode::Saved)
         );
         assert_eq!(
             result.external_data.value().get(&hash_b).unwrap().save_mode,
-            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+            mediapm_utils::value::Resolved::Default(crate::state::OutputSaveMode::Saved)
         );
     }
 
@@ -1561,7 +1561,7 @@ mod tests {
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
         assert_eq!(
             result.external_data.value().get(&hash).unwrap().description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
     }
 
@@ -1865,15 +1865,15 @@ mod tests {
         // Merge clears human-readable slots; this is the state preserve_readable_fields sees.
         assert_eq!(
             outgoing.workflows.value()[0].display_name,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             outgoing.workflows.value()[0].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             outgoing.external_data.value()[&kept_hash].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
 
         preserve_readable_fields(&mut outgoing, &old);
