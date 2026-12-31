@@ -608,8 +608,8 @@ fn explicit_runtime_paths(
 ///
 /// A relative spelling keeps the document portable across hosts; a path that
 /// shares no root with the config directory is written absolute, which the
-/// schema accepts. The empty relative path is spelled `.`, because the empty
-/// string is the document's "omitted" sentinel.
+/// schema accepts. When the paths are equal the relative spelling is empty, so
+/// the function returns `.`.
 ///
 /// # Errors
 ///
@@ -1761,13 +1761,24 @@ mod tests {
             "v10 must not contain musicbrainz_identity: {value}"
         );
         let identifiers = &value["media"]["m"]["identifiers"];
-        assert_eq!(identifiers["musicbrainz_recording_id"], "required");
+        let identifiers_obj = identifiers.as_object().expect("identifiers object");
+        assert!(
+            !identifiers_obj.contains_key("musicbrainz_recording_id"),
+            "acoustid/default migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(identifiers["musicbrainz_release_id"], "infer");
-        assert_eq!(identifiers["musicbrainz_release_group_id"], "infer");
-        assert_eq!(identifiers["musicbrainz_track_id"], "infer");
-        assert_eq!(identifiers["isrc"], "infer");
-        assert_eq!(identifiers["discid"], "infer");
-        assert_eq!(identifiers["iswc"], "infer");
+        for key in [
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ] {
+            assert!(
+                !identifiers_obj.contains_key(key),
+                "acoustid/default migration must omit absent `{key}` so the v10 schema default applies: {value}"
+            );
+        }
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v10 doc must deserialize");
@@ -1808,7 +1819,7 @@ mod tests {
         assert_eq!(ids["discid"], "infer");
         assert_eq!(ids["iswc"], "infer");
 
-        // acoustid mode: recording becomes required, others infer, explicit values preserved; auto => infer.
+        // acoustid mode: absent recording becomes omitted (v10 default applies), others infer, explicit values preserved; auto => infer.
         let acoustid = r#"{
           version = 9,
           media = {
@@ -1824,13 +1835,19 @@ mod tests {
         let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({acoustid})"))
             .expect("acoustid migration");
         let ids = &value["media"]["m"]["identifiers"];
-        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        let ids_obj = ids.as_object().expect("identifiers object");
+        assert!(
+            !ids_obj.contains_key("musicbrainz_recording_id"),
+            "acoustid/default migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(ids["musicbrainz_release_id"], "infer");
         assert_eq!(ids["musicbrainz_release_group_id"], "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae");
-        assert_eq!(ids["musicbrainz_track_id"], "infer");
-        assert_eq!(ids["isrc"], "infer");
-        assert_eq!(ids["discid"], "infer");
-        assert_eq!(ids["iswc"], "infer");
+        for key in ["musicbrainz_track_id", "isrc", "discid", "iswc"] {
+            assert!(
+                !ids_obj.contains_key(key),
+                "acoustid/default migration must omit absent `{key}` so the v10 schema default applies: {value}"
+            );
+        }
 
         // none mode: all become none; release auto => none.
         let none_mode = r#"{
@@ -1869,7 +1886,11 @@ mod tests {
         let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({defaulted})"))
             .expect("defaulted migration");
         let ids = &value["media"]["m"]["identifiers"];
-        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        let ids_obj = ids.as_object().expect("identifiers object");
+        assert!(
+            !ids_obj.contains_key("musicbrainz_recording_id"),
+            "defaulted acoustid migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(ids["musicbrainz_release_id"], "infer");
     }
 
@@ -2999,6 +3020,42 @@ mod tests {
             v21_document_field_paths(),
             "the hand list and the V21 document contract must declare the same surface"
         );
+    }
+
+    /// `explicit_document()` materializes omitted top-level media/hierarchy/tools
+    /// groups as stated empty values, while an ordinary default document keeps
+    /// those groups missing so a normal save does not invent them.
+    #[test]
+    fn explicit_document_materializes_missing_top_level_groups_as_empty_and_save_keeps_them_missing()
+    {
+        let default_document = MediaPmDocument::default();
+        let explicit = explicit_document(&default_document, Path::new("/workspace"))
+            .expect("the explicit document is spellable");
+
+        assert_eq!(
+            explicit.media,
+            mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            "explicit document must materialize a missing media group as an empty stated map"
+        );
+        assert_eq!(
+            explicit.hierarchy,
+            mediapm_utils::Value::Raw::Stated(Vec::new()),
+            "explicit document must materialize a missing hierarchy group as an empty stated list"
+        );
+        assert_eq!(
+            explicit.tools,
+            mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            "explicit document must materialize a missing tools group as an empty stated map"
+        );
+
+        let saved = serde_json::to_value(&default_document).expect("default document serializes");
+        let saved = saved.as_object().expect("document is an object");
+        for key in ["media", "hierarchy", "tools", "runtime"] {
+            assert!(
+                !saved.contains_key(key),
+                "ordinary save must keep omitted top-level group `{key}` missing: {saved:?}"
+            );
+        }
     }
 
     /// The explicit form writes every schema field except the documented

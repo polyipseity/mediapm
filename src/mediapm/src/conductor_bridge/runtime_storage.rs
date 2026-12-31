@@ -23,10 +23,10 @@ pub(crate) fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
 
 /// Resolves the step-outputs root a mediapm document setting selects.
 ///
-/// An empty setting is the omitted sentinel and keeps
-/// `<conductor dir>/outputs` (the runtime root here). An absolute setting is
-/// kept, and a relative one resolves against the outermost conductor config
-/// directory, exactly as the conductor resolves it at run time.
+/// An empty stated path keeps `<conductor dir>/outputs` (the runtime root
+/// here). An absolute setting is kept, and a relative one resolves against the
+/// outermost conductor config directory, exactly as the conductor resolves it
+/// at run time.
 #[cfg(test)]
 pub(crate) fn resolved_step_outputs_root(paths: &MediaPmPaths, stated: &Path) -> PathBuf {
     let default_root = paths.runtime_root.join("outputs");

@@ -60,12 +60,11 @@ fn generate_document(roots: &ExampleRoots) -> ExampleResult<String> {
 
 /// The step-outputs path the first sync stamps into the generated document.
 ///
-/// An omitted setting means `<conductor dir>/outputs`, and the sync writer
-/// resolves it to the explicit path it stands for before encoding, so the
-/// example must not leave the omitted sentinel behind. Mediapm's explicit
-/// document is that same production resolution: it spells the conductor-owned
-/// path relative to the conductor config directory, which is the workspace root
-/// here.
+/// A missing step-output setting resolves to `<conductor dir>/outputs`, and the
+/// sync writer records that resolved path explicitly before encoding. Mediapm's
+/// explicit document is that same production resolution: it spells the
+/// conductor-owned path relative to the conductor config directory, which is the
+/// workspace root here.
 fn default_step_outputs(workspace_root: &Path) -> ExampleResult<PathBuf> {
     let explicit = explicit_document(&MediaPmDocument::default(), workspace_root)?;
     let step_outputs = explicit
@@ -139,7 +138,7 @@ mod tests {
         assert_eq!(
             decoded.runtime.paths.conductor_step_outputs_dir.value().as_path(),
             Path::new(".mediapm/outputs"),
-            "the omitted sentinel is resolved to the default path the first sync stamps",
+            "a missing step-output setting is resolved to the default path the first sync stamps",
         );
         assert_eq!(
             encode_document_explicit(decoded).expect("re-encode"),
