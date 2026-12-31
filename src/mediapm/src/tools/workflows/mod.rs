@@ -363,7 +363,7 @@ pub(crate) fn resolve_variant_capture(
         .as_stated()
         .copied()
         .unwrap_or_else(|| default_yt_dlp_capture_kind_for_kind(config.kind));
-    let langs = config.langs.as_stated().map(String::as_str).unwrap_or("").trim();
+    let langs = config.langs.as_stated().map_or("", String::as_str).trim();
     let explicit_member = config
         .zip_member
         .as_stated()
@@ -4002,13 +4002,32 @@ mod tests {
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow_name = managed_workflow_name("tag-demo");
+        let expected_step_ids: Vec<String> = plan.workflows[&workflow_name]
+            .steps
+            .value()
+            .iter()
+            .map(|step| step.id.clone())
+            .collect();
+        assert!(!expected_step_ids.is_empty(), "test setup must produce synthesized steps");
+
         let mut doc = generated_doc;
         doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
             doc.external_data.value_mut().insert(hash, entry);
         }
-        let bytes = mediapm_conductor::encode_document(doc).expect("encode");
-        mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
+        let bytes = mediapm_conductor::encode_document_explicit(doc)
+            .expect("encode explicit generated doc");
+        let decoded = mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
+        let decoded_workflow = decoded
+            .workflows
+            .value()
+            .iter()
+            .find(|workflow| workflow.name == workflow_name)
+            .expect("managed workflow survives roundtrip");
+        let decoded_step_ids: Vec<String> =
+            decoded_workflow.steps.value().iter().map(|step| step.id.clone()).collect();
+        assert_eq!(decoded_step_ids, expected_step_ids);
     }
 
     /// An import step's payload hash is declared as external data by the plan
@@ -4149,13 +4168,32 @@ mod tests {
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow_name = managed_workflow_name("demo.local");
+        let expected_step_ids: Vec<String> = plan.workflows[&workflow_name]
+            .steps
+            .value()
+            .iter()
+            .map(|step| step.id.clone())
+            .collect();
+        assert!(!expected_step_ids.is_empty(), "test setup must produce synthesized steps");
+
         let mut doc = generated_doc;
         doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
             doc.external_data.value_mut().insert(hash, entry);
         }
-        let bytes = mediapm_conductor::encode_document(doc).expect("encode");
-        mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
+        let bytes = mediapm_conductor::encode_document_explicit(doc)
+            .expect("encode explicit generated doc");
+        let decoded = mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
+        let decoded_workflow = decoded
+            .workflows
+            .value()
+            .iter()
+            .find(|workflow| workflow.name == workflow_name)
+            .expect("managed workflow survives roundtrip");
+        let decoded_step_ids: Vec<String> =
+            decoded_workflow.steps.value().iter().map(|step| step.id.clone()).collect();
+        assert_eq!(decoded_step_ids, expected_step_ids);
     }
 
     /// `auto` saves what the library materializes, then what the media's final

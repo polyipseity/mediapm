@@ -608,8 +608,8 @@ fn explicit_runtime_paths(
 ///
 /// A relative spelling keeps the document portable across hosts; a path that
 /// shares no root with the config directory is written absolute, which the
-/// schema accepts. The empty relative path is spelled `.`, because the empty
-/// string is the document's "omitted" sentinel.
+/// schema accepts. When the paths are equal the relative spelling is empty, so
+/// the function returns `.`.
 ///
 /// # Errors
 ///
@@ -1761,13 +1761,20 @@ mod tests {
             "v10 must not contain musicbrainz_identity: {value}"
         );
         let identifiers = &value["media"]["m"]["identifiers"];
-        assert_eq!(identifiers["musicbrainz_recording_id"], "required");
+        let identifiers_obj = identifiers.as_object().expect("identifiers object");
+        assert!(
+            !identifiers_obj.contains_key("musicbrainz_recording_id"),
+            "acoustid/default migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(identifiers["musicbrainz_release_id"], "infer");
-        assert_eq!(identifiers["musicbrainz_release_group_id"], "infer");
-        assert_eq!(identifiers["musicbrainz_track_id"], "infer");
-        assert_eq!(identifiers["isrc"], "infer");
-        assert_eq!(identifiers["discid"], "infer");
-        assert_eq!(identifiers["iswc"], "infer");
+        for key in
+            ["musicbrainz_release_group_id", "musicbrainz_track_id", "isrc", "discid", "iswc"]
+        {
+            assert!(
+                !identifiers_obj.contains_key(key),
+                "acoustid/default migration must omit absent `{key}` so the v10 schema default applies: {value}"
+            );
+        }
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v10 doc must deserialize");
@@ -1808,7 +1815,7 @@ mod tests {
         assert_eq!(ids["discid"], "infer");
         assert_eq!(ids["iswc"], "infer");
 
-        // acoustid mode: recording becomes required, others infer, explicit values preserved; auto => infer.
+        // acoustid mode: absent recording becomes omitted (v10 default applies), others infer, explicit values preserved; auto => infer.
         let acoustid = r#"{
           version = 9,
           media = {
@@ -1824,13 +1831,19 @@ mod tests {
         let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({acoustid})"))
             .expect("acoustid migration");
         let ids = &value["media"]["m"]["identifiers"];
-        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        let ids_obj = ids.as_object().expect("identifiers object");
+        assert!(
+            !ids_obj.contains_key("musicbrainz_recording_id"),
+            "acoustid/default migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(ids["musicbrainz_release_id"], "infer");
         assert_eq!(ids["musicbrainz_release_group_id"], "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae");
-        assert_eq!(ids["musicbrainz_track_id"], "infer");
-        assert_eq!(ids["isrc"], "infer");
-        assert_eq!(ids["discid"], "infer");
-        assert_eq!(ids["iswc"], "infer");
+        for key in ["musicbrainz_track_id", "isrc", "discid", "iswc"] {
+            assert!(
+                !ids_obj.contains_key(key),
+                "acoustid/default migration must omit absent `{key}` so the v10 schema default applies: {value}"
+            );
+        }
 
         // none mode: all become none; release auto => none.
         let none_mode = r#"{
@@ -1869,7 +1882,11 @@ mod tests {
         let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({defaulted})"))
             .expect("defaulted migration");
         let ids = &value["media"]["m"]["identifiers"];
-        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        let ids_obj = ids.as_object().expect("identifiers object");
+        assert!(
+            !ids_obj.contains_key("musicbrainz_recording_id"),
+            "defaulted acoustid migration must omit recording_id so the v10 schema default applies: {value}"
+        );
         assert_eq!(ids["musicbrainz_release_id"], "infer");
     }
 
@@ -2503,6 +2520,98 @@ mod tests {
         assert!(down["runtime"]["conductor"]["step_outputs"].get("enabled").is_none());
     }
 
+    /// Every adjacent hop preserves a minimal document's omission in both
+    /// directions: no fields are injected when the source states only `version`.
+    ///
+    /// Known non-preserving cases are pinned explicitly as evidence (not fixed
+    /// here; historical migration contracts). Any new injection fails this test.
+    #[test]
+    fn adjacent_hop_migrations_preserve_minimal_document_omission() {
+        let mut unexpected: Vec<String> = Vec::new();
+        for version in 1u32..=20 {
+            let next = version + 1;
+            let up = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to {next} {{ version = {version} }}"
+            ))
+            .unwrap_or_else(|e| panic!("v{version} -> v{next} minimal doc must migrate: {e}"));
+            let down = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to {version} {{ version = {next} }}"
+            ))
+            .unwrap_or_else(|e| panic!("v{next} -> v{version} minimal doc must migrate: {e}"));
+
+            let (expected_up, expected_down): (serde_json::Value, serde_json::Value) =
+                match (version, next) {
+                    // v5->v6 injects restrictive instance_key_secret defaults.
+                    (5, 6) => (
+                        serde_json::json!({
+                            "version": 6,
+                            "runtime": {
+                                "instance_key_secret": {
+                                    "use_secret": true,
+                                    "require_generated_format": true,
+                                }
+                            }
+                        }),
+                        serde_json::json!({ "version": 5 }),
+                    ),
+                    // v13<->v14 rebuilds runtime and injects an empty group.
+                    (13, 14) => (
+                        serde_json::json!({ "version": 14, "runtime": {} }),
+                        serde_json::json!({ "version": 13, "runtime": {} }),
+                    ),
+                    // v14<->v15 rebuilds runtime and injects an empty group.
+                    (14, 15) => (
+                        serde_json::json!({ "version": 15, "runtime": {} }),
+                        serde_json::json!({ "version": 14, "runtime": {} }),
+                    ),
+                    // v15<->v16 injects empty runtime groups.
+                    (15, 16) => (
+                        serde_json::json!({
+                            "version": 16,
+                            "runtime": { "conductor": {}, "materialization": {} }
+                        }),
+                        serde_json::json!({
+                            "version": 15,
+                            "runtime": { "materialization": {} }
+                        }),
+                    ),
+                    // v16<->v17 preserves/injects materialization group.
+                    (16, 17) => (
+                        serde_json::json!({
+                            "version": 17,
+                            "runtime": { "materialization": {} }
+                        }),
+                        serde_json::json!({
+                            "version": 16,
+                            "runtime": { "materialization": {} }
+                        }),
+                    ),
+                    // v17<->v18 injects an empty runtime group.
+                    (17, 18) => (
+                        serde_json::json!({ "version": 18, "runtime": {} }),
+                        serde_json::json!({ "version": 17, "runtime": {} }),
+                    ),
+                    _ => (
+                        serde_json::json!({ "version": next }),
+                        serde_json::json!({ "version": version }),
+                    ),
+                };
+
+            if up != expected_up {
+                unexpected.push(format!("v{version}->v{next} up: {up} (expected {expected_up})"));
+            }
+            if down != expected_down {
+                unexpected
+                    .push(format!("v{next}->v{version} down: {down} (expected {expected_down})"));
+            }
+        }
+        assert!(
+            unexpected.is_empty(),
+            "unexpected minimal-document migration shape changes (update known-exception list with evidence if intentional):\n{}",
+            unexpected.join("\n")
+        );
+    }
+
     /// v17<->v18 preserves empty runtime/paths group presence without injecting
     /// fields that were absent inside the group.
     #[test]
@@ -2999,6 +3108,42 @@ mod tests {
             v21_document_field_paths(),
             "the hand list and the V21 document contract must declare the same surface"
         );
+    }
+
+    /// `explicit_document()` materializes omitted top-level media/hierarchy/tools
+    /// groups as stated empty values, while an ordinary default document keeps
+    /// those groups missing so a normal save does not invent them.
+    #[test]
+    fn explicit_document_materializes_missing_top_level_groups_as_empty_and_save_keeps_them_missing()
+     {
+        let default_document = MediaPmDocument::default();
+        let explicit = explicit_document(&default_document, Path::new("/workspace"))
+            .expect("the explicit document is spellable");
+
+        assert_eq!(
+            explicit.media,
+            mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            "explicit document must materialize a missing media group as an empty stated map"
+        );
+        assert_eq!(
+            explicit.hierarchy,
+            mediapm_utils::Value::Raw::Stated(Vec::new()),
+            "explicit document must materialize a missing hierarchy group as an empty stated list"
+        );
+        assert_eq!(
+            explicit.tools,
+            mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+            "explicit document must materialize a missing tools group as an empty stated map"
+        );
+
+        let saved = serde_json::to_value(&default_document).expect("default document serializes");
+        let saved = saved.as_object().expect("document is an object");
+        for key in ["media", "hierarchy", "tools", "runtime"] {
+            assert!(
+                !saved.contains_key(key),
+                "ordinary save must keep omitted top-level group `{key}` missing: {saved:?}"
+            );
+        }
     }
 
     /// The explicit form writes every schema field except the documented

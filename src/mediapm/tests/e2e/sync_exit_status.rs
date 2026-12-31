@@ -130,8 +130,7 @@ fn document_naming(
             id: mediapm_utils::Value::Raw::Missing,
             media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
             variant: variant
-                .map(mediapm_utils::Value::Raw::Stated)
-                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+                .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
             variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
             rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
             format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),

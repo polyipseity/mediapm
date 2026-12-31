@@ -179,6 +179,60 @@ mod tests {
         })
     }
 
+    /// Builds a representative V3 document (flat tool list, pending queue).
+    fn v3_document() -> Value {
+        json!({
+            "version": 3,
+            "managed_files": { "/media/a.mkv": { "media_id": "a", "variant": "p", "hash": "blake3:a" } },
+            "managed_tools": [
+                {
+                    "tool_id": "ffmpeg",
+                    "version": "7.1",
+                    "canonical_version": "ffmpeg-v7.1",
+                    "content_map_hash": "blake3:abc",
+                    "deployed_at": 1000
+                }
+            ],
+            "workflow_states": {},
+            "pending_force_rerun": ["wf"]
+        })
+    }
+
+    /// Builds a representative V4 document (no pending queue).
+    fn v4_document() -> Value {
+        json!({
+            "version": 4,
+            "managed_files": { "/media/a.mkv": { "media_id": "a", "variant": "p", "hash": "blake3:a" } },
+            "managed_tools": [
+                {
+                    "tool_id": "ffmpeg",
+                    "version": "7.1",
+                    "canonical_version": "ffmpeg-v7.1",
+                    "content_map_hash": "blake3:abc",
+                    "deployed_at": 1000
+                }
+            ],
+            "workflow_states": {}
+        })
+    }
+
+    /// Builds a representative V5 document (no workflow map).
+    fn v5_document() -> Value {
+        json!({
+            "version": 5,
+            "managed_files": { "/media/a.mkv": { "media_id": "a", "variant": "p", "hash": "blake3:a" } },
+            "managed_tools": [
+                {
+                    "tool_id": "ffmpeg",
+                    "version": "7.1",
+                    "canonical_version": "ffmpeg-v7.1",
+                    "content_map_hash": "blake3:abc",
+                    "deployed_at": 1000
+                }
+            ]
+        })
+    }
+
     /// Every version the dispatch accepts must load through it and resolve to
     /// the unversioned runtime model. This is the ladder's readability
     /// contract: dropping any arm here would make an on-disk format
@@ -197,6 +251,18 @@ mod tests {
         assert_eq!(v2_state.managed_tools.len(), 1);
         assert_eq!(v2_state.managed_tools[0].tool_id, "ffmpeg");
         assert_eq!(v2_state.managed_tools[0].content_map_hash, "blake3:abc");
+
+        let v3_state = from_json_value(v3_document()).expect("V3 document must load");
+        assert_eq!(v3_state.managed_tools.len(), 1);
+        assert_eq!(v3_state.managed_tools[0].tool_id, "ffmpeg");
+
+        let v4_state = from_json_value(v4_document()).expect("V4 document must load");
+        assert_eq!(v4_state.managed_tools.len(), 1);
+        assert_eq!(v4_state.managed_tools[0].tool_id, "ffmpeg");
+
+        let v5_state = from_json_value(v5_document()).expect("V5 document must load");
+        assert_eq!(v5_state.managed_tools.len(), 1);
+        assert_eq!(v5_state.managed_tools[0].tool_id, "ffmpeg");
     }
 
     /// Every readable version must round-trip: load, then write back, then
@@ -204,7 +270,13 @@ mod tests {
     /// current (V5) format.
     #[test]
     fn dispatch_round_trips_every_supported_version_through_v5() {
-        for (label, document) in [("v1", v1_document()), ("v2", v2_document())] {
+        for (label, document) in [
+            ("v1", v1_document()),
+            ("v2", v2_document()),
+            ("v3", v3_document()),
+            ("v4", v4_document()),
+            ("v5", v5_document()),
+        ] {
             let loaded =
                 from_json_value(document).unwrap_or_else(|e| panic!("{label} must load: {e}"));
             let re_encoded = to_json_value(&loaded)
@@ -213,6 +285,10 @@ mod tests {
             assert!(
                 re_encoded.get("workflow_states").is_none(),
                 "{label} must not be written with the workflow map V5 deleted: {re_encoded}"
+            );
+            assert!(
+                re_encoded.get("pending_force_rerun").is_none(),
+                "{label} must not be written with the V3 pending queue: {re_encoded}"
             );
             let reloaded = from_json_value(re_encoded)
                 .unwrap_or_else(|e| panic!("{label} re-encoded document must load: {e}"));
@@ -225,6 +301,77 @@ mod tests {
                 "{label} managed_tools must survive the round trip"
             );
         }
+    }
+
+    /// Forward migration preserves field absence/presence per hop where the
+    /// shape changes. The ladder is one-way (no down migrations by design).
+    #[test]
+    fn forward_migrations_preserve_omission_and_explicit_presence() {
+        // v3 -> v4 drops `pending_force_rerun` by contract; absent stays absent.
+        let v3_absent_queue = json!({
+            "version": 3,
+            "managed_files": {},
+            "managed_tools": [],
+            "workflow_states": {}
+        });
+        let loaded = from_json_value(v3_absent_queue).expect("v3 without queue loads");
+        let encoded = to_json_value(&loaded).expect("encode");
+        assert!(
+            encoded.get("pending_force_rerun").is_none(),
+            "v3 absent pending_force_rerun must not be synthesized: {encoded}"
+        );
+
+        // v3 -> v4 drops an explicit queue (documented lossy drop, not injection).
+        let v3_explicit_queue = json!({
+            "version": 3,
+            "managed_files": {},
+            "managed_tools": [],
+            "workflow_states": {},
+            "pending_force_rerun": ["wf"]
+        });
+        let loaded = from_json_value(v3_explicit_queue).expect("v3 with queue loads");
+        let encoded = to_json_value(&loaded).expect("encode");
+        assert!(
+            encoded.get("pending_force_rerun").is_none(),
+            "v3 explicit pending_force_rerun is dropped by v4 contract: {encoded}"
+        );
+
+        // v4 -> v5 drops workflow_states by contract; absent stays absent.
+        let v4_absent_workflows = json!({
+            "version": 4,
+            "managed_files": {},
+            "managed_tools": []
+        });
+        let loaded =
+            from_json_value(v4_absent_workflows).expect("v4 without workflow_states loads");
+        let encoded = to_json_value(&loaded).expect("encode");
+        assert!(
+            encoded.get("workflow_states").is_none(),
+            "v4 absent workflow_states must not be synthesized: {encoded}"
+        );
+
+        // v4 -> v5 drops explicit workflow_states (documented lossy drop).
+        let v4_explicit_workflows = json!({
+            "version": 4,
+            "managed_files": {},
+            "managed_tools": [],
+            "workflow_states": { "m": { "variant_hashes": {}, "steps_completed": 0 } }
+        });
+        let loaded = from_json_value(v4_explicit_workflows).expect("v4 with workflow_states loads");
+        let encoded = to_json_value(&loaded).expect("encode");
+        assert!(
+            encoded.get("workflow_states").is_none(),
+            "v4 explicit workflow_states is dropped by v5 contract: {encoded}"
+        );
+
+        // v5 absent managed_files/managed_tools default at decode, but omitted
+        // fields must not cause injected unknowns; round-trip keeps canonical shape.
+        let v5_minimal = json!({ "version": 5 });
+        let loaded = from_json_value(v5_minimal).expect("v5 minimal loads");
+        let encoded = to_json_value(&loaded).expect("encode");
+        assert_eq!(encoded["version"], 5);
+        assert!(encoded.get("workflow_states").is_none());
+        assert!(encoded.get("pending_force_rerun").is_none());
     }
 
     /// An unsupported version marker must fail loudly rather than being parsed

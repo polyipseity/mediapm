@@ -1,10 +1,6 @@
 //! Focused tests for R38-R41 tool naming/pinning.
 
-#![expect(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "test assertions use infallible patterns for clarity"
-)]
+#![expect(clippy::expect_used, reason = "test assertions use infallible patterns for clarity")]
 
 use std::collections::BTreeMap;
 

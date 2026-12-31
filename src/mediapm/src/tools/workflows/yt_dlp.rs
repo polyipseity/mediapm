@@ -410,7 +410,6 @@ pub(crate) fn synthesize_yt_dlp_step(
             runtime: mediapm_utils::Value::Resolved::Explicit(Some(
                 mediapm_conductor::config::StepRuntime {
                     max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
-                    ..Default::default()
                 },
             )),
             depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),

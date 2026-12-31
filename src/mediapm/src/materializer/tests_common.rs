@@ -81,8 +81,7 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
         kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
         id: id
             .map(str::to_string)
-            .map(mediapm_utils::Value::Raw::Stated)
-            .unwrap_or(mediapm_utils::Value::Raw::Missing),
+            .map_or(mediapm_utils::Value::Raw::Missing, mediapm_utils::Value::Raw::Stated),
         media_id: mediapm_utils::Value::Raw::Stated("src1".to_string()),
         variant: mediapm_utils::Value::Raw::Stated("default".into()),
         variants: mediapm_utils::Value::Raw::Stated(vec![]),
@@ -425,28 +424,25 @@ pub(super) fn folder_without_variants_document() -> MediaPmDocument {
 pub(super) fn folder_with_blocked_and_good_variants_document(good_hash: &str) -> MediaPmDocument {
     let mut document = folder_only_document(good_hash);
     for source in document.media_map_mut().values_mut() {
-        let hashes = match source.variant_hashes.as_stated_mut() {
-            Some(h) => h,
-            None => {
-                source.variant_hashes = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
-                source.variant_hashes.as_stated_mut().expect("just set")
-            }
+        let hashes = if let Some(h) = source.variant_hashes.as_stated_mut() {
+            h
+        } else {
+            source.variant_hashes = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+            source.variant_hashes.as_stated_mut().expect("just set")
         };
         hashes.insert(BLOCKED_VARIANT.to_string(), good_hash.to_string());
-        let steps = match source.steps.as_stated_mut() {
-            Some(s) => s,
-            None => {
-                source.steps = mediapm_utils::Value::Raw::Stated(Vec::new());
-                source.steps.as_stated_mut().expect("just set")
-            }
+        let steps = if let Some(s) = source.steps.as_stated_mut() {
+            s
+        } else {
+            source.steps = mediapm_utils::Value::Raw::Stated(Vec::new());
+            source.steps.as_stated_mut().expect("just set")
         };
         for step in steps {
-            let outputs = match step.output_variants.as_stated_mut() {
-                Some(o) => o,
-                None => {
-                    step.output_variants = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
-                    step.output_variants.as_stated_mut().expect("just set")
-                }
+            let outputs = if let Some(o) = step.output_variants.as_stated_mut() {
+                o
+            } else {
+                step.output_variants = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+                step.output_variants.as_stated_mut().expect("just set")
             };
             outputs.insert(
                 BLOCKED_VARIANT.to_string(),

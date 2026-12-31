@@ -248,7 +248,7 @@ impl Default for RuntimePathsConfig {
     }
 }
 
-/// Resolved auth configuration (`runtime.mediapm.auth` in v18).
+/// Resolved auth configuration (`runtime.mediapm.auth` in v21).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -309,7 +309,7 @@ impl Default for RuntimeMediapmConfig {
     }
 }
 
-/// Resolved runtime config for mediapm (v18 model).
+/// Resolved runtime config for mediapm (v21 model).
 #[derive(Debug, Clone, Default)]
 pub struct MediaRuntimeStorage {
     pub paths: RuntimePathsConfig,
@@ -505,7 +505,7 @@ impl ToolRequirement {
     /// Effective recheck (default: always).
     #[must_use]
     pub fn recheck_seconds_value(&self) -> ToolRecheck {
-        self.recheck_seconds.clone().resolve(ToolRecheck::default).into_value()
+        self.recheck_seconds.resolve(ToolRecheck::default).into_value()
     }
     /// Effective max input slots (default: 64).
     #[must_use]
@@ -520,7 +520,7 @@ impl ToolRequirement {
     /// Effective payload staging (default: inherit).
     #[must_use]
     pub fn payload_staging_value(&self) -> ConfigPayloadStaging {
-        self.payload_staging.clone().resolve(defaults::default_config_payload_staging).into_value()
+        self.payload_staging.resolve(defaults::default_config_payload_staging).into_value()
     }
     /// Effective runtime override (default: empty).
     #[must_use]
@@ -817,5 +817,129 @@ mod tests {
                 std::time::Duration::from_secs(123),
             )
         );
+    }
+
+    /// Absent tool-runtime overrides stay missing and serialize as an empty
+    /// object; a stated `null` max-concurrent-calls means explicit unlimited and
+    /// is distinct from an absent field.
+    #[test]
+    fn tool_runtime_override_wire_shape_omits_absent_and_preserves_explicit_null() {
+        let absent = ToolRuntimeOverride::default();
+        assert!(absent.is_empty());
+        assert_eq!(serde_json::to_value(&absent).expect("serialize"), serde_json::json!({}));
+
+        let decoded: ToolRuntimeOverride =
+            serde_json::from_value(serde_json::json!({})).expect("decode");
+        assert!(decoded.pure.is_missing());
+        assert!(decoded.inherited_env_vars.is_missing());
+        assert!(decoded.max_concurrent_calls.is_missing());
+        assert!(decoded.max_retries.is_missing());
+        assert!(decoded.is_empty());
+
+        let explicit_null: ToolRuntimeOverride =
+            serde_json::from_value(serde_json::json!({ "max_concurrent_calls": null }))
+                .expect("decode");
+        assert_eq!(
+            explicit_null.max_concurrent_calls,
+            mediapm_utils::Value::Raw::Stated(None),
+            "null means explicit unlimited"
+        );
+        assert!(
+            explicit_null.max_retries.is_missing(),
+            "an absent max_retries must remain missing when another field is explicit"
+        );
+        assert_eq!(
+            serde_json::to_value(&explicit_null).expect("serialize"),
+            serde_json::json!({ "max_concurrent_calls": null })
+        );
+    }
+
+    /// Explicit tool-runtime override values remain stated after round-trip, even
+    /// when they equal the effective defaults.
+    #[test]
+    fn tool_runtime_override_explicit_values_stay_stated_after_round_trip() {
+        let source = serde_json::json!({
+            "pure": false,
+            "inherited_env_vars": [],
+            "max_concurrent_calls": null,
+            "max_retries": 0
+        });
+        let decoded: ToolRuntimeOverride = serde_json::from_value(source.clone()).expect("decode");
+        assert_eq!(decoded.pure, mediapm_utils::Value::Raw::Stated(false));
+        assert_eq!(
+            decoded.inherited_env_vars,
+            mediapm_utils::Value::Raw::Stated(Vec::<String>::new())
+        );
+        assert_eq!(decoded.max_concurrent_calls, mediapm_utils::Value::Raw::Stated(None));
+        assert_eq!(decoded.max_retries, mediapm_utils::Value::Raw::Stated(0));
+        assert_eq!(serde_json::to_value(&decoded).expect("serialize"), source);
+    }
+
+    /// Absent tool-requirement fields stay missing and serialize as an empty
+    /// object.
+    #[test]
+    fn tool_requirement_omits_absent_fields_on_serialize() {
+        let requirement = ToolRequirement::default();
+        assert_eq!(serde_json::to_value(&requirement).expect("serialize"), serde_json::json!({}));
+
+        let decoded: ToolRequirement =
+            serde_json::from_value(serde_json::json!({})).expect("decode");
+        assert!(decoded.version_spec.is_missing());
+        assert!(decoded.dependencies.is_missing());
+        assert!(decoded.recheck_seconds.is_missing());
+        assert!(decoded.max_input_slots.is_missing());
+        assert!(decoded.max_output_slots.is_missing());
+        assert!(decoded.payload_staging.is_missing());
+        assert!(decoded.runtime.is_missing());
+    }
+
+    /// Explicit tool-requirement values remain stated after round-trip, even
+    /// when they equal the resolved defaults.
+    #[test]
+    fn tool_requirement_explicit_default_valued_fields_stay_stated_after_round_trip() {
+        let requirement = ToolRequirement {
+            version_spec: mediapm_utils::Value::Raw::Stated(
+                super::defaults::default_tool_version_spec(),
+            ),
+            dependencies: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::new()),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::default()),
+            max_input_slots: mediapm_utils::Value::Raw::Stated(
+                super::defaults::default_ffmpeg_max_input_slots(),
+            ),
+            max_output_slots: mediapm_utils::Value::Raw::Stated(
+                super::defaults::default_ffmpeg_max_output_slots(),
+            ),
+            payload_staging: mediapm_utils::Value::Raw::Stated(
+                super::defaults::default_config_payload_staging(),
+            ),
+            runtime: mediapm_utils::Value::Raw::Stated(ToolRuntimeOverride::default()),
+        };
+
+        let encoded = serde_json::to_value(&requirement).expect("serialize");
+        let object = encoded.as_object().expect("tool requirement serializes as object");
+        for key in [
+            "version_spec",
+            "dependencies",
+            "recheck_seconds",
+            "max_input_slots",
+            "max_output_slots",
+            "payload_staging",
+            "runtime",
+        ] {
+            assert!(
+                object.contains_key(key),
+                "explicit field `{key}` must be serialized: {encoded}"
+            );
+        }
+
+        let decoded: ToolRequirement = serde_json::from_value(encoded.clone()).expect("decode");
+        assert!(decoded.version_spec.is_stated());
+        assert!(decoded.dependencies.is_stated());
+        assert!(decoded.recheck_seconds.is_stated());
+        assert!(decoded.max_input_slots.is_stated());
+        assert!(decoded.max_output_slots.is_stated());
+        assert!(decoded.payload_staging.is_stated());
+        assert!(decoded.runtime.is_stated());
+        assert_eq!(serde_json::to_value(&decoded).expect("re-serialize"), encoded);
     }
 }

@@ -243,11 +243,35 @@ impl<T> Resolved<T> {
         }
     }
 
-    /// Returns the mutable effective value regardless of origin.
+    /// Returns the mutable effective value, promoting a default to explicit.
+    ///
+    /// Mutable access means the value is no longer an untouched default, so a
+    /// `Default` is promoted to `Explicit` before the mutable reference is
+    /// returned. Reads ([`Self::value`], [`Self::is_default`]) are unchanged.
     #[must_use]
     pub fn value_mut(&mut self) -> &mut T {
+        if matches!(self, Self::Default(_)) {
+            // Promote in place. Moving the inner `T` out requires reading
+            // `self` before writing the promoted variant back; the read and
+            // write are paired and the moved-out `T` is stored in the new
+            // variant, so it is not dropped twice.
+            //
+            // SAFETY: `self` is a valid, aligned, initialized `Resolved<T>`.
+            // The old value is read once, its `T` is moved into the new
+            // `Explicit` variant, and that variant is written back before this
+            // function returns or panics.
+            unsafe {
+                let ptr: *mut Self = self;
+                let old = std::ptr::read(ptr);
+                let value = match old {
+                    Self::Default(v) | Self::Explicit(v) => v,
+                };
+                std::ptr::write(ptr, Self::Explicit(value));
+            }
+        }
         match self {
-            Self::Default(value) | Self::Explicit(value) => value,
+            Self::Explicit(value) => value,
+            Self::Default(_) => unreachable!("default was promoted to explicit"),
         }
     }
 
@@ -524,6 +548,30 @@ mod tests {
             )
             .expect("non-empty stated value");
         assert_eq!(resolved_stated, Resolved::Explicit("x".to_owned()));
+    }
+
+    #[test]
+    fn value_mut_promotes_default_to_explicit() {
+        let mut resolved: Resolved<Vec<u32>> = Raw::Missing.resolve(Vec::new);
+        assert!(resolved.is_default());
+
+        resolved.value_mut().push(1);
+
+        assert!(resolved.is_explicit());
+        assert_eq!(resolved.value(), &vec![1]);
+    }
+
+    #[test]
+    fn value_mut_keeps_explicit_and_promoted_default_becomes_stated() {
+        let mut explicit: Resolved<u32> = Resolved::Explicit(1);
+        *explicit.value_mut() = 2;
+        assert!(explicit.is_explicit());
+        assert_eq!(explicit.into_raw(), Raw::Stated(2));
+
+        let mut defaulted: Resolved<u32> = Raw::Missing.resolve(|| 1);
+        *defaulted.value_mut() = 2;
+        assert!(defaulted.is_explicit());
+        assert_eq!(defaulted.into_raw(), Raw::Stated(2));
     }
 
     #[test]

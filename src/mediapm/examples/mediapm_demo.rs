@@ -883,6 +883,7 @@ async fn run_tools_update_precheck(
 ///
 /// Each service-using phase opens a fresh `MediaPmService` and shuts it down
 /// before the next phase, matching independent `mediapm sync` invocations.
+#[allow(clippy::too_many_lines)]
 async fn generate_demo_outputs(
     run_sync: bool,
     roots: &ExampleRoots,
@@ -1132,7 +1133,7 @@ async fn generate_demo_outputs(
     }
     write_json_file(&root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
 
-    Ok(DemoRunPaths { output_root: root.to_path_buf() })
+    Ok(DemoRunPaths { output_root: root.clone() })
 }
 
 /// The opening block: identity and where this run puts its artifacts.

@@ -1240,9 +1240,6 @@ fn generated_document_states_only_overridden_policies() {
         "sd".to_string(),
         ToolSpec { runtime: mediapm_utils::Value::Resolved::Explicit(sd_runtime), ..sd_spec },
     );
-    // T2: top-level fields keep origin; mutating a Default wrapper leaves it
-    // omitted by minimal encoding. Mark tools as explicitly present.
-    document.tools = document.tools.clone().materialized();
 
     let encoded = mediapm_conductor::encode_document(document)
         .expect("tool specs must encode as a generated conductor document");

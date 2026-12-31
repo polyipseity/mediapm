@@ -5,9 +5,9 @@
 # into the current version's module.  Version-local contracts and migration
 # edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`, `v5.ncl`,
 # `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, `v11.ncl`, `v12.ncl`,
-# `v13.ncl`, `v14.ncl`, `v15.ncl`, `v16.ncl`, `v17.ncl`, `v18.ncl`, and
-# `v20.ncl` (each version file owns the migration into that version; this
-# module only dispatches).
+# `v13.ncl`, `v14.ncl`, `v15.ncl`, `v16.ncl`, `v17.ncl`, `v18.ncl`, `v19.ncl`,
+# `v20.ncl`, and `v21.ncl` (each version file owns the migration into that
+# version; this module only dispatches).
 #
 # STRICT VERSION SEPARATION: this is the only cross-version file.  It holds
 # only the registry (version guards, `current_version`, `supported_versions`,
@@ -54,7 +54,7 @@ let DocumentEnvelopeContract = {
 in
 
 # ||| Numeric predicate accepting exactly the currently supported document
-# versions (1 through 20).  Built with `std.contract.from_predicate` so it can
+# versions (1 through 21).  Built with `std.contract.from_predicate` so it can
 # be applied with `|` (a plain function used as a contract would receive the
 # contract label instead of the value).
 let SupportedVersion_pred =

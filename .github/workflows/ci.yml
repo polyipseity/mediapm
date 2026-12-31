@@ -60,20 +60,10 @@ jobs:
           resolution-strategy: "lowest"
           version: "0.12.17"
 
+      # .python-versions is the desired-Python input; no version is hardcoded in ci.yml.
       - name: Install Python
         shell: bash
-        run: |
-          uv python install 3.10 --default
-          uv python dir --bin >> "$GITHUB_PATH"
-
-      - name: Verify Python
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            python --version
-          else
-            python3 --version
-          fi
+        run: uv python install --default
 
       # Cheap checks run before tests and builds so formatting or lint failures
       # stop early.

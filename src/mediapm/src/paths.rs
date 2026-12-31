@@ -17,7 +17,7 @@ pub enum MediapmSchemasDirOverride {
     Path(PathBuf),
 }
 
-/// Path-override parameters resolved from `mediapm.ncl` runtime storage (v18).
+/// Path-override parameters resolved from `mediapm.ncl` runtime storage (v21).
 #[derive(Debug, Default, Clone)]
 pub struct MediaPmPathOverrides {
     pub mediapm_dir: Option<PathBuf>,

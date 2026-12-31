@@ -87,7 +87,7 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     );
 
     // First run: fresh conductor lifecycle.
-    let (first_options, _first_terminal) = run_options_with_progress();
+    let (first_options, first_terminal) = run_options_with_progress();
     println!("{}", format_rule("first run"));
     let first_conductor = Conductor::new(
         RuntimeStoragePaths::new(root),
@@ -109,10 +109,10 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
         )
     );
     first_conductor.shutdown().await?;
-    drop(_first_terminal);
+    drop(first_terminal);
 
     // Second run: fresh conductor lifecycle, same workspace root.
-    let (second_options, _second_terminal) = run_options_with_progress();
+    let (second_options, second_terminal) = run_options_with_progress();
     println!("{}", format_rule("second run"));
     let second_conductor = Conductor::new(
         RuntimeStoragePaths::new(root),
@@ -134,7 +134,7 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
         )
     );
     second_conductor.shutdown().await?;
-    drop(_second_terminal);
+    drop(second_terminal);
 
     // The demo's contract is that a second run against an unchanged workspace
     // is fully cached. Instance keys are content-derived (the wall-clock term

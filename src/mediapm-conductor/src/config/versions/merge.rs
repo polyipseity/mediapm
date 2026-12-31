@@ -90,38 +90,54 @@ pub(super) fn load_source(source: &ConfigSource) -> Result<SourceDocument, Condu
 ///
 /// Only fills fields that are currently `None` — an explicit value in the
 /// outgoing document always wins (explicit beats implicit).
+///
+/// Mutable access is taken only when a matching entry is actually updated, so
+/// an untouched default `external_data`/`workflows` container keeps its origin.
 pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &NickelEnvelopeLatest) {
     if let Some(old_external_data) = old.external_data.as_stated() {
-        let outgoing_external_data = outgoing.external_data.value_mut();
         for (hash, old_entry) in old_external_data {
-            if let Some(entry) = outgoing_external_data.get_mut(hash) {
-                if entry.description.value().is_none() {
-                    if let Some(old_desc) = old_entry.description.as_stated().cloned() {
-                        entry.description =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                    }
-                }
+            let Some(old_desc) = old_entry.description.as_stated().cloned() else {
+                continue;
+            };
+            let needs_copy = outgoing
+                .external_data
+                .value()
+                .get(hash)
+                .is_some_and(|entry| entry.description.value().is_none());
+            if needs_copy && let Some(entry) = outgoing.external_data.value_mut().get_mut(hash) {
+                entry.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
             }
         }
     }
     if let Some(old_workflows) = old.workflows.as_stated() {
-        let outgoing_workflows = outgoing.workflows.value_mut();
         for old_workflow in old_workflows {
-            if let Some(new_workflow) =
-                outgoing_workflows.iter_mut().find(|w| w.name == old_workflow.name)
-            {
-                if new_workflow.display_name.value().is_none() {
-                    if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
-                        new_workflow.display_name =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_name));
-                    }
-                }
-                if new_workflow.description.value().is_none() {
-                    if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
-                        new_workflow.description =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                    }
-                }
+            let has_old_name = old_workflow.display_name.as_stated().is_some();
+            let has_old_desc = old_workflow.description.as_stated().is_some();
+            if !has_old_name && !has_old_desc {
+                continue;
+            }
+            let update = {
+                let outgoing_workflows = outgoing.workflows.value();
+                let Some(idx) = outgoing_workflows
+                    .iter()
+                    .position(|workflow| workflow.name == old_workflow.name)
+                else {
+                    continue;
+                };
+                let workflow = &outgoing_workflows[idx];
+                let set_name = workflow.display_name.value().is_none() && has_old_name;
+                let set_desc = workflow.description.value().is_none() && has_old_desc;
+                (set_name || set_desc).then_some((idx, set_name, set_desc))
+            };
+            let Some((idx, set_name, set_desc)) = update else {
+                continue;
+            };
+            let workflow = &mut outgoing.workflows.value_mut()[idx];
+            if set_name && let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
+                workflow.display_name = mediapm_utils::Value::Resolved::Explicit(Some(old_name));
+            }
+            if set_desc && let Some(old_desc) = old_workflow.description.as_stated().cloned() {
+                workflow.description = mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
             }
         }
     }
@@ -777,6 +793,7 @@ impl MergeState {
     }
 
     /// Applies boundary defaults once and returns the merged live document.
+    #[allow(clippy::too_many_lines)]
     fn finish(mut self) -> Result<NickelDocument, ConductorError> {
         // Workflows are the one merged collection that is a sequence, so the
         // order sources were folded in would otherwise decide their order in
@@ -1400,11 +1417,11 @@ mod tests {
         // Merged entry carries no human fields (rule 1: never merged).
         assert_eq!(
             result.workflows.value()[0].display_name,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             result.workflows.value()[0].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
     }
 
@@ -1440,11 +1457,11 @@ mod tests {
         // Implicit `save` defaults to Saved (definite final document).
         assert_eq!(
             result.external_data.value().get(&hash_a).unwrap().save_mode,
-            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+            mediapm_utils::value::Resolved::Default(crate::state::OutputSaveMode::Saved)
         );
         assert_eq!(
             result.external_data.value().get(&hash_b).unwrap().save_mode,
-            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+            mediapm_utils::value::Resolved::Default(crate::state::OutputSaveMode::Saved)
         );
     }
 
@@ -1538,7 +1555,7 @@ mod tests {
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
         assert_eq!(
             result.external_data.value().get(&hash).unwrap().description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
     }
 
@@ -1842,15 +1859,15 @@ mod tests {
         // Merge clears human-readable slots; this is the state preserve_readable_fields sees.
         assert_eq!(
             outgoing.workflows.value()[0].display_name,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             outgoing.workflows.value()[0].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
         assert_eq!(
             outgoing.external_data.value()[&kept_hash].description,
-            mediapm_utils::value::Resolved::Explicit(None)
+            mediapm_utils::value::Resolved::Default(None)
         );
 
         preserve_readable_fields(&mut outgoing, &old);

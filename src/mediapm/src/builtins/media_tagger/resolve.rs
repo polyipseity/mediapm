@@ -2326,6 +2326,7 @@ mod tests {
     /// Each case pins the highest-contributing identifier source and expects the
     /// ladder to resolve the same full recording/release/release_group triple.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn ladder_is_table_driven_over_fake_fetch() {
         struct Case {
             name: &'static str,

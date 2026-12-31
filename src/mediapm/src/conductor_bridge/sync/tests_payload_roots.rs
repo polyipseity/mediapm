@@ -36,8 +36,6 @@ fn document_with_tool(key: &str, staging: ConfigPayloadStaging) -> NickelDocumen
             ..Default::default()
         },
     );
-    // T2: top-level fields keep origin; promote so encoding preserves content.
-    document.tools = document.tools.clone().materialized();
     document
 }
 

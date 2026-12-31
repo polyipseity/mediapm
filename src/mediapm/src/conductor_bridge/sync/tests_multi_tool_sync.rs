@@ -820,6 +820,7 @@ async fn recheck_always_from_config_resolves_despite_a_matching_record() {
 /// The record and document make the arms discriminate: if the arm's `always`
 /// were dropped for a reuse-permitting policy, the pass would reuse the record
 /// and report no resolve evidence.
+#[allow(clippy::too_many_lines)]
 async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     recheck_seconds: ToolRecheck,
     override_recheck: Option<ToolRecheck>,

@@ -2323,13 +2323,16 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
 #[cfg(test)]
 fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> ExampleResult<()> {
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
-    let workflow = machine
-        .workflows
-        .iter()
-        .find(|workflow| workflow.name == workflow_id)
-        .ok_or_else(|| format!("generated document is missing workflow '{workflow_id}'"))?;
+    let workflow =
+        machine
+            .workflows
+            .value()
+            .iter()
+            .find(|workflow| workflow.name == workflow_id)
+            .ok_or_else(|| format!("generated document is missing workflow '{workflow_id}'"))?;
     let step = workflow
         .steps
+        .value()
         .iter()
         .find(|step| media_tool_id_from_conductor_tool_id(&step.tool) == Some("media-tagger"))
         .ok_or_else(|| format!("generated workflow '{workflow_id}' has no media-tagger step"))?;
@@ -6228,13 +6231,10 @@ mod tests {
     #[test]
     fn drifted_folder_name_warns_instead_of_failing() {
         let resolved = super::DemoResolvedMetadata {
-            title: mediapm_utils::Value::Raw::Stated(
-                "Never Gonna Give You Up (Remastered)".to_string(),
-            ),
+            title: "Never Gonna Give You Up (Remastered)".to_string(),
             artist: super::DEMO_METADATA_ARTIST.to_string(),
-            provider_title: mediapm_utils::Value::Raw::Stated(
-                "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)".to_string(),
-            ),
+            provider_title: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
+                .to_string(),
             video_id: super::ONLINE_DEMO_YT_DLP_VIDEO_ID.to_string(),
             media_id: super::DEMO_MEDIA_ID.to_string(),
             video_ext: "mkv".to_string(),
@@ -6291,6 +6291,8 @@ mod tests {
             .expect("the demo configures its own media id");
         let step = source
             .steps
+            .as_stated()
+            .expect("steps")
             .iter()
             .find(|step| step.tool == super::MediaStepTool::MediaTagger)
             .expect("the demo configures a media-tagger step");
@@ -6303,16 +6305,16 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    step.options.get(name),
+                    step.options.as_stated().and_then(|m| m.get(name)),
                     Some(super::TransformInputValue::String(value)) if value == "false"
                 ),
                 "{name} must be an explicit false in the offline route: {:?}",
-                step.options.get(name),
+                step.options.as_stated().and_then(|m| m.get(name)),
             );
         }
         assert!(
             matches!(
-                step.options.get("musicbrainz_endpoint"),
+                step.options.as_stated().and_then(|m| m.get("musicbrainz_endpoint")),
                 Some(super::TransformInputValue::String(value)) if value == "http://127.0.0.1:1"
             ),
             "the offline route must pin the mocked MusicBrainz endpoint",
@@ -6341,27 +6343,31 @@ mod tests {
             super::load_mediapm_document(&offline.output_root_path().join("mediapm.ncl"))?;
         let offline_step = offline_doc
             .media
+            .as_stated()
+            .expect("media")
             .get(super::DEMO_MEDIA_ID)
             .expect("the demo configures its own media id")
             .steps
+            .as_stated()
+            .expect("steps")
             .iter()
             .find(|step| step.tool == super::MediaStepTool::MediaTagger)
             .expect("the demo configures a media-tagger step");
         assert!(
             matches!(
-                offline_step.options.get("write_images"),
+                offline_step.options.as_stated().and_then(|m| m.get("write_images")),
                 Some(super::TransformInputValue::String(value)) if value == "none"
             ),
             "offline/mock route must pin write_images=\"none\" (metadata-only demo; no mock CAA): {:?}",
-            offline_step.options.get("write_images")
+            offline_step.options.as_stated().and_then(|m| m.get("write_images"))
         );
         assert!(
             matches!(
-                offline_step.options.get("save_images_to_tags"),
+                offline_step.options.as_stated().and_then(|m| m.get("save_images_to_tags")),
                 Some(super::TransformInputValue::String(value)) if value == "false"
             ),
             "offline/mock route must force save_images_to_tags=\"false\" so the hermetic path does not fetch real CAA: {:?}",
-            offline_step.options.get("save_images_to_tags")
+            offline_step.options.as_stated().and_then(|m| m.get("save_images_to_tags"))
         );
 
         let online = mediapm::example_isolation::IsolatedExampleRoots::with_cache();
@@ -6370,24 +6376,28 @@ mod tests {
             super::load_mediapm_document(&online.output_root_path().join("mediapm.ncl"))?;
         let online_step = online_doc
             .media
+            .as_stated()
+            .expect("media")
             .get(super::DEMO_MEDIA_ID)
             .expect("the demo configures its own media id")
             .steps
+            .as_stated()
+            .expect("steps")
             .iter()
             .find(|step| step.tool == super::MediaStepTool::MediaTagger)
             .expect("the demo configures a media-tagger step");
         assert!(
             matches!(
-                online_step.options.get("write_images"),
+                online_step.options.as_stated().and_then(|m| m.get("write_images")),
                 Some(super::TransformInputValue::String(value)) if value == "none"
             ),
             "online/default route must also pin write_images=\"none\" (metadata-only demo contract): {:?}",
-            online_step.options.get("write_images")
+            online_step.options.as_stated().and_then(|m| m.get("write_images"))
         );
         assert!(
-            !online_step.options.contains_key("save_images_to_tags"),
+            !online_step.options.as_stated().is_some_and(|m| m.contains_key("save_images_to_tags")),
             "online/default route must not force save_images_to_tags=false; it should inherit the tagger default: {:?}",
-            online_step.options.get("save_images_to_tags")
+            online_step.options.as_stated().and_then(|m| m.get("save_images_to_tags"))
         );
         Ok(())
     }
@@ -6432,7 +6442,15 @@ mod tests {
         super::configure_document_for_online_demo(workspace_root, None)?;
 
         let document = super::load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-        let envs = &document.runtime.conductor.environment.platform_inherited_env_vars;
+        let envs = &document
+            .runtime
+            .as_stated()
+            .expect("runtime")
+            .conductor
+            .as_stated()
+            .expect("conductor")
+            .environment
+            .platform_inherited_env_vars;
         let stub_env_names =
             mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {
@@ -6497,8 +6515,11 @@ mod tests {
             .media_map()
             .get(super::DEMO_MEDIA_ID)
             .expect("the demo configures its own media id");
-        let super::MediaMetadataValue::Fallback(candidates) =
-            source.metadata.get("title").expect("the demo configures a title")
+        let super::MediaMetadataValue::Fallback(candidates) = source
+            .metadata
+            .as_stated()
+            .and_then(|m| m.get("title"))
+            .expect("the demo configures a title")
         else {
             panic!("the demo's title must be a fallback chain");
         };
@@ -6822,12 +6843,10 @@ mod tests {
                         },
                     }),
                 }),
-                acoustid: mediapm_utils::value::Raw::Stated(
-                    mediapm::auth::store::AcoustIdCredential {
-                        api_key: "demo-acoustid-key".to_owned(),
-                        user_api_key: "demo-acoustid-user-key".to_owned(),
-                    },
-                ),
+                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
+                    api_key: "demo-acoustid-key".to_owned(),
+                    user_api_key: "demo-acoustid-user-key".to_owned(),
+                }),
                 github: None,
             },
             cache: mediapm::auth::store::AuthCache {
@@ -6873,12 +6892,10 @@ mod tests {
         let auth = mediapm::auth::store::AuthFile {
             services: mediapm::auth::store::AuthServices {
                 musicbrainz: None,
-                acoustid: mediapm_utils::value::Raw::Stated(
-                    mediapm::auth::store::AcoustIdCredential {
-                        api_key: "demo-acoustid-key".to_owned(),
-                        user_api_key: "demo-acoustid-user-key".to_owned(),
-                    },
-                ),
+                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
+                    api_key: "demo-acoustid-key".to_owned(),
+                    user_api_key: "demo-acoustid-user-key".to_owned(),
+                }),
                 github: None,
             },
             cache: mediapm::auth::store::AuthCache::default(),
@@ -7147,10 +7164,16 @@ mod tests {
         assert_no_legacy_demo_keys(&document_json);
         let declared = document
             .media
-            .values()
-            .flat_map(|source| source.steps.value().iter())
+            .as_stated()
+            .into_iter()
+            .flat_map(|media| media.values())
+            .flat_map(|source| source.steps.as_stated().into_iter().flatten())
             .filter(|step| step.tool == mediapm::MediaStepTool::Ffmpeg)
-            .filter_map(|step| step.output_variants.get(super::DEMO_DEFAULT_SAVE_POLICY_VARIANT))
+            .filter_map(|step| {
+                step.output_variants
+                    .as_stated()
+                    .and_then(|variants| variants.get(super::DEMO_DEFAULT_SAVE_POLICY_VARIANT))
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             declared.len(),
@@ -7161,7 +7184,8 @@ mod tests {
         assert!(
             matches!(
                 declared[0],
-                mediapm::OutputVariantValue::Generic(config) if config.extension == "mp4"
+                mediapm::OutputVariantValue::Generic(config)
+                    if config.extension.as_stated().map(String::as_str) == Some("mp4")
             ),
             "the '{}' output must be the ffmpeg step's mp4 transcode",
             super::DEMO_DEFAULT_SAVE_POLICY_VARIANT
@@ -7215,7 +7239,7 @@ mod tests {
                 tools.insert(
                     logical_id.to_string(),
                     ToolSpec {
-                        version: None,
+                        version: mediapm_utils::Value::Resolved::Default(None),
                         name: logical_id.to_string(),
                         kind: ToolKindSpec::Builtin { builtin_id: "media-tagger@v1".to_string() },
                         ..ToolSpec::default()
@@ -7226,28 +7250,31 @@ mod tests {
             tools.insert(
                 format!("{logical_id}@blake3:{logical_id}-payload"),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Default(None),
                     name: logical_id.to_string(),
                     kind: ToolKindSpec::Executable {
                         command: vec![logical_id.to_string()],
                         env_vars: BTreeMap::new(),
                         success_codes: vec![0],
                     },
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
+                    runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                             "./".to_string(),
                             format!("blake3:{logical_id}-payload"),
-                        )]),
+                        )])),
                         payload_staging: mediapm_utils::Value::Resolved::Explicit(
                             ConfigPayloadStaging::Copy,
                         ),
                         ..ToolRuntime::default()
-                    },
+                    }),
                     ..ToolSpec::default()
                 },
             );
         }
-        NickelDocument { tools, ..NickelDocument::default() }
+        NickelDocument {
+            tools: mediapm_utils::Value::Resolved::Explicit(tools),
+            ..NickelDocument::default()
+        }
     }
 
     /// The demo's binary resolver answers for the five executables and skips the

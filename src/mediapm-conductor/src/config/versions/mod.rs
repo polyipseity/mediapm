@@ -1754,6 +1754,78 @@ mod tests {
         );
     }
 
+    /// Every adjacent hop preserves a minimal document's omission in both
+    /// directions: no fields are injected when the source states only `version`.
+    ///
+    /// Known non-preserving cases are pinned explicitly as evidence.
+    #[test]
+    fn adjacent_hop_migrations_preserve_minimal_document_omission() {
+        let mut unexpected: Vec<String> = Vec::new();
+        for version in 1u32..=16 {
+            let next = version + 1;
+            let up: serde_json::Value =
+                crate::config::nickel_io::migrate_document_source_to_version(
+                    &format!("{{ version = {version} }}"),
+                    next,
+                    "configuration document",
+                )
+                .unwrap_or_else(|e| panic!("v{version} -> v{next} minimal doc must migrate: {e}"));
+            let down: serde_json::Value =
+                crate::config::nickel_io::migrate_document_source_to_version(
+                    &format!("{{ version = {next} }}"),
+                    version,
+                    "configuration document",
+                )
+                .unwrap_or_else(|e| panic!("v{next} -> v{version} minimal doc must migrate: {e}"));
+
+            let (expected_up, expected_down): (serde_json::Value, serde_json::Value) =
+                match (version, next) {
+                    // v1<->v2 normalizes to an explicit minimal structure.
+                    (1, 2) => (
+                        serde_json::json!({
+                            "version": 2.0,
+                            "external_data": {},
+                            "runtime": {},
+                            "tools": {},
+                            "workflows": []
+                        }),
+                        serde_json::json!({
+                            "version": 1.0,
+                            "external_data": {},
+                            "impure_timestamps": {},
+                            "runtime": {},
+                            "state_pointer": null,
+                            "tool_configs": {},
+                            "tools": {},
+                            "workflows": {}
+                        }),
+                    ),
+                    // v2<->v3 retains an empty tools map for a minimal document.
+                    (2, 3) => (
+                        serde_json::json!({ "version": 3.0, "tools": {} }),
+                        serde_json::json!({ "version": 2.0, "tools": {} }),
+                    ),
+                    _ => (
+                        serde_json::json!({ "version": f64::from(next) }),
+                        serde_json::json!({ "version": f64::from(version) }),
+                    ),
+                };
+
+            if up != expected_up {
+                unexpected.push(format!("v{version}->v{next} up: {up} (expected {expected_up})"));
+            }
+            if down != expected_down {
+                unexpected
+                    .push(format!("v{next}->v{version} down: {down} (expected {expected_down})"));
+            }
+        }
+        assert!(
+            unexpected.is_empty(),
+            "unexpected minimal-document migration shape changes (update known-exception list with evidence if intentional):\n{}",
+            unexpected.join("\n")
+        );
+    }
+
     /// v9 → v10 rewrites the ambiguous last-dot step-output references in the
     /// template-parsed fields only: tool command argv, tool `default_inputs`,
     /// and workflow step `inputs`. The selector is split off before the last

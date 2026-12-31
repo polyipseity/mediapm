@@ -628,6 +628,7 @@ async fn regression_a_post_resolve_skip_reads_the_newest_deployment() {
 /// its content map is the document's. Reading the recorded row proves the second
 /// arm, not the first, finished it.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_post_resolve_skip_parks_its_resolve_row_with_the_skipped_suffix() {
     use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 

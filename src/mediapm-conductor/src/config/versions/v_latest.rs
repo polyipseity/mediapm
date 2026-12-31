@@ -1596,11 +1596,11 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
         },
         name: spec.name,
         version: match spec.version {
-            mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,
             mediapm_utils::Value::Resolved::Explicit(Some(v)) => {
                 mediapm_utils::Value::Raw::Stated(v)
             }
-            mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
+            mediapm_utils::Value::Resolved::Default(_)
+            | mediapm_utils::Value::Resolved::Explicit(None) => mediapm_utils::Value::Raw::Missing,
         },
         inputs: match spec.inputs {
             mediapm_utils::Value::Resolved::Default(_) => mediapm_utils::Value::Raw::Missing,

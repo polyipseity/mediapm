@@ -77,6 +77,7 @@ async fn sync_creates_generated_document() -> Result<(), mediapm::MediaPmError> 
 /// states explicitly wins as-is, even when empty; a platform it does not name
 /// takes that platform's default list.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn sync_writes_platform_inherited_env_into_the_generated_document()
 -> Result<(), mediapm::MediaPmError> {
     let (mut service, _root, _cache_root) =
@@ -87,7 +88,9 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
     {
         let runtime = document.runtime_mut();
         if runtime.conductor.is_missing() {
-            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::config::RuntimeConductorConfig::default(),
+            );
         }
         runtime
             .conductor
@@ -143,7 +146,9 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
     {
         let runtime = document.runtime_mut();
         if runtime.conductor.is_missing() {
-            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::config::RuntimeConductorConfig::default(),
+            );
         }
         runtime
             .conductor
@@ -204,7 +209,9 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
     {
         let runtime = document.runtime_mut();
         if runtime.conductor.is_missing() {
-            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(
+                mediapm_conductor::config::RuntimeConductorConfig::default(),
+            );
         }
         runtime
             .conductor

@@ -82,6 +82,10 @@ impl MediaPmDocument {
         self.media.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
     }
     /// Mutable media map, creating an explicit empty map when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the media value is missing after initialization.
     pub fn media_map_mut(&mut self) -> &mut BTreeMap<String, source_types::MediaSourceSpec> {
         if self.media.is_missing() {
             self.media = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
@@ -91,9 +95,13 @@ impl MediaPmDocument {
     /// Effective hierarchy list (empty when omitted).
     #[must_use]
     pub fn hierarchy_list(&self) -> &[hierarchy_types::HierarchyNode] {
-        self.hierarchy.as_stated().map(Vec::as_slice).unwrap_or(&[])
+        self.hierarchy.as_stated().map_or(&[], Vec::as_slice)
     }
     /// Mutable hierarchy list, creating an explicit empty list when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the hierarchy value is missing after initialization.
     pub fn hierarchy_list_mut(&mut self) -> &mut Vec<hierarchy_types::HierarchyNode> {
         if self.hierarchy.is_missing() {
             self.hierarchy = mediapm_utils::Value::Raw::Stated(Vec::new());
@@ -108,6 +116,10 @@ impl MediaPmDocument {
         self.tools.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
     }
     /// Mutable tools map, creating an explicit empty map when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tools value is missing after initialization.
     pub fn tools_map_mut(&mut self) -> &mut BTreeMap<String, ToolRequirement> {
         if self.tools.is_missing() {
             self.tools = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
@@ -120,6 +132,10 @@ impl MediaPmDocument {
         self.runtime.clone().resolve(MediaRuntimeStorageLatest::default).into_value()
     }
     /// Mutable runtime reference, creating an explicit default when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the runtime value is missing after initialization.
     pub fn runtime_mut(&mut self) -> &mut MediaRuntimeStorageLatest {
         if self.runtime.is_missing() {
             self.runtime = mediapm_utils::Value::Raw::Stated(MediaRuntimeStorageLatest::default());
@@ -205,7 +221,7 @@ mod tests {
         assert_eq!(source.artist_text(), "the artist");
     }
 
-    /// Omitted envelope groups stay omitted on serialization (Raw::Missing).
+    /// Omitted envelope groups stay omitted on serialization (`Raw::Missing`).
     #[test]
     fn omitted_groups_stay_omitted_on_save() {
         let doc = MediaPmDocument::default();

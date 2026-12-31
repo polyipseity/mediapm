@@ -1,11 +1,7 @@
 //! Focused tests for [`find_active_tool_spec`]: a caller resolves the one
 //! spec the last sync deployed, not a name-match by key order.
 
-#![expect(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "test assertions use infallible patterns for clarity"
-)]
+#![expect(clippy::expect_used, reason = "test assertions use infallible patterns for clarity")]
 
 use std::collections::BTreeMap;
 

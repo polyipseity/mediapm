@@ -92,7 +92,7 @@ fn tool_requirement_without_dependencies_decodes_to_an_empty_map() {
     let decoded: ToolRequirement =
         serde_json::from_value(omitted.clone()).expect("an omitted map falls back to the default");
     assert!(
-        decoded.dependencies.as_stated().is_none_or(|m| m.is_empty()),
+        decoded.dependencies.as_stated().is_none_or(std::collections::BTreeMap::is_empty),
         "no dependencies declared means no dependencies: {:?}",
         decoded.dependencies
     );

@@ -856,14 +856,14 @@ mod tests {
         let ncl_path = root.path().join("state.ncl");
         std::fs::write(
             &ncl_path,
-            r#"{
+            r"{
   version = 1,
   managed_files = {},
   tool_registry = {},
   active_tools = {},
   workflow_states = {},
 }
-"#,
+",
         )
         .expect("write legacy state.ncl");
 

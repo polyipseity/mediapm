@@ -228,8 +228,8 @@ impl OutputVariantValue {
     #[must_use]
     pub fn save_policy(&self) -> mediapm_utils::Value::Raw<OutputSaveConfig> {
         match self {
-            Self::YtDlp(config) => config.save.clone(),
-            Self::Generic(config) => config.save.clone(),
+            Self::YtDlp(config) => config.save,
+            Self::Generic(config) => config.save,
         }
     }
 }
