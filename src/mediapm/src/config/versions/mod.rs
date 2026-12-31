@@ -2524,6 +2524,99 @@ mod tests {
         assert!(down["runtime"]["conductor"]["step_outputs"].get("enabled").is_none());
     }
 
+    /// Every adjacent hop preserves a minimal document's omission in both
+    /// directions: no fields are injected when the source states only `version`.
+    ///
+    /// Known non-preserving cases are pinned explicitly as evidence (not fixed
+    /// here; historical migration contracts). Any new injection fails this test.
+    #[test]
+    fn adjacent_hop_migrations_preserve_minimal_document_omission() {
+        let mut unexpected: Vec<String> = Vec::new();
+        for version in 1u32..=20 {
+            let next = version + 1;
+            let up = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to {next} {{ version = {version} }}"
+            ))
+            .unwrap_or_else(|e| panic!("v{version} -> v{next} minimal doc must migrate: {e}"));
+            let down = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to {version} {{ version = {next} }}"
+            ))
+            .unwrap_or_else(|e| panic!("v{next} -> v{version} minimal doc must migrate: {e}"));
+
+            let (expected_up, expected_down): (serde_json::Value, serde_json::Value) =
+                match (version, next) {
+                    // v5->v6 injects restrictive instance_key_secret defaults.
+                    (5, 6) => (
+                        serde_json::json!({
+                            "version": 6,
+                            "runtime": {
+                                "instance_key_secret": {
+                                    "use_secret": true,
+                                    "require_generated_format": true,
+                                }
+                            }
+                        }),
+                        serde_json::json!({ "version": 5 }),
+                    ),
+                    // v13<->v14 rebuilds runtime and injects an empty group.
+                    (13, 14) => (
+                        serde_json::json!({ "version": 14, "runtime": {} }),
+                        serde_json::json!({ "version": 13, "runtime": {} }),
+                    ),
+                    // v14<->v15 rebuilds runtime and injects an empty group.
+                    (14, 15) => (
+                        serde_json::json!({ "version": 15, "runtime": {} }),
+                        serde_json::json!({ "version": 14, "runtime": {} }),
+                    ),
+                    // v15<->v16 injects empty runtime groups.
+                    (15, 16) => (
+                        serde_json::json!({
+                            "version": 16,
+                            "runtime": { "conductor": {}, "materialization": {} }
+                        }),
+                        serde_json::json!({
+                            "version": 15,
+                            "runtime": { "materialization": {} }
+                        }),
+                    ),
+                    // v16<->v17 preserves/injects materialization group.
+                    (16, 17) => (
+                        serde_json::json!({
+                            "version": 17,
+                            "runtime": { "materialization": {} }
+                        }),
+                        serde_json::json!({
+                            "version": 16,
+                            "runtime": { "materialization": {} }
+                        }),
+                    ),
+                    // v17<->v18 injects an empty runtime group.
+                    (17, 18) => (
+                        serde_json::json!({ "version": 18, "runtime": {} }),
+                        serde_json::json!({ "version": 17, "runtime": {} }),
+                    ),
+                    _ => (
+                        serde_json::json!({ "version": next }),
+                        serde_json::json!({ "version": version }),
+                    ),
+                };
+
+            if up != expected_up {
+                unexpected.push(format!("v{version}->v{next} up: {up} (expected {expected_up})"));
+            }
+            if down != expected_down {
+                unexpected.push(format!(
+                    "v{next}->v{version} down: {down} (expected {expected_down})"
+                ));
+            }
+        }
+        assert!(
+            unexpected.is_empty(),
+            "unexpected minimal-document migration shape changes (update known-exception list with evidence if intentional):\n{}",
+            unexpected.join("\n")
+        );
+    }
+
     /// v17<->v18 preserves empty runtime/paths group presence without injecting
     /// fields that were absent inside the group.
     #[test]
