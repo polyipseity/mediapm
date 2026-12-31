@@ -237,13 +237,12 @@ pub(crate) fn save_conductor_generated_document(
 
 /// Materializes a generated document's top-level fields as explicit.
 ///
-/// The T2 `Raw`/`Resolved` refactor wraps top-level document fields in
-/// `Resolved`. `From<NickelDocument>` for the wire envelope drops
-/// `Resolved::Default` as missing, so a generated document populated by
-/// mutation (which preserves the `Default` variant through `value_mut()`)
-/// would lose populated fields on encode. Materializing keeps the top-level
-/// values and marks them as stated; inner field defaults stay minimal per
-/// `encode_document_explicit`.
+/// The generated document is machine-owned and is encoded with
+/// [`encode_document_explicit`], so its top-level fields must be stated even
+/// when they still carry the default origin (never mutated, or constructed as
+/// defaults). `From<NickelDocument>` drops `Resolved::Default` as missing, so
+/// this promotes untouched default top-level fields before encoding. Inner
+/// field defaults stay minimal per `encode_document_explicit`.
 fn materialize_generated_document(document: &mut NickelDocument) {
     if document.tools.is_default() {
         document.tools = document.tools.clone().materialized();

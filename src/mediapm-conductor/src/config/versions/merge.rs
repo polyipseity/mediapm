@@ -90,37 +90,60 @@ pub(super) fn load_source(source: &ConfigSource) -> Result<SourceDocument, Condu
 ///
 /// Only fills fields that are currently `None` — an explicit value in the
 /// outgoing document always wins (explicit beats implicit).
+///
+/// Mutable access is taken only when a matching entry is actually updated, so
+/// an untouched default `external_data`/`workflows` container keeps its origin.
 pub(super) fn preserve_readable_fields(outgoing: &mut NickelDocument, old: &NickelEnvelopeLatest) {
     if let Some(old_external_data) = old.external_data.as_stated() {
-        let outgoing_external_data = outgoing.external_data.value_mut();
         for (hash, old_entry) in old_external_data {
-            if let Some(entry) = outgoing_external_data.get_mut(hash) {
-                if entry.description.value().is_none() {
-                    if let Some(old_desc) = old_entry.description.as_stated().cloned() {
-                        entry.description =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                    }
+            let Some(old_desc) = old_entry.description.as_stated().cloned() else {
+                continue;
+            };
+            let needs_copy = outgoing
+                .external_data
+                .value()
+                .get(hash)
+                .is_some_and(|entry| entry.description.value().is_none());
+            if needs_copy {
+                if let Some(entry) = outgoing.external_data.value_mut().get_mut(hash) {
+                    entry.description =
+                        mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
                 }
             }
         }
     }
     if let Some(old_workflows) = old.workflows.as_stated() {
-        let outgoing_workflows = outgoing.workflows.value_mut();
         for old_workflow in old_workflows {
-            if let Some(new_workflow) =
-                outgoing_workflows.iter_mut().find(|w| w.name == old_workflow.name)
-            {
-                if new_workflow.display_name.value().is_none() {
-                    if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
-                        new_workflow.display_name =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_name));
-                    }
+            let has_old_name = old_workflow.display_name.as_stated().is_some();
+            let has_old_desc = old_workflow.description.as_stated().is_some();
+            if !has_old_name && !has_old_desc {
+                continue;
+            }
+            let update = {
+                let outgoing_workflows = outgoing.workflows.value();
+                let Some(idx) =
+                    outgoing_workflows.iter().position(|workflow| workflow.name == old_workflow.name)
+                else {
+                    continue;
+                };
+                let workflow = &outgoing_workflows[idx];
+                let set_name = workflow.display_name.value().is_none() && has_old_name;
+                let set_desc = workflow.description.value().is_none() && has_old_desc;
+                (set_name || set_desc).then_some((idx, set_name, set_desc))
+            };
+            let Some((idx, set_name, set_desc)) = update else {
+                continue;
+            };
+            let workflow = &mut outgoing.workflows.value_mut()[idx];
+            if set_name {
+                if let Some(old_name) = old_workflow.display_name.as_stated().cloned() {
+                    workflow.display_name = mediapm_utils::Value::Resolved::Explicit(Some(old_name));
                 }
-                if new_workflow.description.value().is_none() {
-                    if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
-                        new_workflow.description =
-                            mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
-                    }
+            }
+            if set_desc {
+                if let Some(old_desc) = old_workflow.description.as_stated().cloned() {
+                    workflow.description =
+                        mediapm_utils::Value::Resolved::Explicit(Some(old_desc));
                 }
             }
         }

@@ -603,8 +603,28 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
 
     let summary = Box::pin(sync_library_with_test_terminal(&mut service)).await?;
     assert!(summary.materialize.paths > 0, "expected hierarchy materialization to write files");
+    assert!(
+        summary.workflow.executed + summary.workflow.cached > 0,
+        "expected synthesized online demo workflow steps to execute or be served from cache"
+    );
 
-    let hierarchy_root = service.resolve_effective_paths()?.hierarchy_root_dir;
+    let paths = service.resolve_effective_paths()?;
+    let generated_bytes =
+        std::fs::read(&paths.conductor_generated_ncl).expect("read generated conductor doc");
+    let generated_doc =
+        mediapm_conductor::decode_document(&generated_bytes).expect("decode generated conductor doc");
+    let managed = generated_doc
+        .workflows
+        .value()
+        .iter()
+        .find(|workflow| workflow.name == format!("mediapm.media.{ONLINE_DEMO_MEDIA_ID}"))
+        .expect("managed online demo workflow exists");
+    assert!(
+        !managed.steps.value().is_empty(),
+        "generated managed workflow must carry synthesized steps"
+    );
+
+    let hierarchy_root = paths.hierarchy_root_dir;
     let golden = load_demo_hierarchy_golden_document();
     let verification_url = "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
     if let Err(error) = assert_tree_under(&hierarchy_root, &golden.online) {

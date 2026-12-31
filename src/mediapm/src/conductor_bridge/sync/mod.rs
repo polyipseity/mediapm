@@ -1394,12 +1394,6 @@ fn stamp_preset_policy(
     runtime.max_concurrent_calls = preset_runtime.max_concurrent_calls;
     runtime.max_retries = preset_runtime.max_retries;
     apply_runtime_override(runtime, tool_req);
-    // T2: mutating through a Default wrapper keeps origin Default and the
-    // encoder drops the whole runtime. Promote the wrapper so explicit inner
-    // fields survive encoding.
-    if entry.runtime.is_default() {
-        entry.runtime = entry.runtime.clone().materialized();
-    }
 }
 
 /// Applies only the user runtime override to an existing doc entry (no preset stamp).
@@ -1453,12 +1447,6 @@ fn apply_runtime_override_to_doc_entry(
         runtime.max_concurrent_calls = defaults.max_concurrent_calls;
         runtime.max_retries = defaults.max_retries;
         apply_runtime_override(runtime, tool_req);
-        // T2: mutating through a Default wrapper keeps origin Default and the
-        // encoder drops the whole runtime. Promote the wrapper so explicit inner
-        // fields survive encoding.
-        if entry.runtime.is_default() {
-            entry.runtime = entry.runtime.clone().materialized();
-        }
     }
 }
 
@@ -1647,10 +1635,6 @@ fn apply_entry_outcome(
                     }
                 });
                 apply_runtime_override(entry.runtime.value_mut(), tool_req);
-                // T2: same Default-wrapper footgun as the other stamp paths.
-                if entry.runtime.is_default() {
-                    entry.runtime = entry.runtime.clone().materialized();
-                }
                 Some(tool_key)
             };
             let record = ToolRegistryEntry {
@@ -2378,10 +2362,6 @@ fn clear_superseded_content_maps(
                 cleared += 1;
             } else {
                 spec.runtime.value_mut().content_map.value_mut().clear();
-                // T2: preserve the mutation when the runtime wrapper was Default.
-                if spec.runtime.is_default() {
-                    spec.runtime = spec.runtime.clone().materialized();
-                }
                 cleared += 1;
             }
         }
@@ -2740,10 +2720,6 @@ pub(crate) fn stamp_step_output_policy(
             enabled: policy.enabled,
             retention_seconds: policy.retention_seconds,
         };
-    // T2: preserve the mutation when the top-level runtime wrapper was Default.
-    if document.runtime.is_default() {
-        document.runtime = document.runtime.clone().materialized();
-    }
 }
 
 /// Runs the full tool-reconciliation cycle for the current workspace.
@@ -3577,10 +3553,6 @@ fn stamp_payload_staging(
 ) {
     generated_doc.runtime.value_mut().conductor.provisioned_tools.payload_staging_strategy =
         mediapm_utils::Value::Resolved::Explicit(library_payload_staging);
-    // T2: preserve the mutation when the top-level runtime wrapper was Default.
-    if generated_doc.runtime.is_default() {
-        generated_doc.runtime = generated_doc.runtime.clone().materialized();
-    }
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
@@ -3597,10 +3569,6 @@ fn stamp_payload_staging(
             }
             spec.runtime.value_mut().payload_staging =
                 mediapm_utils::Value::Resolved::Explicit(staging);
-            // T2: preserve the mutation when the runtime wrapper was Default.
-            if spec.runtime.is_default() {
-                spec.runtime = spec.runtime.clone().materialized();
-            }
         }
     }
 }
