@@ -392,20 +392,23 @@ async fn reconcile_desired_tools_finish_prune_bar_red_when_tail_fails() {
     content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
     let tool_spec = ToolSpec {
         name: "user_script".to_string(),
-        runtime: ToolRuntime {
-            content_map,
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
             // `in_place` staging requires a payload root the seeded spec does
             // not have; the candidate is pruned either way.
-            payload_staging: mediapm_utils::value::Resolved::Explicit(ConfigPayloadStaging::Copy),
+            payload_staging: mediapm_utils::Value::Resolved::Explicit(ConfigPayloadStaging::Copy),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
-    let doc = NickelDocument {
-        tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+    let mut doc = NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+            "user_script@somehash".to_string(),
+            tool_spec,
+        )])),
         ..Default::default()
     };
-    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+    save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
     // A regular file where the tools directory belongs fails the tail's first
     // filesystem step, after both bars are registered.
@@ -774,20 +777,23 @@ impl BlockedTailSync {
         content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
         let tool_spec = ToolSpec {
             name: "user_script".to_string(),
-            runtime: ToolRuntime {
-                content_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         };
-        let doc = NickelDocument {
-            tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+        let mut doc = NickelDocument {
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+                "user_script@somehash".to_string(),
+                tool_spec,
+            )])),
             ..Default::default()
         };
-        save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+        save_conductor_generated_document(&paths, &mut doc).expect("pre-save generated doc");
 
         let tracker = RecordingProgressTracker::new();
         let seam = Arc::new(PruneSeam::new());

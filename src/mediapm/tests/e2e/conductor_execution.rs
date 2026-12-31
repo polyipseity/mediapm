@@ -79,18 +79,18 @@ fn assert_secret_stays_private(
 fn import_source_spec(hash: &str) -> MediaSourceSpec {
     MediaSourceSpec {
         identifiers: mediapm::config::MediaIdentifiers::default(),
-        steps: vec![MediaStep {
+        steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "primary".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                 ("hash".to_string(), TransformInputValue::String(hash.to_string())),
-            ]),
-        }],
+            ])),
+        }]),
         ..MediaSourceSpec::default()
     }
 }
@@ -184,6 +184,7 @@ async fn sync_executes_import_workflow() -> Result<(), mediapm::MediaPmError> {
     assert!(
         generated_doc
             .workflows
+            .value()
             .iter()
             .any(|workflow| workflow.name == format!("mediapm.media.{media_id}")),
         "generated doc should contain the managed workflow for {media_id}"
@@ -331,18 +332,18 @@ async fn sync_populates_managed_files_from_conductor_state() -> Result<(), media
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.hierarchy.push(HierarchyNode {
-        path: HierarchyPath::simple("imported_fixture"),
-        kind: HierarchyNodeKind::Media,
-        id: None,
-        media_id: Some(media_id.clone()),
-        variant: Some("primary".to_string()),
-        variants: vec![],
-        rename_files: vec![],
-        format: PlaylistFormat::M3u8,
-        ids: vec![],
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: vec![],
+    document.hierarchy_list_mut().push(HierarchyNode {
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("imported_fixture")),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Stated(media_id.clone()),
+        variant: mediapm_utils::Value::Raw::Stated("primary".to_string()),
+        variants: mediapm_utils::Value::Raw::Stated(vec![]),
+        rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(vec![]),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::Value::Raw::Stated(vec![]),
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
@@ -388,10 +389,10 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     let mut service = service_at(root.path(), None).await?;
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl)?;
-    document.runtime.conductor.instance_key_secret =
+    document.runtime_mut().conductor_mut().instance_key_secret =
         mediapm_conductor::config::InstanceKeySecretConfig {
-            require_generated_format: mediapm_utils::value::Resolved::Explicit(false),
-            use_secret: mediapm_utils::value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(false),
+            use_secret: mediapm_utils::Value::Resolved::Explicit(false),
         };
     save_mediapm_document(&ncl, &document)?;
 
@@ -407,11 +408,11 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     let generated = mediapm_conductor::decode_document(&generated_bytes)
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
     assert!(
-        !*generated.runtime.conductor.instance_key_secret.use_secret.value(),
+        !*generated.runtime.value().conductor.instance_key_secret.use_secret.value(),
         "the generated document must mirror mediapm.ncl's false"
     );
     assert!(
-        !*generated.runtime.conductor.instance_key_secret.require_generated_format.value(),
+        !*generated.runtime.value().conductor.instance_key_secret.require_generated_format.value(),
         "the generated document must mirror the relaxed format check"
     );
 
@@ -448,18 +449,18 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     let paths = MediaPmPaths::from_root(root.path());
 
     let mut config = mediapm::MediaPmDocument::default();
-    config.runtime.conductor.instance_key_secret =
+    config.runtime_mut().conductor_mut().instance_key_secret =
         mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: mediapm_utils::value::Resolved::Explicit(false),
-            require_generated_format: mediapm_utils::value::Resolved::Explicit(false),
+            use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(false),
         };
     save_mediapm_document(&paths.mediapm_ncl, &config)?;
 
     let mut stale = mediapm_conductor::NickelDocument::default();
-    stale.runtime.conductor.instance_key_secret =
+    stale.runtime.value_mut().conductor.instance_key_secret =
         mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: mediapm_utils::value::Resolved::Explicit(true),
-            require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
+            use_secret: mediapm_utils::Value::Resolved::Explicit(true),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
         };
     let encoded =
         mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
@@ -482,11 +483,11 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     let generated = mediapm_conductor::decode_document(&bytes)
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
     assert!(
-        !*generated.runtime.conductor.instance_key_secret.use_secret.value(),
+        !*generated.runtime.value().conductor.instance_key_secret.use_secret.value(),
         "boot must refresh a stale generated use_secret"
     );
     assert!(
-        !*generated.runtime.conductor.instance_key_secret.require_generated_format.value(),
+        !*generated.runtime.value().conductor.instance_key_secret.require_generated_format.value(),
         "boot must refresh a stale generated format requirement"
     );
 
@@ -507,8 +508,8 @@ async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::
     let runtime = mediapm::MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: mediapm_utils::value::Resolved::Explicit(false),
-                require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
+                use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+                require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
             },
             ..Default::default()
         },
@@ -548,10 +549,10 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let paths = MediaPmPaths::from_root(root.path());
     let mut stale = mediapm_conductor::NickelDocument::default();
-    stale.runtime.conductor.instance_key_secret =
+    stale.runtime.value_mut().conductor.instance_key_secret =
         mediapm_conductor::config::InstanceKeySecretConfig {
-            use_secret: mediapm_utils::value::Resolved::Explicit(true),
-            require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
+            use_secret: mediapm_utils::Value::Resolved::Explicit(true),
+            require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
         };
     let encoded =
         mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
@@ -565,8 +566,8 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
     let runtime = mediapm::MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
-                use_secret: mediapm_utils::value::Resolved::Explicit(false),
-                require_generated_format: mediapm_utils::value::Resolved::Explicit(true),
+                use_secret: mediapm_utils::Value::Resolved::Explicit(false),
+                require_generated_format: mediapm_utils::Value::Resolved::Explicit(true),
             },
             ..Default::default()
         },
@@ -588,7 +589,7 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
 
     assert!(
-        !*generated.runtime.conductor.instance_key_secret.use_secret.value(),
+        !*generated.runtime.value().conductor.instance_key_secret.use_secret.value(),
         "boot must mirror the merged use_secret into the generated document"
     );
 
@@ -611,8 +612,8 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
     let (mut service, _root, _cache) = service_with_cache(mediapm::MediaRuntimeStorage {
         conductor: mediapm_conductor::config::RuntimeConductorConfig {
             step_outputs: mediapm_conductor::config::StepOutputPolicy {
-                enabled: mediapm_utils::value::Resolved::Explicit(false),
-                retention_seconds: mediapm_utils::value::Resolved::Explicit(Some(3600)),
+                enabled: mediapm_utils::Value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(3600)),
             },
             ..mediapm_conductor::config::RuntimeConductorConfig::default()
         },
@@ -642,10 +643,10 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.conductor.step_outputs,
+        generated.runtime.value().conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy {
-            enabled: mediapm_utils::value::Resolved::Explicit(false),
-            retention_seconds: mediapm_utils::value::Resolved::Explicit(Some(3600))
+            enabled: mediapm_utils::Value::Resolved::Explicit(false),
+            retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(3600))
         },
         "the first written generated document must carry the resolved policy"
     );
@@ -698,7 +699,7 @@ async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory(
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.conductor.step_outputs,
+        generated.runtime.value().conductor.step_outputs,
         mediapm_conductor::config::StepOutputPolicy {
             enabled: mediapm_utils::Value::Resolved::Explicit(true),
             retention_seconds: mediapm_utils::Value::Resolved::Explicit(Some(604_800)),

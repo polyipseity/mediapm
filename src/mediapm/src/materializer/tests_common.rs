@@ -34,31 +34,37 @@ pub(super) fn zip_payload(members: &[(&str, &[u8])]) -> Vec<u8> {
 /// and never reaches the write.
 pub(super) fn playlist_with_unknown_reference_document() -> MediaPmDocument {
     MediaPmDocument {
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from("playlists"),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: vec![],
-            rename_files: vec![],
-            format: PlaylistFormat::M3u8,
-            ids: vec![],
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                path: HierarchyPath::from("broken.m3u8"),
-                kind: HierarchyNodeKind::Playlist,
-                id: None,
-                media_id: None,
-                variant: None,
-                variants: vec![],
-                rename_files: vec![],
-                format: PlaylistFormat::M3u8,
-                ids: vec![PlaylistItemRef::Shorthand("absent.local.1".to_string())],
-                sanitize_names: crate::config::SanitizeNamesConfig::Default,
-                children: vec![],
-            }],
-        }],
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from("playlists")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Missing,
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(vec![]),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Default,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from("broken.m3u8")),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Playlist),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Missing,
+                variant: mediapm_utils::Value::Raw::Missing,
+                variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(vec![PlaylistItemRef::Shorthand(
+                    "absent.local.1".to_string(),
+                )]),
+                sanitize_names: mediapm_utils::Value::Raw::Stated(
+                    crate::config::SanitizeNamesConfig::Default,
+                ),
+                children: mediapm_utils::Value::Raw::Stated(vec![]),
+            }]),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -71,79 +77,95 @@ pub(super) fn playlist_with_unknown_reference_document() -> MediaPmDocument {
 /// the media node carries an explicit `id`.
 pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocument {
     let media_node = |id: Option<&str>| HierarchyNode {
-        path: HierarchyPath::simple("song"),
-        kind: HierarchyNodeKind::Media,
-        id: id.map(str::to_string),
-        media_id: Some("src1".to_string()),
-        variant: Some("default".into()),
-        variants: vec![],
-        rename_files: vec![],
-        format: PlaylistFormat::M3u8,
-        ids: vec![],
-        sanitize_names: crate::config::SanitizeNamesConfig::Default,
-        children: vec![],
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("song")),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+        id: id
+            .map(str::to_string)
+            .map(mediapm_utils::Value::Raw::Stated)
+            .unwrap_or(mediapm_utils::Value::Raw::Missing),
+        media_id: mediapm_utils::Value::Raw::Stated("src1".to_string()),
+        variant: mediapm_utils::Value::Raw::Stated("default".into()),
+        variants: mediapm_utils::Value::Raw::Stated(vec![]),
+        rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(vec![]),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(
+            crate::config::SanitizeNamesConfig::Default,
+        ),
+        children: mediapm_utils::Value::Raw::Stated(vec![]),
     };
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "src1".to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::Import,
-                    input_variants: vec![],
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "default".into(),
                         OutputVariantValue::Generic(GenericOutputVariantConfig {
                             kind: "primary".to_string(),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::new(),
-                }],
-                variant_hashes: BTreeMap::from([("default".to_string(), variant_hash.into())]),
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                }]),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                    "default".to_string(),
+                    variant_hash.into(),
+                )])),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![
             media_node(Some("song.local.1")),
             HierarchyNode {
-                path: HierarchyPath::simple("album"),
-                kind: HierarchyNodeKind::MediaFolder,
-                id: None,
-                media_id: Some("src1".to_string()),
-                variant: Some("default".into()),
-                variants: vec![],
-                rename_files: vec![],
-                format: PlaylistFormat::M3u8,
-                ids: vec![],
-                sanitize_names: crate::config::SanitizeNamesConfig::Default,
-                children: vec![],
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("album")),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Stated("src1".to_string()),
+                variant: mediapm_utils::Value::Raw::Stated("default".into()),
+                variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(vec![]),
+                sanitize_names: mediapm_utils::Value::Raw::Stated(
+                    crate::config::SanitizeNamesConfig::Default,
+                ),
+                children: mediapm_utils::Value::Raw::Stated(vec![]),
             },
             HierarchyNode {
-                path: HierarchyPath::from("playlists"),
-                kind: HierarchyNodeKind::Folder,
-                id: None,
-                media_id: None,
-                variant: None,
-                variants: vec![],
-                rename_files: vec![],
-                format: PlaylistFormat::M3u8,
-                ids: vec![],
-                sanitize_names: crate::config::SanitizeNamesConfig::Default,
-                children: vec![HierarchyNode {
-                    path: HierarchyPath::from("rickroll.m3u8"),
-                    kind: HierarchyNodeKind::Playlist,
-                    id: None,
-                    media_id: None,
-                    variant: None,
-                    variants: vec![],
-                    rename_files: vec![],
-                    format: PlaylistFormat::M3u8,
-                    ids: vec![PlaylistItemRef::Shorthand("song.local.1".to_string())],
-                    sanitize_names: crate::config::SanitizeNamesConfig::Default,
-                    children: vec![],
-                }],
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from("playlists")),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Missing,
+                variant: mediapm_utils::Value::Raw::Missing,
+                variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(vec![]),
+                sanitize_names: mediapm_utils::Value::Raw::Stated(
+                    crate::config::SanitizeNamesConfig::Default,
+                ),
+                children: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+                    path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from("rickroll.m3u8")),
+                    kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Playlist),
+                    id: mediapm_utils::Value::Raw::Missing,
+                    media_id: mediapm_utils::Value::Raw::Missing,
+                    variant: mediapm_utils::Value::Raw::Missing,
+                    variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+                    format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                    ids: mediapm_utils::Value::Raw::Stated(vec![PlaylistItemRef::Shorthand(
+                        "song.local.1".to_string(),
+                    )]),
+                    sanitize_names: mediapm_utils::Value::Raw::Stated(
+                        crate::config::SanitizeNamesConfig::Default,
+                    ),
+                    children: mediapm_utils::Value::Raw::Stated(vec![]),
+                }]),
             },
-        ],
+        ]),
         ..MediaPmDocument::default()
     }
 }
@@ -151,37 +173,39 @@ pub(super) fn folder_and_playlist_document(variant_hash: &str) -> MediaPmDocumen
 /// Builds a one-media-entry document whose hierarchy path is `path`.
 pub(super) fn single_media_document(media_id: &str, path: HierarchyPath) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             media_id.to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::Import,
-                    input_variants: vec![],
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "default".into(),
                         OutputVariantValue::Generic(GenericOutputVariantConfig {
                             kind: "primary".to_string(),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::new(),
-                }],
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                }]),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path,
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(media_id.to_string()),
-            variant: Some("default".into()),
-            variants: vec![],
-            rename_files: vec![],
-            format: PlaylistFormat::M3u8,
-            ids: vec![],
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
-            children: vec![],
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(path),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(media_id.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated("default".into()),
+            variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(vec![]),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Default,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(vec![]),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -194,7 +218,9 @@ pub(super) fn single_media_document(media_id: &str, path: HierarchyPath) -> Medi
 /// media entry the short-circuit tests re-sync.
 pub(super) fn resolvable_media_document(variant_hash: &str) -> MediaPmDocument {
     let mut document = folder_and_playlist_document(variant_hash);
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::Media));
+    document
+        .hierarchy_list_mut()
+        .retain(|node| matches!(node.kind_value(), HierarchyNodeKind::Media));
     document
 }
 
@@ -224,57 +250,63 @@ pub(super) const ZIP_MEMBER_PATH: &str = "song";
 /// declared input the document can resolve.
 pub(super) fn zip_member_media_document(input_hash: &str, pack_hash: &str) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             ZIP_MEMBER_MEDIA_ID.to_string(),
             MediaSourceSpec {
-                steps: vec![
+                steps: mediapm_utils::Value::Raw::Stated(vec![
                     MediaStep {
                         tool: MediaStepTool::Import,
-                        input_variants: vec![],
-                        output_variants: BTreeMap::from([(
+                        input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                        output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                             "default".into(),
                             OutputVariantValue::Generic(GenericOutputVariantConfig {
                                 kind: "primary".to_string(),
                                 ..Default::default()
                             }),
-                        )]),
-                        options: BTreeMap::new(),
+                        )])),
+                        options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
                     },
                     MediaStep {
                         tool: MediaStepTool::Ffmpeg,
-                        input_variants: vec!["default".to_string()],
-                        output_variants: BTreeMap::from([(
+                        input_variants: mediapm_utils::Value::Raw::Stated(vec![
+                            "default".to_string(),
+                        ]),
+                        output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                             ZIP_MEMBER_VARIANT.into(),
                             OutputVariantValue::Generic(GenericOutputVariantConfig {
                                 kind: "primary".to_string(),
-                                zip_member: ZIP_MEMBER_SUFFIX.to_string(),
-                                extension: "vtt".to_string(),
+                                zip_member: mediapm_utils::Value::Raw::Stated(
+                                    ZIP_MEMBER_SUFFIX.to_string(),
+                                ),
+                                extension: mediapm_utils::Value::Raw::Stated("vtt".to_string()),
                                 ..Default::default()
                             }),
-                        )]),
-                        options: BTreeMap::new(),
+                        )])),
+                        options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
                     },
-                ],
-                variant_hashes: BTreeMap::from([
+                ]),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                     ("default".to_string(), input_hash.to_string()),
                     (ZIP_MEMBER_VARIANT.to_string(), pack_hash.to_string()),
-                ]),
+                ])),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::simple(ZIP_MEMBER_PATH),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(ZIP_MEMBER_MEDIA_ID.to_string()),
-            variant: Some(ZIP_MEMBER_VARIANT.into()),
-            variants: vec![],
-            rename_files: vec![],
-            format: PlaylistFormat::M3u8,
-            ids: vec![],
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
-            children: vec![],
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(ZIP_MEMBER_PATH)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(ZIP_MEMBER_MEDIA_ID.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated(ZIP_MEMBER_VARIANT.into()),
+            variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(vec![]),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Default,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(vec![]),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -301,20 +333,22 @@ pub(super) fn nested_zip_member_media_document(
     pack_hash: &str,
 ) -> MediaPmDocument {
     let mut document = zip_member_media_document(input_hash, pack_hash);
-    let leaf = document.hierarchy.remove(0);
-    document.hierarchy = vec![HierarchyNode {
-        path: HierarchyPath::simple(ZIP_MEMBER_NESTED_DIR),
-        kind: HierarchyNodeKind::Folder,
-        id: None,
-        media_id: None,
-        variant: None,
-        variants: vec![],
-        rename_files: vec![],
-        format: PlaylistFormat::M3u8,
-        ids: vec![],
-        sanitize_names: crate::config::SanitizeNamesConfig::Default,
-        children: vec![leaf],
-    }];
+    let leaf = document.hierarchy_list_mut().remove(0);
+    document.hierarchy = mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(ZIP_MEMBER_NESTED_DIR)),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Folder),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Missing,
+        variant: mediapm_utils::Value::Raw::Missing,
+        variants: mediapm_utils::Value::Raw::Stated(vec![]),
+        rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(vec![]),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(
+            crate::config::SanitizeNamesConfig::Default,
+        ),
+        children: mediapm_utils::Value::Raw::Stated(vec![leaf]),
+    }]);
     document
 }
 
@@ -327,7 +361,9 @@ pub(super) fn nested_zip_member_media_document(
 /// one name inside the folder has to say which arm it is aiming at.
 pub(super) fn folder_only_document(variant_hash: &str) -> MediaPmDocument {
     let mut document = folder_and_playlist_document(variant_hash);
-    document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
+    document
+        .hierarchy_list_mut()
+        .retain(|node| matches!(node.kind_value(), HierarchyNodeKind::MediaFolder));
     document
 }
 
@@ -343,8 +379,8 @@ pub(super) fn folder_only_document(variant_hash: &str) -> MediaPmDocument {
 /// not provide.
 pub(super) fn folder_and_media_document(variant_hash: &str) -> MediaPmDocument {
     let mut document = folder_and_playlist_document(variant_hash);
-    document.hierarchy.retain(|node| {
-        matches!(node.kind, HierarchyNodeKind::Media | HierarchyNodeKind::MediaFolder)
+    document.hierarchy_list_mut().retain(|node| {
+        matches!(node.kind_value(), HierarchyNodeKind::Media | HierarchyNodeKind::MediaFolder)
     });
     document
 }
@@ -359,10 +395,16 @@ pub(super) fn folder_and_media_document(variant_hash: &str) -> MediaPmDocument {
 /// document never carries a variant the materializer could resolve.
 pub(super) fn folder_without_variants_document() -> MediaPmDocument {
     let mut document = folder_only_document("");
-    for source in document.media.values_mut() {
-        source.variant_hashes.clear();
-        for step in &mut source.steps {
-            step.output_variants.clear();
+    for source in document.media_map_mut().values_mut() {
+        if let Some(hashes) = source.variant_hashes.as_stated_mut() {
+            hashes.clear();
+        }
+        if let Some(steps) = source.steps.as_stated_mut() {
+            for step in steps {
+                if let Some(outputs) = step.output_variants.as_stated_mut() {
+                    outputs.clear();
+                }
+            }
         }
     }
     document
@@ -382,10 +424,31 @@ pub(super) fn folder_without_variants_document() -> MediaPmDocument {
 /// row and one that ended without its file, and the run says which.
 pub(super) fn folder_with_blocked_and_good_variants_document(good_hash: &str) -> MediaPmDocument {
     let mut document = folder_only_document(good_hash);
-    for source in document.media.values_mut() {
-        source.variant_hashes.insert(BLOCKED_VARIANT.to_string(), good_hash.to_string());
-        for step in &mut source.steps {
-            step.output_variants.insert(
+    for source in document.media_map_mut().values_mut() {
+        let hashes = match source.variant_hashes.as_stated_mut() {
+            Some(h) => h,
+            None => {
+                source.variant_hashes = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+                source.variant_hashes.as_stated_mut().expect("just set")
+            }
+        };
+        hashes.insert(BLOCKED_VARIANT.to_string(), good_hash.to_string());
+        let steps = match source.steps.as_stated_mut() {
+            Some(s) => s,
+            None => {
+                source.steps = mediapm_utils::Value::Raw::Stated(Vec::new());
+                source.steps.as_stated_mut().expect("just set")
+            }
+        };
+        for step in steps {
+            let outputs = match step.output_variants.as_stated_mut() {
+                Some(o) => o,
+                None => {
+                    step.output_variants = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+                    step.output_variants.as_stated_mut().expect("just set")
+                }
+            };
+            outputs.insert(
                 BLOCKED_VARIANT.to_string(),
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
@@ -408,7 +471,9 @@ pub(super) fn folder_with_blocked_and_good_variants_document(good_hash: &str) ->
 /// the tests say which entry each count is about.
 pub(super) fn playlist_document(variant_hash: &str) -> MediaPmDocument {
     let mut document = folder_and_playlist_document(variant_hash);
-    document.hierarchy.retain(|node| !matches!(node.kind, HierarchyNodeKind::MediaFolder));
+    document
+        .hierarchy_list_mut()
+        .retain(|node| !matches!(node.kind_value(), HierarchyNodeKind::MediaFolder));
     document
 }
 

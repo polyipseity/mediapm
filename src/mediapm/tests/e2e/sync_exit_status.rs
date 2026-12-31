@@ -116,27 +116,29 @@ fn document_naming(
     variant: Option<String>,
 ) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                variant_hashes,
+                variant_hashes: mediapm_utils::Value::Raw::Stated(variant_hashes),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from(HIERARCHY_PATH),
-            kind,
-            id: None,
-            media_id: Some(MEDIA_ID.to_string()),
-            variant,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(HIERARCHY_PATH)),
+            kind: mediapm_utils::Value::Raw::Stated(kind),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
+            variant: variant
+                .map(mediapm_utils::Value::Raw::Stated)
+                .unwrap_or(mediapm_utils::Value::Raw::Missing),
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -233,18 +235,19 @@ fn workspace_with_unproduced_variant() -> mediapm_utils::temp::ManagedTempDir {
     let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
     let mut document =
         document_naming(HierarchyNodeKind::Media, BTreeMap::new(), Some("primary".to_string()));
-    let source = document.media.get_mut(MEDIA_ID).expect("the single media source is present");
-    source.steps.push(MediaStep {
+    let source =
+        document.media_map_mut().get_mut(MEDIA_ID).expect("the single media source is present");
+    source.steps.as_stated_mut().expect("steps are present").push(MediaStep {
         tool: MediaStepTool::Import,
-        input_variants: Vec::new(),
-        output_variants: BTreeMap::from([(
+        input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "primary".to_string(),
             OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-        )]),
-        options: BTreeMap::from([
+        )])),
+        options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
             ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
             ("hash".to_string(), TransformInputValue::String("x".to_string())),
-        ]),
+        ])),
     });
     save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)
         .expect("the document is written into the workspace");
@@ -289,18 +292,18 @@ async fn workspace_with_failed_import_step() -> mediapm_utils::temp::ManagedTemp
     let media_id = media_id_from_uri(&uri);
     let source = MediaSourceSpec {
         identifiers: mediapm::config::MediaIdentifiers::default(),
-        steps: vec![MediaStep {
+        steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "primary".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                 ("hash".to_string(), TransformInputValue::String("x".to_string())),
-            ]),
-        }],
+            ])),
+        }]),
         ..MediaSourceSpec::default()
     };
     service

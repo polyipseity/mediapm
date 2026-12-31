@@ -81,16 +81,16 @@ fn yt_dlp_assets() -> Vec<StubAsset> {
 /// into the inlined `deps/<dep>/...` keys.
 fn desired_tools_with_deno(tag: &str) -> BTreeMap<String, serde_json::Value> {
     let requirement = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: BTreeMap::from([(
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "deno".to_string(),
             ConfigVersionSpec::Exact(VersionSpecFields {
                 tag: Some(tag.to_string()),
                 version: None,
                 vcs_hash: None,
             }),
-        )]),
-        recheck_seconds: ToolRecheck::Always,
+        )])),
+        recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Always),
         ..Default::default()
     };
     BTreeMap::from([(
@@ -114,14 +114,17 @@ fn active_content_map(document: &NickelDocument, name: &str) -> BTreeMap<String,
     let prefixed = format!("mediapm.tools.{name}@");
     document
         .tools
+        .value()
         .values()
         .find(|spec| {
             (spec.name == name || spec.name.starts_with(&prefixed))
-                && !spec.runtime.content_map.is_empty()
+                && !spec.runtime.value().content_map.value().is_empty()
         })
         .unwrap_or_else(|| panic!("the generated document must hold an active {name} spec"))
         .runtime
+        .value()
         .content_map
+        .value()
         .clone()
 }
 

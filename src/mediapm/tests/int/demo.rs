@@ -21,8 +21,8 @@ async fn add_local_source_works() -> Result<(), mediapm::MediaPmError> {
     service.add_media_source(&MediaSourceSpec::default(), media_id.clone(), &uri, None, None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    let source = doc.media.get(&media_id).expect("source exists");
-    assert!(source.steps.is_empty(), "default MediaSourceSpec has no steps");
+    let source = doc.media_map().get(&media_id).expect("source exists");
+    assert!(source.steps_list().is_empty(), "default MediaSourceSpec has no steps");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -45,9 +45,12 @@ async fn add_local_source_with_explicit_title_and_description() -> Result<(), me
     )?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    let source = doc.media.get(&media_id).expect("source exists");
-    assert_eq!(source.title.as_str(), "Demo Fixture");
-    assert_eq!(source.description.as_str(), "A local test fixture for demo");
+    let source = doc.media_map().get(&media_id).expect("source exists");
+    assert_eq!(source.title.as_stated().map(String::as_str), Some("Demo Fixture"));
+    assert_eq!(
+        source.description.as_stated().map(String::as_str),
+        Some("A local test fixture for demo")
+    );
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -60,7 +63,7 @@ async fn add_local_hierarchy_preset_creates_expected_nodes() -> Result<(), media
     service.add_media_hierarchy_preset(MediaHierarchyPreset::Local)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(!doc.hierarchy.is_empty(), "Local preset should produce hierarchy nodes");
+    assert!(!doc.hierarchy_list().is_empty(), "Local preset should produce hierarchy nodes");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -77,12 +80,12 @@ async fn add_tool_requirement_persists_single_call() -> Result<(), mediapm::Medi
     service.add_tool_requirement("media-tagger", None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(doc.tools.contains_key("media-tagger"), "media-tagger should be registered");
+    assert!(doc.tools_map().contains_key("media-tagger"), "media-tagger should be registered");
     // rsgain was not added in this test — only one tool per test to avoid
     // a second `ensure_and_load_mediapm_document` call.
-    assert!(!doc.tools.contains_key("rsgain"), "rsgain should not be present");
+    assert!(!doc.tools_map().contains_key("rsgain"), "rsgain should not be present");
     // import is a builtin, not a managed catalog tool.
-    assert!(!doc.tools.contains_key("import"), "builtins are not in tool catalog");
+    assert!(!doc.tools_map().contains_key("import"), "builtins are not in tool catalog");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }

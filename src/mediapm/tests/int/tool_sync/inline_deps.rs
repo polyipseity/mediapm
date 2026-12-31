@@ -74,10 +74,12 @@ async fn sync_skip_preserves_inlined_deps() -> Result<(), mediapm::MediaPmError>
     let doc = read_generated_doc(&service);
     let spec = doc
         .tools
+        .value()
         .values()
         .find(|s| s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
         .expect("yt-dlp entry must survive the skip path");
-    let content_map = &spec.runtime.content_map;
+    let content_map = &spec.runtime.value().content_map;
+    let content_map = content_map.value();
     assert!(
         content_map.contains_key("deps/ffmpeg/linux/ffmpeg"),
         "inlined ffmpeg key must be preserved: {content_map:?}"
@@ -106,7 +108,7 @@ async fn sync_skip_preserves_inlined_deps() -> Result<(), mediapm::MediaPmError>
     );
     assert_eq!(
         entry.content_map_hash,
-        mediapm::content_map_hash(content_map),
+        mediapm::content_map_hash(spec.runtime.value().content_map.value()),
         "the record must keep describing the map the document holds"
     );
     service.shutdown().await.expect("service shutdown");
@@ -223,11 +225,11 @@ async fn yt_dlp_with_deno_service() -> Result<
     runtime.tools.insert(
         "yt-dlp".to_string(),
         ToolRequirement {
-            dependencies: std::collections::BTreeMap::from([(
+            dependencies: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
                 "deno".to_string(),
                 mediapm::ConfigVersionSpec::Latest,
-            )]),
-            recheck_seconds: ToolRecheck::Never,
+            )])),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -251,36 +253,41 @@ async fn sync_inlines_same_step_deps_into_content_map() -> Result<(), mediapm::M
     let doc = read_generated_doc(&service);
     let yt_dlp_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active yt-dlp spec");
     let deno_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active deno spec");
 
     // deno's own map: exactly the three `{os}/` dir keys plus the payload README.
     assert_eq!(
-        deno_spec.runtime.content_map.len(),
+        deno_spec.runtime.value().content_map.value().len(),
         4,
         "deno own map must have exactly 3 OS entries plus the payload README"
     );
     for os in ["windows", "macos", "linux"] {
         let key = format!("{os}/");
-        assert!(deno_spec.runtime.content_map.contains_key(&key), "deno missing own key {key}");
+        assert!(
+            deno_spec.runtime.value().content_map.value().contains_key(&key),
+            "deno missing own key {key}"
+        );
         // The requester inlines the dep payload under `deps/deno/{os}/` with
         // values mirroring the dep's own content map exactly.
         let inlined_key = format!("deps/deno/{os}/");
         assert_eq!(
-            yt_dlp_spec.runtime.content_map.get(&inlined_key),
-            deno_spec.runtime.content_map.get(&key),
+            yt_dlp_spec.runtime.value().content_map.value().get(&inlined_key),
+            deno_spec.runtime.value().content_map.value().get(&key),
             "inlined {inlined_key} must mirror deno's own {key}"
         );
     }
@@ -290,10 +297,13 @@ async fn sync_inlines_same_step_deps_into_content_map() -> Result<(), mediapm::M
     for os in ["windows", "macos", "linux"] {
         let filename = if os == "windows" { "yt-dlp.exe" } else { "yt-dlp" };
         let key = format!("{os}/{filename}");
-        assert!(yt_dlp_spec.runtime.content_map.contains_key(&key), "yt-dlp missing own key {key}");
+        assert!(
+            yt_dlp_spec.runtime.value().content_map.value().contains_key(&key),
+            "yt-dlp missing own key {key}"
+        );
     }
     // Non-transitive: no `deps/deno/deps/` recursion; no `companions/`.
-    for key in yt_dlp_spec.runtime.content_map.keys() {
+    for key in yt_dlp_spec.runtime.value().content_map.value().keys() {
         assert!(!key.starts_with("deps/deno/deps/"), "inlining must not recurse: {key}");
         assert!(!key.contains("companions/"), "no companions residue: {key}");
     }
@@ -367,22 +377,24 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
     // composite skip is reachable. The values are non-hash placeholders, which
     // `workspace_content_map_is_available` ignores.
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         "yt-dlp@blake3:stale".to_string(),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "yt-dlp".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map: std::collections::BTreeMap::from([
-                    ("linux/yt-dlp".to_string(), "provisioned".to_string()),
-                    ("deps/deno/linux/".to_string(), "provisioned".to_string()),
-                ]),
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(
+                    std::collections::BTreeMap::from([
+                        ("linux/yt-dlp".to_string(), "provisioned".to_string()),
+                        ("deps/deno/linux/".to_string(), "provisioned".to_string()),
+                    ]),
+                ),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );
@@ -436,27 +448,29 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
     let doc = read_generated_doc(&service);
     let yt_dlp_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active yt-dlp spec");
     let deno_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active deno spec");
 
     // The seeded placeholders are gone: the spec was rebuilt from the
     // downloaded payloads rather than kept from the seeded document.
     assert!(
-        yt_dlp_spec.runtime.content_map.values().all(|v| v != "provisioned"),
+        yt_dlp_spec.runtime.value().content_map.value().values().all(|v| v != "provisioned"),
         "the seeded placeholder content map must be replaced by provisioned hashes: {:?}",
-        yt_dlp_spec.runtime.content_map,
+        yt_dlp_spec.runtime.value().content_map,
     );
 
     // yt-dlp's own keys are UNCHANGED: the requester's payload is the same
@@ -470,7 +484,7 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
         let expected_hash =
             blake3::hash(&binary_asset(asset_name, "yt-dlp", os).bytes).to_hex().to_string();
         assert_eq!(
-            yt_dlp_spec.runtime.content_map.get(&key),
+            yt_dlp_spec.runtime.value().content_map.value().get(&key),
             Some(&expected_hash),
             "yt-dlp own key {key} must be byte-stable after dep bump"
         );
@@ -480,13 +494,13 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
         let key = format!("{os}/");
         let inlined_key = format!("deps/deno/{os}/");
         assert_eq!(
-            yt_dlp_spec.runtime.content_map.get(&inlined_key),
-            deno_spec.runtime.content_map.get(&key),
+            yt_dlp_spec.runtime.value().content_map.value().get(&inlined_key),
+            deno_spec.runtime.value().content_map.value().get(&key),
             "inlined {inlined_key} must mirror deno's new own {key}"
         );
     }
     // Non-transitive: no recursion; no companions residue.
-    for key in yt_dlp_spec.runtime.content_map.keys() {
+    for key in yt_dlp_spec.runtime.value().content_map.value().keys() {
         assert!(!key.starts_with("deps/deno/deps/"), "inlining must not recurse: {key}");
         assert!(!key.contains("companions/"), "no companions residue: {key}");
     }
@@ -534,23 +548,25 @@ async fn sync_level_ordering_applies_deps_before_requesters() -> Result<(), medi
     let doc = read_generated_doc(&service);
     let deno_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active deno spec");
     let yt_dlp_spec = doc
         .tools
+        .value()
         .values()
         .find(|s| {
             (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
-                && !s.runtime.content_map.is_empty()
+                && !s.runtime.value().content_map.value().is_empty()
         })
         .expect("active yt-dlp spec");
 
     // Property 1: dep's own content map has no deps/ keys (non-transitive).
-    for key in deno_spec.runtime.content_map.keys() {
+    for key in deno_spec.runtime.value().content_map.value().keys() {
         assert!(
             !key.starts_with("deps/"),
             "dep entry must not carry deps/ keys (non-transitive): {key}"
@@ -558,10 +574,10 @@ async fn sync_level_ordering_applies_deps_before_requesters() -> Result<(), medi
     }
 
     // Property 2: every dep key appears as a deps/<dep_id>/ subset in the requester.
-    for (key, hash) in &deno_spec.runtime.content_map {
+    for (key, hash) in deno_spec.runtime.value().content_map.value() {
         let inlined_key = format!("deps/deno/{key}");
         assert_eq!(
-            yt_dlp_spec.runtime.content_map.get(&inlined_key),
+            yt_dlp_spec.runtime.value().content_map.value().get(&inlined_key),
             Some(hash),
             "requester must inline dep key {key} as {inlined_key}"
         );

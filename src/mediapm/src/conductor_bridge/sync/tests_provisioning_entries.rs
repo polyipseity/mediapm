@@ -26,7 +26,7 @@ fn build_provisioning_entries_single_no_deps() {
     desired.insert(
         "ffmpeg".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
             ..Default::default()
         })
         .unwrap(),
@@ -52,8 +52,8 @@ fn build_provisioning_entries_with_deps() {
     desired.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps),
             ..Default::default()
         })
         .unwrap(),
@@ -74,8 +74,8 @@ fn build_provisioning_entries_dedup_same_spec() {
     desired.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps.clone(),
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps.clone()),
             ..Default::default()
         })
         .unwrap(),
@@ -83,8 +83,8 @@ fn build_provisioning_entries_dedup_same_spec() {
     desired.insert(
         "rsgain".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps),
             ..Default::default()
         })
         .unwrap(),
@@ -119,8 +119,8 @@ fn build_provisioning_entries_level_split_ordering() {
     desired.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps_yt,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps_yt),
             ..Default::default()
         })
         .unwrap(),
@@ -137,8 +137,8 @@ fn build_provisioning_entries_level_split_ordering() {
     desired.insert(
         "rsgain".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps_rsgain,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps_rsgain),
             ..Default::default()
         })
         .unwrap(),
@@ -172,7 +172,7 @@ fn build_provisioning_entries_level_split_ordering() {
     let ffmpeg_deps: Vec<_> = entries.iter().filter(|e| e.tool_id == "ffmpeg").collect();
     assert_eq!(ffmpeg_deps.len(), 1, "exactly one ffmpeg dep entry");
     assert!(
-        ffmpeg_deps[0].tool_requirement.dependencies.is_empty(),
+        ffmpeg_deps[0].tool_requirement.dependencies.as_stated().is_none_or(|m| m.is_empty()),
         "dep entry must have empty dependencies (non-transitive)",
     );
     assert!(matches!(ffmpeg_deps[0].kind, EntryKind::Dep));
@@ -213,8 +213,8 @@ fn build_provisioning_entries_different_spec_no_dedup() {
     desired.insert(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps_yt,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps_yt),
             ..Default::default()
         })
         .unwrap(),
@@ -222,8 +222,8 @@ fn build_provisioning_entries_different_spec_no_dedup() {
     desired.insert(
         "rsgain".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: deps_rsgain,
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(deps_rsgain),
             ..Default::default()
         })
         .unwrap(),
@@ -250,8 +250,11 @@ fn decode_tool_requirements_aborts_naming_a_malformed_requirement() {
     desired.insert(
         "aaa-tool".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: BTreeMap::from([("zzz-tool".to_string(), ConfigVersionSpec::Inherit)]),
+            version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+            dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                "zzz-tool".to_string(),
+                ConfigVersionSpec::Inherit,
+            )])),
             ..Default::default()
         })
         .unwrap(),
@@ -315,8 +318,8 @@ fn media_self_binary_tools_use_self_binary_payload_source() {
     )
     .into_parts();
     assert!(matches!(tagger.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
-    assert!(!tagger_rt.content_map.is_empty());
-    assert!(tagger_rt.content_map.values().all(|v| !v.is_empty()));
+    assert!(!tagger_rt.content_map.value().is_empty());
+    assert!(tagger_rt.content_map.value().values().all(|v| !v.is_empty()));
 
     let (edit, edit_rt) = crate::tools::workflows::media_tag_edit::build_media_tag_edit_spec(
         content_map,
@@ -324,5 +327,5 @@ fn media_self_binary_tools_use_self_binary_payload_source() {
     )
     .into_parts();
     assert!(matches!(edit.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
-    assert!(!edit_rt.content_map.is_empty());
+    assert!(!edit_rt.content_map.value().is_empty());
 }

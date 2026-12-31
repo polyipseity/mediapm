@@ -235,18 +235,18 @@ mod tests {
 
             let paths = service.paths().clone();
             let mut document = load_mediapm_document(&paths.mediapm_ncl).expect("load document");
-            document.hierarchy.push(HierarchyNode {
-                path: HierarchyPath::simple(hierarchy_path),
-                kind: HierarchyNodeKind::Media,
-                id: None,
-                media_id: Some(media_id_from_uri(&uri)),
-                variant: Some("primary".to_string()),
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
+            document.hierarchy_list_mut().push(HierarchyNode {
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(hierarchy_path)),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Stated(media_id_from_uri(&uri)),
+                variant: mediapm_utils::Value::Raw::Stated("primary".to_string()),
+                variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::Value::Raw::Stated(Vec::new()),
             });
             save_mediapm_document(&paths.mediapm_ncl, &document).expect("save document");
         }

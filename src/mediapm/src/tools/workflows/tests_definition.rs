@@ -43,11 +43,16 @@ fn every_managed_tool_derives_one_runtime() {
         let spec_runtime = definition.spec().runtime.clone();
         let (spec, runtime) = definition.into_parts();
         assert_eq!(
-            spec.runtime, runtime,
+            spec.runtime,
+            mediapm_utils::Value::Resolved::Explicit(runtime.clone()),
             "{tool}: the derived runtime must be the spec's runtime, or a builder can set a policy \
              the generated document never sees"
         );
-        assert_eq!(spec_runtime, runtime, "{tool}: reading the spec must not change it");
+        assert_eq!(
+            spec_runtime,
+            mediapm_utils::Value::Resolved::Explicit(runtime),
+            "{tool}: reading the spec must not change it"
+        );
     }
 }
 
@@ -56,12 +61,13 @@ fn every_managed_tool_derives_one_runtime() {
 #[test]
 fn a_mutated_definition_still_derives_once() {
     let mut definition = ToolDefinition::new(mediapm_conductor::config::ToolSpec::default());
-    definition.spec_mut().runtime.max_retries = mediapm_utils::value::Resolved::Explicit(0);
-    definition.spec_mut().runtime.max_concurrent_calls =
-        mediapm_utils::value::Resolved::Explicit(Some(1));
+    definition.spec_mut().runtime.value_mut().max_retries =
+        mediapm_utils::Value::Resolved::Explicit(0);
+    definition.spec_mut().runtime.value_mut().max_concurrent_calls =
+        mediapm_utils::Value::Resolved::Explicit(Some(1));
 
     let (spec, runtime) = definition.into_parts();
-    assert_eq!(*spec.runtime.max_retries.value(), 0);
+    assert_eq!(*spec.runtime.value().max_retries.value(), 0);
     assert_eq!(*runtime.max_retries.value(), 0, "the derived runtime must see the mutation");
     assert_eq!(*runtime.max_concurrent_calls.value(), Some(1));
 }

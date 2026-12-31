@@ -31,7 +31,7 @@ pub(super) fn resolve_hierarchy_source<'a>(
     document: &'a MediaPmDocument,
     entry: &HierarchyEntry,
 ) -> Result<&'a MediaSourceSpec, MediaPmError> {
-    document.media.get(&entry.media_id).ok_or_else(|| {
+    document.media_map().get(&entry.media_id).ok_or_else(|| {
         MediaPmError::Workflow(format!(
             "hierarchy references unknown media id '{}'",
             entry.media_id
@@ -148,10 +148,10 @@ pub(crate) async fn backfill_source_variant_hashes_from_workflow_outputs(
 ) -> Result<(), MediaPmError> {
     let ffmpeg_slot_limits = resolve_ffmpeg_slot_limits(document);
 
-    for (media_id, source) in &mut document.media {
+    for (media_id, source) in document.media_map_mut() {
         let workflow_name = managed_workflow_name(media_id);
         let Some(workflow) =
-            generated_doc.workflows.iter().find(|workflow| workflow.name == workflow_name)
+            generated_doc.workflows.value().iter().find(|workflow| workflow.name == workflow_name)
         else {
             continue;
         };
@@ -168,8 +168,9 @@ pub(crate) async fn backfill_source_variant_hashes_from_workflow_outputs(
             continue;
         };
 
-        for step in &source.steps {
-            for variant_name in step.output_variants.keys() {
+        let mut updates: Vec<(String, String)> = Vec::new();
+        for step in source.steps_list() {
+            for variant_name in step.output_variants_map().keys() {
                 let Some(binding) = resolve_media_variant_output_binding_with_limits(
                     source,
                     variant_name,
@@ -187,8 +188,17 @@ pub(crate) async fn backfill_source_variant_hashes_from_workflow_outputs(
                     .flatten()
                     && cas_hash_is_readable(cas, hash).await
                 {
-                    source.variant_hashes.insert(variant_name.clone(), hash.to_string());
+                    updates.push((variant_name.clone(), hash.to_string()));
                 }
+            }
+        }
+        if !updates.is_empty() {
+            if source.variant_hashes.is_missing() {
+                source.variant_hashes = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+            }
+            let map = source.variant_hashes.as_stated_mut().expect("variant_hashes stated");
+            for (key, value) in updates {
+                map.insert(key, value);
             }
         }
     }
@@ -325,14 +335,16 @@ pub(super) async fn resolve_variant_source_bytes(
         return Ok(resolved);
     }
 
-    if source.variant_hashes.is_empty() {
+    if source.variant_hashes_map().is_empty() {
         return Err(NotProduced(MediaPmError::Workflow(format!(
             "media '{media_id}' variant '{variant}' has no local variant hashes and no workflow output hash resolved from conductor state"
         ))));
     }
 
-    let Some(hash_string) =
-        source.variant_hashes.get(variant).or_else(|| source.variant_hashes.get("default"))
+    let Some(hash_string) = source
+        .variant_hashes_map()
+        .get(variant)
+        .or_else(|| source.variant_hashes_map().get("default"))
     else {
         return Err(NotProduced(MediaPmError::Workflow(format!(
             "media '{media_id}' does not define hash pointer for variant '{variant}'"
@@ -347,7 +359,7 @@ pub(super) async fn resolve_variant_source_bytes(
 
     match lookup.cas.get(hash).await {
         Ok(bytes) => {
-            let notice = if source.variant_hashes.contains_key(variant) {
+            let notice = if source.variant_hashes_map().contains_key(variant) {
                 None
             } else {
                 Some(format!(
@@ -369,7 +381,7 @@ pub(super) fn resolve_local_variant_hash(
     variant_name: &str,
     source: &MediaSourceSpec,
 ) -> Result<Option<Hash>, MediaPmError> {
-    if let Some(hash_str) = source.variant_hashes.get(variant_name) {
+    if let Some(hash_str) = source.variant_hashes_map().get(variant_name) {
         let hash: Hash = hash_str.parse().map_err(|e| {
             MediaPmError::Workflow(format!(
                 "media '{media_id}' variant '{variant_name}' hash '{hash_str}' is invalid: {e}"
@@ -379,7 +391,7 @@ pub(super) fn resolve_local_variant_hash(
     }
 
     if variant_name != "default"
-        && let Some(hash_str) = source.variant_hashes.get("default")
+        && let Some(hash_str) = source.variant_hashes_map().get("default")
     {
         let hash: Hash = hash_str.parse().map_err(|e| {
             MediaPmError::Workflow(format!(
@@ -410,8 +422,12 @@ async fn resolve_variant_hash_from_workflow_state(
     };
 
     let workflow_name = managed_workflow_name(media_id);
-    let Some(workflow) =
-        lookup.generated_doc.workflows.iter().find(|workflow| workflow.name == workflow_name)
+    let Some(workflow) = lookup
+        .generated_doc
+        .workflows
+        .value()
+        .iter()
+        .find(|workflow| workflow.name == workflow_name)
     else {
         return Ok(None);
     };
@@ -481,7 +497,7 @@ pub(super) async fn resolve_workflow_step_output_hashes(
     let mut step_outputs = StepOutputHashes::new();
     let required_step_output_names = collect_required_step_output_names(workflow);
 
-    for step in &workflow.steps {
+    for step in workflow.steps.value() {
         if let Some(outputs) = resolve_step_output_hashes(
             cas,
             generated_doc,
@@ -677,8 +693,12 @@ async fn derive_step_work_material(
     step: &mediapm_conductor::WorkflowStepSpec,
     prior_step_outputs: &StepOutputHashes,
 ) -> Result<WorkMaterialResolution, MediaPmError> {
-    let merged_step_inputs =
-        merge_step_inputs_with_tool_defaults(generated_doc, deployments, &step.tool, &step.inputs)?;
+    let merged_step_inputs = merge_step_inputs_with_tool_defaults(
+        generated_doc,
+        deployments,
+        &step.tool,
+        step.inputs.value(),
+    )?;
     let expected =
         resolve_expected_input_hashes(cas, generated_doc, &merged_step_inputs, prior_step_outputs)
             .await?;
@@ -699,7 +719,7 @@ async fn derive_step_work_material(
 
     let resolved_values = build_instance_key_resolved_value_bytes(
         cas,
-        &step.inputs,
+        step.inputs.value(),
         &merged_step_inputs,
         &expected_inputs,
         prior_step_outputs,
@@ -716,8 +736,8 @@ async fn derive_step_work_material(
     let material = mediapm_conductor::StepWorkMaterial::for_step(
         tool_command_parts(tool_spec),
         &mediapm_conductor::tool_literal_env_vars(tool_spec),
-        &tool_spec.outputs,
-        &step.outputs,
+        tool_spec.outputs.value(),
+        step.outputs.value(),
         &merged_step_inputs,
         &resolved_values.values,
         // The service constructs its conductor in unkeyed mode; the oracle must
@@ -769,7 +789,7 @@ async fn resolve_step_output_hashes(
         .filter(|(_, instance)| {
             (instance.tool_call_id == step.tool || instance.tool_call_id == conductor_tool_key)
                 && instance_names_step(instance, workflow_name, &step.id)
-                && instance_matches_expected_output_names(instance, &step.outputs)
+                && instance_matches_expected_output_names(instance, step.outputs.value())
                 && instance_matches_required_output_names(instance, &required_output_names)
         })
         .collect();
@@ -851,7 +871,7 @@ fn step_declared_outputs_resolved(
     step: &mediapm_conductor::WorkflowStepSpec,
     outputs: &BTreeMap<String, Option<Hash>>,
 ) -> bool {
-    step.outputs.keys().all(|output_name| outputs.contains_key(output_name))
+    step.outputs.value().keys().all(|output_name| outputs.contains_key(output_name))
 }
 
 /// Returns whether `instance` records serving `step_id` inside `workflow_name`.
@@ -1068,14 +1088,14 @@ fn collect_required_step_output_names(
 ) -> RequiredStepOutputNames {
     let mut required = RequiredStepOutputNames::new();
 
-    for step in &workflow.steps {
-        for output_name in step.outputs.keys() {
+    for step in workflow.steps.value() {
+        for output_name in step.outputs.value().keys() {
             required.entry(step.id.clone()).or_default().insert(output_name.clone());
         }
     }
 
-    for step in &workflow.steps {
-        for binding in step.inputs.values() {
+    for step in workflow.steps.value() {
+        for binding in step.inputs.value().values() {
             let binding_str = match binding {
                 mediapm_conductor::InputBinding::String(value) => value.as_str(),
                 mediapm_conductor::InputBinding::Vec(_) => continue,
@@ -1247,6 +1267,7 @@ async fn resolve_input_binding_hash(
     if let Some(external_hash) = parse_external_data_reference(value)? {
         return generated_doc
             .external_data
+            .value()
             .contains_key(&external_hash)
             .then_some(InputBindingHashResolution::Resolved(external_hash))
             .ok_or_else(|| {
@@ -1400,6 +1421,7 @@ mod tests {
     fn load_demo_workflow(generated: &NickelDocument) -> mediapm_conductor::WorkflowSpec {
         generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow")
@@ -1423,6 +1445,7 @@ mod tests {
         let mut duplicated = workflow.clone();
         let mut copy = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == IMPORT_STEP_ID)
             .expect("demo workflow carries the import step")
@@ -1430,9 +1453,10 @@ mod tests {
         copy.id = DUPLICATED_IMPORT_STEP_ID.to_string();
         if let Some(input_hash) = input_hash {
             copy.inputs
+                .value_mut()
                 .insert("hash".to_string(), mediapm_conductor::InputBinding::from(input_hash));
         }
-        duplicated.steps.push(copy);
+        duplicated.steps.value_mut().push(copy);
         duplicated
     }
 
@@ -1470,6 +1494,7 @@ mod tests {
         let state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
@@ -1522,6 +1547,7 @@ mod tests {
         let state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
@@ -1656,11 +1682,12 @@ mod tests {
 
         let generated =
             decode_document(TWO_STEP_DOCUMENT.as_bytes()).expect("decode the two-step document");
-        let workflow = generated.workflows.first().expect("the document's workflow").clone();
+        let workflow =
+            generated.workflows.value().first().expect("the document's workflow").clone();
         let mut state = ConductorState::new_empty();
         let mut step_outputs = StepOutputHashes::new();
 
-        for (index, step) in workflow.steps.iter().enumerate() {
+        for (index, step) in workflow.steps.value().iter().enumerate() {
             let (tool_call_id, tool_spec) =
                 find_active_tool_spec(&generated, &ToolDeployments::empty(), &step.tool)
                     .expect("the step's tool spec");
@@ -1668,12 +1695,13 @@ mod tests {
                 &generated,
                 &ToolDeployments::empty(),
                 &step.tool,
-                &step.inputs,
+                step.inputs.value(),
             )
             .expect("merge step inputs with the tool's defaults");
             let execution_env = generated.execution_env_vars_for(tool_spec);
             let step_inputs_str: std::collections::BTreeMap<String, String> = step
                 .inputs
+                .value()
                 .iter()
                 .map(|(k, v)| {
                     let s = match v {
@@ -1712,7 +1740,7 @@ mod tests {
             );
 
             let mut outputs = BTreeMap::new();
-            for output_name in step.outputs.keys() {
+            for output_name in step.outputs.value().keys() {
                 let bytes = format!("step '{}' output '{}'", step.id, output_name);
                 let hash = cas.put(bytes::Bytes::from(bytes)).await.expect("store step output");
                 outputs.insert(
@@ -1756,7 +1784,7 @@ mod tests {
 
         assert_eq!(
             state.tool_call_instances.len(),
-            workflow.steps.len(),
+            workflow.steps.value().len(),
             "each step must key distinct work, or this witness cannot tell them apart",
         );
         (generated, workflow, state)
@@ -1803,7 +1831,7 @@ mod tests {
         .expect("resolve workflow step outputs")
         .expect("the recorded instances supply every step");
 
-        for step in &workflow.steps {
+        for step in workflow.steps.value() {
             let expected = recorded.get(&step.id).expect("recorded outputs for the step");
             assert_eq!(
                 resolved.get(&step.id),
@@ -1827,6 +1855,7 @@ mod tests {
         let state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
@@ -1880,11 +1909,13 @@ mod tests {
         let state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
         let ffmpeg_step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "2.1/ffmpeg/audio/transcode")
             .expect("ffmpeg step");
@@ -1893,6 +1924,7 @@ mod tests {
 
         let import_step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "1.1/import/video_untagged/ingest")
             .expect("import step");
@@ -1917,7 +1949,7 @@ mod tests {
             &generated,
             &ToolDeployments::empty(),
             &ffmpeg_step.tool,
-            &ffmpeg_step.inputs,
+            ffmpeg_step.inputs.value(),
         )
         .expect("merge ffmpeg inputs");
         let expected_inputs =
@@ -1932,7 +1964,7 @@ mod tests {
                 .expect("active ffmpeg tool");
         let resolved_values = build_instance_key_resolved_value_bytes(
             &cas,
-            &ffmpeg_step.inputs,
+            ffmpeg_step.inputs.value(),
             &merged_ffmpeg_inputs,
             &expected_inputs,
             &step_outputs,
@@ -1943,8 +1975,8 @@ mod tests {
         let material = mediapm_conductor::StepWorkMaterial::for_step(
             tool_command_parts(tool_spec),
             &mediapm_conductor::tool_literal_env_vars(tool_spec),
-            &tool_spec.outputs,
-            &ffmpeg_step.outputs,
+            tool_spec.outputs.value(),
+            ffmpeg_step.outputs.value(),
             &merged_ffmpeg_inputs,
             &resolved_values.values,
             &ResolvedSecretMode::Unkeyed,
@@ -2572,7 +2604,7 @@ mod tests {
         let mut claimed: BTreeSet<DerivedHash> = BTreeSet::new();
         let mut paired: Vec<(String, String, DerivedHash)> = Vec::new();
 
-        for step in &workflow.steps {
+        for step in workflow.steps.value() {
             let (tool_call_id, tool_spec) =
                 find_active_tool_spec(generated, &ToolDeployments::empty(), &step.tool)
                     .map(|(key, spec)| (key.clone(), spec))
@@ -2586,7 +2618,7 @@ mod tests {
                 generated,
                 &ToolDeployments::empty(),
                 &step.tool,
-                &step.inputs,
+                step.inputs.value(),
             )
             .map_err(|error| format!("step '{}': merging step inputs failed: {error}", step.id))?;
             let Some(expected_inputs) =
@@ -2607,7 +2639,7 @@ mod tests {
             };
             let resolved_values = build_instance_key_resolved_value_bytes(
                 cas,
-                &step.inputs,
+                step.inputs.value(),
                 &merged,
                 &expected_inputs,
                 &step_outputs,
@@ -2804,6 +2836,7 @@ mod tests {
         let mut state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
@@ -2904,7 +2937,7 @@ mod tests {
             generated,
             &ToolDeployments::empty(),
             &step.tool,
-            &step.inputs,
+            step.inputs.value(),
         )
         .map_err(|error| format!("step '{}': merging step inputs failed: {error}", step.id))?;
         let Some(expected_inputs) =
@@ -2928,7 +2961,7 @@ mod tests {
         let execution_env = generated.execution_env_vars_for(tool_spec);
         let resolved_values = build_instance_key_resolved_value_bytes(
             cas,
-            &step.inputs,
+            step.inputs.value(),
             &merged,
             &expected_inputs,
             step_outputs,
@@ -2948,8 +2981,8 @@ mod tests {
         Ok(mediapm_conductor::StepWorkMaterial::for_step(
             tool_command_parts(tool_spec),
             &mediapm_conductor::tool_literal_env_vars(tool_spec),
-            &tool_spec.outputs,
-            &step.outputs,
+            tool_spec.outputs.value(),
+            step.outputs.value(),
             &merged,
             &resolved_values.values,
             &ResolvedSecretMode::Unkeyed,
@@ -2998,7 +3031,7 @@ mod tests {
     ) -> Result<BTreeMap<DerivedHash, DemoInstanceKeyRewrite>, String> {
         let mut step_outputs: BTreeMap<String, BTreeMap<String, Option<Hash>>> = BTreeMap::new();
         let mut rewrites: BTreeMap<DerivedHash, DemoInstanceKeyRewrite> = BTreeMap::new();
-        for step in &workflow.steps {
+        for step in workflow.steps.value() {
             let Some(active_tool_key) =
                 find_active_tool_spec(generated, &ToolDeployments::empty(), &step.tool)
                     .map(|(key, _)| key.clone())
@@ -3084,6 +3117,7 @@ mod tests {
         let state = load_conductor_state();
         let workflow = generated
             .workflows
+            .value()
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
@@ -3612,15 +3646,15 @@ mod tests {
         use mediapm_conductor::{ToolKindSpec, ToolSpec};
 
         NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "yt-dlp".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Explicit(None),
                     name: "yt-dlp".to_string(),
                     kind: ToolKindSpec::default(),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         }
     }
@@ -3631,13 +3665,13 @@ mod tests {
 
         WorkflowSpec {
             name: "mediapm.media.test".to_string(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            description: mediapm_utils::Value::Resolved::Explicit(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: INFOJSON_STEP_ID.to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::from([(
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
                     OutputCaptureSpec {
                         name: "yt_dlp_infojson_file".to_string(),
@@ -3645,13 +3679,17 @@ mod tests {
                             "file:info.json",
                         )
                         .expect("valid capture token"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
-                depends_on: Vec::new(),
-            }],
+                )])),
+                runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+                    },
+                )),
+                depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+            }]),
         }
     }
 
@@ -3853,13 +3891,13 @@ mod tests {
 
         WorkflowSpec {
             name: workflow_name.to_string(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            description: mediapm_utils::Value::Resolved::Explicit(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: step_id.to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::from([(
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
                     OutputCaptureSpec {
                         name: "yt_dlp_infojson_file".to_string(),
@@ -3867,13 +3905,17 @@ mod tests {
                             "file:info.json",
                         )
                         .expect("valid capture token"),
-                        save: SaveMode::True,
-                        allow_empty: true,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
-                depends_on: Vec::new(),
-            }],
+                )])),
+                runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+                    },
+                )),
+                depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+            }]),
         }
     }
 
@@ -3883,26 +3925,26 @@ mod tests {
         use mediapm_conductor::{ConfigPayloadStaging, ToolKindSpec, ToolRuntime, ToolSpec};
 
         let mut generated_doc = NickelDocument::default();
-        generated_doc.tools.insert(
+        generated_doc.tools.value_mut().insert(
             "yt-dlp".to_string(),
             ToolSpec {
                 name: "yt-dlp".to_string(),
                 kind: ToolKindSpec::Builtin { builtin_id: "echo".to_string() },
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-                default_inputs: BTreeMap::new(),
-                runtime: ToolRuntime {
-                    content_map: BTreeMap::new(),
-                    pure: Some(false),
-                    payload_staging: mediapm_utils::value::Resolved::Explicit(
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                default_inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                    pure: mediapm_utils::Value::Resolved::Explicit(Some(false)),
+                    payload_staging: mediapm_utils::Value::Resolved::Explicit(
                         ConfigPayloadStaging::Inherit,
                     ),
                     ..ToolRuntime::default()
-                },
+                }),
                 ..ToolSpec::default()
             },
         );
-        generated_doc.workflows.push(workflow);
+        generated_doc.workflows.value_mut().push(workflow);
         generated_doc
     }
 
@@ -3948,24 +3990,24 @@ mod tests {
         };
 
         let mut document = MediaPmDocument::default();
-        document.media.insert(
+        document.media_map_mut().insert(
             media_id.to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::YtDlp,
-                    input_variants: Vec::new(),
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "infojson".to_string(),
                         OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                             kind: YtDlpOutputKind::Infojson,
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::from([(
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "uri".to_string(),
                         TransformInputValue::String("https://example.invalid/video".to_string()),
-                    )]),
-                }],
+                    )])),
+                }]),
                 ..MediaSourceSpec::default()
             },
         );
@@ -3998,7 +4040,7 @@ mod tests {
             None,
             crate::child_env::default_host_inherited_env_pairs(),
         );
-        let source = document.media.get(media_id).expect("source");
+        let source = document.media_map().get(media_id).expect("source");
         let error =
             resolve_variant_source_bytes(&lookup, media_id, source, "infojson", false).await;
         let error = match error {
@@ -4132,7 +4174,7 @@ mod tests {
         );
 
         let mut workflow = infojson_workflow();
-        workflow.steps[0].inputs.insert(
+        workflow.steps.value_mut()[0].inputs.value_mut().insert(
             "url".to_string(),
             mediapm_conductor::InputBinding::from(
                 "${step_output[\"1.1/import\"][\"video_untagged\"]}",
@@ -4809,13 +4851,16 @@ mod tests {
             name: name.to_string(),
             capture: mediapm_conductor::config::CaptureKind::parse_token(&format!("file:{name}"))
                 .expect("valid capture token"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         };
-        let step = workflow.steps.first_mut().expect("the fixture declares one step");
+        let step = workflow.steps.value_mut().first_mut().expect("the fixture declares one step");
         step.outputs
+            .value_mut()
             .insert("yt_dlp_description_file".to_string(), capture("yt_dlp_description_file"));
-        step.outputs.insert("yt_dlp_infojson_file".to_string(), capture("yt_dlp_infojson_file"));
+        step.outputs
+            .value_mut()
+            .insert("yt_dlp_infojson_file".to_string(), capture("yt_dlp_infojson_file"));
 
         let error = resolve_workflow_step_output_hashes(
             &cas,
@@ -4871,29 +4916,29 @@ mod tests {
         let mut generated_doc = relaxed_generated_doc();
         let mut workflow = infojson_workflow();
         workflow.name = managed_workflow_name(media_id);
-        generated_doc.workflows.push(workflow);
+        generated_doc.workflows.value_mut().push(workflow);
 
         let mut document = MediaPmDocument::default();
-        document.media.insert(
+        document.media_map_mut().insert(
             media_id.to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::YtDlp,
-                    input_variants: Vec::new(),
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "infojson".to_string(),
                         OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                             kind: YtDlpOutputKind::Infojson,
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::from([(
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "uri".to_string(),
                         TransformInputValue::String(
                             "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
                         ),
-                    )]),
-                }],
+                    )])),
+                }]),
                 ..MediaSourceSpec::default()
             },
         );
@@ -4907,7 +4952,7 @@ mod tests {
             None,
             crate::child_env::default_host_inherited_env_pairs(),
         );
-        let source = document.media.get(media_id).expect("source");
+        let source = document.media_map().get(media_id).expect("source");
         let Err(failure) =
             resolve_variant_source_bytes(&lookup, media_id, source, "infojson", true).await
         else {
@@ -4981,29 +5026,29 @@ mod tests {
         let mut generated_doc = relaxed_generated_doc();
         let mut workflow = infojson_workflow();
         workflow.name = managed_workflow_name(media_id);
-        generated_doc.workflows.push(workflow);
+        generated_doc.workflows.value_mut().push(workflow);
 
         let mut document = MediaPmDocument::default();
-        document.media.insert(
+        document.media_map_mut().insert(
             media_id.to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::YtDlp,
-                    input_variants: Vec::new(),
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "infojson".to_string(),
                         OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                             kind: YtDlpOutputKind::Infojson,
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::from([(
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "uri".to_string(),
                         TransformInputValue::String(
                             "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
                         ),
-                    )]),
-                }],
+                    )])),
+                }]),
                 ..MediaSourceSpec::default()
             },
         );
@@ -5017,7 +5062,7 @@ mod tests {
             None,
             crate::child_env::default_host_inherited_env_pairs(),
         );
-        let source = document.media.get(media_id).expect("source");
+        let source = document.media_map().get(media_id).expect("source");
         let Err(failure) =
             resolve_variant_source_bytes(&lookup, media_id, source, "infojson", true).await
         else {
@@ -5067,15 +5112,15 @@ mod tests {
         };
 
         let generated = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "yt-dlp".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Explicit(None),
                     name: "yt-dlp".to_string(),
                     kind: ToolKindSpec::default(),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         };
 
@@ -5088,12 +5133,12 @@ mod tests {
 
         let workflow = WorkflowSpec {
             name: managed_workflow_name("youtube.dQw4w9WgXcQ"),
-            description: None,
-            display_name: None,
-            steps: vec![WorkflowStepSpec {
+            description: mediapm_utils::Value::Resolved::Explicit(None),
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::from([
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                     (
                         "uri".to_string(),
                         mediapm_conductor::InputBinding::from(
@@ -5106,8 +5151,8 @@ mod tests {
                         "write_description".to_string(),
                         mediapm_conductor::InputBinding::from("false"),
                     ),
-                ]),
-                outputs: BTreeMap::from([(
+                ])),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
                     OutputCaptureSpec {
                         name: "yt_dlp_infojson_file".to_string(),
@@ -5115,13 +5160,17 @@ mod tests {
                             "file:info.json",
                         )
                         .expect("valid capture token"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
-                depends_on: Vec::new(),
-            }],
+                )])),
+                runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::Value::Resolved::Explicit(Some(0)),
+                    },
+                )),
+                depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+            }]),
         };
 
         let mut state = ConductorState::new_empty();
@@ -5155,13 +5204,13 @@ mod tests {
         );
 
         let mut document = MediaPmDocument::default();
-        document.media.insert(
+        document.media_map_mut().insert(
             "youtube.dQw4w9WgXcQ".to_string(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::YtDlp,
-                    input_variants: Vec::new(),
-                    output_variants: BTreeMap::from([
+                    input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                         (
                             "video".to_string(),
                             OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
@@ -5176,27 +5225,27 @@ mod tests {
                                 ..Default::default()
                             }),
                         ),
-                    ]),
-                    options: BTreeMap::from([(
+                    ])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "uri".to_string(),
                         TransformInputValue::String(
                             "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
                         ),
-                    )]),
-                }],
+                    )])),
+                }]),
                 ..MediaSourceSpec::default()
             },
         );
 
         let mut generated_doc = generated.clone();
-        generated_doc.workflows.push(workflow);
+        generated_doc.workflows.value_mut().push(workflow);
 
         let step_outputs = resolve_workflow_step_output_hashes(
             &cas,
             &generated_doc,
             &crate::conductor_bridge::sync::ToolDeployments::empty(),
             &state,
-            &generated_doc.workflows[0],
+            &generated_doc.workflows.value()[0],
         )
         .await
         .expect("resolve step outputs")
@@ -5204,7 +5253,7 @@ mod tests {
 
         let ffmpeg_limits = resolve_ffmpeg_slot_limits(&document);
         let binding = resolve_media_variant_output_binding_with_limits(
-            document.media.get("youtube.dQw4w9WgXcQ").expect("source"),
+            document.media_map().get("youtube.dQw4w9WgXcQ").expect("source"),
             "infojson",
             ffmpeg_limits.max_input_slots,
             ffmpeg_limits.max_output_slots,
@@ -5228,12 +5277,12 @@ mod tests {
         .await
         .expect("backfill");
 
-        let source = document.media.get("youtube.dQw4w9WgXcQ").expect("source");
+        let source = document.media_map().get("youtube.dQw4w9WgXcQ").expect("source");
         assert_eq!(
-            source.variant_hashes.get("infojson").map(String::as_str),
+            source.variant_hashes_map().get("infojson").map(String::as_str),
             Some(infojson_hash.to_string().as_str()),
             "backfill should insert infojson hash; got keys={:?}",
-            source.variant_hashes.keys().collect::<Vec<_>>()
+            source.variant_hashes_map().keys().collect::<Vec<_>>()
         );
     }
 
@@ -5241,15 +5290,15 @@ mod tests {
         use mediapm_conductor::{ToolKindSpec, ToolSpec};
 
         NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "yt-dlp".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Explicit(None),
                     name: "yt-dlp".to_string(),
                     kind: ToolKindSpec::default(),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         }
     }
@@ -5315,12 +5364,12 @@ mod tests {
 
         WorkflowSpec {
             name: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            description: mediapm_utils::Value::Resolved::Explicit(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::from([
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
                     (
                         "uri".to_string(),
                         mediapm_conductor::InputBinding::from(
@@ -5333,8 +5382,8 @@ mod tests {
                         "write_description".to_string(),
                         mediapm_conductor::InputBinding::from("false"),
                     ),
-                ]),
-                outputs: BTreeMap::from([(
+                ])),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
                     OutputCaptureSpec {
                         name: "yt_dlp_infojson_file".to_string(),
@@ -5342,13 +5391,17 @@ mod tests {
                             "file:info.json",
                         )
                         .expect("valid capture token"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
-                depends_on: Vec::new(),
-            }],
+                )])),
+                runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+                    },
+                )),
+                depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+            }]),
         }
     }
 
@@ -5401,28 +5454,28 @@ mod tests {
 
         let versioned_tool_id = "yt-dlp@blake3:fixture-version-hash".to_string();
         let generated = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 versioned_tool_id.clone(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Explicit(None),
                     name: "yt-dlp".to_string(),
                     kind: ToolKindSpec::default(),
-                    runtime: ToolRuntime {
-                        content_map: BTreeMap::from([(
+                    runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                        content_map: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                             "yt-dlp".to_string(),
                             Hash::from_content(b"yt-dlp-binary").to_string(),
-                        )]),
+                        )])),
                         // The generated document this fixture stands for copies
                         // its payload, which is the strategy that needs no root
                         // and therefore survives an encode.
-                        payload_staging: mediapm_utils::value::Resolved::Explicit(
+                        payload_staging: mediapm_utils::Value::Resolved::Explicit(
                             ConfigPayloadStaging::Copy,
                         ),
                         ..ToolRuntime::default()
-                    },
+                    }),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         };
 
@@ -5465,13 +5518,13 @@ mod tests {
 
         let workflow = WorkflowSpec {
             name: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
-            display_name: None,
-            description: None,
-            steps: vec![WorkflowStepSpec {
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            description: mediapm_utils::Value::Resolved::Explicit(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowStepSpec {
                 id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::from([(
+                inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::new()),
+                outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
                     OutputCaptureSpec {
                         name: "yt_dlp_infojson_file".to_string(),
@@ -5479,13 +5532,17 @@ mod tests {
                             "file:info.json",
                         )
                         .expect("valid capture token"),
-                        save: SaveMode::True,
-                        allow_empty: false,
+                        save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                        allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
                     },
-                )]),
-                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
-                depends_on: Vec::new(),
-            }],
+                )])),
+                runtime: mediapm_utils::Value::Resolved::Explicit(Some(
+                    mediapm_conductor::config::StepRuntime {
+                        max_retries: mediapm_utils::Value::Resolved::Explicit(Some(1)),
+                    },
+                )),
+                depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+            }]),
         };
 
         let step_outputs = resolve_workflow_step_output_hashes(
@@ -5538,38 +5595,40 @@ mod tests {
         use crate::config::{GenericOutputVariantConfig, OutputVariantValue};
 
         MediaSourceSpec {
-            steps: vec![
+            steps: mediapm_utils::Value::Raw::Stated(vec![
                 MediaStep {
                     tool: MediaStepTool::Import,
-                    input_variants: vec![],
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "default".into(),
                         OutputVariantValue::Generic(GenericOutputVariantConfig {
                             kind: "primary".to_string(),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::new(),
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
                 },
                 MediaStep {
                     tool: MediaStepTool::Ffmpeg,
-                    input_variants: vec!["default".to_string()],
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec!["default".to_string()]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         PINNED_VARIANT.into(),
                         OutputVariantValue::Generic(GenericOutputVariantConfig {
                             kind: "primary".to_string(),
-                            zip_member: PINNED_MEMBER.to_string(),
-                            extension: "vtt".to_string(),
+                            zip_member: mediapm_utils::Value::Raw::Stated(
+                                PINNED_MEMBER.to_string(),
+                            ),
+                            extension: mediapm_utils::Value::Raw::Stated("vtt".to_string()),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::new(),
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
                 },
-            ],
-            variant_hashes: BTreeMap::from([
+            ]),
+            variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("default".to_string(), input_hash.to_string()),
                 (PINNED_VARIANT.to_string(), pack_hash.to_string()),
-            ]),
+            ])),
             ..MediaSourceSpec::default()
         }
     }
@@ -5742,7 +5801,7 @@ mod tests {
 
         let generated = relaxed_generated_doc();
         let workflow = infojson_workflow();
-        let step = workflow.steps.first().expect("infojson step");
+        let step = workflow.steps.value().first().expect("infojson step");
         let (_, tool_spec) =
             find_active_tool_spec(&generated, &ToolDeployments::empty(), &step.tool)
                 .expect("yt-dlp spec");
@@ -5750,14 +5809,14 @@ mod tests {
             &generated,
             &ToolDeployments::empty(),
             &step.tool,
-            &step.inputs,
+            step.inputs.value(),
         )
         .expect("merge inputs");
         let material = mediapm_conductor::StepWorkMaterial::for_step(
             tool_command_parts(tool_spec),
             &mediapm_conductor::tool_literal_env_vars(tool_spec),
-            &tool_spec.outputs,
-            &step.outputs,
+            tool_spec.outputs.value(),
+            step.outputs.value(),
             &merged,
             &BTreeMap::new(),
             &ResolvedSecretMode::Unkeyed,

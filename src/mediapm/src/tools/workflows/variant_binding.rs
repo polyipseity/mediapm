@@ -75,7 +75,8 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
 ) -> Result<Option<ResolvedVariantOutputBinding>, MediaPmError> {
     let mut variant_producers = BTreeMap::<String, VariantProducer>::new();
 
-    for (local_variant, hash_text) in &source.variant_hashes {
+    for (local_variant, hash_text) in source.variant_hashes.as_stated().into_iter().flat_map(|m| m)
+    {
         let hash = Hash::from_str(hash_text).map_err(|_| {
             MediaPmError::Workflow(format!(
                 "local variant '{local_variant}' has invalid CAS hash '{hash_text}'"
@@ -84,17 +85,18 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
         variant_producers.insert(local_variant.clone(), VariantProducer::ExternalData { hash });
     }
 
-    for (step_index, step) in source.steps.iter().enumerate() {
+    for (step_index, step) in source.steps_list().iter().enumerate() {
         let mut ids = StepIdAllocator::new(step_index, step.tool);
         let producer_snapshot = variant_producers.clone();
         let mut resolved_step = step.clone();
         if !step.tool.is_source_ingest_tool() {
             let available_variants =
                 producer_snapshot.keys().cloned().collect::<BTreeSet<String>>();
-            resolved_step.input_variants =
-                expand_variant_selectors(&step.input_variants, &available_variants).map_err(
+            resolved_step.input_variants = mediapm_utils::Value::Raw::Stated(
+                expand_variant_selectors(step.input_variants_list(), &available_variants).map_err(
                     |reason| MediaPmError::Workflow(format!("step #{step_index} {reason}")),
-                )?;
+                )?,
+            );
         }
 
         let mappings = resolve_step_variant_flow(&resolved_step)
@@ -208,15 +210,15 @@ fn register_ffmpeg_variant_producers(
     ffmpeg_slot_limits: FfmpegSlotLimits,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    if step.input_variants.len() > ffmpeg_slot_limits.max_input_slots {
+    if step.input_variants_list().len() > ffmpeg_slot_limits.max_input_slots {
         return Err(MediaPmError::Workflow(format!(
             "step #{step_index} declares {} ffmpeg input variants but maximum supported is {}",
-            step.input_variants.len(),
+            step.input_variants_list().len(),
             ffmpeg_slot_limits.max_input_slots,
         )));
     }
 
-    for input_variant in &step.input_variants {
+    for input_variant in step.input_variants_list() {
         if !producer_snapshot.contains_key(input_variant) {
             return Err(MediaPmError::Workflow(format!(
                 "step #{step_index} references unknown input variant '{input_variant}'"
@@ -228,7 +230,7 @@ fn register_ffmpeg_variant_producers(
     for mapping in mappings {
         let output_binding = resolve_step_output_binding(
             MediaStepTool::Ffmpeg,
-            &step.output_variants,
+            step.output_variants_map(),
             &mapping.output,
             ffmpeg_slot_limits,
         )?;
@@ -238,7 +240,9 @@ fn register_ffmpeg_variant_producers(
                 step_id: step_id.clone(),
                 output_name: output_binding.output_name,
                 zip_member: output_binding.zip_member,
-                extension: generic_output_extension(step.output_variants.get(&mapping.output)),
+                extension: generic_output_extension(
+                    step.output_variants_map().get(&mapping.output),
+                ),
             },
         );
     }
@@ -312,12 +316,13 @@ fn register_rsgain_variant_producers(
                     mapping.input
                 ))
             })?;
-        let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
-            MediaPmError::Workflow(format!(
-                "missing output variant '{}' while resolving output policy",
-                mapping.output
-            ))
-        })?;
+        let output_variant_value =
+            step.output_variants_map().get(&mapping.output).ok_or_else(|| {
+                MediaPmError::Workflow(format!(
+                    "missing output variant '{}' while resolving output policy",
+                    mapping.output
+                ))
+            })?;
         let OutputVariantValue::Generic(output_config) = output_variant_value else {
             return Err(MediaPmError::Workflow(format!(
                 "step #{step_index} output variant '{}' must decode as rsgain generic output config",
@@ -325,7 +330,7 @@ fn register_rsgain_variant_producers(
             )));
         };
         let apply_output_extension = super::rsgain::resolve_rsgain_output_extension(
-            Some(&output_config.extension),
+            output_config.extension.as_stated().map(String::as_str),
             producer,
         );
         if let (Some(requested), Some(source_ext)) =
@@ -356,7 +361,7 @@ fn register_rsgain_variant_producers(
 fn generic_output_extension(value: Option<&OutputVariantValue>) -> Option<String> {
     match value {
         Some(OutputVariantValue::Generic(config)) => {
-            let trimmed = config.extension.trim();
+            let trimmed = config.extension.as_stated().map(String::as_str).unwrap_or("").trim();
             if trimmed.is_empty() {
                 None
             } else {

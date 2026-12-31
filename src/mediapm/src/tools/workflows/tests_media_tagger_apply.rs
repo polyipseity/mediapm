@@ -74,20 +74,26 @@ fn media_document(source_hash: Hash) -> MediaPmDocument {
     }))
     .expect("the generic output variant shape must decode");
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                description: String::new(),
-                variant_hashes: BTreeMap::from([("default".to_string(), source_hash.to_string())]),
-                steps: vec![MediaStep {
+                description: mediapm_utils::Value::Raw::Stated(String::new()),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                    "default".to_string(),
+                    source_hash.to_string(),
+                )])),
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::MediaTagger,
-                    input_variants: vec!["default".to_string()],
-                    output_variants: BTreeMap::from([("tagged".to_string(), output_variant)]),
-                    options: BTreeMap::new(),
-                }],
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec!["default".to_string()]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                        "tagged".to_string(),
+                        output_variant,
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                }]),
                 ..MediaSourceSpec::default()
             },
-        )]),
+        )])),
         ..MediaPmDocument::default()
     }
 }
@@ -98,13 +104,13 @@ fn media_document(source_hash: Hash) -> MediaPmDocument {
 /// reads neither tool's command, which this test supplies separately.
 fn resolvable_tool(name: &str) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         kind: ToolKindSpec::default(),
         name: name.to_string(),
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
     }
 }
 
@@ -112,14 +118,14 @@ fn resolvable_tool(name: &str) -> ToolSpec {
 /// `media-tag-edit` in.
 fn generated_document() -> NickelDocument {
     NickelDocument {
-        tools: BTreeMap::from([
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
             ("media-tagger@stub".to_string(), resolvable_tool("media-tagger")),
             ("ffmpeg@stub".to_string(), resolvable_tool("ffmpeg")),
             (
                 format!("{}@stub", crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID),
                 resolvable_tool(crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID),
             ),
-        ]),
+        ])),
         ..NickelDocument::default()
     }
 }
@@ -135,7 +141,7 @@ fn stub_tool(
     inputs: &[(&str, ToolInputKind)],
 ) -> ToolSpec {
     ToolSpec {
-        version: None,
+        version: mediapm_utils::Value::Resolved::Default(None),
         kind: ToolKindSpec::Executable {
             command: std::iter::once(stub.display().to_string())
                 .chain(arguments.iter().map(|argument| (*argument).to_string()))
@@ -144,15 +150,17 @@ fn stub_tool(
             success_codes: vec![0],
         },
         name: name.to_string(),
-        inputs: inputs
-            .iter()
-            .map(|(name, kind)| {
-                ((*name).to_string(), ToolInputSpec { kind: *kind, required: false })
-            })
-            .collect(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
+        inputs: mediapm_utils::Value::Resolved::Explicit(
+            inputs
+                .iter()
+                .map(|(name, kind)| {
+                    ((*name).to_string(), ToolInputSpec { kind: *kind, required: false })
+                })
+                .collect(),
+        ),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Default(ToolRuntime::default()),
     }
 }
 
@@ -195,15 +203,15 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
     )
     .expect("the plan must synthesize");
     let steps = &plan.workflows[&managed_workflow_name(MEDIA_ID)].steps;
-    assert_eq!(steps.len(), 2, "the tagger chain is metadata plus writer: {steps:?}");
-    let writer_step = steps.get(1).expect("a writer step").clone();
+    assert_eq!(steps.value().len(), 2, "the tagger chain is metadata plus writer: {steps:?}");
+    let writer_step = steps.value().get(1).expect("a writer step").clone();
     assert!(
         writer_step.tool.starts_with("media-tag-edit"),
         "the writer step runs the media-tag-edit dependency, got {}",
         writer_step.tool
     );
     assert_eq!(
-        writer_step.inputs.get("input_content").and_then(|b| match b {
+        writer_step.inputs.value().get("input_content").and_then(|b| match b {
             mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
             mediapm_conductor::InputBinding::Vec(_) => None,
         }),
@@ -211,50 +219,54 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
         "the writer's content input is the media's own variant, not a remux output",
     );
     assert!(
-        writer_step.inputs.contains_key("cover_art_content"),
+        writer_step.inputs.value().contains_key("cover_art_content"),
         "the synthesized writer binds the metadata step's cover-art folder",
     );
     assert_eq!(
-        writer_step.outputs[WRITER_OUTPUT_NAME].capture.to_token(),
+        writer_step.outputs.value()[WRITER_OUTPUT_NAME].capture.to_token(),
         "file:output/tagged",
         "the synthesized writer captures the tool's source-extension output file",
     );
-    let metadata_step_id =
-        writer_step.depends_on.first().expect("the writer depends on the metadata step").clone();
+    let metadata_step_id = writer_step
+        .depends_on
+        .value()
+        .first()
+        .expect("the writer depends on the metadata step")
+        .clone();
     let writer_step_id = writer_step.id.clone();
 
     let stub = stub_tool_path();
     let metadata_step = WorkflowStepSpec {
         id: metadata_step_id.clone(),
         tool: "metadata-stub".to_string(),
-        inputs: BTreeMap::new(),
-        depends_on: Vec::new(),
-        outputs: BTreeMap::from([(
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
+        outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "content".to_string(),
             OutputCaptureSpec {
                 name: "content".to_string(),
                 capture: CaptureKind::parse_token("file:ffmeta").expect("valid metadata capture"),
-                save: SaveMode::True,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
-        )]),
-        runtime: None,
+        )])),
+        runtime: mediapm_utils::Value::Resolved::Explicit(None),
     };
     // The stub writes at the sandbox root and produces no report, so the
     // executed copy captures only `tagged` there; the real captures are
     // asserted above.
     let writer_tool_key = writer_step.tool.clone();
     let mut writer_step = writer_step;
-    writer_step.inputs.remove("cover_art_content");
-    writer_step.outputs = BTreeMap::from([(
+    writer_step.inputs.value_mut().remove("cover_art_content");
+    writer_step.outputs = mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
         WRITER_OUTPUT_NAME.to_string(),
         OutputCaptureSpec {
             name: WRITER_OUTPUT_NAME.to_string(),
             capture: CaptureKind::parse_token("file:tagged").expect("valid writer capture"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         },
-    )]);
+    )]));
 
     let metadata_stub = stub_tool(
         "metadata-stub",
@@ -283,21 +295,24 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
     );
 
     let mut doc = NickelDocument {
-        tools: BTreeMap::from([
+        tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
             ("metadata-stub".to_string(), metadata_stub),
             (writer_tool_key, writer_stub),
-        ]),
-        workflows: vec![WorkflowSpec {
+        ])),
+        workflows: mediapm_utils::Value::Resolved::Explicit(vec![WorkflowSpec {
             name: "default".to_string(),
-            display_name: None,
-            description: None,
-            steps: vec![metadata_step, writer_step],
-        }],
+            display_name: mediapm_utils::Value::Resolved::Explicit(None),
+            description: mediapm_utils::Value::Resolved::Default(None),
+            steps: mediapm_utils::Value::Resolved::Explicit(vec![metadata_step, writer_step]),
+        }]),
         ..NickelDocument::default()
     };
-    doc.external_data.insert(
+    doc.external_data.value_mut().insert(
         source_hash,
-        ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
+        ExternalDataEntry {
+            description: mediapm_utils::Value::Resolved::Default(None),
+            save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
+        },
     );
     std::fs::write(workspace.path().join("conductor.ncl"), encode_document(doc).expect("encode"))
         .expect("write the conductor document");

@@ -84,7 +84,7 @@ async fn entry_row_total_and_advances(build: impl FnOnce(String) -> MediaPmDocum
 async fn an_entry_row_total_is_the_number_of_advances_it_makes() {
     let media_written = entry_row_total_and_advances(|hash| {
         let mut document = folder_and_playlist_document(&hash);
-        document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::Media));
+        document.hierarchy_list_mut().retain(|node| node.kind_value() == HierarchyNodeKind::Media);
         document
     })
     .await;
@@ -94,32 +94,39 @@ async fn an_entry_row_total_is_the_number_of_advances_it_makes() {
     .await;
     let folder = entry_row_total_and_advances(|hash| {
         let mut document = folder_and_playlist_document(&hash);
-        document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::MediaFolder));
+        document
+            .hierarchy_list_mut()
+            .retain(|node| node.kind_value() == HierarchyNodeKind::MediaFolder);
         document
     })
     .await;
     let playlist = entry_row_total_and_advances(|hash| {
         let mut document = folder_and_playlist_document(&hash);
-        document.hierarchy.retain(|node| matches!(node.kind, HierarchyNodeKind::Folder));
-        if let Some(playlist) =
-            document.hierarchy.first_mut().and_then(|folder| folder.children.first_mut())
+        document.hierarchy_list_mut().retain(|node| node.kind_value() == HierarchyNodeKind::Folder);
+        if let Some(playlist) = document
+            .hierarchy_list_mut()
+            .first_mut()
+            .and_then(|folder| folder.children.as_stated_mut())
+            .and_then(|children| children.first_mut())
         {
-            playlist.ids.clear();
+            playlist.ids = mediapm_utils::Value::Raw::Stated(Vec::new());
         }
         document
     })
     .await;
     let refused_folder = entry_row_total_and_advances(|_| {
         let mut document = single_media_document("src1", HierarchyPath::simple("album"));
-        document.hierarchy[0].kind = HierarchyNodeKind::MediaFolder;
-        let source = document.media.get_mut("src1").unwrap();
-        source.steps[0].output_variants = BTreeMap::from([(
-            "..".to_string(),
-            OutputVariantValue::Generic(GenericOutputVariantConfig {
-                kind: "primary".to_string(),
-                ..Default::default()
-            }),
-        )]);
+        document.hierarchy_list_mut()[0].kind =
+            mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder);
+        let source = document.media_map_mut().get_mut("src1").unwrap();
+        source.steps.as_stated_mut().unwrap()[0].output_variants =
+            mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                "..".to_string(),
+                OutputVariantValue::Generic(GenericOutputVariantConfig {
+                    kind: "primary".to_string(),
+                    ..Default::default()
+                }),
+            )]));
         document
     })
     .await;

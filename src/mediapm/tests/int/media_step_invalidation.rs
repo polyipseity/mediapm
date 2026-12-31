@@ -83,10 +83,11 @@ fn assert_step_instances_marked(
 /// a second media gets a step id of its own instead of sharing the first's.
 fn import_source_spec_with_variant(hash: &str, variant: &str) -> mediapm::MediaSourceSpec {
     let mut spec = import_source_spec(hash);
-    spec.steps[0].output_variants = std::collections::BTreeMap::from([(
-        variant.to_string(),
-        mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
-    )]);
+    spec.steps.as_stated_mut().unwrap()[0].output_variants =
+        mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
+            variant.to_string(),
+            mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
+        )]));
     spec
 }
 
@@ -465,18 +466,19 @@ async fn invalidating_a_fan_out_step_marks_every_id_it_wrote() -> Result<(), Med
     .await?;
 
     let mut spec = import_source_spec(&fan_out_hash.to_string());
-    spec.steps[0].output_variants = std::collections::BTreeMap::from([
-        (
-            "default".to_string(),
-            mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
-        ),
-        (
-            "extra".to_string(),
-            mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
-        ),
-    ]);
+    spec.steps.as_stated_mut().unwrap()[0].output_variants =
+        mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([
+            (
+                "default".to_string(),
+                mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
+            ),
+            (
+                "extra".to_string(),
+                mediapm::OutputVariantValue::YtDlp(mediapm::YtDlpOutputVariantConfig::default()),
+            ),
+        ]));
     let mut neighbour = import_source_spec_with_variant(&neighbour_hash.to_string(), "tertiary");
-    spec.steps.push(neighbour.steps.remove(0));
+    spec.steps.as_stated_mut().unwrap().push(neighbour.steps.as_stated_mut().unwrap().remove(0));
     service.add_media_source(&spec, media_id.clone(), &uri, None, None)?;
     let other_media_id = seed_other_workspace(&mut service, "secondary").await?;
     assert_ne!(other_media_id, media_id, "the isolation check needs two different media");

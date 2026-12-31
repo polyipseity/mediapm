@@ -241,18 +241,69 @@ pub(crate) fn resolved_strategy_order(
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRuntimeStorageLatest {
-    #[serde(default)]
-    pub cas: RuntimeCasConfig,
-    #[serde(default)]
-    pub conductor: RuntimeConductorConfig,
-    #[serde(default)]
-    pub mediapm: RuntimeMediapmConfigLatest,
-    #[serde(default)]
-    pub paths: RuntimePathsConfigLatest,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub cas: Value::Raw<RuntimeCasConfig>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub conductor: Value::Raw<RuntimeConductorConfig>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub mediapm: Value::Raw<RuntimeMediapmConfigLatest>,
+    #[serde(default, skip_serializing_if = "Value::Raw::is_missing")]
+    pub paths: Value::Raw<RuntimePathsConfigLatest>,
 
     // Holding field for boundary conversion (tools live at top level); never serialized.
     #[serde(default, skip_serializing)]
     pub tools: BTreeMap<String, ToolRequirement>,
+}
+
+impl MediaRuntimeStorageLatest {
+    /// Effective paths (default when omitted).
+    #[must_use]
+    pub fn paths_value(&self) -> RuntimePathsConfigLatest {
+        self.paths.clone().resolve(RuntimePathsConfigLatest::default).into_value()
+    }
+    /// Mutable paths, creating explicit default when omitted.
+    pub fn paths_mut(&mut self) -> &mut RuntimePathsConfigLatest {
+        if self.paths.is_missing() {
+            self.paths = Value::Raw::Stated(RuntimePathsConfigLatest::default());
+        }
+        self.paths.as_stated_mut().expect("paths stated")
+    }
+    /// Effective mediapm group (default when omitted).
+    #[must_use]
+    pub fn mediapm_value(&self) -> RuntimeMediapmConfigLatest {
+        self.mediapm.clone().resolve(RuntimeMediapmConfigLatest::default).into_value()
+    }
+    /// Mutable mediapm group.
+    pub fn mediapm_mut(&mut self) -> &mut RuntimeMediapmConfigLatest {
+        if self.mediapm.is_missing() {
+            self.mediapm = Value::Raw::Stated(RuntimeMediapmConfigLatest::default());
+        }
+        self.mediapm.as_stated_mut().expect("mediapm stated")
+    }
+    /// Effective conductor group (default when omitted).
+    #[must_use]
+    pub fn conductor_value(&self) -> RuntimeConductorConfig {
+        self.conductor.clone().resolve(RuntimeConductorConfig::default).into_value()
+    }
+    /// Mutable conductor group.
+    pub fn conductor_mut(&mut self) -> &mut RuntimeConductorConfig {
+        if self.conductor.is_missing() {
+            self.conductor = Value::Raw::Stated(RuntimeConductorConfig::default());
+        }
+        self.conductor.as_stated_mut().expect("conductor stated")
+    }
+    /// Effective cas group (default when omitted).
+    #[must_use]
+    pub fn cas_value(&self) -> RuntimeCasConfig {
+        self.cas.clone().resolve(RuntimeCasConfig::default).into_value()
+    }
+    /// Mutable cas group.
+    pub fn cas_mut(&mut self) -> &mut RuntimeCasConfig {
+        if self.cas.is_missing() {
+            self.cas = Value::Raw::Stated(RuntimeCasConfig::default());
+        }
+        self.cas.as_stated_mut().expect("cas stated")
+    }
 }
 
 fn resolve_raw_path(
@@ -304,15 +355,15 @@ pub fn resolve_auth_config(
     latest: &MediaRuntimeStorageLatest,
     auth_file: std::path::PathBuf,
 ) -> super::super::AuthConfig {
+    let paths = latest.paths_value();
+    let mediapm = latest.mediapm_value();
     super::super::AuthConfig {
-        file: resolve_raw_path(&latest.paths.mediapm_auth_file, auth_file),
-        refresh_expired_login: latest
-            .mediapm
+        file: resolve_raw_path(&paths.mediapm_auth_file, auth_file),
+        refresh_expired_login: mediapm
             .auth
             .refresh_expired_login
             .resolve(defaults::default_auth_refresh_expired_login),
-        cache_ttl_seconds: latest
-            .mediapm
+        cache_ttl_seconds: mediapm
             .auth
             .cache_ttl_seconds
             .resolve(defaults::default_auth_cache_ttl_seconds),
@@ -324,10 +375,13 @@ pub fn resolve_runtime_storage(
     latest: &MediaRuntimeStorageLatest,
     base: &RuntimeBasePaths,
 ) -> MediaRuntimeStorage {
-    let p = &latest.paths;
-    let raw_path_overrides = path_overrides_from_raw(p);
+    let p = latest.paths_value();
+    let raw_path_overrides = path_overrides_from_raw(&p);
     let layout = crate::paths::MediaPmPaths::from_root(&base.workspace_root)
         .with_overrides(&raw_path_overrides);
+    let mediapm = latest.mediapm_value();
+    let conductor = latest.conductor_value();
+    let cas = latest.cas_value();
     MediaRuntimeStorage {
         paths: super::super::RuntimePathsConfig {
             cas_store_dir: resolve_raw_path(&p.cas_store_dir, layout.cas_store_dir.clone()),
@@ -394,28 +448,25 @@ pub fn resolve_runtime_storage(
             ),
         },
         materialization: super::super::RuntimeMaterializationConfig {
-            strategy_order: latest
-                .mediapm
+            strategy_order: mediapm
                 .materialization
                 .strategy_order
                 .clone()
                 .resolve(defaults::default_strategy_order),
-            sanitize_paths: latest
-                .mediapm
+            sanitize_paths: mediapm
                 .materialization
                 .sanitize_paths
                 .clone()
                 .resolve(defaults::default_sanitize_paths),
         },
         mediapm: super::super::RuntimeMediapmConfig {
-            metadata_cache_ttl_seconds: latest
-                .mediapm
+            metadata_cache_ttl_seconds: mediapm
                 .metadata_cache_ttl_seconds
                 .resolve(defaults::default_mediapm_metadata_cache_ttl_seconds),
         },
         auth: resolve_auth_config(latest, layout.auth_file.clone()),
-        cas: latest.cas.clone(),
-        conductor: latest.conductor.clone(),
+        cas,
+        conductor,
         tools: latest.tools.clone(),
         user_cache_dir_override: None,
         user_config_dir_override: None,

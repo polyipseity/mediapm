@@ -1379,42 +1379,42 @@ pub(crate) fn local_source_default_steps(hash_text: &str) -> Vec<MediaStep> {
     vec![
         MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                 ("hash".to_string(), TransformInputValue::String(hash_text.to_string())),
-            ]),
+            ])),
         },
         MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec!["media".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(vec!["media".to_string()]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         },
         MediaStep {
             tool: MediaStepTool::Rsgain,
-            input_variants: vec!["media".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(vec!["media".to_string()]),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
         },
     ]
 }

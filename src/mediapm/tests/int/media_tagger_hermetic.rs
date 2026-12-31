@@ -97,8 +97,10 @@ fn hermetic_options(
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
         identifiers: mediapm::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm::config::IdentifierIntent::Explicit(
-                mediapm::config::Mbid::parse(RECORDING_MBID).expect("valid MBID"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::Explicit(
+                    mediapm::config::Mbid::parse(RECORDING_MBID).expect("valid MBID"),
+                ),
             ),
             ..Default::default()
         },
@@ -670,13 +672,21 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
         identifiers: mediapm::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
-            isrc: mediapm::config::IdentifierIntent::None,
-            discid: mediapm::config::IdentifierIntent::None,
-            iswc: mediapm::config::IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            isrc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
         },
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -745,13 +755,21 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
         identifiers: mediapm::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
-            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
-            isrc: mediapm::config::IdentifierIntent::None,
-            discid: mediapm::config::IdentifierIntent::None,
-            iswc: mediapm::config::IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::IdentifierIntent::None,
+            ),
+            isrc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
         },
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,

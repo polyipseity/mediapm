@@ -61,7 +61,10 @@ async fn sync_stores_composite_canonical_version() -> Result<(), mediapm::MediaP
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
@@ -121,21 +124,27 @@ async fn sync_composite_carries_same_step_dep_segments() -> Result<(), mediapm::
     runtime.tools.insert(
         "yt-dlp".to_string(),
         ToolRequirement {
-            dependencies: BTreeMap::from([
+            dependencies: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("ffmpeg".to_string(), mediapm::ConfigVersionSpec::Latest),
                 ("deno".to_string(), mediapm::ConfigVersionSpec::Latest),
-            ]),
-            recheck_seconds: ToolRecheck::Never,
+            ])),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
     runtime.tools.insert(
         "ffmpeg".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     runtime.tools.insert(
         "deno".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
 
     let (_mock, _seams) = mock_all_managed_tools().await;
@@ -197,7 +206,10 @@ async fn sync_skip_triggers_on_unchanged_composite() -> Result<(), mediapm::Medi
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (mut service, _root, _cache_root) = service_with_cache(runtime).await?;
 
@@ -231,11 +243,11 @@ async fn sync_logical_requires_sync_composite_comparison() -> Result<(), mediapm
     runtime.tools.insert(
         "media-tagger".to_string(),
         ToolRequirement {
-            dependencies: std::collections::BTreeMap::from([(
+            dependencies: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
                 "ffmpeg".to_string(),
                 mediapm::ConfigVersionSpec::Latest,
-            )]),
-            recheck_seconds: ToolRecheck::Never,
+            )])),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -273,7 +285,10 @@ async fn sync_logical_requires_sync_on_composite_mismatch() -> Result<(), mediap
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { recheck_seconds: ToolRecheck::Never, ..Default::default() },
+        ToolRequirement {
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
+            ..Default::default()
+        },
     );
     let (service, _root, _cache_root) = service_with_cache(runtime).await?;
 

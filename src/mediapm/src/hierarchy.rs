@@ -4,9 +4,10 @@
 //! hierarchy nodes in the mediapm config, supporting preset-based hierarchy
 //! generation for local and yt-dlp media sources.
 
+use mediapm_utils::Value::Raw;
+
 use crate::config::hierarchy_types::{
-    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat,
-    SanitizeNamesConfig,
+    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, SanitizeNamesConfig,
 };
 use crate::error::MediaPmError;
 use crate::{AddInsertPosition, MediaHierarchyPreset};
@@ -41,66 +42,66 @@ pub(crate) fn build_hierarchy_preset_node(preset: MediaHierarchyPreset) -> Hiera
     let sort_id = hierarchy_preset_sort_id(preset);
     match preset {
         MediaHierarchyPreset::Local => HierarchyNode {
-            id: Some(HIERARCHY_MEDIA_ROOT_TEMPLATE.to_string()),
-            kind: HierarchyNodeKind::Folder,
-            path: HierarchyPath::simple(&format!("{{{sort_id} Artists}}")),
-            media_id: None,
-            rename_files: Vec::new(),
-            variant: None,
-            variants: Vec::new(),
-            format: PlaylistFormat::default(),
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                id: Some(HIERARCHY_ARTIST_FOLDER_TEMPLATE.to_string()),
-                kind: HierarchyNodeKind::Folder,
-                path: HierarchyPath::simple("{{artist}}"),
-                media_id: None,
-                rename_files: Vec::new(),
-                variant: None,
-                variants: Vec::new(),
-                format: PlaylistFormat::default(),
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: vec![HierarchyNode {
-                    id: Some(HIERARCHY_ALBUM_FOLDER_TEMPLATE.to_string()),
-                    kind: HierarchyNodeKind::Folder,
-                    path: HierarchyPath::simple("{{album}}"),
-                    media_id: None,
-                    rename_files: Vec::new(),
-                    variant: None,
-                    variants: Vec::new(),
-                    format: PlaylistFormat::default(),
-                    ids: Vec::new(),
-                    sanitize_names: SanitizeNamesConfig::Default,
-                    children: vec![hierarchy_media_folder_node(None)],
-                }],
-            }],
+            id: Raw::Stated(HIERARCHY_MEDIA_ROOT_TEMPLATE.to_string()),
+            kind: Raw::Stated(HierarchyNodeKind::Folder),
+            path: Raw::Stated(HierarchyPath::simple(&format!("{{{sort_id} Artists}}"))),
+            media_id: Raw::Missing,
+            rename_files: Raw::Missing,
+            variant: Raw::Missing,
+            variants: Raw::Missing,
+            format: Raw::Missing,
+            ids: Raw::Missing,
+            sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+            children: Raw::Stated(vec![HierarchyNode {
+                id: Raw::Stated(HIERARCHY_ARTIST_FOLDER_TEMPLATE.to_string()),
+                kind: Raw::Stated(HierarchyNodeKind::Folder),
+                path: Raw::Stated(HierarchyPath::simple("{{artist}}")),
+                media_id: Raw::Missing,
+                rename_files: Raw::Missing,
+                variant: Raw::Missing,
+                variants: Raw::Missing,
+                format: Raw::Missing,
+                ids: Raw::Missing,
+                sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+                children: Raw::Stated(vec![HierarchyNode {
+                    id: Raw::Stated(HIERARCHY_ALBUM_FOLDER_TEMPLATE.to_string()),
+                    kind: Raw::Stated(HierarchyNodeKind::Folder),
+                    path: Raw::Stated(HierarchyPath::simple("{{album}}")),
+                    media_id: Raw::Missing,
+                    rename_files: Raw::Missing,
+                    variant: Raw::Missing,
+                    variants: Raw::Missing,
+                    format: Raw::Missing,
+                    ids: Raw::Missing,
+                    sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+                    children: Raw::Stated(vec![hierarchy_media_folder_node(None)]),
+                }]),
+            }]),
         },
         MediaHierarchyPreset::YtDlpChannel => HierarchyNode {
-            id: Some(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE.to_string()),
-            kind: HierarchyNodeKind::Folder,
-            path: HierarchyPath::simple(&format!("{{{sort_id} YouTube}}")),
-            media_id: None,
-            rename_files: Vec::new(),
-            variant: None,
-            variants: Vec::new(),
-            format: PlaylistFormat::default(),
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                id: Some(HIERARCHY_YT_DLP_PLAYLIST_EXTRACTOR.to_string()),
-                kind: HierarchyNodeKind::Folder,
-                path: HierarchyPath::template("{{playlist}}"),
-                media_id: None,
-                rename_files: Vec::new(),
-                variant: None,
-                variants: Vec::new(),
-                format: PlaylistFormat::default(),
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: vec![hierarchy_media_folder_node(None)],
-            }],
+            id: Raw::Stated(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE.to_string()),
+            kind: Raw::Stated(HierarchyNodeKind::Folder),
+            path: Raw::Stated(HierarchyPath::simple(&format!("{{{sort_id} YouTube}}"))),
+            media_id: Raw::Missing,
+            rename_files: Raw::Missing,
+            variant: Raw::Missing,
+            variants: Raw::Missing,
+            format: Raw::Missing,
+            ids: Raw::Missing,
+            sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+            children: Raw::Stated(vec![HierarchyNode {
+                id: Raw::Stated(HIERARCHY_YT_DLP_PLAYLIST_EXTRACTOR.to_string()),
+                kind: Raw::Stated(HierarchyNodeKind::Folder),
+                path: Raw::Stated(HierarchyPath::template("{{playlist}}")),
+                media_id: Raw::Missing,
+                rename_files: Raw::Missing,
+                variant: Raw::Missing,
+                variants: Raw::Missing,
+                format: Raw::Missing,
+                ids: Raw::Missing,
+                sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+                children: Raw::Stated(vec![hierarchy_media_folder_node(None)]),
+            }]),
         },
     }
 }
@@ -109,20 +110,20 @@ pub(crate) fn build_hierarchy_preset_node(preset: MediaHierarchyPreset) -> Hiera
 #[must_use]
 pub(crate) fn hierarchy_media_folder_node(media_id: Option<String>) -> HierarchyNode {
     HierarchyNode {
-        id: Some(HIERARCHY_MEDIA_FOLDER_TEMPLATE.to_string()),
-        kind: HierarchyNodeKind::MediaFolder,
-        path: HierarchyPath::simple("{{title}}.{{ext}}"),
-        media_id,
-        rename_files: vec![HierarchyFolderRenameRule {
+        id: Raw::Stated(HIERARCHY_MEDIA_FOLDER_TEMPLATE.to_string()),
+        kind: Raw::Stated(HierarchyNodeKind::MediaFolder),
+        path: Raw::Stated(HierarchyPath::simple("{{title}}.{{ext}}")),
+        media_id: media_id.map(Raw::Stated).unwrap_or(Raw::Missing),
+        rename_files: Raw::Stated(vec![HierarchyFolderRenameRule {
             pattern: "{{title}}.{{ext}}".to_string(),
             replacement: "{{title}}".to_string(),
-        }],
-        variant: None,
-        variants: Vec::new(),
-        format: PlaylistFormat::default(),
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: vec![hierarchy_media_file_node(None)],
+        }]),
+        variant: Raw::Missing,
+        variants: Raw::Missing,
+        format: Raw::Missing,
+        ids: Raw::Missing,
+        sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+        children: Raw::Stated(vec![hierarchy_media_file_node(None)]),
     }
 }
 
@@ -130,17 +131,17 @@ pub(crate) fn hierarchy_media_folder_node(media_id: Option<String>) -> Hierarchy
 #[must_use]
 pub(crate) fn hierarchy_media_file_node(media_id: Option<String>) -> HierarchyNode {
     HierarchyNode {
-        id: Some(HIERARCHY_MEDIA_FILE_TEMPLATE.to_string()),
-        kind: HierarchyNodeKind::Media,
-        path: HierarchyPath::simple("{{title}}.{{ext}}"),
-        media_id,
-        rename_files: Vec::new(),
-        variant: None,
-        variants: Vec::new(),
-        format: PlaylistFormat::default(),
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+        id: Raw::Stated(HIERARCHY_MEDIA_FILE_TEMPLATE.to_string()),
+        kind: Raw::Stated(HierarchyNodeKind::Media),
+        path: Raw::Stated(HierarchyPath::simple("{{title}}.{{ext}}")),
+        media_id: media_id.map(Raw::Stated).unwrap_or(Raw::Missing),
+        rename_files: Raw::Missing,
+        variant: Raw::Missing,
+        variants: Raw::Missing,
+        format: Raw::Missing,
+        ids: Raw::Missing,
+        sanitize_names: Raw::Stated(SanitizeNamesConfig::Default),
+        children: Raw::Missing,
     }
 }
 
@@ -169,15 +170,16 @@ pub(crate) fn insert_hierarchy_preset_node(
     position: AddInsertPosition,
 ) -> Result<(), MediaPmError> {
     let node = build_hierarchy_preset_node(preset);
-    let existing_ids: Vec<&str> = hierarchy.iter().filter_map(|n| n.id.as_deref()).collect();
+    let existing_ids: Vec<&str> =
+        hierarchy.iter().filter_map(|n| n.id.as_stated().map(String::as_str)).collect();
 
     let insert_index = match &position {
         AddInsertPosition::Sorted => {
             // Insert alphabetically based on id or empty-string fallback.
-            let new_id = node.id.as_deref().unwrap_or("");
+            let new_id = node.id.as_stated().map(String::as_str).unwrap_or("");
             hierarchy
                 .iter()
-                .position(|n| n.id.as_deref().unwrap_or("") > new_id)
+                .position(|n| n.id.as_stated().map(String::as_str).unwrap_or("") > new_id)
                 .unwrap_or(hierarchy.len())
         }
         AddInsertPosition::Beginning => 0,
@@ -185,7 +187,7 @@ pub(crate) fn insert_hierarchy_preset_node(
     };
 
     // Check for duplicate id
-    if let Some(ref node_id) = node.id
+    if let Some(node_id) = node.id.as_stated()
         && existing_ids.contains(&node_id.as_str())
     {
         return Err(MediaPmError::Workflow(format!(
@@ -209,7 +211,9 @@ where
             count += 1;
             hierarchy.swap_remove(i);
         } else {
-            count += remove_hierarchy_nodes_by(&mut hierarchy[i].children, predicate);
+            if let Some(children) = hierarchy[i].children.as_stated_mut() {
+                count += remove_hierarchy_nodes_by(children, predicate);
+            }
             i += 1;
         }
     }
@@ -222,7 +226,9 @@ pub(crate) fn remove_hierarchy_nodes_by_id(
     hierarchy: &mut Vec<HierarchyNode>,
     node_id: &str,
 ) -> usize {
-    remove_hierarchy_nodes_by(hierarchy, &|node| node.id.as_deref() == Some(node_id))
+    remove_hierarchy_nodes_by(hierarchy, &|node| {
+        node.id.as_stated().map(String::as_str) == Some(node_id)
+    })
 }
 
 /// Removes hierarchy nodes matching the given media id, returning count removed.
@@ -231,7 +237,9 @@ pub(crate) fn remove_hierarchy_nodes_by_media_id(
     hierarchy: &mut Vec<HierarchyNode>,
     media_id: &str,
 ) -> usize {
-    remove_hierarchy_nodes_by(hierarchy, &|node| node.media_id.as_deref() == Some(media_id))
+    remove_hierarchy_nodes_by(hierarchy, &|node| {
+        node.media_id.as_stated().map(String::as_str) == Some(media_id)
+    })
 }
 
 /// Checks if a hierarchy contains a node with the given id.
@@ -244,13 +252,12 @@ pub(crate) fn remove_hierarchy_nodes_by_media_id(
 #[cfg(test)]
 pub(crate) fn hierarchy_contains_node_id(hierarchy: &[HierarchyNode], node_id: &str) -> bool {
     hierarchy.iter().any(|node| {
-        if node.id.as_deref() == Some(node_id) {
+        if node.id.as_stated().map(String::as_str) == Some(node_id) {
             return true;
         }
-        if node.children.is_empty() {
-            false
-        } else {
-            hierarchy_contains_node_id(&node.children, node_id)
+        match node.children.as_stated() {
+            Some(children) if !children.is_empty() => hierarchy_contains_node_id(children, node_id),
+            _ => false,
         }
     })
 }
@@ -263,28 +270,37 @@ mod tests {
     #[test]
     fn build_local_preset_creates_valid_tree() {
         let node = build_hierarchy_preset_node(MediaHierarchyPreset::Local);
-        assert_eq!(node.id.as_deref(), Some(HIERARCHY_MEDIA_ROOT_TEMPLATE));
-        assert_eq!(node.kind, HierarchyNodeKind::Folder);
-        assert_ne!(node.children.len(), 0, "the local preset root has child folders");
-        assert_eq!(node.children.len(), 1);
-        let artist = &node.children[0];
-        assert_eq!(artist.id.as_deref(), Some(HIERARCHY_ARTIST_FOLDER_TEMPLATE));
+        assert_eq!(node.id.as_stated().map(String::as_str), Some(HIERARCHY_MEDIA_ROOT_TEMPLATE));
+        assert_eq!(node.kind_value(), HierarchyNodeKind::Folder);
+        assert!(!node.children_list().is_empty(), "the local preset root has child folders");
+        assert_eq!(node.children_list().len(), 1);
+        let artist = &node.children_list()[0];
+        assert_eq!(
+            artist.id.as_stated().map(String::as_str),
+            Some(HIERARCHY_ARTIST_FOLDER_TEMPLATE)
+        );
     }
 
     /// Ensures the yt-dlp preset builds a valid hierarchy tree.
     #[test]
     fn build_yt_dlp_preset_creates_valid_tree() {
         let node = build_hierarchy_preset_node(MediaHierarchyPreset::YtDlpChannel);
-        assert_eq!(node.id.as_deref(), Some(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE));
-        assert_eq!(node.kind, HierarchyNodeKind::Folder);
+        assert_eq!(
+            node.id.as_stated().map(String::as_str),
+            Some(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE)
+        );
+        assert_eq!(node.kind_value(), HierarchyNodeKind::Folder);
     }
 
     /// Ensures `hierarchy_contains_node_id` finds existing nodes.
     #[test]
     fn hierarchy_contains_node_id_finds_existing_node() {
         let hierarchy = build_hierarchy_preset_node(MediaHierarchyPreset::Local);
-        assert!(hierarchy_contains_node_id(&hierarchy.children, HIERARCHY_ARTIST_FOLDER_TEMPLATE));
-        assert!(!hierarchy_contains_node_id(&hierarchy.children, "nonexistent"));
+        assert!(hierarchy_contains_node_id(
+            hierarchy.children_list(),
+            HIERARCHY_ARTIST_FOLDER_TEMPLATE
+        ));
+        assert!(!hierarchy_contains_node_id(hierarchy.children_list(), "nonexistent"));
     }
 
     /// Ensures `remove_hierarchy_nodes_by_id` removes the correct node.
@@ -297,7 +313,10 @@ mod tests {
         let count = remove_hierarchy_nodes_by_id(&mut hierarchy, HIERARCHY_MEDIA_ROOT_TEMPLATE);
         assert_eq!(count, 1);
         assert_eq!(hierarchy.len(), 1);
-        assert_eq!(hierarchy[0].id.as_deref(), Some(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE));
+        assert_eq!(
+            hierarchy[0].id.as_stated().map(String::as_str),
+            Some(HIERARCHY_YT_DLP_MEDIA_ROOT_TEMPLATE)
+        );
     }
 
     /// Ensures `insert_hierarchy_preset_node` inserts at the correct position.

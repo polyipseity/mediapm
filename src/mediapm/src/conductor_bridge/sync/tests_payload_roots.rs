@@ -19,23 +19,25 @@ use super::*;
 /// map, keyed by `key`.
 fn document_with_tool(key: &str, staging: ConfigPayloadStaging) -> NickelDocument {
     let mut document = NickelDocument::default();
-    document.tools.insert(
+    document.tools.value_mut().insert(
         key.to_string(),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "scripted".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map: BTreeMap::from([(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                     "linux/scripted".to_string(),
                     format!("blake3:{}", blake3::Hash::from([7u8; 32]).to_hex()),
-                )]),
-                payload_staging: mediapm_utils::value::Resolved::Explicit(staging),
+                )])),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(staging),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );
+    // T2: top-level fields keep origin; promote so encoding preserves content.
+    document.tools = document.tools.clone().materialized();
     document
 }
 
@@ -64,12 +66,12 @@ fn regression_stamp_payload_staging_records_the_choice() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
+        document.tools.value()[conductor_tool_id].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::HardLink,
         "the tool's choice is stamped over the strategy its spec builder declared"
     );
     assert_eq!(
-        document.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        document.runtime.value().conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::Copy,
         "the library default is recorded once on the document, over the value it held"
     );
@@ -83,7 +85,16 @@ fn regression_stamp_payload_staging_records_the_choice() {
 fn a_tool_without_a_content_map_is_not_stamped() {
     let conductor_tool_id = "import@v1";
     let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy);
-    document.tools.get_mut(conductor_tool_id).expect("the spec").runtime.content_map.clear();
+    document
+        .tools
+        .value_mut()
+        .get_mut(conductor_tool_id)
+        .expect("the spec")
+        .runtime
+        .value_mut()
+        .content_map
+        .value_mut()
+        .clear();
     let live_keys = vec![conductor_tool_id.to_string()];
 
     stamp_payload_staging(
@@ -95,7 +106,7 @@ fn a_tool_without_a_content_map_is_not_stamped() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
+        document.tools.value()[conductor_tool_id].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::Copy,
         "a tool with no payload keeps its declared strategy"
     );
@@ -125,7 +136,7 @@ fn a_tool_without_a_payload_directory_still_gets_its_strategy_stamped() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging.into_value(),
+        document.tools.value()[conductor_tool_id].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::HardLink,
         "the stamp records the choice even when no payload directory exists yet"
     );
@@ -145,14 +156,18 @@ fn encode_source(document: NickelDocument) -> String {
 fn declare_content_map_hashes(document: &mut NickelDocument) {
     let hashes: Vec<Hash> = document
         .tools
+        .value()
         .values()
-        .flat_map(|spec| spec.runtime.content_map.values())
+        .flat_map(|spec| spec.runtime.value().content_map.value().values())
         .filter_map(|value| value.parse::<Hash>().ok())
         .collect();
     for hash in hashes {
-        document.external_data.insert(
+        document.external_data.value_mut().insert(
             hash,
-            ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
+            ExternalDataEntry {
+                description: mediapm_utils::Value::Resolved::Default(None),
+                save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
+            },
         );
     }
 }
@@ -165,32 +180,33 @@ fn staged_document(
 ) -> NickelDocument {
     let mut document = NickelDocument::default();
     let is_default = document_default == PayloadStaging::default();
-    document.runtime.conductor.provisioned_tools.payload_staging_strategy = if is_default {
-        mediapm_utils::value::Resolved::Default(document_default)
-    } else {
-        mediapm_utils::value::Resolved::Explicit(document_default)
-    };
+    document.runtime.value_mut().conductor.provisioned_tools.payload_staging_strategy =
+        if is_default {
+            mediapm_utils::Value::Resolved::Default(document_default)
+        } else {
+            mediapm_utils::Value::Resolved::Explicit(document_default)
+        };
     for (key, staging, hash_byte) in tools {
         let content_map = BTreeMap::from([(
             format!("{key}/bin"),
             format!("blake3:{}", blake3::Hash::from([*hash_byte; 32]).to_hex()),
         )]);
         let is_default_staging = *staging == ConfigPayloadStaging::Inherit;
-        document.tools.insert(
+        document.tools.value_mut().insert(
             (*key).to_string(),
             ToolSpec {
-                version: None,
+                version: mediapm_utils::Value::Resolved::Default(None),
                 name: key.split('@').next().unwrap_or(key).to_string(),
                 kind: ToolKindSpec::default(),
-                runtime: ToolRuntime {
-                    content_map,
+                runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                    content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
                     payload_staging: if is_default_staging {
-                        mediapm_utils::value::Resolved::Default(*staging)
+                        mediapm_utils::Value::Resolved::Default(*staging)
                     } else {
-                        mediapm_utils::value::Resolved::Explicit(*staging)
+                        mediapm_utils::Value::Resolved::Explicit(*staging)
                     },
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             },
         );
@@ -224,7 +240,7 @@ fn regression_a_hard_link_request_survives_a_sync() {
     );
 
     assert_eq!(
-        document.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        document.runtime.value().conductor.provisioned_tools.payload_staging_strategy.into_value(),
         PayloadStaging::HardLink,
         "the library records its request once, at the document level"
     );
@@ -237,11 +253,18 @@ fn regression_a_hard_link_request_survives_a_sync() {
     );
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        decoded
+            .runtime
+            .value()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy
+            .value()
+            .clone(),
         PayloadStaging::HardLink
     );
     assert_eq!(
-        decoded.tools[conductor_tool_id].runtime.payload_staging.into_value(),
+        decoded.tools.value()[conductor_tool_id].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::Inherit,
         "an omitted tool line loads as the choice to inherit the document default"
     );
@@ -263,7 +286,7 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
 
     let mut document = document_with_tool(overriding, ConfigPayloadStaging::Inherit);
     let second = document_with_tool(inheriting, ConfigPayloadStaging::Inherit);
-    document.tools.extend(second.tools);
+    document.tools.value_mut().extend(second.tools.into_value());
     declare_content_map_hashes(&mut document);
 
     let live_keys = vec![overriding.to_string(), inheriting.to_string()];
@@ -281,12 +304,12 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
     );
 
     assert_eq!(
-        document.tools[overriding].runtime.payload_staging.into_value(),
+        document.tools.value()[overriding].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::InPlace,
         "the overriding tool's choice is stamped in the document"
     );
     assert_eq!(
-        document.tools[inheriting].runtime.payload_staging.into_value(),
+        document.tools.value()[inheriting].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::Inherit,
         "a tool that stated nothing keeps saying nothing, so the document default decides"
     );
@@ -300,15 +323,22 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        decoded
+            .runtime
+            .value()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy
+            .value()
+            .clone(),
         PayloadStaging::Copy
     );
     assert_eq!(
-        decoded.tools[overriding].runtime.payload_staging.into_value(),
+        decoded.tools.value()[overriding].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::InPlace
     );
     assert_eq!(
-        decoded.tools[inheriting].runtime.payload_staging.into_value(),
+        decoded.tools.value()[inheriting].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::Inherit
     );
 }
@@ -336,11 +366,18 @@ fn regression_a_document_with_no_staging_decision_emits_no_staging_field() {
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        decoded
+            .runtime
+            .value()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy
+            .value()
+            .clone(),
         PayloadStaging::InPlace
     );
     assert_eq!(
-        decoded.tools["plain@blake3:cc"].runtime.payload_staging.into_value(),
+        decoded.tools.value()["plain@blake3:cc"].runtime.value().payload_staging.value().clone(),
         ConfigPayloadStaging::Inherit
     );
 }
@@ -378,7 +415,14 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let decoded = decode_document(encoded.as_bytes())
         .expect("a copy-staged tool names no payload root and still loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        decoded
+            .runtime
+            .value()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy
+            .value()
+            .clone(),
         PayloadStaging::Copy
     );
 
@@ -390,7 +434,14 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let decoded = decode_document(encoded.as_bytes())
         .expect("an in-place tool derives its payload directory and loads");
     assert_eq!(
-        decoded.runtime.conductor.provisioned_tools.payload_staging_strategy.into_value(),
+        decoded
+            .runtime
+            .value()
+            .conductor
+            .provisioned_tools
+            .payload_staging_strategy
+            .value()
+            .clone(),
         PayloadStaging::InPlace
     );
 }

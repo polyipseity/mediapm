@@ -45,31 +45,33 @@ const HIERARCHY_PATH: &str = "${media.id}/track.mp4";
 /// the document declares and no workflow has to run to produce one.
 fn document_with_one_media_entry(variant_hash: &str) -> MediaPmDocument {
     MediaPmDocument {
-        media: std::collections::BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                variant_hashes: std::collections::BTreeMap::from([(
-                    VARIANT.to_string(),
-                    variant_hash.to_string(),
-                )]),
-                steps: Vec::new(),
+                variant_hashes: mediapm_utils::Value::Raw::Stated(
+                    std::collections::BTreeMap::from([(
+                        VARIANT.to_string(),
+                        variant_hash.to_string(),
+                    )]),
+                ),
+                steps: mediapm_utils::Value::Raw::Stated(Vec::new()),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from(HIERARCHY_PATH),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(MEDIA_ID.to_string()),
-            variant: Some(VARIANT.to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: mediapm::PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(HIERARCHY_PATH)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
+            variant: mediapm_utils::Value::Raw::Stated(VARIANT.to_string()),
+            variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(mediapm::PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        }]),
         ..MediaPmDocument::default()
     }
 }
@@ -147,7 +149,7 @@ async fn a_stale_generated_document_is_regenerated() -> Result<(), mediapm::Medi
 
     let regenerated = read_generated_doc(&service);
     assert!(
-        regenerated.external_data.contains_key(&hash),
+        regenerated.external_data.value().contains_key(&hash),
         "the regenerated document must declare the payload the media document names"
     );
 

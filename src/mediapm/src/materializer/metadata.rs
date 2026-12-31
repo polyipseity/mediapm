@@ -178,7 +178,7 @@ pub(super) async fn interpolate_path_template(
 
     for key in &placeholder_keys {
         let placeholder = format!("${{media.metadata.{key}}}");
-        let resolved = if let Some(metadata_value) = source.metadata.get(key) {
+        let resolved = if let Some(metadata_value) = source.metadata_map().get(key) {
             resolve_metadata_value(metadata_value, media_id, source, lookup_context).await?
         } else {
             return Err(MediaPmError::Workflow(format!(
@@ -255,7 +255,7 @@ pub(super) async fn resolve_materialized_path_components(
         return Err(missing_media_id_path_error(entry));
     }
 
-    let source = document.media.get(media_id).ok_or_else(|| {
+    let source = document.media_map().get(media_id).ok_or_else(|| {
         MediaPmError::Workflow(format!(
             "hierarchy references unknown media id '{media_id}' while resolving path templates"
         ))
@@ -440,13 +440,14 @@ fn metadata_probe_bytes(
 }
 
 fn output_variant_extension(source: &MediaSourceSpec, variant: &str) -> String {
-    for step in &source.steps {
-        if let Some(output) = step.output_variants.get(variant)
+    for step in source.steps_list() {
+        if let Some(output) = step.output_variants_map().get(variant)
             && let OutputVariantValue::Generic(GenericOutputVariantConfig { extension, .. }) =
                 output
-            && !extension.is_empty()
+            && let Some(ext) = extension.as_stated()
+            && !ext.is_empty()
         {
-            return extension.clone();
+            return ext.clone();
         }
     }
     "mkv".to_string()
@@ -657,49 +658,53 @@ mod tests {
     /// `variant_hash`.
     fn variant_metadata_document(media_id: &str, variant_hash: &str) -> MediaPmDocument {
         MediaPmDocument {
-            media: BTreeMap::from([(
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 media_id.to_string(),
                 MediaSourceSpec {
-                    steps: vec![MediaStep {
+                    steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                         tool: MediaStepTool::Import,
-                        input_variants: vec![],
-                        output_variants: BTreeMap::from([(
+                        input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                        output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                             "default".into(),
                             OutputVariantValue::Generic(GenericOutputVariantConfig {
                                 kind: "primary".to_string(),
                                 ..Default::default()
                             }),
-                        )]),
-                        options: BTreeMap::new(),
-                    }],
-                    variant_hashes: BTreeMap::from([(
+                        )])),
+                        options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                    }]),
+                    variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "default".to_string(),
                         variant_hash.to_string(),
-                    )]),
-                    metadata: BTreeMap::from([(
+                    )])),
+                    metadata: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "title".to_string(),
                         MediaMetadataValue::Variant(MediaMetadataVariantBinding {
                             variant: "default".to_string(),
                             metadata_key: "title".to_string(),
                             transform: None,
                         }),
-                    )]),
+                    )])),
                     ..MediaSourceSpec::default()
                 },
-            )]),
-            hierarchy: vec![HierarchyNode {
-                path: HierarchyPath::simple("${media.metadata.title}"),
-                kind: HierarchyNodeKind::Media,
-                id: None,
-                media_id: Some(media_id.to_string()),
-                variant: Some("default".into()),
-                variants: vec![],
-                rename_files: vec![],
-                format: PlaylistFormat::M3u8,
-                ids: vec![],
-                sanitize_names: crate::config::SanitizeNamesConfig::Default,
-                children: vec![],
-            }],
+            )])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(
+                    "${media.metadata.title}",
+                )),
+                kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+                id: mediapm_utils::Value::Raw::Missing,
+                media_id: mediapm_utils::Value::Raw::Stated(media_id.to_string()),
+                variant: mediapm_utils::Value::Raw::Stated("default".into()),
+                variants: mediapm_utils::Value::Raw::Missing,
+                rename_files: mediapm_utils::Value::Raw::Missing,
+                format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::Value::Raw::Missing,
+                sanitize_names: mediapm_utils::Value::Raw::Stated(
+                    crate::config::SanitizeNamesConfig::Default,
+                ),
+                children: mediapm_utils::Value::Raw::Missing,
+            }]),
             ..MediaPmDocument::default()
         }
     }
@@ -826,10 +831,10 @@ mod tests {
             vec![],
         );
         let source = MediaSourceSpec {
-            metadata: BTreeMap::from([(
+            metadata: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "title".to_string(),
                 MediaMetadataValue::Literal("Song".to_string()),
-            )]),
+            )])),
             ..MediaSourceSpec::default()
         };
         let rules = [HierarchyFolderRenameRule {

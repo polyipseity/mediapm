@@ -78,7 +78,7 @@ async fn mediapm_ncl_bootstrapped_on_fresh_construction() {
 
     // The bootstrapped document must load cleanly as a default document.
     let document = load_mediapm_document(&ncl_path).expect("load bootstrapped mediapm.ncl");
-    assert!(document.media.is_empty(), "fresh workspace must have no media sources");
+    assert!(document.media_map().is_empty(), "fresh workspace must have no media sources");
     service.shutdown().await.expect("service shutdown");
 
     drop(service);

@@ -335,13 +335,23 @@ mod tests {
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
                 identifiers: crate::config::MediaIdentifiers {
-                    musicbrainz_recording_id: crate::config::IdentifierIntent::None,
-                    musicbrainz_release_id: crate::config::IdentifierIntent::None,
-                    musicbrainz_release_group_id: crate::config::IdentifierIntent::None,
-                    musicbrainz_track_id: crate::config::IdentifierIntent::None,
-                    isrc: crate::config::IdentifierIntent::None,
-                    discid: crate::config::IdentifierIntent::None,
-                    iswc: crate::config::IdentifierIntent::None,
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
+                    musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
+                    musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
+                    musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
+                    isrc: mediapm_utils::Value::Raw::Stated(crate::config::IdentifierIntent::None),
+                    discid: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
+                    iswc: mediapm_utils::Value::Raw::Stated(crate::config::IdentifierIntent::None),
                 },
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -402,7 +412,9 @@ mod tests {
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
                 identifiers: crate::config::MediaIdentifiers {
-                    musicbrainz_recording_id: crate::config::IdentifierIntent::None,
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        crate::config::IdentifierIntent::None,
+                    ),
                     ..crate::config::MediaIdentifiers::default()
                 },
                 enable_logged_in_features_musicbrainz:
@@ -739,8 +751,12 @@ mod tests {
             .await
             .expect("cache");
         let identifiers = crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: crate::config::IdentifierIntent::Infer,
-            musicbrainz_release_id: crate::config::IdentifierIntent::Required,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                crate::config::IdentifierIntent::Infer,
+            ),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                crate::config::IdentifierIntent::Required,
+            ),
             ..crate::config::MediaIdentifiers::default()
         };
 
@@ -1417,13 +1433,13 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    let all_identifiers_none = options.identifiers.musicbrainz_recording_id.is_none()
-        && options.identifiers.musicbrainz_release_id.is_none()
-        && options.identifiers.musicbrainz_release_group_id.is_none()
-        && options.identifiers.musicbrainz_track_id.is_none()
-        && options.identifiers.isrc.is_none()
-        && options.identifiers.discid.is_none()
-        && options.identifiers.iswc.is_none();
+    let all_identifiers_none = options.identifiers.musicbrainz_recording_id_effective().is_none()
+        && options.identifiers.musicbrainz_release_id_effective().is_none()
+        && options.identifiers.musicbrainz_release_group_id_effective().is_none()
+        && options.identifiers.musicbrainz_track_id_effective().is_none()
+        && options.identifiers.isrc_effective().is_none()
+        && options.identifiers.discid_effective().is_none()
+        && options.identifiers.iswc_effective().is_none();
     if all_identifiers_none {
         // D14: none everywhere resolves without MusicBrainz and without an
         // acoustid key. Preserve existing local tags unless deletion is asked.
@@ -1924,23 +1940,23 @@ fn prepare_acoustid_lookup(
     let unresolved_required: Vec<&'static str> = [
         (
             "musicbrainz_recording_id",
-            identifiers.musicbrainz_recording_id.is_required()
-                && identifiers.musicbrainz_recording_id.as_explicit().is_none(),
+            identifiers.musicbrainz_recording_id_effective().is_required()
+                && identifiers.explicit_musicbrainz_recording_id().is_none(),
         ),
         (
             "musicbrainz_release_id",
-            identifiers.musicbrainz_release_id.is_required()
-                && identifiers.musicbrainz_release_id.as_explicit().is_none(),
+            identifiers.musicbrainz_release_id_effective().is_required()
+                && identifiers.explicit_musicbrainz_release_id().is_none(),
         ),
         (
             "musicbrainz_release_group_id",
-            identifiers.musicbrainz_release_group_id.is_required()
-                && identifiers.musicbrainz_release_group_id.as_explicit().is_none(),
+            identifiers.musicbrainz_release_group_id_effective().is_required()
+                && identifiers.explicit_musicbrainz_release_group_id().is_none(),
         ),
         (
             "musicbrainz_track_id",
-            identifiers.musicbrainz_track_id.is_required()
-                && identifiers.musicbrainz_track_id.as_explicit().is_none(),
+            identifiers.musicbrainz_track_id_effective().is_required()
+                && identifiers.explicit_musicbrainz_track_id().is_none(),
         ),
     ]
     .into_iter()
@@ -1957,7 +1973,7 @@ fn prepare_acoustid_lookup(
         env_pairs: env_pairs.to_vec(),
         enable_logged_in_features: enable_logged_in_features_acoustid,
         auth_file: auth_file.map(Path::to_path_buf),
-        recording_identifier_is_none: identifiers.musicbrainz_recording_id.is_none(),
+        recording_identifier_is_none: identifiers.musicbrainz_recording_id_effective().is_none(),
         unresolved_required,
     })
 }

@@ -422,250 +422,115 @@ impl<'de> serde::Deserialize<'de> for ToolRecheck {
 #[serde(deny_unknown_fields)]
 pub struct ToolRuntimeOverride {
     /// Explicit purity override. Absent means inherit preset/registry default.
-    #[serde(default, skip_serializing_if = "PureOverride::is_inherit")]
-    pub pure: PureOverride,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub pure: mediapm_utils::Value::Raw<bool>,
     /// Extra inherited env var names to union with preset/registry names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inherited_env_vars: Vec<String>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub inherited_env_vars: mediapm_utils::Value::Raw<Vec<String>>,
     /// Max concurrent calls override. Absent means inherit preset/registry default.
-    /// `Unlimited` maps to conductor `null` (no cap).
-    #[serde(default, skip_serializing_if = "MaxConcurrentCallsOverride::is_inherit")]
-    pub max_concurrent_calls: MaxConcurrentCallsOverride,
+    /// Stated `null` means explicit unlimited.
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "custom_deserializers::deserialize_raw_optional_positive_usize"
+    )]
+    pub max_concurrent_calls: mediapm_utils::Value::Raw<Option<usize>>,
     /// Max retries override. Absent means inherit preset/registry default.
-    #[serde(default, skip_serializing_if = "MaxRetriesOverride::is_inherit")]
-    pub max_retries: MaxRetriesOverride,
+    #[serde(
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "custom_deserializers::deserialize_raw_usize"
+    )]
+    pub max_retries: mediapm_utils::Value::Raw<usize>,
 }
 
 impl ToolRuntimeOverride {
     /// Returns `true` when no field overrides anything.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.pure.is_inherit()
-            && self.inherited_env_vars.is_empty()
-            && self.max_concurrent_calls.is_inherit()
-            && self.max_retries.is_inherit()
+        self.pure.is_missing()
+            && self.inherited_env_vars.is_missing()
+            && self.max_concurrent_calls.is_missing()
+            && self.max_retries.is_missing()
     }
 }
 
-/// Tri-state purity override for a tool runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PureOverride {
-    /// Keep the preset/registry value.
-    #[default]
-    Inherit,
-    /// Force an explicit purity value (`true` = pure, `false` = impure).
-    Set(bool),
-}
-
-impl PureOverride {
-    #[must_use]
-    pub const fn is_inherit(&self) -> bool {
-        matches!(self, Self::Inherit)
-    }
-}
-
-impl Serialize for PureOverride {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Inherit => serializer.serialize_none(),
-            Self::Set(v) => serializer.serialize_bool(*v),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for PureOverride {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = Option::<bool>::deserialize(deserializer)?;
-        Ok(match value {
-            None => Self::Inherit,
-            Some(v) => Self::Set(v),
-        })
-    }
-}
-
-/// Optional max-concurrent-calls override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MaxConcurrentCallsOverride {
-    /// Keep the preset/registry value.
-    #[default]
-    Inherit,
-    /// Explicitly set (None = unlimited, Some = cap).
-    Set(Option<usize>),
-}
-
-impl MaxConcurrentCallsOverride {
-    #[must_use]
-    pub const fn is_inherit(&self) -> bool {
-        matches!(self, Self::Inherit)
-    }
-}
-
-impl Serialize for MaxConcurrentCallsOverride {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Inherit | Self::Set(None) => serializer.serialize_none(), // explicit unlimited; field presence handled by caller
-            Self::Set(Some(n)) => serializer.serialize_u64(*n as u64),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for MaxConcurrentCallsOverride {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        // Absent handled by serde default; explicit null => unlimited; number => limited.
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match value {
-            serde_json::Value::Null => Ok(Self::Set(None)),
-            serde_json::Value::Number(n) => {
-                let Some(u) = n.as_u64() else {
-                    return Err(serde::de::Error::custom(
-                        "max_concurrent_calls must be null or a positive integer",
-                    ));
-                };
-                let u = usize::try_from(u).map_err(serde::de::Error::custom)?;
-                if u == 0 {
-                    return Err(serde::de::Error::custom(
-                        "max_concurrent_calls must be null or >= 1 (0 is invalid)",
-                    ));
-                }
-                Ok(Self::Set(Some(u)))
-            }
-            _ => Err(serde::de::Error::custom(
-                "max_concurrent_calls must be null or a positive integer",
-            )),
-        }
-    }
-}
-
-/// Optional max-retries override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MaxRetriesOverride {
-    /// Keep the preset/registry value.
-    #[default]
-    Inherit,
-    /// Override verbatim.
-    Value(usize),
-}
-
-impl MaxRetriesOverride {
-    #[must_use]
-    pub const fn is_inherit(&self) -> bool {
-        matches!(self, Self::Inherit)
-    }
-}
-
-impl Serialize for MaxRetriesOverride {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Inherit => serializer.serialize_none(),
-            Self::Value(n) => serializer.serialize_u64(*n as u64),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for MaxRetriesOverride {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match value {
-            serde_json::Value::Number(n) => {
-                let Some(u) = n.as_u64() else {
-                    return Err(serde::de::Error::custom(
-                        "max_retries must be a non-negative integer",
-                    ));
-                };
-                let u = usize::try_from(u).map_err(serde::de::Error::custom)?;
-                Ok(Self::Value(u))
-            }
-            _ => Err(serde::de::Error::custom("max_retries must be a non-negative integer")),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRequirement {
     /// Version specification: "latest", "inherit", or { `vcs_hash`?, version?, tag? }.
-    #[serde(default = "defaults::default_tool_version_spec")]
-    pub version_spec: ConfigVersionSpec,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub version_spec: mediapm_utils::Value::Raw<ConfigVersionSpec>,
     /// Cross-tool dependency version selectors.
-    #[serde(default)]
-    pub dependencies: BTreeMap<String, ConfigVersionSpec>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub dependencies: mediapm_utils::Value::Raw<BTreeMap<String, ConfigVersionSpec>>,
     /// When a sync may reuse this tool's deployment instead of resolving again.
-    ///
-    /// The name is historical: it holds a word or a count of seconds. Renaming it
-    /// was the alternative, and it was not worth a second change in the same hop.
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub recheck_seconds: mediapm_utils::Value::Raw<ToolRecheck>,
+    /// Max ffmpeg input slot count.
     #[serde(
         default,
-        with = "custom_deserializers::tool_recheck_wire",
-        skip_serializing_if = "ToolRecheck::is_default"
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "custom_deserializers::deserialize_raw_u32_from_number"
     )]
-    pub recheck_seconds: ToolRecheck,
-    /// Max ffmpeg input slot count.
-    ///
-    /// Restricted to `ffmpeg`; other tools must not set this field. Omitted
-    /// from serialization when equal to the default so non-ffmpeg tool
-    /// requirements stay free of ffmpeg-only fields.
-    #[serde(
-        default = "defaults::default_ffmpeg_max_input_slots",
-        deserialize_with = "custom_deserializers::deserialize_u32_from_number",
-        skip_serializing_if = "defaults::is_default_ffmpeg_max_input_slots"
-    )]
-    pub max_input_slots: u32,
+    pub max_input_slots: mediapm_utils::Value::Raw<u32>,
     /// Max ffmpeg output slot count.
-    ///
-    /// Restricted to `ffmpeg`; other tools must not set this field. Omitted
-    /// from serialization when equal to the default so non-ffmpeg tool
-    /// requirements stay free of ffmpeg-only fields.
     #[serde(
-        default = "defaults::default_ffmpeg_max_output_slots",
-        deserialize_with = "custom_deserializers::deserialize_u32_from_number",
-        skip_serializing_if = "defaults::is_default_ffmpeg_max_output_slots"
+        default,
+        skip_serializing_if = "mediapm_utils::Value::Raw::is_missing",
+        deserialize_with = "custom_deserializers::deserialize_raw_u32_from_number"
     )]
-    pub max_output_slots: u32,
-    /// How this tool's payload is staged, or `Inherit` for the library-wide
-    /// default in
-    /// [`mediapm_conductor::config::RuntimeConductorProvisionedToolsConfig::payload_staging_strategy`].
-    ///
-    /// Omitted from serialization when inherited, so a document states only the
-    /// tools that chose differently.
-    #[serde(
-        default = "defaults::default_config_payload_staging",
-        skip_serializing_if = "defaults::is_inherit_config_payload_staging"
-    )]
-    pub payload_staging: ConfigPayloadStaging,
+    pub max_output_slots: mediapm_utils::Value::Raw<u32>,
+    /// How this tool's payload is staged, or missing for the library-wide default.
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub payload_staging: mediapm_utils::Value::Raw<ConfigPayloadStaging>,
     /// Per-field runtime overrides. Absent fields keep preset/registry values.
-    #[serde(default, skip_serializing_if = "ToolRuntimeOverride::is_empty")]
-    pub runtime: ToolRuntimeOverride,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub runtime: mediapm_utils::Value::Raw<ToolRuntimeOverride>,
 }
 
-impl Default for ToolRequirement {
-    fn default() -> Self {
-        Self {
-            version_spec: ConfigVersionSpec::Latest,
-            dependencies: BTreeMap::new(),
-            recheck_seconds: ToolRecheck::Always,
-            max_input_slots: defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
-            max_output_slots: defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
-            payload_staging: defaults::default_config_payload_staging(),
-            runtime: ToolRuntimeOverride::default(),
-        }
+impl ToolRequirement {
+    /// Effective version spec (default: latest).
+    #[must_use]
+    pub fn version_spec_value(&self) -> ConfigVersionSpec {
+        self.version_spec.clone().resolve(defaults::default_tool_version_spec).into_value()
+    }
+    /// Effective dependencies (default: empty).
+    #[must_use]
+    pub fn dependencies_map(&self) -> &BTreeMap<String, ConfigVersionSpec> {
+        static EMPTY: std::sync::OnceLock<BTreeMap<String, ConfigVersionSpec>> =
+            std::sync::OnceLock::new();
+        self.dependencies.as_stated().unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+    }
+    /// Effective recheck (default: always).
+    #[must_use]
+    pub fn recheck_seconds_value(&self) -> ToolRecheck {
+        self.recheck_seconds.clone().resolve(ToolRecheck::default).into_value()
+    }
+    /// Effective max input slots (default: 64).
+    #[must_use]
+    pub fn max_input_slots_value(&self) -> u32 {
+        self.max_input_slots.resolve(defaults::default_ffmpeg_max_input_slots).into_value()
+    }
+    /// Effective max output slots (default: 64).
+    #[must_use]
+    pub fn max_output_slots_value(&self) -> u32 {
+        self.max_output_slots.resolve(defaults::default_ffmpeg_max_output_slots).into_value()
+    }
+    /// Effective payload staging (default: inherit).
+    #[must_use]
+    pub fn payload_staging_value(&self) -> ConfigPayloadStaging {
+        self.payload_staging.clone().resolve(defaults::default_config_payload_staging).into_value()
+    }
+    /// Effective runtime override (default: empty).
+    #[must_use]
+    pub fn runtime_value(&self) -> ToolRuntimeOverride {
+        self.runtime.clone().resolve(ToolRuntimeOverride::default).into_value()
+    }
+    /// Effective payload staging strategy given library default.
+    #[must_use]
+    pub fn effective_payload_staging(&self, library_default: PayloadStaging) -> PayloadStaging {
+        self.payload_staging_value().resolve(library_default)
     }
 }
 
@@ -842,7 +707,7 @@ mod tests {
     #[test]
     fn config_to_verify_strategies_disabled_policy_yields_nothing() {
         let mut storage = MediaRuntimeStorage::default();
-        storage.cas.verify_on_read = mediapm_utils::value::Resolved::Explicit(
+        storage.cas.verify_on_read = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::VerifyOnReadConfig::DISABLED,
         );
 
@@ -921,7 +786,7 @@ mod tests {
     fn cas_open_policy_keeps_strategy_parameters_and_the_ttl() {
         let storage = MediaRuntimeStorage {
             cas: mediapm_conductor::config::RuntimeCasConfig {
-                verify_on_read: mediapm_utils::value::Resolved::Explicit(
+                verify_on_read: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::config::VerifyOnReadConfig {
                         always: true,
                         modified: false,
@@ -933,10 +798,10 @@ mod tests {
                         }),
                     },
                 ),
-                maintenance_interval_seconds: mediapm_utils::value::Resolved::Explicit(
+                maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
                 ),
-                reconstructed_cache_ttl_seconds: mediapm_utils::value::Resolved::Explicit(123),
+                reconstructed_cache_ttl_seconds: mediapm_utils::Value::Resolved::Explicit(123),
             },
             ..MediaRuntimeStorage::default()
         };

@@ -91,37 +91,39 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
     let cas = FileSystemCas::open(&cas_root).await.unwrap();
 
     let document = MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             "src1".into(),
             MediaSourceSpec {
-                steps: vec![MediaStep {
+                steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                     tool: MediaStepTool::Import,
-                    input_variants: vec![],
-                    output_variants: BTreeMap::from([(
+                    input_variants: mediapm_utils::Value::Raw::Stated(vec![]),
+                    output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                         "default".into(),
                         OutputVariantValue::Generic(GenericOutputVariantConfig {
                             kind: "primary".to_string(),
                             ..Default::default()
                         }),
-                    )]),
-                    options: BTreeMap::new(),
-                }],
+                    )])),
+                    options: mediapm_utils::Value::Raw::Stated(BTreeMap::new()),
+                }]),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::simple("test_file"),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some("src1".into()),
-            variant: Some("default".into()),
-            variants: vec![],
-            rename_files: vec![],
-            format: PlaylistFormat::M3u8,
-            ids: vec![],
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
-            children: vec![],
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("test_file")),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated("src1".into()),
+            variant: mediapm_utils::Value::Raw::Stated("default".into()),
+            variants: mediapm_utils::Value::Raw::Stated(vec![]),
+            rename_files: mediapm_utils::Value::Raw::Stated(vec![]),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(vec![]),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Default,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(vec![]),
+        }]),
         ..MediaPmDocument::default()
     };
     let mut state = MediaPmState::default();
@@ -347,15 +349,17 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
     let cas = open_hierarchy_cas(&paths).await;
 
     let mut document = single_media_document("src1", HierarchyPath::simple("album"));
-    document.hierarchy[0].kind = HierarchyNodeKind::MediaFolder;
-    let source = document.media.get_mut("src1").unwrap();
-    source.steps[0].output_variants = BTreeMap::from([(
-        "..".to_string(),
-        OutputVariantValue::Generic(GenericOutputVariantConfig {
-            kind: "primary".to_string(),
-            ..Default::default()
-        }),
-    )]);
+    document.hierarchy_list_mut()[0].kind =
+        mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder);
+    let source = document.media_map_mut().get_mut("src1").unwrap();
+    source.steps.as_stated_mut().unwrap()[0].output_variants =
+        mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+            "..".to_string(),
+            OutputVariantValue::Generic(GenericOutputVariantConfig {
+                kind: "primary".to_string(),
+                ..Default::default()
+            }),
+        )]));
     let mut state = MediaPmState::default();
     let conductor_state = ConductorState::new_empty();
     let generated_doc = NickelDocument::default();

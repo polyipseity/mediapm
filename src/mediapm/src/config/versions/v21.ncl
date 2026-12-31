@@ -239,6 +239,16 @@ let ToolRuntimeOverrideV19 = {
 }
 in
 
+# ||| Per-tool runtime overrides (v21 active contract).
+let ToolRuntimeOverrideV21 = {
+  pure | Bool | optional,
+  inherited_env_vars | Array String | optional,
+  # null = unlimited (conductor meaning); positive integer = cap.
+  max_concurrent_calls | NullableCountV19 | optional,
+  max_retries | NonNegativeIntegerV19 | optional,
+}
+in
+
 # ||| Tool requirement (mirrors `ToolRequirement`).  Closed: no open `..`
 # tail.
 let ToolRequirementV19 = {
@@ -256,6 +266,25 @@ let ToolRequirementV19 = {
   payload_staging | ConfigPayloadStagingV19 | optional,
   # ||| Per-field runtime overrides. Absent keeps preset/registry values.
   runtime | ToolRuntimeOverrideV19 | optional,
+}
+in
+
+# ||| Tool requirement (v21 active contract).
+let ToolRequirementV21 = {
+  version_spec
+    | ConfigVersionSpecV19
+    | optional,
+  dependencies | { _ : ConfigVersionSpecV19 } | optional,
+  recheck_seconds | ToolRecheckV19 | optional,
+  # ||| ffmpeg-only: setting this on a non-ffmpeg tool is rejected (MPM-E001).
+  max_input_slots | IntegerNumberV19 | optional,
+  # ||| ffmpeg-only: setting this on a non-ffmpeg tool is rejected (MPM-E001).
+  max_output_slots | IntegerNumberV19 | optional,
+  # ||| How this tool's payload reaches the step.  Absent means "inherit", the
+  # ||| library-wide default in `runtime.materialization.payload_staging`.
+  payload_staging | ConfigPayloadStagingV19 | optional,
+  # ||| Per-field runtime overrides. Absent keeps preset/registry values.
+  runtime | ToolRuntimeOverrideV21 | optional,
 }
 in
 
@@ -300,6 +329,20 @@ let GenericOutputVariantConfigV19 = {
 }
 in
 
+# ||| Generic output variant (v21 active contract).
+# |||
+# ||| Defaulted fields are optional so omission stays absent; Rust typed
+# ||| defaults own effective values.
+let GenericOutputVariantConfigV21 = {
+  kind | String,
+  save | OutputSaveConfigV19 | optional,
+  capture_kind | OutputCaptureKindV19 | optional,
+  zip_member | String | optional,
+  idx | IntegerNumberV19 | optional,
+  extension | String | optional,
+}
+in
+
 # ||| yt-dlp output kind (mirrors `YtDlpOutputKind`).
 let YtDlpOutputKindV19 = EnumV19 [
   "primary",
@@ -328,11 +371,31 @@ let YtDlpOutputVariantConfigV19 = {
 }
 in
 
+# ||| yt-dlp output variant (v21 active contract).
+let YtDlpOutputVariantConfigV21 = {
+  kind | YtDlpOutputKindV19,
+  save | OutputSaveConfigV19 | optional,
+  capture_kind | OutputCaptureKindV19 | optional,
+  langs | String | optional,
+  thumbnail_ids | String | optional,
+  sub_format | String | optional,
+  convert | String | optional,
+  zip_member | String | optional,
+}
+in
+
 # ||| Output variant value (mirrors the untagged `OutputVariantValue` enum:
 # generic or yt-dlp variant).
 let OutputVariantValueV19 = std.contract.any_of [
   GenericOutputVariantConfigV19,
   YtDlpOutputVariantConfigV19,
+]
+in
+
+# ||| Output variant value (v21 active contract).
+let OutputVariantValueV21 = std.contract.any_of [
+  GenericOutputVariantConfigV21,
+  YtDlpOutputVariantConfigV21,
 ]
 in
 
@@ -342,6 +405,15 @@ let MediaStepSpecV19 = {
   input_variants | Array String | default = [],
   output_variants | { _ : OutputVariantValueV19 } | default = {},
   options | { _ : String } | default = {},
+}
+in
+
+# ||| Media step (v21 active contract).
+let MediaStepSpecV21 = {
+  tool | EnumV19 ["yt-dlp", "import", "ffmpeg", "rsgain", "media-tagger"],
+  input_variants | Array String | optional,
+  output_variants | { _ : OutputVariantValueV21 } | optional,
+  options | { _ : String } | optional,
 }
 in
 
@@ -409,6 +481,20 @@ let MediaIdentifiersV19 = {
 }
 in
 
+# ||| Flat source-level identifier record (v21 active contract).
+# |||
+# ||| Omitted fields stay absent; Rust typed defaults own effective values.
+let MediaIdentifiersV21 = {
+  musicbrainz_recording_id | MbidIntentV19 | optional,
+  musicbrainz_release_id | MbidIntentV19 | optional,
+  musicbrainz_release_group_id | MbidIntentV19 | optional,
+  musicbrainz_track_id | MbidIntentV19 | optional,
+  isrc | IsrcIntentV19 | optional,
+  discid | DiscIdIntentV19 | optional,
+  iswc | IswcIntentV19 | optional,
+}
+in
+
 # ||| Media source spec (mirrors `MediaSourceSpec`).  Closed: no open `..`
 # tail.
 let MediaSourceSpecV19 = {
@@ -419,6 +505,20 @@ let MediaSourceSpecV19 = {
   metadata | { _ : MediaMetadataValueV19 } | default = {},
   variant_hashes | { _ : String } | default = {},
   steps | Array MediaStepSpecV19 | default = [],
+}
+in
+
+# ||| Media source spec (v21 active contract).
+# |||
+# ||| Omitted fields/groups stay absent; Rust typed defaults own effective values.
+let MediaSourceSpecV21 = {
+  description | NonEmptyStringV19 | optional,
+  title | NonEmptyStringV19 | optional,
+  artist | String | optional,
+  identifiers | MediaIdentifiersV21 | optional,
+  metadata | { _ : MediaMetadataValueV19 } | optional,
+  variant_hashes | { _ : String } | optional,
+  steps | Array MediaStepSpecV21 | optional,
 }
 in
 
@@ -458,6 +558,37 @@ let rec HierarchyNodeV19 = {
   ]) | default = [],
   sanitize_names | SanitizeNamesConfigV19 | optional,
   children | Array HierarchyNodeV19 | default = [],
+}
+in
+
+# ||| Hierarchy node (v21 active contract).
+# |||
+# ||| Defaulted fields are optional so omission stays absent; Rust typed
+# ||| defaults own effective values.
+let rec HierarchyNodeV21 = {
+  path | PathV19 | optional,
+  kind | EnumV19 ["folder", "media", "media_folder", "playlist"] | optional,
+  id | String | optional,
+  media_id | String | optional,
+  variant | String | optional,
+  variants | Array String | optional,
+  rename_files | Array {
+    pattern | String,
+    replacement | RenameReplacementV19,
+  } | optional,
+  format | EnumV19 ["m3u8", "pls", "xspf", "wpl", "asx"] | optional,
+  ids | Array (std.contract.any_of [
+    String,
+    {
+      id | String,
+      # ||| How the entry's path is rendered: relative to the playlist, or from the
+      # ||| library root. A word outside this set fails at load rather than silently
+      # ||| meaning relative.
+      path | PlaylistOutputModeV19 | optional,
+    },
+  ]) | optional,
+  sanitize_names | SanitizeNamesConfigV19 | optional,
+  children | Array HierarchyNodeV21 | optional,
 }
 in
 
@@ -593,11 +724,27 @@ let RuntimeMaterializationConfigV19 = {
 }
 in
 
+# ||| Runtime materialization configuration (v21 active contract).
+let RuntimeMaterializationConfigV21 = {
+  sanitize_paths | SanitizePathsConfigV19 | optional,
+  strategy_order
+    | Array (EnumV19 ["hardlink", "symlink", "reflink", "copy"])
+    | optional,
+}
+in
+
 # ||| mediapm auth configuration (mediapm-owned).
 # ||| `refresh_expired_login` generalizes the old `auto_refresh` flag: any auth
 # ||| mechanism that can refresh an expired login uses this option.
 # ||| `cache_ttl_seconds` generalizes the old identity cache TTL.
 let RuntimeMediapmAuthConfigV19 = {
+  cache_ttl_seconds | IntegerNumberV19 | optional,
+  refresh_expired_login | Bool | optional,
+}
+in
+
+# ||| mediapm auth configuration (v21 active contract).
+let RuntimeMediapmAuthConfigV21 = {
   cache_ttl_seconds | IntegerNumberV19 | optional,
   refresh_expired_login | Bool | optional,
 }
@@ -611,8 +758,26 @@ let RuntimeMediapmConfigV19 = {
 }
 in
 
+# ||| mediapm-owned runtime settings (v21 active contract).
+let RuntimeMediapmConfigV21 = {
+  auth | RuntimeMediapmAuthConfigV21 | optional,
+  materialization | RuntimeMaterializationConfigV21 | optional,
+  metadata_cache_ttl_seconds | IntegerNumberV19 | optional,
+}
+in
+
 # ||| Runtime environment configuration.
 let RuntimeEnvironmentConfigV19 = {
+  platform_inherited_env_vars | {
+    linux | Array NonEmptyStringV19 | optional,
+    macos | Array NonEmptyStringV19 | optional,
+    windows | Array NonEmptyStringV19 | optional,
+  } | optional,
+}
+in
+
+# ||| Runtime environment configuration (v21 active contract).
+let RuntimeEnvironmentConfigV21 = {
   platform_inherited_env_vars | {
     linux | Array NonEmptyStringV19 | optional,
     macos | Array NonEmptyStringV19 | optional,
@@ -628,9 +793,23 @@ let RuntimeConductorProvisionedToolsConfigV19 = {
 }
 in
 
+# ||| Conductor-owned provisioned-tool settings (v21 active contract).
+let RuntimeConductorProvisionedToolsConfigV21 = {
+  payload_staging_strategy | PayloadStagingV19 | optional,
+  ttl_seconds | IntegerNumberV19 | optional,
+}
+in
+
 # ||| Instance-key secret policy (mirrors `InstanceKeySecretConfigLatest`).
 # ||| Closed: a misspelt key must fail instead of restoring a default silently.
 let InstanceKeySecretConfigV19 = {
+  require_generated_format | Bool | optional,
+  use_secret | Bool | optional,
+}
+in
+
+# ||| Instance-key secret policy (v21 active contract).
+let InstanceKeySecretConfigV21 = {
   require_generated_format | Bool | optional,
   use_secret | Bool | optional,
 }
@@ -658,6 +837,13 @@ let StepOutputConfigV20 = {
 }
 in
 
+# ||| Step-output policy (v21 active contract).
+let StepOutputConfigV21 = {
+  retention_seconds | NullableRetentionSecondsV19 | optional,
+  enabled | Bool | optional,
+}
+in
+
 # ||| Conductor-owned runtime settings (mediapm context carries the same shape
 # ||| as the conductor schema).
 let RuntimeConductorConfigV20 = {
@@ -670,8 +856,27 @@ let RuntimeConductorConfigV20 = {
 }
 in
 
+# ||| Conductor-owned runtime settings (v21 active contract).
+let RuntimeConductorConfigV21 = {
+  environment | RuntimeEnvironmentConfigV21 | optional,
+  instance_key_secret | InstanceKeySecretConfigV21 | optional,
+  instance_ttl_seconds | IntegerNumberV19 | optional,
+  maintenance_interval_seconds | IntegerNumberV19 | optional,
+  provisioned_tools | RuntimeConductorProvisionedToolsConfigV21 | optional,
+  step_outputs | StepOutputConfigV21 | optional,
+}
+in
+
 # ||| CAS-owned runtime settings (hosted in conductor/mediapm config schemas).
 let RuntimeCasConfigV19 = {
+  maintenance_interval_seconds | IntegerNumberV19 | optional,
+  reconstructed_cache_ttl_seconds | IntegerNumberV19 | optional,
+  verify_on_read | VerifyOnReadValueV19 | optional,
+}
+in
+
+# ||| CAS-owned runtime settings (v21 active contract).
+let RuntimeCasConfigV21 = {
   maintenance_interval_seconds | IntegerNumberV19 | optional,
   reconstructed_cache_ttl_seconds | IntegerNumberV19 | optional,
   verify_on_read | VerifyOnReadValueV19 | optional,
@@ -691,10 +896,10 @@ in
 # ||| Runtime storage (mediapm v21). Closed: unknown/misspelt keys fail.
 # ||| No top-level `runtime.tools` and no top-level `auth`.
 let MediaRuntimeStorageV21 = {
-  cas | RuntimeCasConfigV19 | default = {},
-  conductor | RuntimeConductorConfigV20 | default = {},
-  mediapm | RuntimeMediapmConfigV19 | default = {},
-  paths | RuntimePathsConfigV21 | default = {},
+  cas | RuntimeCasConfigV21 | optional,
+  conductor | RuntimeConductorConfigV21 | optional,
+  mediapm | RuntimeMediapmConfigV21 | optional,
+  paths | RuntimePathsConfigV21 | optional,
 }
 in
 
@@ -717,10 +922,10 @@ in
 # ||| non-negative integer. No `state` field: state is managed separately via
 # ||| `state.json` and is not part of the config surface.
 let MediaPmDocumentV21 = {
-  hierarchy | Array HierarchyNodeV19 | default = [],
-  media | { _ : MediaSourceSpecV19 } | default = {},
-  runtime | MediaRuntimeStorageV21 | default = {},
-  tools | { _ : ToolRequirementV19 } | default = {},
+  hierarchy | Array HierarchyNodeV21 | optional,
+  media | { _ : MediaSourceSpecV21 } | optional,
+  runtime | MediaRuntimeStorageV21 | optional,
+  tools | { _ : ToolRequirementV21 } | optional,
   version | IntegerNumberV19,
 }
 in
@@ -734,21 +939,37 @@ let _media_pm_document_v21 = MediaPmDocumentV21 in
 let _config_version_spec_v19 = ConfigVersionSpecV19 in
 let _version_spec_v19 = VersionSpecV19 in
 let _tool_requirement_v19 = ToolRequirementV19 in
+let _tool_requirement_v21 = ToolRequirementV21 in
 let _media_runtime_storage_v20 = MediaRuntimeStorageV20 in
 let _media_runtime_storage_v21 = MediaRuntimeStorageV21 in
 let _hierarchy_node_v19 = HierarchyNodeV19 in
+let _hierarchy_node_v21 = HierarchyNodeV21 in
 let _media_source_spec_v19 = MediaSourceSpecV19 in
+let _media_source_spec_v21 = MediaSourceSpecV21 in
 let _media_step_spec_v19 = MediaStepSpecV19 in
+let _media_step_spec_v21 = MediaStepSpecV21 in
 let _output_variant_value_v19 = OutputVariantValueV19 in
+let _output_variant_value_v21 = OutputVariantValueV21 in
 let _sanitize_paths_config_v19 = SanitizePathsConfigV19 in
 let _sanitize_names_config_v19 = SanitizeNamesConfigV19 in
 let _payload_staging_v19 = PayloadStagingV19 in
 let _config_payload_staging_v19 = ConfigPayloadStagingV19 in
 let _instance_key_secret_config_v19 = InstanceKeySecretConfigV19 in
+let _instance_key_secret_config_v21 = InstanceKeySecretConfigV21 in
 let _step_output_config_v20 = StepOutputConfigV20 in
+let _step_output_config_v21 = StepOutputConfigV21 in
 let _runtime_conductor_config_v20 = RuntimeConductorConfigV20 in
+let _runtime_conductor_config_v21 = RuntimeConductorConfigV21 in
 let _runtime_cas_config_v19 = RuntimeCasConfigV19 in
+let _runtime_cas_config_v21 = RuntimeCasConfigV21 in
 let _runtime_mediapm_config_v19 = RuntimeMediapmConfigV19 in
+let _runtime_mediapm_config_v21 = RuntimeMediapmConfigV21 in
+let _runtime_materialization_config_v21 = RuntimeMaterializationConfigV21 in
+let _runtime_mediapm_auth_config_v21 = RuntimeMediapmAuthConfigV21 in
+let _runtime_environment_config_v21 = RuntimeEnvironmentConfigV21 in
+let _runtime_conductor_provisioned_tools_config_v21 = RuntimeConductorProvisionedToolsConfigV21 in
+let _tool_runtime_override_v21 = ToolRuntimeOverrideV21 in
+let _media_identifiers_v21 = MediaIdentifiersV21 in
 let _runtime_paths_config_v19 = RuntimePathsConfigV19 in
 let _runtime_paths_config_v21 = RuntimePathsConfigV21 in
 
@@ -930,7 +1151,10 @@ let migrate_v21_to_v20_fn = fun data =>
 in
 
 {
-  # ||| Validates one V21 mediapm document, filling in defaults.
+  # ||| Validates one V21 mediapm document against the active contract.
+  # |||
+  # ||| Omitted optional fields stay absent; Rust typed defaults own effective
+  # ||| runtime values.
   validate_document_v21 = fun document => document | _media_pm_document_v21,
   # ||| The V21 document envelope contract (unwrapped).
   envelope_contract_v21 = _media_pm_document_v21,
@@ -966,4 +1190,23 @@ in
   RuntimeCasConfigV19 = _runtime_cas_config_v19,
   RuntimeMediapmConfigV19 = _runtime_mediapm_config_v19,
   RuntimePathsConfigV21 = _runtime_paths_config_v21,
+  # v21 active-contract exports (omission-preserving; no Rust-default materialization).
+  MediaPmDocumentV21Active = _media_pm_document_v21,
+  MediaRuntimeStorageV21Active = _media_runtime_storage_v21,
+  HierarchyNodeV21 = _hierarchy_node_v21,
+  MediaSourceSpecV21 = _media_source_spec_v21,
+  MediaStepSpecV21 = _media_step_spec_v21,
+  OutputVariantValueV21 = _output_variant_value_v21,
+  MediaIdentifiersV21 = _media_identifiers_v21,
+  ToolRequirementV21 = _tool_requirement_v21,
+  ToolRuntimeOverrideV21 = _tool_runtime_override_v21,
+  RuntimeMediapmConfigV21 = _runtime_mediapm_config_v21,
+  RuntimeMediapmAuthConfigV21 = _runtime_mediapm_auth_config_v21,
+  RuntimeMaterializationConfigV21 = _runtime_materialization_config_v21,
+  RuntimeConductorConfigV21 = _runtime_conductor_config_v21,
+  RuntimeEnvironmentConfigV21 = _runtime_environment_config_v21,
+  RuntimeConductorProvisionedToolsConfigV21 = _runtime_conductor_provisioned_tools_config_v21,
+  InstanceKeySecretConfigV21 = _instance_key_secret_config_v21,
+  StepOutputConfigV21 = _step_output_config_v21,
+  RuntimeCasConfigV21 = _runtime_cas_config_v21,
 }

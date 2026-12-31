@@ -51,31 +51,31 @@ fn document_with_zip_variant(
     rename_files: Vec<HierarchyFolderRenameRule>,
 ) -> MediaPmDocument {
     MediaPmDocument {
-        media: BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
                 identifiers: mediapm::config::MediaIdentifiers::default(),
-                variant_hashes: BTreeMap::from([(
+                variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     ARCHIVE_VARIANT.to_string(),
                     archive_zip.to_string(),
-                )]),
-                steps: Vec::new(),
+                )])),
+                steps: mediapm_utils::Value::Raw::Stated(Vec::new()),
                 ..MediaSourceSpec::default()
             },
-        )]),
-        hierarchy: vec![HierarchyNode {
-            path: HierarchyPath::from(TARGET_FOLDER),
-            kind: HierarchyNodeKind::MediaFolder,
-            id: None,
-            media_id: Some(MEDIA_ID.to_string()),
-            variant: None,
-            variants: vec![ARCHIVE_VARIANT.to_string()],
-            rename_files,
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
-        }],
+        )])),
+        hierarchy: mediapm_utils::Value::Raw::Stated(vec![HierarchyNode {
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::from(TARGET_FOLDER)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(MEDIA_ID.to_string()),
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(vec![ARCHIVE_VARIANT.to_string()]),
+            rename_files: mediapm_utils::Value::Raw::Stated(rename_files),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        }]),
         ..MediaPmDocument::default()
     }
 }

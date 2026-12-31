@@ -81,7 +81,10 @@ mod tests {
                 build_tool_spec(tool_name, content_map.clone(), &os_exec_paths, limits)
                     .into_parts();
             assert_eq!(spec.name, tool_name);
-            assert_eq!(runtime.content_map, content_map);
+            assert_eq!(
+                runtime.content_map,
+                mediapm_utils::Value::Resolved::Explicit(content_map.clone())
+            );
             assert!(matches!(spec.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
         }
     }
@@ -97,7 +100,7 @@ mod tests {
         let yt_dlp_outputs =
             build_tool_spec("yt-dlp", content_map.clone(), &yt_os, limits).spec().outputs.clone();
         assert_eq!(
-            yt_dlp_outputs[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
+            yt_dlp_outputs.value()[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
             "folder:downloads",
             "yt-dlp sandbox folder"
         );
@@ -112,7 +115,7 @@ mod tests {
         .outputs
         .clone();
         assert_eq!(
-            media_tagger_outputs[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
+            media_tagger_outputs.value()[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
             "folder:coverart",
             "media-tagger sandbox folder"
         );
@@ -124,7 +127,7 @@ mod tests {
                 .outputs
                 .clone();
             assert_eq!(
-                outputs[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
+                outputs.value()[OUTPUT_SANDBOX_ARTIFACTS].capture.to_token(),
                 "folder:inputs",
                 "{tool_name} sandbox folder"
             );

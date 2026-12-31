@@ -90,44 +90,44 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
     let media_id = media_id_from_uri(&uri);
     let mut spec = MediaSourceSpec {
         identifiers: mediapm::config::MediaIdentifiers::default(),
-        steps: vec![MediaStep {
+        steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 VARIANT.to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-            )]),
-            options: BTreeMap::from([
+            )])),
+            options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                 ("hash".to_string(), TransformInputValue::String(hash.to_string())),
-            ]),
-        }],
+            ])),
+        }]),
         ..MediaSourceSpec::default()
     };
-    spec.metadata = BTreeMap::from([(
+    spec.metadata = mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
         "title".to_string(),
         MediaMetadataValue::Variant(MediaMetadataVariantBinding {
             variant: VARIANT.to_string(),
             metadata_key: "title".to_string(),
             transform: None,
         }),
-    )]);
+    )]));
     service.add_media_source(&spec, media_id.clone(), &uri, None, None)?;
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.hierarchy.push(HierarchyNode {
-        path: HierarchyPath::simple("${media.metadata.title}"),
-        kind: HierarchyNodeKind::Media,
-        id: None,
-        media_id: Some(media_id),
-        variant: Some(VARIANT.to_string()),
-        variants: Vec::new(),
-        rename_files: Vec::new(),
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+    document.hierarchy_list_mut().push(HierarchyNode {
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple("${media.metadata.title}")),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Stated(media_id),
+        variant: mediapm_utils::Value::Raw::Stated(VARIANT.to_string()),
+        variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::Value::Raw::Stated(Vec::new()),
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 

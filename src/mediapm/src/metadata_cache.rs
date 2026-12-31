@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Default TTL for cached metadata entries (1 day in seconds).
 ///
 /// Used when a caller opens the cache without stating a TTL; the runtime's
-/// `lifecycle.mediapm_metadata_cache_ttl_seconds` normally supplies one.
+/// `runtime.mediapm.metadata_cache_ttl_seconds` normally supplies one.
 pub(crate) const METADATA_CACHE_ENTRY_TTL_SECONDS: u64 = 86_400;
 
 /// Format version this build reads and writes.
@@ -138,7 +138,7 @@ impl MetadataCache {
     /// Opens or creates a metadata cache whose entries expire after
     /// `ttl_seconds` since their last access.
     ///
-    /// The TTL is the runtime's `lifecycle.mediapm_metadata_cache_ttl_seconds`.
+    /// The TTL is the runtime's `mediapm.metadata_cache_ttl_seconds`.
     /// It is read at open and governs every later [`Self::get`] and
     /// [`Self::prune_expired`] on this handle, so a shorter TTL expires
     /// entries a longer one would keep.

@@ -598,7 +598,8 @@ in
 # ||| Restores `musicbrainz_identity` and folds per-identifier intents back to
 # ||| v9's identifier shape. This is a best-effort inverse for round-tripping;
 # ||| v10-only states such as per-field `required` on non-recording fields map
-# ||| to the closest v9 representation.
+# ||| to the closest v9 representation. Omitted/default v10 fields stay omitted
+# ||| rather than being materialized as explicit v9 defaults.
 let migrate_v10_to_v9_fn = fun data =>
   let without_version = drop_field_v9 "version" data in
   let migrate_source = fun source =>
@@ -640,7 +641,16 @@ let migrate_v10_to_v9_fn = fun data =>
     in
     let without_identifiers = drop_field_v9 "identifiers" source in
     let without_mode = drop_field_v9 "musicbrainz_identity" without_identifiers in
-    without_mode & { musicbrainz_identity = mode, identifiers = old_identifiers }
+    let with_mode =
+      if mode == "acoustid" then
+        without_mode
+      else
+        without_mode & { musicbrainz_identity = mode }
+    in
+    if std.record.is_empty old_identifiers then
+      with_mode
+    else
+      with_mode & { identifiers = old_identifiers }
   in
   let with_media =
     if std.record.has_field "media" without_version then

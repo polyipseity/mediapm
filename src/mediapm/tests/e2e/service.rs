@@ -18,7 +18,7 @@ async fn add_source_persists() -> Result<(), mediapm::MediaPmError> {
     service.add_media_source(&MediaSourceSpec::default(), media_id.clone(), &uri, None, None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(doc.media.contains_key(&media_id), "source should exist after add");
+    assert!(doc.media_map().contains_key(&media_id), "source should exist after add");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -137,9 +137,9 @@ async fn add_source_with_metadata() -> Result<(), mediapm::MediaPmError> {
     )?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    let source = doc.media.get(&media_id).expect("source exists");
-    assert_eq!(source.title.as_str(), "My Title");
-    assert_eq!(source.description.as_str(), "A test asset description");
+    let source = doc.media_map().get(&media_id).expect("source exists");
+    assert_eq!(source.title_text(), "My Title");
+    assert_eq!(source.description_text(), "A test asset description");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -180,8 +180,8 @@ async fn add_tool_without_version_persists() -> Result<(), mediapm::MediaPmError
     service.add_tool_requirement("ffmpeg", None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(doc.tools.contains_key("ffmpeg"), "ffmpeg should be registered");
-    assert!(!doc.tools.contains_key("yt-dlp"), "yt-dlp was not added in this test");
+    assert!(doc.tools_map().contains_key("ffmpeg"), "ffmpeg should be registered");
+    assert!(!doc.tools_map().contains_key("yt-dlp"), "yt-dlp was not added in this test");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -199,7 +199,7 @@ async fn add_local_hierarchy_preset() -> Result<(), mediapm::MediaPmError> {
     service.add_media_hierarchy_preset(MediaHierarchyPreset::Local)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(!doc.hierarchy.is_empty(), "Local preset should produce hierarchy nodes");
+    assert!(!doc.hierarchy_list().is_empty(), "Local preset should produce hierarchy nodes");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -213,7 +213,7 @@ async fn add_channel_hierarchy_preset() -> Result<(), mediapm::MediaPmError> {
     service.add_media_hierarchy_preset(MediaHierarchyPreset::YtDlpChannel)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(!doc.hierarchy.is_empty(), "YtDlpChannel preset should produce hierarchy nodes");
+    assert!(!doc.hierarchy_list().is_empty(), "YtDlpChannel preset should produce hierarchy nodes");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -244,7 +244,7 @@ async fn source_rejects_an_unsupported_scheme() -> Result<(), mediapm::MediaPmEr
     }
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(!doc.media.contains_key(&media_id), "a refused source must not persist");
+    assert!(!doc.media_map().contains_key(&media_id), "a refused source must not persist");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())

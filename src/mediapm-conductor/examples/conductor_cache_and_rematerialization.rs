@@ -178,25 +178,34 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     let encoded = String::from_utf8(encode_document(doc)?)?;
     write_text_file(&config_path, &encoded)?;
 
+    println!("{}", format_example_start("conductor_cache_and_rematerialization"));
+    println!(
+        "{}",
+        format_example_section("start", [format!("workspace root: {}", root.display())])
+    );
+
+    // Each workflow run uses a fresh conductor lifecycle on the same root.
+    println!("{}", format_rule("workflow_a: first run"));
     let conductor = Conductor::new(
         RuntimeStoragePaths::new(root),
         FileSystemCas::open(&cas_root).await?,
         ResolvedSecretMode::Unkeyed,
         None,
     );
-
-    println!("{}", format_example_start("conductor_cache_and_rematerialization"));
-    println!(
-        "{}",
-        format_example_section("start", [format!("workspace root: {}", root.display())])
-    );
-    println!("{}", format_rule("workflow_a: first run"));
     let first_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
     print_run_summary(&first_run);
+    conductor.shutdown().await?;
 
     println!("{}", format_rule("workflow_a: second run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let second_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
     print_run_summary(&second_run);
+    conductor.shutdown().await?;
 
     // Idempotency contract: an immediate second run against an unchanged
     // workspace is fully cached. Instance keys are content-derived, so the
@@ -221,8 +230,15 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     );
 
     println!("{}", format_rule("workflow_b: first run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let third_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
     print_run_summary(&third_run);
+    conductor.shutdown().await?;
 
     // `shared_b` derives the same instance key as `shared_a`, yet it cannot
     // reuse that instance: the caller binds `result`, and the cached instance
@@ -240,8 +256,16 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     // same workflow is fully cached on its next run. Without this half, an
     // example that re-executed forever would look identical.
     println!("{}", format_rule("workflow_b: second run"));
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(root),
+        FileSystemCas::open(&cas_root).await?,
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
     let fourth_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
     print_run_summary(&fourth_run);
+    conductor.shutdown().await?;
+
     assert!(
         fourth_run.failed_steps == 0
             && fourth_run.executed_steps == 0
@@ -249,8 +273,6 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
         "once the required output is recorded, the workflow must be served from cache; summary: \
          {fourth_run:?}"
     );
-
-    conductor.shutdown().await?;
 
     println!("{}", format_example_section("result", ["re-materialization: converged"]));
     println!("{}", format_example_end("conductor_cache_and_rematerialization"));

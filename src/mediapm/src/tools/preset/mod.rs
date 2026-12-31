@@ -174,7 +174,7 @@ mod tests {
             }
             let spec = apply_preset(name, empty_map.clone(), &empty_paths, defaults).into_spec();
             assert!(
-                !spec.inputs.is_empty() || !spec.outputs.is_empty(),
+                !spec.inputs.value().is_empty() || !spec.outputs.value().is_empty(),
                 "tool {name}: should have at least one input or output"
             );
             // All executable media tools are Executable kind.

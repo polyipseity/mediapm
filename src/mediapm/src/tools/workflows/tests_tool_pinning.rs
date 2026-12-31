@@ -20,17 +20,19 @@ fn tool_spec(name: &str, content_map_entries: &[(&str, &str)]) -> ToolSpec {
             success_codes: vec![0],
         },
         name: name.to_string(),
-        version: None,
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime {
-            content_map: content_map_entries
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
+        version: mediapm_utils::Value::Resolved::Default(None),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(
+                content_map_entries
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            ),
             ..ToolRuntime::default()
-        },
+        }),
     }
 }
 
@@ -39,28 +41,38 @@ fn doc_with_tools(entries: Vec<(&str, ToolSpec)>) -> NickelDocument {
     for (key, spec) in entries {
         tools.insert(key.to_string(), spec);
     }
-    NickelDocument { tools, ..NickelDocument::default() }
+    NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..NickelDocument::default()
+    }
 }
 
 fn step(id: &str, tool: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.to_string(),
         tool: tool.to_string(),
-        inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: None,
-        depends_on: Vec::new(),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Explicit(None),
+        depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
     }
 }
 
 fn step_with_input(id: &str, tool: &str, key: &str, value: &str) -> WorkflowStepSpec {
     let mut s = step(id, tool);
-    s.inputs.insert(key.to_string(), mediapm_conductor::InputBinding::String(value.to_string()));
+    s.inputs
+        .value_mut()
+        .insert(key.to_string(), mediapm_conductor::InputBinding::String(value.to_string()));
     s
 }
 
 fn workflow(name: &str, steps: Vec<WorkflowStepSpec>) -> WorkflowSpec {
-    WorkflowSpec { name: name.to_string(), description: None, display_name: None, steps }
+    WorkflowSpec {
+        name: name.to_string(),
+        description: mediapm_utils::Value::Resolved::Default(None),
+        display_name: mediapm_utils::Value::Resolved::Default(None),
+        steps: mediapm_utils::Value::Resolved::Explicit(steps),
+    }
 }
 
 #[test]
@@ -103,10 +115,15 @@ fn reuse_keeps_the_old_tool_and_a_changed_step_takes_the_active_one() {
     apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
-        current.steps[0].tool, old,
+        current.steps.value()[0].tool,
+        old,
         "unchanged step must keep the old tool id when reuse is proven"
     );
-    assert_eq!(current.steps[1].tool, active, "changed step must take the active deployment");
+    assert_eq!(
+        current.steps.value()[1].tool,
+        active,
+        "changed step must take the active deployment"
+    );
 }
 
 #[test]
@@ -132,7 +149,7 @@ fn repin_sets_every_step_to_the_active_deployment() {
     };
     apply_step_tool_pinning(&mut current, &doc, &pinning);
 
-    assert_eq!(current.steps[0].tool, active);
+    assert_eq!(current.steps.value()[0].tool, active);
 }
 
 #[test]
@@ -158,7 +175,7 @@ fn repin_rewrites_a_legacy_id_step_to_the_prefixed_active_id() {
     };
     apply_step_tool_pinning(&mut current, &doc, &pinning);
 
-    assert_eq!(current.steps[0].tool, active);
+    assert_eq!(current.steps.value()[0].tool, active);
 }
 
 #[test]
@@ -177,24 +194,25 @@ fn legacy_migration_keeps_a_referenced_legacy_id_and_drops_unreferenced_one() {
         (&prefixed_same, prefixed_spec.clone()),
     ]);
     doc.workflows
+        .value_mut()
         .push(workflow("mediapm.media.m1", vec![step("2.1/ffmpeg/media/transcode", &legacy)]));
     cleanup_legacy_tool_entries(&mut doc);
-    assert!(doc.tools.contains_key(&legacy), "referenced legacy key must remain");
+    assert!(doc.tools.value().contains_key(&legacy), "referenced legacy key must remain");
     assert!(
-        doc.tools[&legacy].runtime.content_map.is_empty(),
+        doc.tools.value()[&legacy].runtime.value().content_map.value().is_empty(),
         "same-deployment referenced legacy map must be emptied"
     );
-    assert!(doc.tools.contains_key(&prefixed_same));
+    assert!(doc.tools.value().contains_key(&prefixed_same));
 
     // An unreferenced legacy entry must be dropped.
     let mut doc2 = doc_with_tools(vec![(&legacy, legacy_spec), (&prefixed_same, prefixed_spec)]);
-    doc2.workflows.push(workflow(
+    doc2.workflows.value_mut().push(workflow(
         "mediapm.media.m1",
         vec![step("2.1/ffmpeg/media/transcode", &prefixed_same)],
     ));
     cleanup_legacy_tool_entries(&mut doc2);
-    assert!(!doc2.tools.contains_key(&legacy), "unreferenced legacy key must be dropped");
-    assert!(doc2.tools.contains_key(&prefixed_same));
+    assert!(!doc2.tools.value().contains_key(&legacy), "unreferenced legacy key must be dropped");
+    assert!(doc2.tools.value().contains_key(&prefixed_same));
 }
 
 #[test]
@@ -224,7 +242,8 @@ fn invalidated_step_is_not_kept_on_old_tool() {
     apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
-        current.steps[0].tool, active,
+        current.steps.value()[0].tool,
+        active,
         "invalidated step must be pinned to active (must-run)"
     );
 }
@@ -256,7 +275,8 @@ fn unchanged_non_invalidated_step_without_reuse_evidence_takes_active() {
     apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
-        current.steps[0].tool, active,
+        current.steps.value()[0].tool,
+        active,
         "unchanged but non-reusable (missing instance) step must take active"
     );
 }
@@ -303,10 +323,14 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
         ),
     };
     apply_step_tool_pinning(&mut current, &doc, &pinning);
-    assert_eq!(current.steps[0].tool, legacy, "reusable step must keep legacy id on first sync");
-    doc.workflows = vec![current.clone()];
+    assert_eq!(
+        current.steps.value()[0].tool,
+        legacy,
+        "reusable step must keep legacy id on first sync"
+    );
+    doc.workflows = mediapm_utils::Value::Resolved::Explicit(vec![current.clone()]);
     cleanup_legacy_tool_entries(&mut doc);
-    assert!(doc.tools.contains_key(&legacy), "referenced legacy entry must remain");
+    assert!(doc.tools.value().contains_key(&legacy), "referenced legacy entry must remain");
     let after_first = doc.clone();
 
     // Second sync: same inputs; step stays on legacy id and the document is
@@ -325,8 +349,12 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
         ),
     };
     apply_step_tool_pinning(&mut current2, &doc, &pinning2);
-    assert_eq!(current2.steps[0].tool, legacy, "reusable step must keep legacy id on second sync");
-    doc.workflows = vec![current2];
+    assert_eq!(
+        current2.steps.value()[0].tool,
+        legacy,
+        "reusable step must keep legacy id on second sync"
+    );
+    doc.workflows = mediapm_utils::Value::Resolved::Explicit(vec![current2]);
     cleanup_legacy_tool_entries(&mut doc);
     assert_eq!(
         format!("{doc:#?}"),
@@ -348,8 +376,10 @@ fn superseded_prefixed_entry_survives_two_cleanup_passes() {
 
     let mut doc = doc_with_tools(vec![(&old, old_spec), (&active, active_spec)]);
     // A step references the old (superseded) prefixed id.
-    doc.workflows =
-        vec![workflow("mediapm.media.m1", vec![step("2.1/ffmpeg/media/transcode", &old)])];
+    doc.workflows = mediapm_utils::Value::Resolved::Explicit(vec![workflow(
+        "mediapm.media.m1",
+        vec![step("2.1/ffmpeg/media/transcode", &old)],
+    )]);
 
     // cleanup_legacy_tool_entries only acts on unprefixed legacy keys; the
     // superseded prefixed entry is retained by construction (never dropped).
@@ -357,12 +387,12 @@ fn superseded_prefixed_entry_survives_two_cleanup_passes() {
     let after_first = doc.clone();
     cleanup_legacy_tool_entries(&mut doc);
 
-    assert!(doc.tools.contains_key(&old), "superseded prefixed entry must remain");
+    assert!(doc.tools.value().contains_key(&old), "superseded prefixed entry must remain");
     assert!(
-        !doc.tools[&old].runtime.content_map.is_empty(),
+        !doc.tools.value()[&old].runtime.value().content_map.value().is_empty(),
         "prefixed entry content map is owned by clear_all_superseded_content_maps; cleanup must not touch it"
     );
-    assert!(doc.tools.contains_key(&active));
+    assert!(doc.tools.value().contains_key(&active));
     assert_eq!(
         format!("{doc:#?}"),
         format!("{after_first:#?}"),

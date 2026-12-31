@@ -225,8 +225,12 @@ async fn folder_variant_that_resolved_to_no_bytes_is_an_error() {
     let paths = MediaPmPaths::from_root(root.path());
     let cas = super::tests_common::open_hierarchy_cas(&paths).await;
     let mut document = super::tests_common::folder_only_document("unused");
-    for source in document.media.values_mut() {
-        source.variant_hashes.clear();
+    for source in document.media_map_mut().values_mut() {
+        source
+            .variant_hashes
+            .as_stated_mut()
+            .expect("test fixture seeds stated variant hashes")
+            .clear();
     }
 
     let (result, recording, overall) = sync_with_tracker(&paths, &document, &cas).await;

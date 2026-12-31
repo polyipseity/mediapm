@@ -81,11 +81,11 @@ pub(crate) fn synthesize_ffmpeg_step(
     let mut seen_depends_on = BTreeSet::new();
     let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();
 
-    for (input_index, input_variant) in step.input_variants.iter().enumerate() {
+    for (input_index, input_variant) in step.input_variants_list().iter().enumerate() {
         if input_index >= ffmpeg_slot_limits.max_input_slots {
             return Err(MediaPmError::Workflow(format!(
                 "media '{media_id}' step #{step_index} declares {} ffmpeg input variants but maximum supported is {}; reduce input_variants fan-out or increase tools.ffmpeg.max_input_slots (default {DEFAULT_FFMPEG_MAX_INPUT_SLOTS})",
-                step.input_variants.len(),
+                step.input_variants_list().len(),
                 ffmpeg_slot_limits.max_input_slots,
             )));
         }
@@ -113,7 +113,7 @@ pub(crate) fn synthesize_ffmpeg_step(
     let mut seen_output_indexes = BTreeSet::new();
 
     for mapping in mappings {
-        let variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
+        let variant_value = step.output_variants_map().get(&mapping.output).ok_or_else(|| {
             MediaPmError::Workflow(format!(
                 "media '{media_id}' step #{step_index} is missing output variant '{}'",
                 mapping.output
@@ -130,7 +130,7 @@ pub(crate) fn synthesize_ffmpeg_step(
             }
         };
 
-        let output_index_u32 = config.idx;
+        let output_index_u32 = config.idx.as_stated().copied().unwrap_or(0);
         let output_index = usize::try_from(output_index_u32).map_err(|_| {
             MediaPmError::Workflow(format!(
                 "media '{media_id}' step #{step_index} output variant '{}' has unsupported ffmpeg idx '{output_index_u32}': expected a non-negative integer",
@@ -154,13 +154,14 @@ pub(crate) fn synthesize_ffmpeg_step(
         }
 
         let output_name = ffmpeg_output_capture_name(output_index);
+        let extension = config.extension.as_stated().map(String::as_str).unwrap_or("");
         inputs.insert(
             ffmpeg_output_path_input_name(output_index),
-            InputBinding::String(ffmpeg_output_path_for_variant(output_index, &config.extension)),
+            InputBinding::String(ffmpeg_output_path_for_variant(output_index, extension)),
         );
 
         let save = resolve_variant_save(
-            config.save,
+            config.save.clone(),
             &mapping.output,
             step_index,
             context,
@@ -175,8 +176,8 @@ pub(crate) fn synthesize_ffmpeg_step(
                     ffmpeg_output_file_regex(output_index)
                 ))
                 .expect("valid ffmpeg output capture token"),
-                save,
-                allow_empty: false,
+                save: mediapm_utils::Value::Resolved::Explicit(save),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
             },
         );
 
@@ -185,23 +186,22 @@ pub(crate) fn synthesize_ffmpeg_step(
             VariantProducer::StepOutput {
                 step_id: step_id.clone(),
                 output_name,
-                zip_member: if config.zip_member.is_empty() {
-                    None
-                } else {
-                    Some(config.zip_member.clone())
+                zip_member: match config.zip_member.as_stated() {
+                    Some(value) if !value.is_empty() => Some(value.clone()),
+                    _ => None,
                 },
-                extension: normalize_generic_output_extension(&config.extension),
+                extension: normalize_generic_output_extension(extension),
             },
         ));
     }
 
-    workflow.steps.push(WorkflowStepSpec {
+    workflow.steps.value_mut().push(WorkflowStepSpec {
         id: step_id,
         tool: tool_id.to_string(),
-        inputs,
-        outputs,
-        runtime: None,
-        depends_on,
+        inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+        outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+        runtime: mediapm_utils::Value::Resolved::Default(None),
+        depends_on: mediapm_utils::Value::Resolved::Explicit(depends_on),
     });
 
     for (output_variant, producer) in pending_variant_updates {
@@ -600,8 +600,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
                 ffmpeg_output_file_regex(0)
             ))
             .expect("valid ffmpeg content capture token"),
-            save: SaveMode::True,
-            allow_empty: true,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
         },
     );
     for index in 0..max_output_slots {
@@ -613,8 +613,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
                 name: capture_name,
                 capture: CaptureKind::parse_token(&format!("file_regex:{path_regex}"))
                     .expect("valid ffmpeg primary capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         );
         outputs.insert(
@@ -623,8 +623,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
                 name: format!("{OUTPUT_CONTENT}_{index}"),
                 capture: CaptureKind::parse_token(&format!("file_regex:{path_regex}"))
                     .expect("valid ffmpeg primary capture token"),
-                save: SaveMode::True,
-                allow_empty: true,
+                save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+                allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
             },
         );
     }
@@ -634,8 +634,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
             name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
             capture: CaptureKind::parse_token("folder:inputs")
                 .expect("valid ffmpeg sandbox artifacts capture token"),
-            save: SaveMode::True,
-            allow_empty: true,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(true),
         },
     );
     outputs.insert(
@@ -643,8 +643,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
         OutputCaptureSpec {
             name: "stdout".to_string(),
             capture: CaptureKind::parse_token("stdout").expect("valid ffmpeg stdout capture token"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         },
     );
     outputs.insert(
@@ -652,8 +652,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
         OutputCaptureSpec {
             name: "stderr".to_string(),
             capture: CaptureKind::parse_token("stderr").expect("valid ffmpeg stderr capture token"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         },
     );
     outputs.insert(
@@ -662,8 +662,8 @@ fn build_ffmpeg_outputs(max_output_slots: usize) -> BTreeMap<String, OutputCaptu
             name: "process_code".to_string(),
             capture: CaptureKind::parse_token("process_code")
                 .expect("valid ffmpeg process_code capture token"),
-            save: SaveMode::True,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(SaveMode::True),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         },
     );
     outputs
@@ -731,7 +731,13 @@ pub(crate) fn build_ffmpeg_spec(
     // Declaring them lets whitelisted ffmpeg steps receive the invocation log
     // when a run mounts the chain.
     for name in ["MEDIAPM_STUB_MANIFEST", "MEDIAPM_STUB_INVOCATIONS"] {
-        definition.spec_mut().runtime.inherited_env_vars.push(name.to_owned());
+        definition
+            .spec_mut()
+            .runtime
+            .value_mut()
+            .inherited_env_vars
+            .value_mut()
+            .push(name.to_owned());
     }
     definition
 }
@@ -889,8 +895,8 @@ mod tests {
             "ffmpeg inherits the default retry count"
         );
         assert_eq!(
-            runtime.inherited_env_vars,
-            vec!["MEDIAPM_STUB_MANIFEST".to_owned(), "MEDIAPM_STUB_INVOCATIONS".to_owned()],
+            runtime.inherited_env_vars.value().as_slice(),
+            ["MEDIAPM_STUB_MANIFEST".to_owned(), "MEDIAPM_STUB_INVOCATIONS".to_owned()].as_slice(),
             "the ffmpeg spec inherits the stub chain env names so a mounted chain can record invocations"
         );
     }

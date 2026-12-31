@@ -798,9 +798,9 @@ fn parity_v3_ncl_evaluates_cleanly() {
     ))
     .expect("the v3 document must migrate to the active version");
     let doc: MediaPmDocument = serde_json::from_value(migrated).expect("validated v3 must decode");
-    assert_eq!(doc.effective_payload_staging(&doc.tools["sd"]), PayloadStaging::Copy);
+    assert_eq!(doc.effective_payload_staging(&doc.tools_map()["sd"]), PayloadStaging::Copy);
     assert_eq!(
-        doc.effective_payload_staging(&doc.tools["ffmpeg"]),
+        doc.effective_payload_staging(&doc.tools_map()["ffmpeg"]),
         PayloadStaging::HardLink,
         "a tool that states no choice takes the library-wide default"
     );
@@ -1021,7 +1021,7 @@ fn parity_effective_payload_staging_matrix() {
     for (library, tool, expected) in cases {
         let doc = document(library, tool);
         assert_eq!(
-            doc.effective_payload_staging(&doc.tools["ffmpeg"]),
+            doc.effective_payload_staging(&doc.tools_map()["ffmpeg"]),
             expected,
             "library={library:?} tool={tool:?} must resolve to {expected:?}"
         );
@@ -1039,7 +1039,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     }))
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
-        &doc.runtime,
+        &doc.runtime_value(),
         &mediapm::config::RuntimeBasePaths {
             workspace_root: "/w".into(),
             mediapm_dir: "/m".into(),
@@ -1047,7 +1047,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     );
     assert_eq!(
         resolved.conductor.provisioned_tools.payload_staging_strategy,
-        mediapm_utils::value::Resolved::Explicit(PayloadStaging::HardLink)
+        mediapm_utils::Value::Resolved::Explicit(PayloadStaging::HardLink)
     );
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
@@ -1447,7 +1447,7 @@ fn parity_tool_staging_serializes_only_when_chosen() {
     );
 
     let chosen = mediapm::ToolRequirement {
-        payload_staging: ConfigPayloadStaging::Copy,
+        payload_staging: mediapm_utils::Value::Raw::Stated(ConfigPayloadStaging::Copy),
         ..mediapm::ToolRequirement::default()
     };
     let value = serde_json::to_value(&chosen).expect("a chosen requirement must serialize");
@@ -1530,8 +1530,8 @@ fn strict_output_variants_accepts_ytdlp_and_generic_shapes() {
         },
     }))
     .expect("typed output_variants must decode inside MediaStep");
-    assert!(matches!(step.output_variants.get("media"), Some(OutputVariantValue::YtDlp(_))));
-    assert!(matches!(step.output_variants.get("raw"), Some(OutputVariantValue::Generic(_))));
+    assert!(matches!(step.output_variants_map().get("media"), Some(OutputVariantValue::YtDlp(_))));
+    assert!(matches!(step.output_variants_map().get("raw"), Some(OutputVariantValue::Generic(_))));
 }
 
 /// S-E3: all four CAS strategy names must decode and round-trip to the same
@@ -1578,30 +1578,31 @@ fn regression_a_loaded_document_arrives_trimmed() {
     let dir = mediapm_utils::temp::output_dir().expect("create temp dir");
     let paths = mediapm::MediaPmPaths::from_root(dir.path());
     let document = MediaPmDocument {
-        media: std::collections::BTreeMap::from([(
+        media: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
             "m1".to_string(),
             mediapm::MediaSourceSpec {
-                title: "  the title  ".to_string(),
-                description: "\n a description \t".to_string(),
-                artist: " the artist ".to_string(),
+                title: mediapm_utils::Value::Raw::Stated("  the title  ".to_string()),
+                description: mediapm_utils::Value::Raw::Stated("\n a description \t".to_string()),
+                artist: mediapm_utils::Value::Raw::Stated(" the artist ".to_string()),
                 ..Default::default()
             },
-        )]),
-        tools: std::collections::BTreeMap::from([(
+        )])),
+        tools: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
             "ffmpeg".to_string(),
             mediapm::ToolRequirement::default(),
-        )]),
+        )])),
         ..MediaPmDocument::default()
     };
     mediapm::save_mediapm_document(&paths.mediapm_ncl, &document).expect("save");
 
     let loaded = mediapm::load_mediapm_document(&paths.mediapm_ncl).expect("load");
 
-    assert_eq!(loaded.media["m1"].title, "the title");
-    assert_eq!(loaded.media["m1"].description, "a description");
-    assert_eq!(loaded.media["m1"].artist, "the artist");
+    let source = loaded.media_map().get("m1").expect("m1 exists");
+    assert_eq!(source.title_text(), "the title");
+    assert_eq!(source.description_text(), "a description");
+    assert_eq!(source.artist_text(), "the artist");
     assert!(
-        loaded.tools.contains_key("ffmpeg"),
+        loaded.tools_map().contains_key("ffmpeg"),
         "a tool entry survives whatever it says: a bare entry requests that tool at its latest version"
     );
 }
@@ -1650,7 +1651,7 @@ fn strict_output_save_accepts_auto_and_rejects_anything_else() {
     );
 
     let explicit = mediapm::GenericOutputVariantConfig {
-        save: OutputSaveConfig::Bool(true),
+        save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Bool(true)),
         ..implicit.clone()
     };
     assert_eq!(
@@ -1658,7 +1659,10 @@ fn strict_output_save_accepts_auto_and_rejects_anything_else() {
         json!(true)
     );
 
-    let full = mediapm::GenericOutputVariantConfig { save: OutputSaveConfig::Full, ..implicit };
+    let full = mediapm::GenericOutputVariantConfig {
+        save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Full),
+        ..implicit
+    };
     assert_eq!(
         serde_json::to_value(&full).expect("a full variant must serialize")["save"],
         json!("full")
@@ -2069,7 +2073,7 @@ fn parity_v3_to_v4_migration_preserves_unknown_option_keys() {
     let doc: MediaPmDocument = serde_json::from_value(value)
         .expect("migrated document with unknown option key must still decode");
     assert_eq!(
-        doc.media["m1"].steps[0].options.get("bogus_option"),
+        doc.media_map()["m1"].steps_list()[0].options_map().get("bogus_option"),
         Some(&mediapm::TransformInputValue::String("surprise".to_string())),
         "unknown option keys must survive migration for plan-build/runtime rejection"
     );
@@ -2104,7 +2108,7 @@ fn parity_recheck_seconds_defaults_to_always() {
     let doc = without_tool_recheck();
     let decoded = decode_document(doc.as_bytes()).expect("a document without recheck loads");
     assert_eq!(
-        decoded.tools["yt-dlp"].recheck_seconds,
+        decoded.tools_map().get("yt-dlp").expect("yt-dlp tool").recheck_seconds_value(),
         mediapm::config::ToolRecheck::Always,
         "an unstated recheck_seconds must mean re-resolve every sync"
     );
@@ -2244,7 +2248,7 @@ fn regression_v17_minimal_document_loads_and_migrates_to_current() {
     let doc = decode_document(r"{ version = 17 }").expect("minimal v17 document must load");
     assert_eq!(doc.version, mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION);
     assert_eq!(
-        mediapm::config::versions::resolve_sanitize_paths(&doc.runtime),
+        mediapm::config::versions::resolve_sanitize_paths(&doc.runtime_value()),
         mediapm::config::SanitizePathsConfig::Default,
         "default global sanitize_paths must be \"default\""
     );

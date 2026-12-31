@@ -87,11 +87,12 @@ pub fn assert_demo_saves_what_the_hierarchy_materializes(
     let empty = BTreeSet::new();
     let mut counts = DemoSavePolicyCounts { variants: 0, full: 0, unsaved: 0 };
 
-    for (media_id, source) in &document.media {
+    for (media_id, source) in document.media_map() {
         let consumed = materialized.get(media_id).cloned().unwrap_or_else(|| empty.clone());
-        let context = AutoSaveContext::new(consumed.clone(), source.steps.len().checked_sub(1));
-        for (step_index, step) in source.steps.iter().enumerate() {
-            for (variant_name, variant) in &step.output_variants {
+        let context =
+            AutoSaveContext::new(consumed.clone(), source.steps_list().len().checked_sub(1));
+        for (step_index, step) in source.steps_list().iter().enumerate() {
+            for (variant_name, variant) in step.output_variants_map() {
                 let declared = variant.declared_save();
                 if declared != OutputSaveConfig::Auto {
                     return Err(format!(
@@ -100,7 +101,7 @@ pub fn assert_demo_saves_what_the_hierarchy_materializes(
                     ));
                 }
                 let resolved = resolve_variant_save(
-                    declared,
+                    variant.save_policy(),
                     variant_name,
                     step_index,
                     &context,

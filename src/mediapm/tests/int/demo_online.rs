@@ -25,8 +25,8 @@ async fn add_remote_source_works() -> Result<(), mediapm::MediaPmError> {
     service.add_media_source(&MediaSourceSpec::default(), media_id.clone(), &uri, None, None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    let source = doc.media.get(&media_id).expect("source exists");
-    assert!(source.steps.is_empty(), "default MediaSourceSpec has no steps");
+    let source = doc.media_map().get(&media_id).expect("source exists");
+    assert!(source.steps_list().is_empty(), "default MediaSourceSpec has no steps");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -40,7 +40,7 @@ async fn add_channel_hierarchy_preset_creates_expected_nodes() -> Result<(), med
     service.add_media_hierarchy_preset(MediaHierarchyPreset::YtDlpChannel)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(!doc.hierarchy.is_empty(), "YtDlpChannel preset should produce hierarchy nodes");
+    assert!(!doc.hierarchy_list().is_empty(), "YtDlpChannel preset should produce hierarchy nodes");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -57,14 +57,14 @@ async fn add_one_remote_tool_requirement_persists() -> Result<(), mediapm::Media
     service.add_tool_requirement("yt-dlp", None)?;
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(doc.tools.contains_key("yt-dlp"));
+    assert!(doc.tools_map().contains_key("yt-dlp"));
     // Other tools were not added in this test — only one tool per test.
-    assert!(!doc.tools.contains_key("ffmpeg"));
-    assert!(!doc.tools.contains_key("media-tagger"));
-    assert!(!doc.tools.contains_key("rsgain"));
-    assert!(!doc.tools.contains_key("sd"));
+    assert!(!doc.tools_map().contains_key("ffmpeg"));
+    assert!(!doc.tools_map().contains_key("media-tagger"));
+    assert!(!doc.tools_map().contains_key("rsgain"));
+    assert!(!doc.tools_map().contains_key("sd"));
     // import is a builtin, not a managed catalog tool.
-    assert!(!doc.tools.contains_key("import"), "builtins are not in tool catalog");
+    assert!(!doc.tools_map().contains_key("import"), "builtins are not in tool catalog");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }

@@ -667,23 +667,34 @@ async fn main_cli() -> anyhow::Result<()> {
                                 }
                                 let steps = default_yt_dlp_steps();
                                 let source_spec = MediaSourceSpec {
-                                    title: args.title.clone().unwrap_or_default(),
-                                    description: args.description.clone().unwrap_or_default(),
-                                    artist: args.artist.clone().unwrap_or_default(),
-                                    identifiers,
-                                    metadata: args.album.as_deref().map_or_else(
-                                        std::collections::BTreeMap::new,
-                                        |album| {
-                                            let mut metadata = std::collections::BTreeMap::new();
-                                            metadata.insert(
-                                                "album".to_string(),
-                                                MediaMetadataValue::Literal(album.to_string()),
-                                            );
-                                            metadata
-                                        },
+                                    title: mediapm_utils::Value::Raw::Stated(
+                                        args.title.clone().unwrap_or_default(),
                                     ),
-                                    variant_hashes: std::collections::BTreeMap::new(),
-                                    steps,
+                                    description: mediapm_utils::Value::Raw::Stated(
+                                        args.description.clone().unwrap_or_default(),
+                                    ),
+                                    artist: mediapm_utils::Value::Raw::Stated(
+                                        args.artist.clone().unwrap_or_default(),
+                                    ),
+                                    identifiers,
+                                    metadata: mediapm_utils::Value::Raw::Stated(
+                                        args.album.as_deref().map_or_else(
+                                            std::collections::BTreeMap::new,
+                                            |album| {
+                                                let mut metadata =
+                                                    std::collections::BTreeMap::new();
+                                                metadata.insert(
+                                                    "album".to_string(),
+                                                    MediaMetadataValue::Literal(album.to_string()),
+                                                );
+                                                metadata
+                                            },
+                                        ),
+                                    ),
+                                    variant_hashes: mediapm_utils::Value::Raw::Stated(
+                                        std::collections::BTreeMap::new(),
+                                    ),
+                                    steps: mediapm_utils::Value::Raw::Stated(steps),
                                 };
                                 service.add_media_source_with_position(
                                     &source_spec,
@@ -971,17 +982,17 @@ async fn main_cli() -> anyhow::Result<()> {
                         )
                     },
                     |doc| {
+                        let runtime = doc.runtime_value();
+                        let mediapm = runtime.mediapm_value();
                         (
-                            doc.runtime
-                                .mediapm
+                            mediapm
                                 .auth
                                 .refresh_expired_login
                                 .resolve(
                                     mediapm::config::defaults::default_auth_refresh_expired_login,
                                 )
                                 .into_value(),
-                            doc.runtime
-                                .mediapm
+                            mediapm
                                 .auth
                                 .cache_ttl_seconds
                                 .resolve(mediapm::config::defaults::default_auth_cache_ttl_seconds)
@@ -1141,16 +1152,17 @@ fn parse_media_add_identifier_intents(
     fn parse_intent<T>(
         name: &str,
         value: Option<&String>,
-        default: mediapm::config::IdentifierIntent<T>,
-    ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
+        _default: mediapm::config::IdentifierIntent<T>,
+    ) -> anyhow::Result<mediapm_utils::Value::Raw<mediapm::config::IdentifierIntent<T>>>
     where
         T: std::str::FromStr<Err = String>,
     {
         match value.map(String::as_str).map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => v
                 .parse::<mediapm::config::IdentifierIntent<T>>()
+                .map(mediapm_utils::Value::Raw::Stated)
                 .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
-            None => Ok(default),
+            None => Ok(mediapm_utils::Value::Raw::Missing),
         }
     }
 
@@ -1190,59 +1202,60 @@ fn parse_media_add_identifier_intents(
 /// Builds default yt-dlp processing steps.
 #[must_use]
 fn default_yt_dlp_steps() -> Vec<MediaStep> {
+    use mediapm_utils::Value;
     use std::collections::BTreeMap;
 
     vec![
         MediaStep {
             tool: MediaStepTool::YtDlp,
-            input_variants: vec![],
-            output_variants: BTreeMap::from([(
+            input_variants: Value::Raw::Stated(vec![]),
+            output_variants: Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::from([(
+            )])),
+            options: Value::Raw::Stated(BTreeMap::from([(
                 "format".to_string(),
                 TransformInputValue::String("best".to_string()),
-            )]),
+            )])),
         },
         MediaStep {
             tool: MediaStepTool::Ffmpeg,
-            input_variants: vec!["media".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: Value::Raw::Stated(vec!["media".to_string()]),
+            output_variants: Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: Value::Raw::Stated(BTreeMap::new()),
         },
         MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec!["media".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: Value::Raw::Stated(vec!["media".to_string()]),
+            output_variants: Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: Value::Raw::Stated(BTreeMap::new()),
         },
         MediaStep {
             tool: MediaStepTool::Rsgain,
-            input_variants: vec!["media".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: Value::Raw::Stated(vec!["media".to_string()]),
+            output_variants: Value::Raw::Stated(BTreeMap::from([(
                 "media".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: Value::Raw::Stated(BTreeMap::new()),
         },
     ]
 }
@@ -1263,16 +1276,17 @@ fn media_tool_media_tagger_options(
     fn parse_intent<T>(
         name: &str,
         value: Option<&String>,
-        default: mediapm::config::IdentifierIntent<T>,
-    ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
+        _default: mediapm::config::IdentifierIntent<T>,
+    ) -> anyhow::Result<mediapm_utils::Value::Raw<mediapm::config::IdentifierIntent<T>>>
     where
         T: std::str::FromStr<Err = String>,
     {
         match value.map(String::as_str).map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => v
                 .parse::<mediapm::config::IdentifierIntent<T>>()
+                .map(mediapm_utils::Value::Raw::Stated)
                 .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
-            None => Ok(default),
+            None => Ok(mediapm_utils::Value::Raw::Missing),
         }
     }
 

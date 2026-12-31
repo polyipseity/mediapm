@@ -62,7 +62,7 @@ async fn sync_creates_generated_document() -> Result<(), mediapm::MediaPmError> 
     let generated_path = &service.paths().conductor_generated_ncl;
     assert!(generated_path.exists(), "conductor.generated.ncl should exist");
     let doc = read_generated_doc(&service);
-    assert!(!doc.tools.is_empty(), "generated doc must have tools");
+    assert!(!doc.tools.value().is_empty(), "generated doc must have tools");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -84,44 +84,80 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_utils::Value::Resolved::Explicit(
+    {
+        let runtime = document.runtime_mut();
+        if runtime.conductor.is_missing() {
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+        }
+        runtime
+            .conductor
+            .as_stated_mut()
+            .expect("conductor stated")
+            .environment
+            .platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
                 linux: vec!["ACOUSTID_API_KEY".to_string()],
                 ..Default::default()
             },
         );
+    }
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().linux,
+        generated.runtime.value().conductor.environment.platform_inherited_env_vars.value().linux,
         vec!["ACOUSTID_API_KEY".to_string()],
         "the generated document must carry the linux names the config declares",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .windows
+            .len(),
         46,
         "a platform the config does not name takes the Windows defaults",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().macos.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .macos
+            .len(),
         40,
         "a platform the config does not name takes the macOS defaults",
     );
 
     // An explicitly empty platform list wins over the defaults.
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_utils::Value::Resolved::Explicit(
+    {
+        let runtime = document.runtime_mut();
+        if runtime.conductor.is_missing() {
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+        }
+        runtime
+            .conductor
+            .as_stated_mut()
+            .expect("conductor stated")
+            .environment
+            .platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
                 linux: vec!["ACOUSTID_API_KEY".to_string()],
                 macos: Vec::new(),
                 ..Default::default()
             },
         );
+    }
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
@@ -129,6 +165,7 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
     assert!(
         generated
             .runtime
+            .value()
             .conductor
             .environment
             .platform_inherited_env_vars
@@ -138,7 +175,15 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
         "an explicitly empty platform list in the config must reach the generated document as empty",
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .windows
+            .len(),
         46,
         "a platform still absent from the config keeps its defaults",
     );
@@ -156,25 +201,59 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.conductor.environment.platform_inherited_env_vars =
-        mediapm_utils::Value::Resolved::Explicit(
+    {
+        let runtime = document.runtime_mut();
+        if runtime.conductor.is_missing() {
+            runtime.conductor = mediapm_utils::Value::Raw::Stated(Default::default());
+        }
+        runtime
+            .conductor
+            .as_stated_mut()
+            .expect("conductor stated")
+            .environment
+            .platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars::default(),
         );
+    }
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().linux.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .linux
+            .len(),
         51
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().macos.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .macos
+            .len(),
         40
     );
     assert_eq!(
-        generated.runtime.conductor.environment.platform_inherited_env_vars.value().windows.len(),
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .windows
+            .len(),
         46
     );
     service.shutdown().await.expect("service shutdown");
@@ -292,8 +371,11 @@ async fn sync_registers_builtins() -> Result<(), mediapm::MediaPmError> {
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
     let doc = read_generated_doc(&service);
     for id in &["echo@v1", "fs@v1", "import@v1", "export@v1", "archive@v1"] {
-        let tool =
-            doc.tools.get(*id).unwrap_or_else(|| panic!("builtin {id} should be registered"));
+        let tool = doc
+            .tools
+            .value()
+            .get(*id)
+            .unwrap_or_else(|| panic!("builtin {id} should be registered"));
         assert!(
             matches!(tool.kind, ToolKindSpec::Builtin { .. }),
             "builtin {id} must have kind=builtin"
@@ -451,14 +533,15 @@ async fn sync_provisions_downloaded_payload() -> Result<(), mediapm::MediaPmErro
     let doc = read_generated_doc(&service);
     let specs: Vec<&ToolSpec> = doc
         .tools
+        .value()
         .values()
         .filter(|spec| {
             (spec.name == "yt-dlp" || spec.name.starts_with("mediapm.tools.yt-dlp@"))
-                && !spec.runtime.content_map.is_empty()
+                && !spec.runtime.value().content_map.value().is_empty()
         })
         .collect();
     assert_eq!(specs.len(), 1, "the generated doc must hold exactly one active yt-dlp spec");
-    let content_map = &specs[0].runtime.content_map;
+    let content_map = specs[0].runtime.value().content_map.value();
     for key in content_map.keys() {
         assert!(
             key == "README.md"

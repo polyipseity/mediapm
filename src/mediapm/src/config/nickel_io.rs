@@ -133,7 +133,7 @@ pub fn load_mediapm_document(path: &Path) -> Result<crate::config::MediaPmDocume
             suggestion: String::new(),
         })?;
     document.normalize();
-    crate::config::hierarchy_types::validate_hierarchy_templates(&document.hierarchy)?;
+    crate::config::hierarchy_types::validate_hierarchy_templates(document.hierarchy_list())?;
     Ok(document)
 }
 
@@ -611,8 +611,8 @@ mod tests {
 
         let document = load_mediapm_document(&path).expect("v4 document should load");
         assert_eq!(
-            document.tools["yt-dlp"].recheck_seconds,
-            crate::config::ToolRecheck::Always,
+            document.tools_map()["yt-dlp"].recheck_seconds,
+            mediapm_utils::Value::Raw::Stated(crate::config::ToolRecheck::Always),
             "legacy recheck_seconds = 0 must migrate to always"
         );
     }
@@ -644,23 +644,26 @@ mod tests {
         let document = load_mediapm_document(&path).expect("v8 document should migrate");
         assert_eq!(document.version, crate::config::defaults::MEDIAPM_DOCUMENT_VERSION);
         assert!(
-            document.tools.contains_key("media-tag-edit"),
+            document.tools_map().contains_key("media-tag-edit"),
             "tool key must be renamed: {:?}",
-            document.tools.keys().collect::<Vec<_>>()
+            document.tools_map().keys().collect::<Vec<_>>()
         );
         assert!(
-            !document.tools.contains_key("tag-writer"),
+            !document.tools_map().contains_key("tag-writer"),
             "old tool key must be removed: {:?}",
-            document.tools.keys().collect::<Vec<_>>()
+            document.tools_map().keys().collect::<Vec<_>>()
         );
         assert!(
-            document.tools["media-tag-edit"].dependencies.contains_key("media-tag-edit"),
+            document.tools_map()["media-tag-edit"]
+                .dependencies_map()
+                .contains_key("media-tag-edit"),
             "dependency key must be renamed: {:?}",
-            document.tools["media-tag-edit"].dependencies.keys().collect::<Vec<_>>()
+            document.tools_map()["media-tag-edit"].dependencies_map().keys().collect::<Vec<_>>()
         );
 
+        let runtime = document.runtime_value();
         let resolved = crate::config::versions::resolve_runtime_storage(
-            &document.runtime,
+            &runtime,
             &crate::config::RuntimeBasePaths {
                 workspace_root: "/w".into(),
                 mediapm_dir: "/m".into(),
@@ -678,7 +681,7 @@ mod tests {
         let round_tripped =
             load_mediapm_document(&round_trip_path).expect("round-tripped document should load");
         assert_eq!(round_tripped.version, crate::config::defaults::MEDIAPM_DOCUMENT_VERSION);
-        assert!(round_tripped.tools.contains_key("media-tag-edit"));
+        assert!(round_tripped.tools_map().contains_key("media-tag-edit"));
 
         let rendered =
             std::fs::read_to_string(&round_trip_path).expect("read round-tripped source");
@@ -750,10 +753,15 @@ mod tests {
 
         let loaded = load_mediapm_document(&path).expect("the explicit default loads back");
         assert_eq!(loaded.version, document.version);
-        assert!(loaded.media.is_empty());
-        assert!(loaded.tools.is_empty());
+        assert!(loaded.media_map().is_empty());
+        assert!(loaded.tools_map().is_empty());
         assert_eq!(
-            loaded.runtime.paths.mediapm_dir.as_stated().map(String::as_str),
+            loaded
+                .runtime_value()
+                .paths
+                .as_stated()
+                .and_then(|p| p.mediapm_dir.as_stated())
+                .map(String::as_str),
             Some(".mediapm"),
             "the explicit path survives the round trip"
         );
@@ -766,24 +774,29 @@ mod tests {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
         let mut document = crate::config::MediaPmDocument::default();
-        document.runtime.conductor.instance_ttl_seconds =
-            mediapm_utils::value::Resolved::Explicit(17);
-        document.runtime.paths.mediapm_dir =
+        document.runtime_mut().conductor_mut().instance_ttl_seconds =
+            mediapm_utils::Value::Resolved::Explicit(17);
+        document.runtime_mut().paths_mut().mediapm_dir =
             mediapm_utils::Value::Raw::Stated("custom".to_string());
 
         save_mediapm_document(&path, &document).expect("save the stated document");
         let loaded = load_mediapm_document(&path).expect("reload");
 
+        let loaded_runtime = loaded.runtime_value();
         assert_eq!(
-            loaded.runtime.conductor.instance_ttl_seconds,
-            mediapm_utils::value::Resolved::Explicit(17)
+            loaded_runtime.conductor_value().instance_ttl_seconds,
+            mediapm_utils::Value::Resolved::Explicit(17)
         );
         assert_eq!(
-            loaded.runtime.paths.mediapm_dir.as_stated().map(String::as_str),
+            loaded_runtime
+                .paths
+                .as_stated()
+                .and_then(|p| p.mediapm_dir.as_stated())
+                .map(String::as_str),
             Some("custom")
         );
         assert!(
-            loaded.runtime.paths.conductor_env_file.is_missing(),
+            loaded_runtime.paths.as_stated().is_none_or(|p| p.conductor_env_file.is_missing()),
             "an omitted path stays omitted on save (origin preserved)"
         );
 
@@ -815,7 +828,7 @@ mod tests {
         for (index, policy) in policies.into_iter().enumerate() {
             let path = root.path().join(format!("mediapm-{index}.ncl"));
             let mut document = crate::config::MediaPmDocument::default();
-            document.runtime.mediapm.materialization.sanitize_paths =
+            document.runtime_mut().mediapm_mut().materialization.sanitize_paths =
                 mediapm_utils::Value::Raw::Stated(policy.clone());
 
             save_mediapm_document(&path, &document).expect("save the stated document");
@@ -827,7 +840,7 @@ mod tests {
 
             let loaded = load_mediapm_document(&path).expect("reload");
             assert_eq!(
-                loaded.runtime.mediapm.materialization.sanitize_paths,
+                loaded.runtime_value().mediapm_value().materialization.sanitize_paths,
                 mediapm_utils::Value::Raw::Stated(policy),
                 "the policy must survive the explicit save"
             );

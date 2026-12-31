@@ -518,20 +518,11 @@ let drop_field_v10 = fun name record =>
   if std.record.has_field name record then std.record.remove name record else record
 in
 
-# ||| Migrates one v9 identifier field to a v10 intent.
-let migrate_identifier_field_v9_to_v10 = fun mode explicit_present old_value default_intent =>
-  if explicit_present then
-    old_value
-  else if mode == "none" then
-    "none"
-  else if mode == "explicit" then
-    "infer"
-  else
-    # acoustid (default): keep the default intent unless an explicit value was present.
-    default_intent
-in
-
 # ||| Migrates one v9 media source to v10.
+# |||
+# ||| Explicitly present identifier values are preserved. Omitted identifiers in
+# ||| the default/acoustid case stay omitted so v10 schema defaults apply at read
+# ||| time instead of being materialized as explicit Raw values.
 let migrate_media_source_v9_to_v10 = fun source =>
   let mode =
     if std.record.has_field "musicbrainz_identity" source then
@@ -544,58 +535,41 @@ let migrate_media_source_v9_to_v10 = fun source =>
   in
   let has = fun name => std.record.has_field name old_identifiers in
   let get = fun name => std.record.get name old_identifiers in
-  let old_release =
-    if has "musicbrainz_release_id" then get "musicbrainz_release_id" else "auto"
-  in
-  let release_value =
-    if old_release == "auto" then
-      migrate_identifier_field_v9_to_v10 mode false "infer" "infer"
+  let field_value = fun name =>
+    if has name then
+      let old = get name in
+      if name == "musicbrainz_release_id" && old == "auto" then
+        # "auto" is the v9 default marker (not a v10 literal); map it through
+        # the mode, preserving the same semantic as the old migration.
+        if mode == "none" then "none" else "infer"
+      else
+        old
+    else if mode == "none" then
+      "none"
+    else if mode == "explicit" then
+      "infer"
     else
-      old_release
+      # acoustid/default: keep the field absent so the v10 default applies.
+      null
   in
-  let migrated_identifiers = {
-    musicbrainz_recording_id =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "musicbrainz_recording_id")
-        (if has "musicbrainz_recording_id" then get "musicbrainz_recording_id" else "required")
-        (if mode == "acoustid" then "required" else "infer"),
-    musicbrainz_release_id = release_value,
-    musicbrainz_release_group_id =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "musicbrainz_release_group_id")
-        (if has "musicbrainz_release_group_id" then get "musicbrainz_release_group_id" else "infer")
-        "infer",
-    musicbrainz_track_id =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "musicbrainz_track_id")
-        (if has "musicbrainz_track_id" then get "musicbrainz_track_id" else "infer")
-        "infer",
-    isrc =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "isrc")
-        (if has "isrc" then get "isrc" else "infer")
-        "infer",
-    discid =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "discid")
-        (if has "discid" then get "discid" else "infer")
-        "infer",
-    iswc =
-      migrate_identifier_field_v9_to_v10
-        mode
-        (has "iswc")
-        (if has "iswc" then get "iswc" else "infer")
-        "infer",
-  }
+  let maybe = fun name value =>
+    if value == null then {} else { "%{name}" = value }
+  in
+  let migrated_identifiers =
+    maybe "musicbrainz_recording_id" (field_value "musicbrainz_recording_id")
+    & maybe "musicbrainz_release_id" (field_value "musicbrainz_release_id")
+    & maybe "musicbrainz_release_group_id" (field_value "musicbrainz_release_group_id")
+    & maybe "musicbrainz_track_id" (field_value "musicbrainz_track_id")
+    & maybe "isrc" (field_value "isrc")
+    & maybe "discid" (field_value "discid")
+    & maybe "iswc" (field_value "iswc")
   in
   let without_mode = drop_field_v10 "musicbrainz_identity" source in
   let without_identifiers = drop_field_v10 "identifiers" without_mode in
-  without_identifiers & { identifiers = migrated_identifiers }
+  if std.record.is_empty migrated_identifiers then
+    without_identifiers
+  else
+    without_identifiers & { identifiers = migrated_identifiers }
 in
 
 # ||| Migration edge INTO V10 (placement policy: each version file owns the

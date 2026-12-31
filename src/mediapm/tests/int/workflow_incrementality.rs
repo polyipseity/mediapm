@@ -52,48 +52,48 @@ fn three_step_source_spec(
     step3_options: BTreeMap<String, TransformInputValue>,
 ) -> MediaSourceSpec {
     MediaSourceSpec {
-        steps: vec![
+        steps: mediapm_utils::Value::Raw::Stated(vec![
             MediaStep {
                 tool: MediaStepTool::Import,
-                input_variants: Vec::new(),
-                output_variants: BTreeMap::from([(
+                input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "primary".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
-                )]),
-                options: BTreeMap::from([
+                )])),
+                options: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                     ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
                     ("hash".to_string(), TransformInputValue::String(hash.to_string())),
-                ]),
+                ])),
             },
             MediaStep {
                 tool: MediaStepTool::Ffmpeg,
-                input_variants: vec!["primary".to_string()],
-                output_variants: BTreeMap::from([(
+                input_variants: mediapm_utils::Value::Raw::Stated(vec!["primary".to_string()]),
+                output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "mid".to_string(),
                     OutputVariantValue::Generic(GenericOutputVariantConfig {
                         kind: "primary".to_string(),
-                        extension: "mkv".to_string(),
-                        save: OutputSaveConfig::Full,
+                        extension: mediapm_utils::Value::Raw::Stated("mkv".to_string()),
+                        save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Full),
                         ..Default::default()
                     }),
-                )]),
-                options: step2_options,
+                )])),
+                options: mediapm_utils::Value::Raw::Stated(step2_options),
             },
             MediaStep {
                 tool: MediaStepTool::Ffmpeg,
-                input_variants: vec!["mid".to_string()],
-                output_variants: BTreeMap::from([(
+                input_variants: mediapm_utils::Value::Raw::Stated(vec!["mid".to_string()]),
+                output_variants: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "out".to_string(),
                     OutputVariantValue::Generic(GenericOutputVariantConfig {
                         kind: "primary".to_string(),
-                        extension: "mkv".to_string(),
-                        save: OutputSaveConfig::Full,
+                        extension: mediapm_utils::Value::Raw::Stated("mkv".to_string()),
+                        save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Full),
                         ..Default::default()
                     }),
-                )]),
-                options: step3_options,
+                )])),
+                options: mediapm_utils::Value::Raw::Stated(step3_options),
             },
-        ],
+        ]),
         ..MediaSourceSpec::default()
     }
 }
@@ -125,22 +125,21 @@ async fn seed_three_step_workspace(
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
     document
-        .runtime
-        .tools
+        .tools_map_mut()
         .entry("ffmpeg".to_string())
         .or_insert_with(mediapm::ToolRequirement::default);
-    document.hierarchy.push(HierarchyNode {
-        path: HierarchyPath::simple(HIERARCHY_PATH),
-        kind: HierarchyNodeKind::Media,
-        id: None,
-        media_id: Some(media_id.clone()),
-        variant: Some("out".to_string()),
-        variants: Vec::new(),
-        rename_files: Vec::new(),
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+    document.hierarchy_list_mut().push(HierarchyNode {
+        path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(HIERARCHY_PATH)),
+        kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::Media),
+        id: mediapm_utils::Value::Raw::Missing,
+        media_id: mediapm_utils::Value::Raw::Stated(media_id.clone()),
+        variant: mediapm_utils::Value::Raw::Stated("out".to_string()),
+        variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::Value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::Value::Raw::Stated(Vec::new()),
     });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
     Ok(media_id)

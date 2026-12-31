@@ -59,7 +59,7 @@ pub(crate) fn resolve_step_output_binding(
     Ok(match value {
         OutputVariantValue::Generic(config) => {
             let output_name = if matches!(tool, MediaStepTool::Ffmpeg) {
-                let index = config.idx;
+                let index = config.idx.as_stated().copied().unwrap_or(0);
                 let output_index = usize::try_from(index).map_err(|_| {
                     MediaPmError::Workflow(format!(
                         "invalid ffmpeg idx '{index}' for output variant '{output_variant}'"
@@ -78,10 +78,9 @@ pub(crate) fn resolve_step_output_binding(
 
             StepOutputBinding {
                 output_name,
-                zip_member: if config.zip_member.is_empty() {
-                    None
-                } else {
-                    Some(config.zip_member.clone())
+                zip_member: match config.zip_member.as_stated() {
+                    Some(value) if !value.is_empty() => Some(value.clone()),
+                    _ => None,
                 },
             }
         }
@@ -240,16 +239,22 @@ pub(crate) fn yt_dlp_variant_inputs(
         YtDlpOutputKind::Primary => {}
     }
 
-    if !config.langs.is_empty() {
-        inputs.insert("sub_langs".to_string(), InputBinding::String(config.langs.clone()));
+    if let Some(langs) = config.langs.as_stated()
+        && !langs.is_empty()
+    {
+        inputs.insert("sub_langs".to_string(), InputBinding::String(langs.clone()));
     }
-    if !config.sub_format.is_empty() {
-        inputs.insert("sub_format".to_string(), InputBinding::String(config.sub_format.clone()));
+    if let Some(sub_format) = config.sub_format.as_stated()
+        && !sub_format.is_empty()
+    {
+        inputs.insert("sub_format".to_string(), InputBinding::String(sub_format.clone()));
     }
-    if !config.convert.is_empty() {
+    if let Some(convert) = config.convert.as_stated()
+        && !convert.is_empty()
+    {
         inputs.insert(
             yt_dlp_convert_input_name_for_kind(config.kind).to_string(),
-            InputBinding::String(config.convert.clone()),
+            InputBinding::String(convert.clone()),
         );
     }
 

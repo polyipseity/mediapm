@@ -22,7 +22,10 @@ async fn sync_rejects_bad_dependency_key() {
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "yt-dlp".to_string(),
-        ToolRequirement { dependencies: bad_deps, ..ToolRequirement::default() },
+        ToolRequirement {
+            dependencies: mediapm_utils::Value::Raw::Stated(bad_deps),
+            ..ToolRequirement::default()
+        },
     );
 
     let (mut service, _root, _cache_root) =
@@ -64,7 +67,10 @@ async fn sync_rejects_dep_key_not_in_known_types() {
     // dependency_types but NOT in yt-dlp's.
     runtime.tools.insert(
         "yt-dlp".to_string(),
-        ToolRequirement { dependencies: bad_deps, ..ToolRequirement::default() },
+        ToolRequirement {
+            dependencies: mediapm_utils::Value::Raw::Stated(bad_deps),
+            ..ToolRequirement::default()
+        },
     );
     // Also configure `sd` as a tool in desired_tools — should NOT make it
     // a valid dependency key for yt-dlp.
@@ -98,7 +104,10 @@ async fn sync_rejects_slot_field_on_non_ffmpeg() {
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "yt-dlp".to_string(),
-        ToolRequirement { max_input_slots: 8, ..ToolRequirement::default() },
+        ToolRequirement {
+            max_input_slots: mediapm_utils::Value::Raw::Stated(8),
+            ..ToolRequirement::default()
+        },
     );
 
     let (mut service, _root, _cache_root) =
@@ -145,7 +154,11 @@ async fn sync_accepts_slot_field_on_ffmpeg() -> Result<(), mediapm::MediaPmError
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "ffmpeg".to_string(),
-        ToolRequirement { max_input_slots: 8, max_output_slots: 4, ..ToolRequirement::default() },
+        ToolRequirement {
+            max_input_slots: mediapm_utils::Value::Raw::Stated(8),
+            max_output_slots: mediapm_utils::Value::Raw::Stated(4),
+            ..ToolRequirement::default()
+        },
     );
 
     let (_mock, _seams) = mock_all_managed_tools().await;
@@ -156,14 +169,17 @@ async fn sync_accepts_slot_field_on_ffmpeg() -> Result<(), mediapm::MediaPmError
     let doc = read_generated_doc(&service);
     let content_map = &doc
         .tools
+        .value()
         .values()
         .find(|spec| {
             (spec.name == "ffmpeg" || spec.name.starts_with("mediapm.tools.ffmpeg@"))
-                && !spec.runtime.content_map.is_empty()
+                && !spec.runtime.value().content_map.value().is_empty()
         })
         .expect("ffmpeg must carry an active spec after an accepted sync")
         .runtime
-        .content_map;
+        .value()
+        .content_map
+        .value();
     for os in ["linux", "macos", "windows"] {
         assert!(
             content_map.keys().any(|key| key.starts_with(&format!("{os}/"))),
@@ -190,7 +206,9 @@ async fn sync_accepts_recheck_seconds_on_any_tool() {
     runtime.tools.insert(
         "media-tagger".to_string(),
         ToolRequirement {
-            recheck_seconds: mediapm::config::ToolRecheck::AfterSeconds(30),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(
+                mediapm::config::ToolRecheck::AfterSeconds(30),
+            ),
             ..ToolRequirement::default()
         },
     );
@@ -254,7 +272,10 @@ async fn sync_v9_config_validation_accepts_media_tag_edit_dep_for_media_tagger_a
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "media-tagger".to_string(),
-        ToolRequirement { dependencies: ok_deps, ..ToolRequirement::default() },
+        ToolRequirement {
+            dependencies: mediapm_utils::Value::Raw::Stated(ok_deps),
+            ..ToolRequirement::default()
+        },
     );
     // Configure the dependency target so validation is the question under test.
     runtime.tools.insert("media-tag-edit".to_string(), ToolRequirement::default());
@@ -282,7 +303,10 @@ async fn sync_v9_config_validation_accepts_media_tag_edit_dep_for_media_tagger_a
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert(
         "sd".to_string(),
-        ToolRequirement { dependencies: bad_deps, ..ToolRequirement::default() },
+        ToolRequirement {
+            dependencies: mediapm_utils::Value::Raw::Stated(bad_deps),
+            ..ToolRequirement::default()
+        },
     );
     let (mut service, _root, _cache_root) =
         service_with_cache(runtime).await.expect("service creation");

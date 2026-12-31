@@ -49,18 +49,22 @@ const EXIT_INCOMPLETE_LIBRARY: i32 = 4;
 fn workspace_with_tools(tool_ids: &[&str]) -> mediapm_utils::temp::ManagedTempDir {
     let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
     let document = MediaPmDocument {
-        tools: tool_ids
-            .iter()
-            .map(|id| {
-                (
-                    (*id).to_string(),
-                    ToolRequirement {
-                        version_spec: ConfigVersionSpec::Latest,
-                        ..ToolRequirement::default()
-                    },
-                )
-            })
-            .collect(),
+        tools: mediapm_utils::Value::Raw::Stated(
+            tool_ids
+                .iter()
+                .map(|id| {
+                    (
+                        (*id).to_string(),
+                        ToolRequirement {
+                            version_spec: mediapm_utils::Value::Raw::Stated(
+                                ConfigVersionSpec::Latest,
+                            ),
+                            ..ToolRequirement::default()
+                        },
+                    )
+                })
+                .collect(),
+        ),
         ..MediaPmDocument::default()
     };
     save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)

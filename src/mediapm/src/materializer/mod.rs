@@ -324,8 +324,9 @@ pub(crate) async fn sync_hierarchy_until(
         return Err(phase_timeout(deadline));
     }
 
-    let global_sanitize = crate::config::versions::resolve_sanitize_paths(&document.runtime);
-    let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
+    let runtime_latest = document.runtime_value();
+    let global_sanitize = crate::config::versions::resolve_sanitize_paths(&runtime_latest);
+    let mut flattened = flatten_hierarchy_nodes_for_runtime(document.hierarchy_list())?;
     if flattened.is_empty() {
         info!("hierarchy is empty, nothing to materialize");
         // No phase bar is ever created on this path, but the caller's overall
@@ -353,7 +354,7 @@ pub(crate) async fn sync_hierarchy_until(
     );
     metadata::resolve_flattened_entry_paths(&mut flattened, document, &lookup_context).await?;
     let validated = sanitize_and_validate_hierarchy_paths(flattened, &global_sanitize)?;
-    let materialization_order = crate::config::versions::resolve_strategy_order(&document.runtime);
+    let materialization_order = crate::config::versions::resolve_strategy_order(&runtime_latest);
 
     // The phase's bars belong to the caller's screen, which the sync derives
     // from its single terminal: this function never builds a screen or a
@@ -388,8 +389,9 @@ pub(crate) async fn sync_hierarchy_until(
     // The phase runs live work from entry (Task 6); `pb`'s finish parks it.
     pb.set_animating(true);
 
-    let cas_read_verifies = *document.runtime.cas.verify_on_read.value()
-        != mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
+    let cas_read_verifies = document.runtime_value().cas.as_stated().is_some_and(|cas| {
+        *cas.verify_on_read.value() != mediapm_conductor::config::VerifyOnReadConfig::DISABLED
+    });
     let shared = Arc::new(SyncSharedState {
         hierarchy_root: hierarchy_root.clone(),
         cas: cas.clone(),

@@ -128,13 +128,13 @@ impl AutoSaveContext {
 /// keeps no state.
 #[must_use]
 pub(crate) fn resolve_variant_save(
-    declared: OutputSaveConfig,
+    declared: mediapm_utils::Value::Raw<OutputSaveConfig>,
     variant: &str,
     step_index: usize,
     context: &AutoSaveContext,
     step_impure: bool,
 ) -> SaveMode {
-    match declared {
+    match declared.resolve(OutputSaveConfig::default).into_value() {
         OutputSaveConfig::Bool(true) => SaveMode::True,
         OutputSaveConfig::Bool(false) => SaveMode::False,
         OutputSaveConfig::Full => SaveMode::Full,
@@ -168,7 +168,7 @@ pub(crate) fn resolve_step_tool_id(
 ) -> Result<String, MediaPmError> {
     let tool_name = tool.as_str();
     let (key, _spec) = find_active_tool_spec(generated_doc, deployments, tool_name).ok_or_else(|| {
-        let available: Vec<String> = generated_doc.tools.keys().cloned().collect();
+        let available: Vec<String> = generated_doc.tools.value().keys().cloned().collect();
         if tool == MediaStepTool::Import {
             MediaPmError::Workflow(format!(
                 "builtin tool 'import@v1' is required but not registered in conductor machine config; available={available:?}"
@@ -256,9 +256,9 @@ pub(crate) fn variant_to_output_capture_spec(
     };
     Ok(OutputCaptureSpec {
         name: name.to_string(),
-        allow_empty: capture.is_folder_family(),
+        allow_empty: mediapm_utils::Value::Resolved::Explicit(capture.is_folder_family()),
         capture,
-        save,
+        save: mediapm_utils::Value::Resolved::Explicit(save),
     })
 }
 
@@ -358,11 +358,18 @@ pub(crate) fn resolve_variant_capture(
     use crate::config::output_types::default_yt_dlp_capture_kind_for_kind;
     use crate::config::{OutputCaptureKind, YtDlpOutputKind};
 
-    let effective_kind =
-        config.capture_kind.unwrap_or_else(|| default_yt_dlp_capture_kind_for_kind(config.kind));
-    let langs = config.langs.trim();
-    let explicit_member =
-        if config.zip_member.trim().is_empty() { None } else { Some(config.zip_member.clone()) };
+    let effective_kind = config
+        .capture_kind
+        .as_stated()
+        .copied()
+        .unwrap_or_else(|| default_yt_dlp_capture_kind_for_kind(config.kind));
+    let langs = config.langs.as_stated().map(String::as_str).unwrap_or("").trim();
+    let explicit_member = config
+        .zip_member
+        .as_stated()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     if !langs.is_empty() && !matches!(config.kind, YtDlpOutputKind::Subtitles) {
         return Err(invalid_variant_capture_error(
@@ -429,8 +436,11 @@ fn generic_variant_capture_and_save(
     context: &AutoSaveContext,
     step_impure: bool,
 ) -> (CaptureKind, SaveMode) {
-    let effective_kind =
-        config.capture_kind.unwrap_or_else(|| default_generic_capture_kind_for_kind(&config.kind));
+    let effective_kind = config
+        .capture_kind
+        .as_stated()
+        .copied()
+        .unwrap_or_else(|| default_generic_capture_kind_for_kind(&config.kind));
     let capture = match effective_kind {
         OutputCaptureKind::File => format!("file:{}", config.kind),
         OutputCaptureKind::Folder => format!("folder:{}", config.kind),
@@ -479,7 +489,7 @@ const MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS: &[&str] = &[
 pub(crate) fn step_option_input_bindings(
     step: &MediaStep,
 ) -> Vec<(String, mediapm_conductor::InputBinding)> {
-    step.options
+    step.options_map()
         .iter()
         .filter(|(key, _)| {
             let k = key.as_str();
@@ -514,12 +524,12 @@ fn parse_argument_list(value: &str) -> Vec<String> {
 /// requirement, falling back to config defaults when ffmpeg is not declared.
 #[must_use]
 pub(crate) fn resolve_ffmpeg_slot_limits(document: &MediaPmDocument) -> FfmpegSlotLimits {
-    let (max_input, max_output) = document.tools.get("ffmpeg").map_or(
+    let (max_input, max_output) = document.tools_map().get("ffmpeg").map_or(
         (
             crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
             crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
         ),
-        |requirement| (requirement.max_input_slots, requirement.max_output_slots),
+        |requirement| (requirement.max_input_slots_value(), requirement.max_output_slots_value()),
     );
     crate::conductor_bridge::tool_runtime::resolve_ffmpeg_slot_limits(max_input, max_output)
 }
@@ -905,7 +915,7 @@ fn seed_local_variant_sources(
     source: &MediaSourceSpec,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    for (variant, hash_text) in &source.variant_hashes {
+    for (variant, hash_text) in source.variant_hashes_map() {
         let hash = Hash::from_str(hash_text).map_err(|_| {
             MediaPmError::Workflow(format!(
                 "media '{media_id}' local variant '{variant}' has invalid CAS hash '{hash_text}'"
@@ -914,7 +924,10 @@ fn seed_local_variant_sources(
 
         plan.external_data.insert(
             hash,
-            ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved },
+            ExternalDataEntry {
+                description: mediapm_utils::Value::Resolved::Default(None),
+                save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
+            },
         );
         variant_producers.insert(variant.clone(), VariantProducer::ExternalData { hash });
     }
@@ -950,8 +963,8 @@ fn import_step_output_capture(
         OutputCaptureSpec {
             name: output_variant.to_string(),
             capture: CaptureKind::parse_token("stdout").expect("valid import stdout capture token"),
-            save,
-            allow_empty: false,
+            save: mediapm_utils::Value::Resolved::Explicit(save),
+            allow_empty: mediapm_utils::Value::Resolved::Explicit(false),
         },
     )]))
 }
@@ -1007,9 +1020,10 @@ fn synthesize_import_step(
     {
         // `or_insert` rather than `insert`: a tool's content map can legitimately
         // name the same hash, and its entry carries the description.
-        plan.external_data
-            .entry(parsed)
-            .or_insert(ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved });
+        plan.external_data.entry(parsed).or_insert(ExternalDataEntry {
+            description: mediapm_utils::Value::Resolved::Default(None),
+            save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
+        });
     }
 
     let mut pending_variant_updates = Vec::new();
@@ -1031,20 +1045,20 @@ fn synthesize_import_step(
         );
 
         let outputs = import_step_output_capture(
-            &step.output_variants,
+            step.output_variants_map(),
             &mapping.output,
             step_index,
             context,
             step.tool.is_impure(),
         )?;
 
-        workflow.steps.push(WorkflowStepSpec {
+        workflow.steps.value_mut().push(WorkflowStepSpec {
             id: step_id.clone(),
             tool: tool_id.clone(),
-            inputs,
-            outputs,
-            runtime: None,
-            depends_on: Vec::new(),
+            inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+            outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+            runtime: mediapm_utils::Value::Resolved::Default(None),
+            depends_on: mediapm_utils::Value::Resolved::Default(Vec::new()),
         });
 
         pending_variant_updates.push((
@@ -1085,7 +1099,7 @@ fn validate_step_option_inputs(
     deployments: &ToolDeployments,
     producers: &BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    if step.options.is_empty() {
+    if step.options_map().is_empty() {
         return Ok(());
     }
     if step.tool == MediaStepTool::MediaTagger {
@@ -1104,7 +1118,7 @@ fn validate_step_option_inputs(
         // resolution paths with their established messages.
         return Ok(());
     };
-    for option_key in step.options.keys() {
+    for option_key in step.options_map().keys() {
         let key = option_key.as_str();
         if STEP_OPTION_INPUT_SKIP_LIST.contains(&key) {
             continue;
@@ -1118,7 +1132,9 @@ fn validate_step_option_inputs(
                 step.tool.as_str()
             )));
         }
-        if spec.inputs.contains_key(option_key) || spec.default_inputs.contains_key(option_key) {
+        if spec.inputs.value().contains_key(option_key)
+            || spec.default_inputs.value().contains_key(option_key)
+        {
             continue;
         }
         return Err(MediaPmError::Workflow(format!(
@@ -1160,7 +1176,7 @@ fn synthesize_media_steps(
     context: &AutoSaveContext,
     pinning: &StepPinning,
 ) -> Result<(), MediaPmError> {
-    for (step_index, step) in source.steps.iter().enumerate() {
+    for (step_index, step) in source.steps_list().iter().enumerate() {
         let mappings = resolve_step_variant_flow(step)
             .map_err(|reason| MediaPmError::Workflow(format!("step #{step_index} {reason}")))?;
         validate_step_option_inputs(
@@ -1309,12 +1325,12 @@ fn reject_unsaved_materialized_variants(
     document: &MediaPmDocument,
     consumed: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), MediaPmError> {
-    for (media_id, source) in &document.media {
+    for (media_id, source) in document.media_map() {
         let Some(materialized) = consumed.get(media_id) else {
             continue;
         };
-        for (step_index, step) in source.steps.iter().enumerate() {
-            for (variant_name, variant) in &step.output_variants {
+        for (step_index, step) in source.steps_list().iter().enumerate() {
+            for (variant_name, variant) in step.output_variants_map() {
                 if variant.declared_save() != OutputSaveConfig::Bool(false)
                     || !materialized.contains(variant_name)
                 {
@@ -1379,19 +1395,22 @@ fn build_media_workflow_plan_with_limits(
     // variant the library holds may not also be declared unsaved.
     reject_unsaved_materialized_variants(document, &consumed)?;
 
-    for (media_id, source) in &document.media {
+    for (media_id, source) in document.media_map() {
         // A media with no hierarchy entry materializes nothing, so an absent key
         // is the answer rather than a failure. `checked_sub` states the same
         // thing for the step list: a media with no steps has no final step.
         let context = AutoSaveContext::new(
             consumed.get(media_id).cloned().unwrap_or_default(),
-            source.steps.len().checked_sub(1),
+            source.steps_list().len().checked_sub(1),
         );
         let mut workflow = WorkflowSpec {
             name: managed_workflow_name(media_id),
-            description: (!source.description.is_empty()).then(|| source.description.clone()),
-            display_name: None,
-            steps: Vec::new(),
+            description: mediapm_utils::Value::Resolved::Explicit(
+                (!source.description_text().is_empty())
+                    .then(|| source.description_text().to_owned()),
+            ),
+            display_name: mediapm_utils::Value::Resolved::Default(None),
+            steps: mediapm_utils::Value::Resolved::Default(Vec::new()),
         };
         let mut variant_producers = BTreeMap::<String, VariantProducer>::new();
 
@@ -1536,6 +1555,7 @@ fn capture_previous_managed_workflows(
 ) -> BTreeMap<String, WorkflowSpec> {
     generated_doc
         .workflows
+        .value()
         .iter()
         .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
         .map(|workflow| (workflow.name.clone(), workflow.clone()))
@@ -1597,7 +1617,7 @@ fn pin_step_tool(
     if invalidated {
         return active_tool.to_owned();
     }
-    if !generated_doc.tools.contains_key(previous_tool) {
+    if !generated_doc.tools.value().contains_key(previous_tool) {
         return active_tool.to_owned();
     }
     // Same config and previous key present: keep old only when the reuse
@@ -1617,8 +1637,8 @@ fn apply_step_tool_pinning(
         return;
     };
     let previous_steps: BTreeMap<&str, &WorkflowStepSpec> =
-        previous_workflow.steps.iter().map(|step| (step.id.as_str(), step)).collect();
-    for step in &mut workflow.steps {
+        previous_workflow.steps.value().iter().map(|step| (step.id.as_str(), step)).collect();
+    for step in workflow.steps.value_mut() {
         if pinning.repin_tools {
             continue;
         }
@@ -1630,7 +1650,7 @@ fn apply_step_tool_pinning(
                 &workflow.name,
                 &step.id,
                 &previous_step.tool,
-                step.outputs.keys(),
+                step.outputs.value().keys(),
             )
         });
         let pinned =
@@ -1642,11 +1662,12 @@ fn apply_step_tool_pinning(
 fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
     let referenced: BTreeSet<String> = generated_doc
         .workflows
+        .value()
         .iter()
         .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
-        .flat_map(|workflow| workflow.steps.iter().map(|step| step.tool.clone()))
+        .flat_map(|workflow| workflow.steps.value().iter().map(|step| step.tool.clone()))
         .collect();
-    let keys: Vec<String> = generated_doc.tools.keys().cloned().collect();
+    let keys: Vec<String> = generated_doc.tools.value().keys().cloned().collect();
     for key in &keys {
         if key.starts_with("mediapm.tools.") {
             continue;
@@ -1657,8 +1678,13 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
         }
         let legacy_hash = generated_doc
             .tools
+            .value()
             .get(key)
-            .map(|spec| crate::conductor_bridge::sync::content_map_hash(&spec.runtime.content_map))
+            .map(|spec| {
+                crate::conductor_bridge::sync::content_map_hash(
+                    spec.runtime.value().content_map.value(),
+                )
+            })
             .unwrap_or_default();
         let has_prefixed_same_deployment = keys.iter().any(|other| {
             if !other.starts_with("mediapm.tools.") {
@@ -1669,21 +1695,26 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
             }
             let prefixed_hash = generated_doc
                 .tools
+                .value()
                 .get(other)
                 .map(|spec| {
-                    crate::conductor_bridge::sync::content_map_hash(&spec.runtime.content_map)
+                    crate::conductor_bridge::sync::content_map_hash(
+                        spec.runtime.value().content_map.value(),
+                    )
                 })
                 .unwrap_or_default();
             !prefixed_hash.is_empty() && prefixed_hash == legacy_hash
         });
         // Empty the map only when it describes the same deployment as a prefixed one.
-        if has_prefixed_same_deployment && let Some(spec) = generated_doc.tools.get_mut(key) {
-            spec.runtime.content_map.clear();
+        if has_prefixed_same_deployment
+            && let Some(spec) = generated_doc.tools.value_mut().get_mut(key)
+        {
+            spec.runtime.value_mut().content_map.value_mut().clear();
         }
         // Keep an unprefixed entry (empty map) whenever a step still references it;
         // drop unprefixed entries no step references.
         if !referenced.contains(key) {
-            generated_doc.tools.remove(key);
+            generated_doc.tools.value_mut().remove(key);
         }
     }
 }
@@ -1728,7 +1759,10 @@ pub(crate) fn reconcile_media_workflows(
         invalidated_steps: invalidated_steps.clone(),
         reuse_evidence: reuse_evidence.clone(),
     };
-    generated_doc.workflows.retain(|workflow| !workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX));
+    generated_doc
+        .workflows
+        .value_mut()
+        .retain(|workflow| !workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX));
 
     let ffmpeg_slot_limits = resolve_ffmpeg_slot_limits(document);
     let plan = build_media_workflow_plan_with_limits(
@@ -1739,10 +1773,10 @@ pub(crate) fn reconcile_media_workflows(
         &paths.workspace_media_tagger_cache_dir(),
         &pinning,
     )?;
-    generated_doc.workflows.extend(plan.workflows.into_values());
+    generated_doc.workflows.value_mut().extend(plan.workflows.into_values());
 
     for (hash, entry) in plan.external_data {
-        generated_doc.external_data.entry(hash).or_insert(entry);
+        generated_doc.external_data.value_mut().entry(hash).or_insert(entry);
     }
 
     // User-owned workflows may reference external-data hashes directly; add
@@ -1751,9 +1785,9 @@ pub(crate) fn reconcile_media_workflows(
     // phase rebuilds the map from usage.
     if let Some(user_doc) = user_doc {
         for hash in crate::conductor_bridge::sync::external_data::referenced_hashes(user_doc) {
-            generated_doc.external_data.entry(hash).or_insert(ExternalDataEntry {
-                description: None,
-                save_mode: OutputSaveMode::Saved,
+            generated_doc.external_data.value_mut().entry(hash).or_insert(ExternalDataEntry {
+                description: mediapm_utils::Value::Resolved::Default(None),
+                save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
             });
         }
     }
@@ -1799,8 +1833,8 @@ mod tests {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let paths = MediaPmPaths::from_root(tmp.path());
         let policy = RuntimeStepOutputConfig {
-            enabled: mediapm_utils::value::Resolved::Explicit(false),
-            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+            enabled: mediapm_utils::Value::Resolved::Explicit(false),
+            retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
         };
 
         reconcile_media_workflows(
@@ -1819,10 +1853,10 @@ mod tests {
         let saved = crate::conductor_bridge::documents::load_conductor_generated_document(&paths)
             .expect("load saved generated document");
         assert_eq!(
-            saved.runtime.conductor.step_outputs,
+            saved.runtime.value().conductor.step_outputs,
             mediapm_conductor::config::StepOutputPolicy {
-                enabled: mediapm_utils::value::Resolved::Explicit(false),
-                retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+                enabled: mediapm_utils::Value::Resolved::Explicit(false),
+                retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
             },
             "the reconcile save must carry the caller's policy, not the conductor defaults"
         );
@@ -1842,8 +1876,8 @@ mod tests {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let paths = MediaPmPaths::from_root(tmp.path());
         let policy = RuntimeStepOutputConfig {
-            enabled: mediapm_utils::value::Resolved::Explicit(true),
-            retention_seconds: mediapm_utils::value::Resolved::Explicit(None),
+            enabled: mediapm_utils::Value::Resolved::Explicit(true),
+            retention_seconds: mediapm_utils::Value::Resolved::Explicit(None),
         };
         let reconcile = |generated_doc: &mut NickelDocument| {
             reconcile_media_workflows(
@@ -1903,26 +1937,28 @@ mod tests {
         // tool binding an external-data hash exercises the user-document branch
         // that adds placeholder entries.
         let mut generated_doc = NickelDocument {
-            workflows: vec![mediapm_conductor::WorkflowSpec {
-                name: format!("{MANAGED_WORKFLOW_PREFIX}stale"),
-                ..mediapm_conductor::WorkflowSpec::default()
-            }],
+            workflows: mediapm_utils::Value::Resolved::Explicit(vec![
+                mediapm_conductor::WorkflowSpec {
+                    name: format!("{MANAGED_WORKFLOW_PREFIX}stale"),
+                    ..mediapm_conductor::WorkflowSpec::default()
+                },
+            ]),
             ..NickelDocument::default()
         };
         let user_doc = NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "user_tool".to_string(),
                 ToolSpec {
                     name: "user_tool".to_string(),
-                    default_inputs: BTreeMap::from([(
+                    default_inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                         "path".to_string(),
                         mediapm_conductor::config::InputBinding::String(format!(
                             "${{external_data.{USER_HASH}}}"
                         )),
-                    )]),
+                    )])),
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         };
         reconcile_media_workflows(
@@ -1943,12 +1979,13 @@ mod tests {
         assert!(
             saved
                 .workflows
+                .value()
                 .iter()
                 .all(|workflow| !workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX)),
             "the stale managed workflow must be dropped before the plan is rebuilt"
         );
         assert!(
-            saved.external_data.keys().any(|hash| hash.to_string() == USER_HASH),
+            saved.external_data.value().keys().any(|hash| hash.to_string() == USER_HASH),
             "the user document's referenced hash must be added as a placeholder"
         );
         // The saved file is the explicit encoding, so the handed document is
@@ -2060,14 +2097,16 @@ mod tests {
                 success_codes: vec![0],
             },
             name: "ffmpeg".to_string(),
-            version: None,
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            runtime: mediapm_conductor::ToolRuntime::default(),
+            version: mediapm_utils::Value::Resolved::Default(None),
+            inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+            runtime: mediapm_utils::Value::Resolved::Default(
+                mediapm_conductor::ToolRuntime::default(),
+            ),
         };
         let doc = mediapm_conductor::NickelDocument {
-            tools: BTreeMap::from([(key.clone(), spec)]),
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(key.clone(), spec)])),
             ..mediapm_conductor::NickelDocument::default()
         };
         let deployments = ToolDeployments::from_records(&[crate::config::ToolRegistryEntry {
@@ -2105,7 +2144,7 @@ mod tests {
         )
         .expect("generic subtitles capture");
         assert_eq!(spec.capture.to_token(), "folder:subtitles");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// A generic file-shaped kind with no override defaults to a file capture.
@@ -2125,7 +2164,7 @@ mod tests {
         )
         .expect("generic primary capture");
         assert_eq!(spec.capture.to_token(), "file:output_content");
-        assert!(!spec.allow_empty, "a file capture does not tolerate an empty match");
+        assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
     }
 
     /// An explicit file override forces a file capture for a folder-shaped kind.
@@ -2137,7 +2176,7 @@ mod tests {
             "subs",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "subtitles".to_string(),
-                capture_kind: Some(OutputCaptureKind::File),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::File),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2146,7 +2185,7 @@ mod tests {
         )
         .expect("generic file override capture");
         assert_eq!(spec.capture.to_token(), "file:subtitles");
-        assert!(!spec.allow_empty, "a file capture does not tolerate an empty match");
+        assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
     }
 
     /// An explicit folder override forces a folder capture for a file-shaped kind.
@@ -2158,7 +2197,7 @@ mod tests {
             "primary",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "output_content".to_string(),
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2167,7 +2206,7 @@ mod tests {
         )
         .expect("generic folder override capture");
         assert_eq!(spec.capture.to_token(), "folder:output_content");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped subtitles kind keeps the
@@ -2180,7 +2219,7 @@ mod tests {
             "subs",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "subtitles".to_string(),
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2189,7 +2228,7 @@ mod tests {
         )
         .expect("generic folder override subtitles capture");
         assert_eq!(spec.capture.to_token(), "folder:subtitles");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped thumbnails kind keeps the
@@ -2202,7 +2241,7 @@ mod tests {
             "thumbs",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "thumbnails".to_string(),
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2211,7 +2250,7 @@ mod tests {
         )
         .expect("generic folder override thumbnails capture");
         assert_eq!(spec.capture.to_token(), "folder:thumbnails");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped chapters kind keeps the
@@ -2224,7 +2263,7 @@ mod tests {
             "chapters",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "chapters".to_string(),
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2233,7 +2272,7 @@ mod tests {
         )
         .expect("generic folder override chapters capture");
         assert_eq!(spec.capture.to_token(), "folder:chapters");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// An explicit folder override on a folder-shaped links kind keeps the
@@ -2246,7 +2285,7 @@ mod tests {
             "links",
             &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
                 kind: "links".to_string(),
-                capture_kind: Some(OutputCaptureKind::Folder),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
                 ..crate::config::GenericOutputVariantConfig::default()
             }),
             0,
@@ -2255,7 +2294,7 @@ mod tests {
         )
         .expect("generic folder override links capture");
         assert_eq!(spec.capture.to_token(), "folder:links");
-        assert!(spec.allow_empty, "a folder capture tolerates nothing being captured");
+        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
     }
 
     /// One index resolves to every id a fan-out wrote for it.
@@ -2455,23 +2494,29 @@ mod tests {
     ) -> MediaStep {
         MediaStep {
             tool,
-            input_variants: input_variants.into_iter().map(str::to_string).collect(),
-            output_variants: output_variants
-                .into_iter()
-                .map(|(key, value)| {
-                    (
-                        key.to_string(),
-                        serde_json::from_value::<OutputVariantValue>(value)
-                            .expect("decode output variant"),
-                    )
-                })
-                .collect(),
-            options: options
-                .into_iter()
-                .map(|(key, value)| {
-                    (key.to_string(), TransformInputValue::String(value.to_string()))
-                })
-                .collect(),
+            input_variants: mediapm_utils::Value::Raw::Stated(
+                input_variants.into_iter().map(str::to_string).collect(),
+            ),
+            output_variants: mediapm_utils::Value::Raw::Stated(
+                output_variants
+                    .into_iter()
+                    .map(|(key, value)| {
+                        (
+                            key.to_string(),
+                            serde_json::from_value::<OutputVariantValue>(value)
+                                .expect("decode output variant"),
+                        )
+                    })
+                    .collect(),
+            ),
+            options: mediapm_utils::Value::Raw::Stated(
+                options
+                    .into_iter()
+                    .map(|(key, value)| {
+                        (key.to_string(), TransformInputValue::String(value.to_string()))
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -2481,19 +2526,24 @@ mod tests {
         steps: Vec<MediaStep>,
     ) -> MediaSourceSpec {
         MediaSourceSpec {
-            description: description.to_string(),
-            variant_hashes: variant_hashes
-                .into_iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-            steps,
+            description: mediapm_utils::Value::Raw::Stated(description.to_string()),
+            variant_hashes: mediapm_utils::Value::Raw::Stated(
+                variant_hashes
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .collect(),
+            ),
+            steps: mediapm_utils::Value::Raw::Stated(steps),
             ..MediaSourceSpec::default()
         }
     }
 
     fn media_document(media_id: &str, source: MediaSourceSpec) -> MediaPmDocument {
         MediaPmDocument {
-            media: BTreeMap::from([(media_id.to_string(), source)]),
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
+                media_id.to_string(),
+                source,
+            )])),
             ..MediaPmDocument::default()
         }
     }
@@ -2505,55 +2555,60 @@ mod tests {
         let slot_limits = FfmpegSlotLimits::default();
         let empty_map = std::collections::BTreeMap::new();
         NickelDocument {
-            tools: names
-                .iter()
-                .map(|&name| {
-                    let definition = match name {
-                        "ffmpeg" => {
-                            ffmpeg::build_ffmpeg_spec(empty_map.clone(), &empty_map, slot_limits)
-                        }
-                        "yt-dlp" => yt_dlp::build_yt_dlp_spec(empty_map.clone(), &empty_map),
-                        "rsgain" => rsgain::build_rsgain_spec(empty_map.clone(), &empty_map),
-                        "sd" => sd::build_sd_spec(empty_map.clone(), &empty_map),
-                        #[cfg(feature = "media-tagger")]
-                        "media-tagger" => {
-                            media_tagger::build_media_tagger_spec(empty_map.clone(), &empty_map)
-                        }
-                        #[cfg(feature = "media-tag-edit")]
-                        "media-tag-edit" => {
-                            media_tag_edit::build_media_tag_edit_spec(empty_map.clone(), &empty_map)
-                        }
-                        "import" => ToolDefinition::new(ToolSpec {
-                            version: None,
-                            name: "import".to_string(),
-                            kind: ToolKindSpec::Builtin { builtin_id: "import".to_string() },
-                            ..ToolSpec::default()
-                        }),
-                        other => ToolDefinition::new(ToolSpec {
-                            version: None,
-                            name: other.to_string(),
-                            kind: ToolKindSpec::default(),
-                            ..ToolSpec::default()
-                        }),
-                    };
-                    (name.to_string(), definition.into_spec())
-                })
-                .collect(),
+            tools: mediapm_utils::Value::Resolved::Explicit(
+                names
+                    .iter()
+                    .map(|&name| {
+                        let definition = match name {
+                            "ffmpeg" => ffmpeg::build_ffmpeg_spec(
+                                empty_map.clone(),
+                                &empty_map,
+                                slot_limits,
+                            ),
+                            "yt-dlp" => yt_dlp::build_yt_dlp_spec(empty_map.clone(), &empty_map),
+                            "rsgain" => rsgain::build_rsgain_spec(empty_map.clone(), &empty_map),
+                            "sd" => sd::build_sd_spec(empty_map.clone(), &empty_map),
+                            #[cfg(feature = "media-tagger")]
+                            "media-tagger" => {
+                                media_tagger::build_media_tagger_spec(empty_map.clone(), &empty_map)
+                            }
+                            #[cfg(feature = "media-tag-edit")]
+                            "media-tag-edit" => media_tag_edit::build_media_tag_edit_spec(
+                                empty_map.clone(),
+                                &empty_map,
+                            ),
+                            "import" => ToolDefinition::new(ToolSpec {
+                                version: mediapm_utils::Value::Resolved::Default(None),
+                                name: "import".to_string(),
+                                kind: ToolKindSpec::Builtin { builtin_id: "import".to_string() },
+                                ..ToolSpec::default()
+                            }),
+                            other => ToolDefinition::new(ToolSpec {
+                                version: mediapm_utils::Value::Resolved::Default(None),
+                                name: other.to_string(),
+                                kind: ToolKindSpec::default(),
+                                ..ToolSpec::default()
+                            }),
+                        };
+                        (name.to_string(), definition.into_spec())
+                    })
+                    .collect(),
+            ),
             ..NickelDocument::default()
         }
     }
 
     fn import_document() -> NickelDocument {
         NickelDocument {
-            tools: BTreeMap::from([(
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
                 "import@v1".to_string(),
                 ToolSpec {
-                    version: None,
+                    version: mediapm_utils::Value::Resolved::Default(None),
                     name: "import".to_string(),
                     kind: ToolKindSpec::Builtin { builtin_id: "import@v1".to_string() },
                     ..ToolSpec::default()
                 },
-            )]),
+            )])),
             ..NickelDocument::default()
         }
     }
@@ -2575,13 +2630,13 @@ mod tests {
     #[test]
     fn plan_builds_exactly_one_workflow_per_media() {
         let document = MediaPmDocument {
-            media: BTreeMap::from([
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                 ("media-a".to_string(), media_source("", vec![("default", ZERO_HASH)], vec![])),
                 (
                     "media-b".to_string(),
                     media_source("custom media description", vec![("default", ONE_HASH)], vec![]),
                 ),
-            ]),
+            ])),
             ..MediaPmDocument::default()
         };
         let generated_doc = NickelDocument::default();
@@ -2591,18 +2646,21 @@ mod tests {
         let workflow_a =
             plan.workflows.get(&managed_workflow_name("media-a")).expect("media-a workflow");
         assert_eq!(workflow_a.name, managed_workflow_name("media-a"));
-        assert_eq!(workflow_a.description, None);
+        assert_eq!(workflow_a.description, mediapm_utils::Value::Resolved::Explicit(None));
         let workflow_b =
             plan.workflows.get(&managed_workflow_name("media-b")).expect("media-b workflow");
         assert_eq!(workflow_b.name, managed_workflow_name("media-b"));
-        assert_eq!(workflow_b.description.as_deref(), Some("custom media description"));
+        assert_eq!(workflow_b.description.value().as_deref(), Some("custom media description"));
         // The old `workflow_id` field is gone, so no `custom.workflow.media-b` key exists.
         assert!(!plan.workflows.contains_key("custom.workflow.media-b"));
 
         assert_eq!(plan.external_data.len(), 2);
         for reference in plan.external_data.values() {
-            assert!(reference.description.is_none());
-            assert_eq!(reference.save_mode, OutputSaveMode::Saved);
+            assert!(reference.description.value().is_none());
+            assert_eq!(
+                reference.save_mode,
+                mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved)
+            );
         }
         assert!(plan.external_data.keys().all(|hash| hash.to_string().starts_with("blake3:")));
     }
@@ -2640,27 +2698,33 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("remote-a")];
 
-        assert_eq!(workflow.steps.len(), 6);
-        assert_step_id_shape(&workflow.steps);
-        let download = &workflow.steps[0];
-        let ffmpeg_step = &workflow.steps[1];
+        assert_eq!(workflow.steps.value().len(), 6);
+        assert_step_id_shape(workflow.steps.value().as_slice());
+        let download = &workflow.steps.value()[0];
+        let ffmpeg_step = &workflow.steps.value()[1];
         let rsgain_export = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id.ends_with("/export-metadata"))
             .expect("rsgain metadata export step");
         let rsgain_apply = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id.ends_with("/apply"))
             .expect("rsgain apply step");
         assert_eq!(download.id, "1.1/yt-dlp/default/download");
         assert_eq!(ffmpeg_step.id, "2.1/ffmpeg/aac/transcode");
-        assert_eq!(download.depends_on.len(), 0, "the download step is the workflow's first");
-        assert_eq!(ffmpeg_step.depends_on, vec![download.id.clone()]);
+        assert_eq!(
+            download.depends_on.value().len(),
+            0,
+            "the download step is the workflow's first"
+        );
+        assert_eq!(ffmpeg_step.depends_on.value().as_slice(), [download.id.clone()].as_slice());
         assert_eq!(rsgain_export.tool, "media-tag-edit");
         assert_eq!(
-            rsgain_export.inputs.get("action").and_then(|v| match v {
+            rsgain_export.inputs.value().get("action").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -2668,20 +2732,20 @@ mod tests {
         );
         assert_eq!(rsgain_apply.tool, "media-tag-edit");
         assert_eq!(
-            rsgain_apply.inputs.get("action").and_then(|v| match v {
+            rsgain_apply.inputs.value().get("action").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("apply_ffmetadata")
         );
         assert_eq!(
-            rsgain_apply.depends_on.iter().filter(|dep| **dep == rsgain_export.id).count(),
+            rsgain_apply.depends_on.value().iter().filter(|dep| **dep == rsgain_export.id).count(),
             1,
             "apply step should depend on the metadata export step: {:?}",
             rsgain_apply.depends_on
         );
         assert_eq!(
-            rsgain_apply.inputs.get("ffmetadata_content"),
+            rsgain_apply.inputs.value().get("ffmetadata_content"),
             Some(&mediapm_conductor::InputBinding::String(format!(
                 "${{step_output[\"{}\"][\"content\"]}}",
                 rsgain_export.id
@@ -2689,7 +2753,7 @@ mod tests {
             "apply reads the exported metadata directly, with no rewrite step in between"
         );
         assert_eq!(
-            ffmpeg_step.inputs.get("output_path_0").and_then(|v| match v {
+            ffmpeg_step.inputs.value().get("output_path_0").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -2717,12 +2781,14 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("rg-a")];
 
-        assert_eq!(workflow.steps.len(), 4);
-        assert!(workflow.steps.iter().any(|step| step.id.ends_with("/export-metadata")));
-        assert!(workflow.steps.iter().any(|step| step.id.ends_with("/rsgain/normalized/apply")));
+        assert_eq!(workflow.steps.value().len(), 4);
+        assert!(workflow.steps.value().iter().any(|step| step.id.ends_with("/export-metadata")));
+        assert!(
+            workflow.steps.value().iter().any(|step| step.id.ends_with("/rsgain/normalized/apply"))
+        );
 
-        for step in &workflow.steps {
-            if let Some(value) = step.inputs.get("map_metadata") {
+        for step in workflow.steps.value() {
+            if let Some(value) = step.inputs.value().get("map_metadata") {
                 assert_eq!(
                     value,
                     &mediapm_conductor::InputBinding::from("-1"),
@@ -2730,7 +2796,7 @@ mod tests {
                     step.id
                 );
             }
-            let trailing: Vec<String> = match step.inputs.get("trailing_args") {
+            let trailing: Vec<String> = match step.inputs.value().get("trailing_args") {
                 Some(mediapm_conductor::InputBinding::String(s)) => {
                     serde_json::from_str(s).unwrap_or_default()
                 }
@@ -2780,36 +2846,37 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
 
-        assert_eq!(workflow.steps.len(), 2, "metadata plus one writer, no remux");
-        assert_step_id_shape(&workflow.steps);
-        let metadata = &workflow.steps[0];
-        let writer = &workflow.steps[1];
+        assert_eq!(workflow.steps.value().len(), 2, "metadata plus one writer, no remux");
+        assert_step_id_shape(workflow.steps.value().as_slice());
+        let metadata = &workflow.steps.value()[0];
+        let writer = &workflow.steps.value()[1];
         assert_eq!(metadata.id, "1.1/media-tagger/tagged/metadata");
         assert_eq!(metadata.tool, "media-tagger");
         assert_eq!(writer.id, "1.2/media-tagger/tagged/apply");
         assert_eq!(writer.tool, crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID);
 
-        let metadata_output = metadata.outputs.get("content").expect("metadata content output");
-        assert_eq!(metadata_output.save, SaveMode::Full);
+        let metadata_output =
+            metadata.outputs.value().get("content").expect("metadata content output");
+        assert_eq!(*metadata_output.save.value(), SaveMode::Full);
         assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
 
-        assert_eq!(writer.depends_on, vec![metadata.id.clone()]);
+        assert_eq!(writer.depends_on.value().clone(), vec![metadata.id.clone()]);
         let expected_ffmetadata = format!("${{step_output[\"{}\"][\"content\"]}}", metadata.id);
         assert_eq!(
-            writer.inputs.get("ffmetadata_content"),
+            writer.inputs.value().get("ffmetadata_content"),
             Some(&mediapm_conductor::InputBinding::from(expected_ffmetadata.as_str()))
         );
-        assert!(!writer.inputs.contains_key("tag_payload_content"));
+        assert!(!writer.inputs.value().contains_key("tag_payload_content"));
         assert_eq!(
-            writer.inputs.get("input_content"),
+            writer.inputs.value().get("input_content"),
             Some(&mediapm_conductor::InputBinding::from(
                 format!("${{external_data.{AAA_HASH}}}").as_str()
             )),
             "the writer applies metadata to the original source media, not a remux"
         );
-        assert!(writer.inputs.contains_key("cover_art_content"));
-        let writer_output = writer.outputs.get("content").expect("writer content output");
-        assert_eq!(writer_output.save, SaveMode::True);
+        assert!(writer.inputs.value().contains_key("cover_art_content"));
+        let writer_output = writer.outputs.value().get("content").expect("writer content output");
+        assert_eq!(*writer_output.save.value(), SaveMode::True);
         assert_eq!(
             writer_output.capture.to_token(),
             "file:output/tagged",
@@ -2845,7 +2912,7 @@ mod tests {
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
-        let source = document.media.get("tag-a").expect("source");
+        let source = document.media_map().get("tag-a").expect("source");
 
         let binding =
             super::variant_binding::resolve_media_variant_output_binding(source, "tagged")
@@ -2854,20 +2921,24 @@ mod tests {
 
         assert_eq!(binding.step_id, "1.2/media-tagger/tagged/apply");
         assert_eq!(binding.output_name, "content");
-        let producer =
-            workflow.steps.iter().find(|step| step.id == binding.step_id).unwrap_or_else(|| {
+        let producer = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id == binding.step_id)
+            .unwrap_or_else(|| {
                 panic!(
                     "binding names step '{}' but synthesis emitted {:?}",
                     binding.step_id,
-                    workflow.steps.iter().map(|step| step.id.as_str()).collect::<Vec<_>>()
+                    workflow.steps.value().iter().map(|step| step.id.as_str()).collect::<Vec<_>>()
                 )
             });
         assert!(
-            producer.outputs.contains_key(&binding.output_name),
+            producer.outputs.value().contains_key(&binding.output_name),
             "binding names output '{}' but step '{}' captures {:?}",
             binding.output_name,
             producer.id,
-            producer.outputs.keys().collect::<Vec<_>>()
+            producer.outputs.value().keys().collect::<Vec<_>>()
         );
     }
 
@@ -2979,11 +3050,12 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
         let writer = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id.ends_with("/media-tagger/tagged/apply"))
             .expect("writer step");
         assert_eq!(
-            writer.inputs.get("delete_stream_tags"),
+            writer.inputs.value().get("delete_stream_tags"),
             Some(&mediapm_conductor::InputBinding::from("TITLE"))
         );
     }
@@ -3049,29 +3121,32 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("local-a")];
 
-        assert_eq!(workflow.steps.len(), 1);
-        assert_step_id_shape(&workflow.steps);
-        let step = &workflow.steps[0];
+        assert_eq!(workflow.steps.value().len(), 1);
+        assert_step_id_shape(workflow.steps.value().as_slice());
+        let step = &workflow.steps.value()[0];
         assert_eq!(step.id, "1.1/import/source/ingest");
         assert_eq!(step.tool, "import@v1");
         assert_eq!(
-            step.inputs.get("hash").and_then(|v| match v {
+            step.inputs.value().get("hash").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(AAA_HASH)
         );
         assert_eq!(
-            step.inputs.get("kind").and_then(|v| match v {
+            step.inputs.value().get("kind").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("cas_hash")
         );
-        assert_eq!(step.depends_on.len(), 0, "the import step has no dependency");
-        assert_eq!(step.outputs.get("source").map(|output| output.save), Some(SaveMode::True));
+        assert_eq!(step.depends_on.value().len(), 0, "the import step has no dependency");
         assert_eq!(
-            step.outputs.get("source").map(|output| output.capture.to_token()),
+            step.outputs.value().get("source").map(|output| *output.save.value()),
+            Some(SaveMode::True)
+        );
+        assert_eq!(
+            step.outputs.value().get("source").map(|output| output.capture.to_token()),
             Some("stdout".to_string())
         );
     }
@@ -3096,9 +3171,12 @@ mod tests {
         );
         let generated_doc = tools_document(&["ffmpeg"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("policy-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("policy-a")].steps.value()[0];
 
-        assert_eq!(step.outputs.get("primary").map(|output| output.save), Some(SaveMode::False));
+        assert_eq!(
+            step.outputs.value().get("primary").map(|output| *output.save.value()),
+            Some(SaveMode::False)
+        );
     }
 
     /// A variant the source declares is bound by the hash the document roots.
@@ -3127,10 +3205,10 @@ mod tests {
         );
         let generated_doc = tools_document(&["ffmpeg"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("staged-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("staged-a")].steps.value()[0];
 
         assert_eq!(
-            step.inputs.get(&ffmpeg::ffmpeg_input_content_name(0)).and_then(|v| match v {
+            step.inputs.value().get(&ffmpeg::ffmpeg_input_content_name(0)).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -3141,7 +3219,10 @@ mod tests {
             plan.external_data.contains_key(&AAA_HASH.parse().expect("fixture hash parses")),
             "the hash the binding names is declared, or collection reclaims it",
         );
-        assert!(step.depends_on.is_empty(), "stored bytes have no producing step to wait for");
+        assert!(
+            step.depends_on.value().is_empty(),
+            "stored bytes have no producing step to wait for"
+        );
     }
 
     #[test]
@@ -3161,13 +3242,16 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("policy-ytdlp")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("policy-ytdlp")].steps.value()[0];
 
         assert_eq!(
-            step.outputs.get("yt_dlp_subtitle_artifacts").map(|output| output.save),
+            step.outputs
+                .value()
+                .get("yt_dlp_subtitle_artifacts")
+                .map(|output| *output.save.value()),
             Some(SaveMode::True)
         );
-        assert!(!step.outputs.contains_key("primary"));
+        assert!(!step.outputs.value().contains_key("primary"));
     }
 
     #[test]
@@ -3187,10 +3271,10 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("policy-ytdlp-2")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("policy-ytdlp-2")].steps.value()[0];
 
-        assert!(step.outputs.contains_key("yt_dlp_thumbnail_artifacts"));
-        assert!(!step.outputs.contains_key("primary"));
+        assert!(step.outputs.value().contains_key("yt_dlp_thumbnail_artifacts"));
+        assert!(!step.outputs.value().contains_key("primary"));
     }
 
     #[test]
@@ -3320,13 +3404,15 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("remote-b")];
 
-        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/downloaded/download");
-        assert!(workflow.steps[0].outputs.contains_key("primary"));
-        assert_eq!(workflow.steps[1].id, "1.2/yt-dlp/subtitles/sidecars");
-        assert!(workflow.steps[1].outputs.contains_key("yt_dlp_subtitle_artifacts"));
-        assert_eq!(workflow.steps[2].id, "2.1/ffmpeg/video_144p/transcode");
+        assert_eq!(workflow.steps.value()[0].id, "1.1/yt-dlp/downloaded/download");
+        assert!(workflow.steps.value()[0].outputs.value().contains_key("primary"));
+        assert_eq!(workflow.steps.value()[1].id, "1.2/yt-dlp/subtitles/sidecars");
+        assert!(
+            workflow.steps.value()[1].outputs.value().contains_key("yt_dlp_subtitle_artifacts")
+        );
+        assert_eq!(workflow.steps.value()[2].id, "2.1/ffmpeg/video_144p/transcode");
         assert_eq!(
-            workflow.steps[2].inputs.get("input_content_0").and_then(|v| match v {
+            workflow.steps.value()[2].inputs.value().get("input_content_0").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -3368,9 +3454,13 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("normalized-a")];
 
         let apply_step_id = "3.4/rsgain/normalized/apply";
-        let apply_step =
-            workflow.steps.iter().find(|step| step.id == apply_step_id).expect("rsgain apply step");
-        assert!(apply_step.outputs.contains_key("content"));
+        let apply_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id == apply_step_id)
+            .expect("rsgain apply step");
+        assert!(apply_step.outputs.value().contains_key("content"));
     }
 
     #[test]
@@ -3414,8 +3504,9 @@ mod tests {
         )
         .expect("custom slot limits accept idx 70");
         assert!(
-            plan.workflows[&managed_workflow_name("limit-a")].steps[0]
+            plan.workflows[&managed_workflow_name("limit-a")].steps.value()[0]
                 .outputs
+                .value()
                 .contains_key("primary_70")
         );
     }
@@ -3437,15 +3528,16 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("desc-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("desc-a")].steps.value()[0];
 
         assert_eq!(step.id, "1.1/yt-dlp/description/sidecars");
-        let output = step.outputs.get("yt_dlp_description_file").expect("description output");
+        let output =
+            step.outputs.value().get("yt_dlp_description_file").expect("description output");
         assert_eq!(
             output.capture.to_token(),
             "file_regex:^downloads/.+(?:__mediapm__)?[.]description$"
         );
-        assert!(!step.outputs.contains_key("primary"));
+        assert!(!step.outputs.value().contains_key("primary"));
     }
 
     #[test]
@@ -3470,11 +3562,11 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("sidecar-a")];
 
-        let step = workflow.steps.first().expect("merged sidecar step");
+        let step = workflow.steps.value().first().expect("merged sidecar step");
         assert_eq!(step.id, "1.1/yt-dlp/description+info_json/sidecars");
-        assert_eq!(workflow.steps.len(), 1, "all sidecar variants share one step");
+        assert_eq!(workflow.steps.value().len(), 1, "all sidecar variants share one step");
         assert_eq!(
-            step.inputs.get("write_description").and_then(|v| match v {
+            step.inputs.value().get("write_description").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -3482,14 +3574,19 @@ mod tests {
             "the description variant needs its file even though the infojson variant turns it off"
         );
         assert_eq!(
-            step.inputs.get("write_info_json").and_then(|v| match v {
+            step.inputs.value().get("write_info_json").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true"),
             "the infojson variant needs its file even though the description variant turns it off"
         );
-        assert_eq!(step.outputs.len(), 2, "each variant keeps its own capture: {:?}", step.outputs);
+        assert_eq!(
+            step.outputs.value().len(),
+            2,
+            "each variant keeps its own capture: {:?}",
+            step.outputs
+        );
     }
 
     /// Every non-primary, non-archive yt-dlp variant runs in one fastpath step.
@@ -3505,7 +3602,7 @@ mod tests {
             step: &'a mediapm_conductor::WorkflowStepSpec,
             key: &str,
         ) -> Option<&'a str> {
-            step.inputs.get(key).and_then(|value| match value {
+            step.inputs.value().get(key).and_then(|value| match value {
                 mediapm_conductor::InputBinding::String(text) => Some(text.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             })
@@ -3535,9 +3632,9 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("merged-a")];
 
-        assert_eq!(workflow.steps.len(), 2, "one sidecars step and one download step");
-        let sidecars = &workflow.steps[0];
-        let video = &workflow.steps[1];
+        assert_eq!(workflow.steps.value().len(), 2, "one sidecars step and one download step");
+        let sidecars = &workflow.steps.value()[0];
+        let video = &workflow.steps.value()[1];
         assert_eq!(
             sidecars.id,
             "1.1/yt-dlp/description+info_json+links+subtitles+subtitles_en+thumbnails/sidecars"
@@ -3562,20 +3659,24 @@ mod tests {
         assert_eq!(string_input(sidecars, "write_subs"), Some("true"));
 
         assert!(
-            video.outputs.contains_key("yt_dlp_archive_file"),
+            video.outputs.value().contains_key("yt_dlp_archive_file"),
             "the archive is written by the primary download: {:?}",
-            video.outputs.keys().collect::<Vec<_>>()
+            video.outputs.value().keys().collect::<Vec<_>>()
         );
         assert!(
-            !sidecars.outputs.contains_key("yt_dlp_archive_file"),
+            !sidecars.outputs.value().contains_key("yt_dlp_archive_file"),
             "a standalone archive capture would run before the download and capture nothing"
         );
-        assert_eq!(sidecars.outputs.len(), 6, "one capture per sidecar variant, no duplicate key");
-        assert!(sidecars.outputs.contains_key("yt_dlp_subtitle_artifacts"));
+        assert_eq!(
+            sidecars.outputs.value().len(),
+            6,
+            "one capture per sidecar variant, no duplicate key"
+        );
+        assert!(sidecars.outputs.value().contains_key("yt_dlp_subtitle_artifacts"));
         assert!(
-            sidecars.outputs.contains_key("yt_dlp_subtitle_artifacts-subtitles-en"),
+            sidecars.outputs.value().contains_key("yt_dlp_subtitle_artifacts-subtitles-en"),
             "the second subtitle variant needs its own capture key: {:?}",
-            sidecars.outputs.keys().collect::<Vec<_>>()
+            sidecars.outputs.value().keys().collect::<Vec<_>>()
         );
 
         for variant in
@@ -3596,7 +3697,7 @@ mod tests {
                 .expect("archive has a producer");
         assert_eq!(archive.step_id, video.id, "the archive binds the primary step");
 
-        assert_step_id_shape(&workflow.steps);
+        assert_step_id_shape(workflow.steps.value().as_slice());
     }
 
     /// Asserts every step id matches the managed id grammar.
@@ -3645,25 +3746,25 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("thumb-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("thumb-a")].steps.value()[0];
 
         assert_eq!(step.id, "1.1/yt-dlp/thumbnails/sidecars");
         assert_eq!(
-            step.inputs.get("write_thumbnail").and_then(|v| match v {
+            step.inputs.value().get("write_thumbnail").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
-            step.inputs.get("write_description").and_then(|v| match v {
+            step.inputs.value().get("write_description").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
         assert_eq!(
-            step.inputs.get("write_info_json").and_then(|v| match v {
+            step.inputs.value().get("write_info_json").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -3756,11 +3857,11 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("scoped-b")];
 
-        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/subtitles+subtitles-en/sidecars");
-        assert_eq!(workflow.steps[1].id, "2.1/ffmpeg/aac/transcode");
+        assert_eq!(workflow.steps.value()[0].id, "1.1/yt-dlp/subtitles+subtitles-en/sidecars");
+        assert_eq!(workflow.steps.value()[1].id, "2.1/ffmpeg/aac/transcode");
         let expected = "${step_output[\"1.1/yt-dlp/subtitles+subtitles-en/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]}";
         assert_eq!(
-            workflow.steps[1].inputs.get("input_content_0"),
+            workflow.steps.value()[1].inputs.value().get("input_content_0"),
             Some(&mediapm_conductor::InputBinding::from(expected))
         );
     }
@@ -3785,32 +3886,32 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("scoped-sub-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("scoped-sub-a")].steps.value()[0];
 
         assert_eq!(step.id, "1.1/yt-dlp/subtitles-en/sidecars");
         assert_eq!(
-            step.inputs.get("write_subs").and_then(|v| match v {
+            step.inputs.value().get("write_subs").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
-            step.inputs.get("sub_langs").and_then(|v| match v {
+            step.inputs.value().get("sub_langs").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("en")
         );
         assert_eq!(
-            step.inputs.get("skip_download").and_then(|v| match v {
+            step.inputs.value().get("skip_download").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
-        assert!(!step.inputs.contains_key("output"));
-        assert!(!step.outputs.contains_key("primary"));
+        assert!(!step.inputs.value().contains_key("output"));
+        assert!(!step.outputs.value().contains_key("primary"));
     }
 
     #[test]
@@ -3838,7 +3939,7 @@ mod tests {
                 )],
             ),
         );
-        let source = document.media.get("scoped-sub-en-file").expect("source");
+        let source = document.media_map().get("scoped-sub-en-file").expect("source");
         let binding = resolve_media_variant_output_binding(source, "subtitles_en")
             .expect("resolve binding")
             .expect("binding");
@@ -3865,9 +3966,9 @@ mod tests {
         );
         let generated_doc = tools_document(&["yt-dlp"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
-        let step = &plan.workflows[&managed_workflow_name("primary-a")].steps[0];
+        let step = &plan.workflows[&managed_workflow_name("primary-a")].steps.value()[0];
 
-        assert!(!step.inputs.contains_key("skip_download"));
+        assert!(!step.inputs.value().contains_key("skip_download"));
     }
 
     #[cfg(feature = "media-tagger")]
@@ -3902,9 +4003,9 @@ mod tests {
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
-        doc.workflows.extend(plan.workflows.into_values());
+        doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
-            doc.external_data.insert(hash, entry);
+            doc.external_data.value_mut().insert(hash, entry);
         }
         let bytes = mediapm_conductor::encode_document(doc).expect("encode");
         mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
@@ -3940,12 +4041,15 @@ mod tests {
             .external_data
             .get(&declared)
             .expect("the import payload hash must be declared as external data");
-        assert!(entry.description.is_none());
-        assert_eq!(entry.save_mode, OutputSaveMode::Saved);
-
-        let step = &plan.workflows[&managed_workflow_name("import-rooting")].steps[0];
+        assert!(entry.description.value().is_none());
         assert_eq!(
-            step.inputs.get("hash").and_then(|v| match v {
+            entry.save_mode,
+            mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved)
+        );
+
+        let step = &plan.workflows[&managed_workflow_name("import-rooting")].steps.value()[0];
+        assert_eq!(
+            step.inputs.value().get("hash").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
@@ -3989,9 +4093,9 @@ mod tests {
         let generated_doc = tools_document(&["import", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
-        doc.workflows.extend(plan.workflows.into_values());
+        doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
-            doc.external_data.insert(hash, entry);
+            doc.external_data.value_mut().insert(hash, entry);
         }
         let bytes = mediapm_conductor::encode_document(doc).expect("encode");
         mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
@@ -4046,9 +4150,9 @@ mod tests {
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
-        doc.workflows.extend(plan.workflows.into_values());
+        doc.workflows.value_mut().extend(plan.workflows.into_values());
         for (hash, entry) in plan.external_data {
-            doc.external_data.insert(hash, entry);
+            doc.external_data.value_mut().insert(hash, entry);
         }
         let bytes = mediapm_conductor::encode_document(doc).expect("encode");
         mediapm_conductor::decode_document(&bytes).expect("decode roundtrip");
@@ -4067,27 +4171,57 @@ mod tests {
         let context = AutoSaveContext::new(BTreeSet::from(["keep".to_string()]), Some(LAST_STEP));
 
         assert_eq!(
-            resolve_variant_save(OutputSaveConfig::Auto, "keep", 0, &context, false),
+            resolve_variant_save(
+                mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
+                "keep",
+                0,
+                &context,
+                false
+            ),
             SaveMode::Full,
             "a variant the hierarchy materializes is kept whole"
         );
         assert_eq!(
-            resolve_variant_save(OutputSaveConfig::Auto, "result", LAST_STEP, &context, false),
+            resolve_variant_save(
+                mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
+                "result",
+                LAST_STEP,
+                &context,
+                false
+            ),
             SaveMode::True,
             "the final step's output is saved without being forced whole"
         );
         assert_eq!(
-            resolve_variant_save(OutputSaveConfig::Auto, "scratch", 0, &context, true),
+            resolve_variant_save(
+                mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
+                "scratch",
+                0,
+                &context,
+                true
+            ),
             SaveMode::True,
             "an impure step's output cannot be reproduced, so it is saved"
         );
         assert_eq!(
-            resolve_variant_save(OutputSaveConfig::Auto, "scratch", 0, &context, false),
+            resolve_variant_save(
+                mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
+                "scratch",
+                0,
+                &context,
+                false
+            ),
             SaveMode::False,
             "an intermediate output of a pure step is not retained"
         );
         assert_eq!(
-            resolve_variant_save(OutputSaveConfig::Auto, "keep", LAST_STEP, &context, true),
+            resolve_variant_save(
+                mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
+                "keep",
+                LAST_STEP,
+                &context,
+                true
+            ),
             SaveMode::Full,
             "materialized wins over the final step and over impurity"
         );
@@ -4101,17 +4235,21 @@ mod tests {
     /// media's output variants unsaved by default.
     fn media_folder_node(media_id: &str, variants: &[&str]) -> HierarchyNode {
         HierarchyNode {
-            path: HierarchyPath::simple(media_id),
-            kind: HierarchyNodeKind::MediaFolder,
-            id: None,
-            media_id: Some(media_id.to_string()),
-            variant: None,
-            variants: variants.iter().map(|variant| (*variant).to_string()).collect(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::default(),
-            ids: Vec::new(),
-            sanitize_names: crate::config::SanitizeNamesConfig::Default,
-            children: Vec::new(),
+            path: mediapm_utils::Value::Raw::Stated(HierarchyPath::simple(media_id)),
+            kind: mediapm_utils::Value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+            id: mediapm_utils::Value::Raw::Missing,
+            media_id: mediapm_utils::Value::Raw::Stated(media_id.to_string()),
+            variant: mediapm_utils::Value::Raw::Missing,
+            variants: mediapm_utils::Value::Raw::Stated(
+                variants.iter().map(|variant| (*variant).to_string()).collect(),
+            ),
+            rename_files: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::Value::Raw::Stated(PlaylistFormat::default()),
+            ids: mediapm_utils::Value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::Value::Raw::Stated(
+                crate::config::SanitizeNamesConfig::Default,
+            ),
+            children: mediapm_utils::Value::Raw::Stated(Vec::new()),
         }
     }
 
@@ -4135,7 +4273,7 @@ mod tests {
     #[test]
     fn auto_save_reaches_the_generated_capture_specs() {
         let document = MediaPmDocument {
-            media: BTreeMap::from([(
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "keep-media".to_string(),
                 media_source(
                     "",
@@ -4158,38 +4296,43 @@ mod tests {
                         ),
                     ],
                 ),
+            )])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(vec![media_folder_node(
+                "keep-media",
+                &["keep"],
             )]),
-            hierarchy: vec![media_folder_node("keep-media", &["keep"])],
             ..MediaPmDocument::default()
         };
         let generated_doc = tools_document(&["ffmpeg"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("keep-media")];
-        assert_step_id_shape(&workflow.steps);
+        assert_step_id_shape(workflow.steps.value().as_slice());
 
         let first_step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the first media step synthesizes one ffmpeg call");
         assert_eq!(
-            first_step.outputs.get("primary").map(|output| output.save),
+            first_step.outputs.value().get("primary").map(|output| *output.save.value()),
             Some(SaveMode::Full),
             "the hierarchy materializes 'keep', so the blob must stay whole"
         );
         assert_eq!(
-            first_step.outputs.get("primary_1").map(|output| output.save),
+            first_step.outputs.value().get("primary_1").map(|output| *output.save.value()),
             Some(SaveMode::False),
             "'scratch' feeds a later step and can be reproduced, so it is not retained"
         );
 
         let final_step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "2.1/ffmpeg/final/transcode")
             .expect("the second media step synthesizes one ffmpeg call");
         assert_eq!(
-            final_step.outputs.get("primary").map(|output| output.save),
+            final_step.outputs.value().get("primary").map(|output| *output.save.value()),
             Some(SaveMode::True),
             "the media's final step produces what a user sees as the result"
         );
@@ -4204,7 +4347,7 @@ mod tests {
     #[test]
     fn an_explicit_policy_overrides_the_auto_rule() {
         let document = MediaPmDocument {
-            media: BTreeMap::from([(
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "keep-media".to_string(),
                 media_source(
                     "",
@@ -4227,8 +4370,11 @@ mod tests {
                         ),
                     ],
                 ),
+            )])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(vec![media_folder_node(
+                "keep-media",
+                &["keep"],
             )]),
-            hierarchy: vec![media_folder_node("keep-media", &["keep"])],
             ..MediaPmDocument::default()
         };
         let generated_doc = tools_document(&["ffmpeg"]);
@@ -4236,17 +4382,18 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("keep-media")];
         let first_step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the first media step synthesizes one ffmpeg call");
 
         assert_eq!(
-            first_step.outputs.get("primary").map(|output| output.save),
+            first_step.outputs.value().get("primary").map(|output| *output.save.value()),
             Some(SaveMode::True),
             "an explicit true is saved even where auto would keep the blob whole"
         );
         assert_eq!(
-            first_step.outputs.get("primary_1").map(|output| output.save),
+            first_step.outputs.value().get("primary_1").map(|output| *output.save.value()),
             Some(SaveMode::Full),
             "an explicit full is kept whole even where auto would not retain it"
         );
@@ -4263,9 +4410,9 @@ mod tests {
     #[test]
     fn a_materialized_variant_marked_unsaved_is_rejected() {
         let mut folder = media_folder_node("keep-media", &["keep"]);
-        folder.path = HierarchyPath::from("library/keep");
+        folder.path = mediapm_utils::Value::Raw::Stated(HierarchyPath::from("library/keep"));
         let document = MediaPmDocument {
-            media: BTreeMap::from([(
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "keep-media".to_string(),
                 media_source(
                     "",
@@ -4280,8 +4427,8 @@ mod tests {
                         vec![],
                     )],
                 ),
-            )]),
-            hierarchy: vec![folder],
+            )])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(vec![folder]),
             ..MediaPmDocument::default()
         };
 
@@ -4310,7 +4457,7 @@ mod tests {
     #[test]
     fn a_materialized_variant_marked_full_is_accepted() {
         let document = MediaPmDocument {
-            media: BTreeMap::from([(
+            media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 "keep-media".to_string(),
                 media_source(
                     "",
@@ -4325,8 +4472,11 @@ mod tests {
                         vec![],
                     )],
                 ),
+            )])),
+            hierarchy: mediapm_utils::Value::Raw::Stated(vec![media_folder_node(
+                "keep-media",
+                &["keep"],
             )]),
-            hierarchy: vec![media_folder_node("keep-media", &["keep"])],
             ..MediaPmDocument::default()
         };
 
@@ -4335,17 +4485,18 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("keep-media")];
         let step = workflow
             .steps
+            .value()
             .iter()
             .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the media step synthesizes one ffmpeg call");
 
         assert_eq!(
-            step.outputs.get("primary").map(|output| output.save),
+            step.outputs.value().get("primary").map(|output| *output.save.value()),
             Some(SaveMode::Full),
             "the accepted declaration reaches the capture spec as written"
         );
         assert_eq!(
-            step.outputs.get("primary_1").map(|output| output.save),
+            step.outputs.value().get("primary_1").map(|output| *output.save.value()),
             Some(SaveMode::False),
             "an unsaved variant the hierarchy does not materialize stays unsaved"
         );
@@ -4364,7 +4515,13 @@ mod tests {
             for (step_index, impure) in [(0, false), (2, false), (0, true), (2, true)] {
                 for variant in ["keep", "other"] {
                     assert_eq!(
-                        resolve_variant_save(declared, variant, step_index, &context, impure),
+                        resolve_variant_save(
+                            mediapm_utils::Value::Raw::Stated(declared),
+                            variant,
+                            step_index,
+                            &context,
+                            impure
+                        ),
                         expected,
                         "an explicit policy must not consult the context"
                     );
@@ -4394,7 +4551,7 @@ mod tests {
             "primary",
             &OutputVariantValue::Generic(GenericOutputVariantConfig {
                 kind: "outputs/a.mkv".to_string(),
-                save: OutputSaveConfig::Auto,
+                save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
                 ..Default::default()
             }),
             0,
@@ -4411,7 +4568,7 @@ mod tests {
         let yt_primary = yt_dlp::yt_dlp_variant_capture_and_save(
             &YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Primary,
-                save: OutputSaveConfig::Auto,
+                save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
                 ..Default::default()
             },
             "primary",
@@ -4428,7 +4585,7 @@ mod tests {
         let yt_subs = yt_dlp::yt_dlp_variant_capture_and_save(
             &YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Subtitles,
-                save: OutputSaveConfig::Auto,
+                save: mediapm_utils::Value::Raw::Stated(OutputSaveConfig::Auto),
                 ..Default::default()
             },
             "subs",
@@ -4471,8 +4628,8 @@ mod tests {
 
         let config = YtDlpOutputVariantConfig {
             kind: YtDlpOutputKind::Subtitles,
-            capture_kind: Some(OutputCaptureKind::File),
-            langs: "en".to_string(),
+            capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::File),
+            langs: mediapm_utils::Value::Raw::Stated("en".to_string()),
             ..YtDlpOutputVariantConfig::default()
         };
         let resolved = resolve_variant_capture("subtitles_en", &config).expect("resolve");
@@ -4488,9 +4645,9 @@ mod tests {
 
         let config = YtDlpOutputVariantConfig {
             kind: YtDlpOutputKind::Subtitles,
-            capture_kind: Some(OutputCaptureKind::Folder),
-            langs: "en,de".to_string(),
-            zip_member: "track.en.vtt".to_string(),
+            capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
+            langs: mediapm_utils::Value::Raw::Stated("en,de".to_string()),
+            zip_member: mediapm_utils::Value::Raw::Stated("track.en.vtt".to_string()),
             ..YtDlpOutputVariantConfig::default()
         };
         let resolved = resolve_variant_capture("subtitles_multi", &config).expect("resolve");
@@ -4512,9 +4669,9 @@ mod tests {
         {
             let config = YtDlpOutputVariantConfig {
                 kind: YtDlpOutputKind::Subtitles,
-                capture_kind: Some(OutputCaptureKind::File),
-                langs: langs.to_string(),
-                zip_member: zip_member.to_string(),
+                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::File),
+                langs: mediapm_utils::Value::Raw::Stated(langs.to_string()),
+                zip_member: mediapm_utils::Value::Raw::Stated(zip_member.to_string()),
                 ..YtDlpOutputVariantConfig::default()
             };
             let error = resolve_variant_capture("subtitles_en", &config)
@@ -4531,7 +4688,10 @@ mod tests {
 
         let spec = build_media_tagger_spec(BTreeMap::new(), &BTreeMap::new()).into_spec();
         let generated_doc = NickelDocument {
-            tools: BTreeMap::from([(spec.name.clone(), spec)]),
+            tools: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
+                spec.name.clone(),
+                spec,
+            )])),
             ..NickelDocument::default()
         };
         let document = media_document(
@@ -4625,15 +4785,17 @@ mod tests {
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
 
         for key in [
             "musicbrainz_recording_id",
@@ -4645,7 +4807,7 @@ mod tests {
             "iswc",
         ] {
             assert!(
-                !metadata_step.inputs.contains_key(key),
+                !metadata_step.inputs.value().contains_key(key),
                 "default source identifier '{key}' must not be emitted into the workflow"
             );
         }
@@ -4668,32 +4830,40 @@ mod tests {
             )],
         );
         source.identifiers = crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
-            musicbrainz_release_id: IdentifierIntent::Required,
-            musicbrainz_release_group_id: IdentifierIntent::Explicit(
-                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+                ),
             ),
-            musicbrainz_track_id: IdentifierIntent::Infer,
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
-            discid: IdentifierIntent::None,
-            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRC17607839").expect("isrc"),
+            )),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Iswc::parse("T-345.246.800-1").expect("iswc"),
+            )),
         };
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
 
         let string_input = |key: &str| -> Option<String> {
-            metadata_step.inputs.get(key).and_then(|v| match v {
+            metadata_step.inputs.value().get(key).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.clone()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             })
@@ -4706,7 +4876,7 @@ mod tests {
             Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string())
         );
         assert!(
-            !metadata_step.inputs.contains_key("musicbrainz_track_id"),
+            !metadata_step.inputs.value().contains_key("musicbrainz_track_id"),
             "infer is the tagger default for track id and must not be emitted"
         );
         assert_eq!(string_input("isrc"), Some("USRC17607839".to_string()));
@@ -4730,31 +4900,34 @@ mod tests {
                 vec![("musicbrainz_recording_id", "none"), ("isrc", "GBAYE0000351")],
             )],
         );
-        source.identifiers.musicbrainz_recording_id = IdentifierIntent::Explicit(
-            Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
-        );
-        source.identifiers.isrc = IdentifierIntent::Required;
+        source.identifiers.musicbrainz_recording_id =
+            mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            ));
+        source.identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required);
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
 
         assert_eq!(
-            metadata_step.inputs.get("musicbrainz_recording_id"),
+            metadata_step.inputs.value().get("musicbrainz_recording_id"),
             Some(&mediapm_conductor::InputBinding::String("none".to_string())),
             "step option must override source explicit identifier"
         );
         assert_eq!(
-            metadata_step.inputs.get("isrc"),
+            metadata_step.inputs.value().get("isrc"),
             Some(&mediapm_conductor::InputBinding::String("GBAYE0000351".to_string())),
             "step option must override source non-default intent"
         );
@@ -4776,45 +4949,50 @@ mod tests {
                 vec![("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555")],
             )],
         );
-        source.identifiers.musicbrainz_recording_id = IdentifierIntent::Infer;
-        source.identifiers.musicbrainz_release_id = IdentifierIntent::Explicit(
-            Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
-        );
-        source.identifiers.isrc =
-            IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc"));
+        source.identifiers.musicbrainz_recording_id =
+            mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer);
+        source.identifiers.musicbrainz_release_id =
+            mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+            ));
+        source.identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+            Isrc::parse("USRC17607839").expect("isrc"),
+        ));
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
 
         assert_eq!(
-            metadata_step.inputs.get("musicbrainz_recording_id"),
+            metadata_step.inputs.value().get("musicbrainz_recording_id"),
             Some(&mediapm_conductor::InputBinding::String("infer".to_string())),
             "source non-default infer must be inherited when the step does not override the key"
         );
         assert_eq!(
-            metadata_step.inputs.get("musicbrainz_release_id"),
+            metadata_step.inputs.value().get("musicbrainz_release_id"),
             Some(&mediapm_conductor::InputBinding::String(
                 "11111111-2222-3333-4444-555555555555".to_string()
             )),
             "step override must win for the same key"
         );
         assert_eq!(
-            metadata_step.inputs.get("isrc"),
+            metadata_step.inputs.value().get("isrc"),
             Some(&mediapm_conductor::InputBinding::String("USRC17607839".to_string())),
             "source explicit identifier must be inherited independently"
         );
         assert!(
-            !metadata_step.inputs.contains_key("musicbrainz_release_group_id"),
+            !metadata_step.inputs.value().contains_key("musicbrainz_release_group_id"),
             "default source identifier must remain omitted"
         );
     }
@@ -4837,27 +5015,31 @@ mod tests {
             )],
         );
         source.identifiers = crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::None,
-            musicbrainz_release_id: IdentifierIntent::None,
-            musicbrainz_release_group_id: IdentifierIntent::Required,
-            musicbrainz_track_id: IdentifierIntent::Required,
-            isrc: IdentifierIntent::None,
-            discid: IdentifierIntent::Required,
-            iswc: IdentifierIntent::None,
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Required,
+            ),
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
         };
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
 
         let expected = [
             ("musicbrainz_recording_id", "none"),
@@ -4870,7 +5052,7 @@ mod tests {
         ];
         for (key, value) in expected {
             assert_eq!(
-                metadata_step.inputs.get(key),
+                metadata_step.inputs.value().get(key),
                 Some(&mediapm_conductor::InputBinding::String(value.to_string())),
                 "source identifier '{key}' must be inherited"
             );
@@ -4888,36 +5070,46 @@ mod tests {
             )],
         );
         source.identifiers = crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: IdentifierIntent::Explicit(
-                Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+                ),
             ),
-            musicbrainz_release_id: IdentifierIntent::Explicit(
+            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
+            )),
+            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                IdentifierIntent::Explicit(
+                    Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+                ),
             ),
-            musicbrainz_release_group_id: IdentifierIntent::Explicit(
-                Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
-            ),
-            musicbrainz_track_id: IdentifierIntent::Explicit(
+            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
-            ),
-            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("isrc")),
-            discid: IdentifierIntent::Explicit(
+            )),
+            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Isrc::parse("USRC17607839").expect("isrc"),
+            )),
+            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
-            ),
-            iswc: IdentifierIntent::Explicit(Iswc::parse("T-345.246.800-1").expect("iswc")),
+            )),
+            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                Iswc::parse("T-345.246.800-1").expect("iswc"),
+            )),
         };
         let document = media_document("song-b", source);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-b")).expect("workflow");
-        let metadata_step =
-            workflow.steps.iter().find(|step| step.id.ends_with("/metadata")).unwrap_or_else(
-                || {
-                    panic!(
-                        "metadata step not found; step ids: {:?}",
-                        workflow.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                    )
-                },
-            );
+        let metadata_step = workflow
+            .steps
+            .value()
+            .iter()
+            .find(|step| step.id.ends_with("/metadata"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "metadata step not found; step ids: {:?}",
+                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+                )
+            });
         let explicit_expected = [
             ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
             ("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555"),
@@ -4929,7 +5121,7 @@ mod tests {
         ];
         for (key, value) in explicit_expected {
             assert_eq!(
-                metadata_step.inputs.get(key),
+                metadata_step.inputs.value().get(key),
                 Some(&mediapm_conductor::InputBinding::String(value.to_string())),
                 "explicit source identifier '{key}' must be inherited"
             );

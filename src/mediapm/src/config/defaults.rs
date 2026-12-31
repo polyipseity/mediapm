@@ -60,25 +60,6 @@ pub fn default_ffmpeg_max_output_slots() -> u32 {
     DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS
 }
 
-/// Serde `skip_serializing_if` predicate: true when the input-slot count
-/// equals its default, so the field is omitted from serialized output.
-///
-/// Slot fields only apply to `ffmpeg`; omitting them on serialization keeps
-/// non-ffmpeg tool requirements free of fields the schema restricts to
-/// ffmpeg, and lets presence-based validation distinguish "unset" from
-/// "explicitly default".
-#[must_use]
-pub fn is_default_ffmpeg_max_input_slots(value: &u32) -> bool {
-    *value == DEFAULT_FFMPEG_MAX_INPUT_SLOTS
-}
-
-/// Serde `skip_serializing_if` predicate: true when the output-slot count
-/// equals its default, so the field is omitted from serialized output.
-#[must_use]
-pub fn is_default_ffmpeg_max_output_slots(value: &u32) -> bool {
-    *value == DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS
-}
-
 /// Default runtime materialization fallback order.
 ///
 /// The order is intentionally deterministic so managed-file realization remains
@@ -123,7 +104,7 @@ pub const fn default_provisioned_tool_ttl_seconds() -> u64 {
     DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
 }
 
-/// Serde default function for `runtime.lifecycle.mediapm_metadata_cache_ttl_seconds`.
+/// Serde default function for `runtime.mediapm.metadata_cache_ttl_seconds`.
 #[must_use]
 pub const fn default_mediapm_metadata_cache_ttl_seconds() -> u64 {
     DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS
@@ -181,13 +162,6 @@ pub fn default_instance_ttl_seconds() -> u64 {
 #[must_use]
 pub fn default_config_payload_staging() -> mediapm_conductor::ConfigPayloadStaging {
     mediapm_conductor::ConfigPayloadStaging::Inherit
-}
-
-/// Serde `skip_serializing_if` predicate: true when a tool takes the
-/// library-wide staging default.
-#[must_use]
-pub fn is_inherit_config_payload_staging(value: &mediapm_conductor::ConfigPayloadStaging) -> bool {
-    *value == mediapm_conductor::ConfigPayloadStaging::Inherit
 }
 
 /// Default version spec for managed tools — "latest".

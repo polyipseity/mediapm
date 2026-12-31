@@ -267,9 +267,13 @@ async fn a_zip_member_variant_whose_pack_changed_is_written_again() {
     let second_pack = cas.put(bytes::Bytes::from(pack_holding(second_member))).await.unwrap();
     document
         .media
+        .as_stated_mut()
+        .expect("the fixture declares the media map")
         .get_mut(ZIP_MEMBER_MEDIA_ID)
         .expect("the fixture declares the media entry the test re-points")
         .variant_hashes
+        .as_stated_mut()
+        .expect("the fixture seeds stated variant hashes")
         .insert(ZIP_MEMBER_VARIANT.to_string(), second_pack.to_string());
 
     let second = run_sync(&paths, &document, &mut state, &cas, None, None).await;
@@ -326,9 +330,13 @@ async fn a_zip_member_variant_is_skipped_when_only_the_rest_of_the_pack_changed(
     assert_ne!(first_pack, second_pack, "the fixture must stage a pack whose hash moves");
     document
         .media
+        .as_stated_mut()
+        .expect("the fixture declares the media map")
         .get_mut(ZIP_MEMBER_MEDIA_ID)
         .expect("the fixture declares the media entry the test re-points")
         .variant_hashes
+        .as_stated_mut()
+        .expect("the fixture seeds stated variant hashes")
         .insert(ZIP_MEMBER_VARIANT.to_string(), second_pack.to_string());
 
     let second = run_sync(&paths, &document, &mut state, &cas, None, None).await;

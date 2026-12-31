@@ -27,17 +27,19 @@ fn spec(name: &str, content_map_entries: &[(&str, &str)]) -> ToolSpec {
             success_codes: vec![0],
         },
         name: name.to_string(),
-        version: None,
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime {
-            content_map: content_map_entries
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
+        version: mediapm_utils::Value::Resolved::Default(None),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(
+                content_map_entries
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            ),
             ..ToolRuntime::default()
-        },
+        }),
     }
 }
 
@@ -46,7 +48,10 @@ fn doc_with_tools(entries: Vec<(&str, ToolSpec)>) -> NickelDocument {
     for (key, spec) in entries {
         tools.insert(key.to_string(), spec);
     }
-    NickelDocument { tools, ..NickelDocument::default() }
+    NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..NickelDocument::default()
+    }
 }
 
 fn record(tool_id: &str, content_map_hash: &str, deployed_at_nanos: u64) -> ToolRegistryEntry {
@@ -109,9 +114,9 @@ fn stamp_preset_policy_does_not_rekey_a_legacy_tool_when_inputs_unchanged() {
         64,
         &crate::config::ToolRequirement::default(),
     );
-    assert!(doc.tools.contains_key("ffmpeg@oldhash"));
+    assert!(doc.tools.value().contains_key("ffmpeg@oldhash"));
     // The entry is still present and was stamped (pure/max_retries come from preset).
-    let entry = &doc.tools["ffmpeg@oldhash"];
+    let entry = &doc.tools.value()["ffmpeg@oldhash"];
     assert_eq!(entry.name, "ffmpeg");
 }
 
@@ -133,10 +138,10 @@ fn stamp_preset_policy_stamps_prefixed_key() {
         64,
         &crate::config::ToolRequirement::default(),
     );
-    let entry = &doc.tools[&key];
+    let entry = &doc.tools.value()[&key];
     // Key/name unchanged - policy stamped in place, not rekeyed.
     assert_eq!(entry.name, key);
-    assert!(doc.tools.contains_key(&key));
+    assert!(doc.tools.value().contains_key(&key));
     // The ffmpeg preset stamps runtime policy; the prefixed key must be the
     // one that receives it (regression: bare-id split missed mediapm.tools.*).
     let limits = crate::conductor_bridge::tool_runtime::resolve_ffmpeg_slot_limits(16, 64);
@@ -147,9 +152,9 @@ fn stamp_preset_policy_stamps_prefixed_key() {
         limits,
     )
     .runtime();
-    assert_eq!(entry.runtime.pure, expected.pure);
-    assert_eq!(entry.runtime.max_retries, expected.max_retries);
-    assert_eq!(entry.runtime.max_concurrent_calls, expected.max_concurrent_calls);
+    assert_eq!(entry.runtime.value().pure, expected.pure);
+    assert_eq!(entry.runtime.value().max_retries, expected.max_retries);
+    assert_eq!(entry.runtime.value().max_concurrent_calls, expected.max_concurrent_calls);
 }
 
 #[test]
@@ -176,13 +181,17 @@ fn generated_doc_files_every_mediapm_tool_under_the_reserved_namespace() {
     for logical in ["ffmpeg", "media-tagger"] {
         let (key, tool_spec) = doc
             .tools
+            .value()
             .iter()
             .find(|(k, _)| managed_tool_logical_id(k) == logical)
             .expect("managed tool entry");
         assert!(key.starts_with("mediapm.tools."), "namespaced: {key}");
         assert!(key.contains('@'), "carries payload hash: {key}");
         assert_eq!(&tool_spec.name, key);
-        assert!(!tool_spec.runtime.content_map.is_empty(), "{logical} must stage a payload");
+        assert!(
+            !tool_spec.runtime.value().content_map.value().is_empty(),
+            "{logical} must stage a payload"
+        );
     }
 }
 

@@ -17,8 +17,8 @@ fn collect_same_step_dep_ids_empty_deps() {
 fn collect_same_step_dep_ids_yt_dlp_ffmpeg() {
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let ids = collect_same_step_dep_ids("yt-dlp", &req, known_dependency_type);
@@ -29,8 +29,8 @@ fn collect_same_step_dep_ids_yt_dlp_ffmpeg() {
 fn collect_same_step_dep_ids_rsgain_ffmpeg() {
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     // rsgain has CrossStep dep on ffmpeg → NOT in same-step list
@@ -52,8 +52,8 @@ fn collect_same_step_dep_ids_combined_roles() {
     // (replaces the removed `DependencyType::Both` semantics).
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let ids = collect_same_step_dep_ids("tool", &req, both_roles_dep_type);
@@ -75,8 +75,8 @@ fn inline_same_step_deps_yt_dlp_ffmpeg_deno() {
         ("deno".to_string(), ConfigVersionSpec::Latest),
     ]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let mut maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -107,8 +107,8 @@ fn inline_same_step_deps_cross_step_excluded() {
     // rsgain's ffmpeg dep is CrossStep → never inlined.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let mut maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -125,8 +125,8 @@ fn inline_same_step_deps_dep_absent_skipped() {
     // Dep listed but not provisioned this pass (skipped/failed) → nothing.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let maps = BTreeMap::new();
@@ -142,8 +142,8 @@ fn inline_same_step_deps_no_recursion() {
     // `deps/ffmpeg/deps/x/...`.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let mut maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -172,8 +172,8 @@ fn inline_same_step_deps_own_keys_untouched() {
     // keys live in the payload content map, never in the inlined set.
     let deps = BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Latest)]);
     let req = ToolRequirement {
-        version_spec: ConfigVersionSpec::Latest,
-        dependencies: deps,
+        version_spec: mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+        dependencies: mediapm_utils::Value::Raw::Stated(deps),
         ..Default::default()
     };
     let mut maps: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();

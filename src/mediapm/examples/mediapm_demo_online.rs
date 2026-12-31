@@ -176,7 +176,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "cli")]
@@ -435,8 +435,6 @@ fn stub_chain_refusal(route: ToolRoute, debug_build: bool) -> Option<&'static st
     (!debug_build && !route.is_online()).then_some(OFFLINE_ROUTE_NEEDS_DEBUG_BUILD)
 }
 
-static DEMO_FFPROBE_COMMAND: OnceLock<String> = OnceLock::new();
-
 /// Tally of the second, idempotency-proving sync a full demo run performs.
 ///
 /// Recorded in [`DemoManifest::second_run`] so the artifact itself shows the
@@ -597,114 +595,24 @@ fn unix_timestamp_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
 }
 
-/// Per-phase and overall deadlines for one demo run.
+/// Per-phase deadlines for one independent sync invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DemoTimeouts {
     tool_sync: Duration,
     workflow: Duration,
     materialize: Duration,
-    overall: Duration,
 }
 
-/// Resolves demo deadlines from an optional overall-cap override.
+/// Resolves per-sync phase budgets from an optional per-sync cap override.
 ///
-/// `--timeout-secs` overrides the overall cap. Each phase default is capped by
-/// that overall cap, and each sync is then capped again by what is left of one
-/// overall deadline (see [`timeouts_for_sync`]).
-fn demo_timeouts(overall_override_secs: Option<u64>) -> DemoTimeouts {
-    let overall = Duration::from_secs(overall_override_secs.unwrap_or(DEMO_OVERALL_TIMEOUT_SECS));
-    let tool_sync = Duration::from_secs(DEMO_TOOL_SYNC_TIMEOUT_SECS).min(overall);
-    let workflow = Duration::from_secs(DEMO_WORKFLOW_TIMEOUT_SECS).min(overall);
-    let materialize = Duration::from_secs(DEMO_MATERIALIZE_TIMEOUT_SECS).min(overall);
-    DemoTimeouts { tool_sync, workflow, materialize, overall }
-}
-
-/// Floor for one phase budget in a capped sync.
-///
-/// A phase given zero seconds is a budget that cannot run anything and that
-/// the demo prints as `0s`. [`timeouts_for_sync`] refuses a remainder too
-/// small to fund the floor for all three phases instead.
-const MIN_PHASE_BUDGET: Duration = Duration::from_secs(1);
-
-/// Smallest overall remainder the cap can split: one [`MIN_PHASE_BUDGET`] per
-/// phase (tool sync, workflow, materialize).
-const MIN_SYNC_REMAINDER: Duration = Duration::from_secs(3);
-
-/// Caps one sync's phase budgets at what is left of the overall deadline.
-///
-/// Every phase keeps at least [`MIN_PHASE_BUDGET`]. When the nominal total
-/// exceeds `remaining`, the floor is reserved first and the rest is split by
-/// each phase's share of the nominal total, so the three sum to `remaining`
-/// exactly. When the total already fits, the phases keep their nominal budgets
-/// and the sum is the nominal total. Scaling rather than giving each phase the
-/// whole remainder is what makes the overall cap a bound on the run:
-/// every phase starts its own clock, so with a shared remainder a phase could
-/// spend it again after an earlier phase finished early, and two syncs could
-/// reach twice the cap.
-fn cap_timeouts_to_remaining(timeouts: DemoTimeouts, remaining: Duration) -> DemoTimeouts {
-    let total = timeouts.tool_sync + timeouts.workflow + timeouts.materialize;
-    if total <= remaining {
-        return DemoTimeouts { overall: remaining, ..timeouts };
-    }
-    // Reserve the floor before scaling so no share can round down to zero.
-    // `timeouts_for_sync` guarantees `remaining >= MIN_SYNC_REMAINDER`; the
-    // saturating subtraction keeps a direct call with less remaining from
-    // underflowing (it then returns the three floors, which sum above it).
-    let distributable = remaining.saturating_sub(MIN_SYNC_REMAINDER);
-    let fraction = distributable.as_secs_f64() / total.as_secs_f64();
-    let mut left = distributable;
-    let mut take = |phase: Duration| {
-        // Round up so a sub-second share is not truncated to zero, and clamp to
-        // what earlier phases left so the sum can never pass `distributable`.
-        let share = Duration::from_secs_f64((phase.as_secs_f64() * fraction).ceil());
-        let capped = share.min(left);
-        left = left.saturating_sub(capped);
-        MIN_PHASE_BUDGET + capped
-    };
-    let tool_sync = take(timeouts.tool_sync);
-    let workflow = take(timeouts.workflow);
-    let materialize = take(timeouts.materialize);
-    DemoTimeouts { tool_sync, workflow, materialize, overall: remaining }
-}
-
-/// Rounds `duration` up to the next whole second.
-///
-/// The phase budgets are whole-second values, so a sub-second remainder would
-/// otherwise scale the nominal first sync down by a second. The overshoot is
-/// under one second.
-fn ceil_seconds(duration: Duration) -> Duration {
-    let whole = duration.as_secs();
-    if duration.subsec_nanos() == 0 {
-        Duration::from_secs(whole)
-    } else {
-        Duration::from_secs(whole + 1)
-    }
-}
-
-/// One sync's budgets, capped by what is left of the run's overall deadline.
-///
-/// The remainder is rounded up to whole seconds first ([`ceil_seconds`]), so
-/// the first sync, taken right after the deadline starts, still reports the
-/// nominal budgets. A remainder below [`MIN_SYNC_REMAINDER`] is refused rather
-/// than split into a zero phase budget: `next_sync` names the sync in the
-/// error, so an expired cap says which one could not start instead of failing
-/// later inside a phase.
-fn timeouts_for_sync(
-    timeouts: DemoTimeouts,
-    deadline: Instant,
-    next_sync: &str,
-) -> ExampleResult<DemoTimeouts> {
-    let remaining = ceil_seconds(deadline.saturating_duration_since(Instant::now()));
-    if remaining < MIN_SYNC_REMAINDER {
-        return Err(format!(
-            "online demo overall timeout of {}s left {remaining:?} before the {next_sync} sync, \
-             too little to give each phase its {}-second floor",
-            timeouts.overall.as_secs(),
-            MIN_PHASE_BUDGET.as_secs(),
-        )
-        .into());
-    }
-    Ok(cap_timeouts_to_remaining(timeouts, remaining))
+/// `--timeout-secs` overrides the cap for each sync invocation independently.
+/// Each phase default is capped by that per-sync cap.
+fn demo_timeouts(per_sync_override_secs: Option<u64>) -> DemoTimeouts {
+    let cap = Duration::from_secs(per_sync_override_secs.unwrap_or(DEMO_OVERALL_TIMEOUT_SECS));
+    let tool_sync = Duration::from_secs(DEMO_TOOL_SYNC_TIMEOUT_SECS).min(cap);
+    let workflow = Duration::from_secs(DEMO_WORKFLOW_TIMEOUT_SECS).min(cap);
+    let materialize = Duration::from_secs(DEMO_MATERIALIZE_TIMEOUT_SECS).min(cap);
+    DemoTimeouts { tool_sync, workflow, materialize }
 }
 
 fn conductor_budget_secs(phase_timeout: Duration) -> u64 {
@@ -1438,96 +1346,115 @@ fn configure_document_for_online_demo(
     } else {
         MediaPmDocument::default()
     };
-    document.tools = BTreeMap::from([
+    document.tools = mediapm_utils::value::Raw::Stated(BTreeMap::from([
         (
             "yt-dlp".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::from([
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                     ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
                     ("deno".to_string(), ConfigVersionSpec::Inherit),
-                ]),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                ])),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "deno".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::new(),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "ffmpeg".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::new(),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                max_input_slots: mediapm_utils::value::Raw::Stated(16),
+                max_output_slots: mediapm_utils::value::Raw::Stated(4),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "rsgain".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Inherit)]),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
+                    "ffmpeg".to_string(),
+                    ConfigVersionSpec::Inherit,
+                )])),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "sd".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::new(),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "media-tagger".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::from([
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                     ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
                     ("media-tag-edit".to_string(), ConfigVersionSpec::Inherit),
-                ]),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                ])),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "import".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::new(),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
         (
             "media-tag-edit".to_string(),
             ToolRequirement {
-                version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::new(),
-                recheck_seconds: mediapm::config::ToolRecheck::Always,
-                payload_staging: ConfigPayloadStaging::Inherit,
+                version_spec: mediapm_utils::value::Raw::Stated(ConfigVersionSpec::Latest),
+                dependencies: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+                recheck_seconds: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ToolRecheck::Always,
+                ),
+                payload_staging: mediapm_utils::value::Raw::Stated(ConfigPayloadStaging::Inherit),
                 ..ToolRequirement::default()
             },
         ),
-    ]);
+    ]));
 
     // The tagging step's backend. Offline the option names the mock's loopback
     // endpoint, which is the only way the tagger payload tool reaches a local
@@ -1571,8 +1498,8 @@ fn configure_document_for_online_demo(
     let steps = vec![
         MediaStep {
             tool: MediaStepTool::YtDlp,
-            input_variants: Vec::new(),
-            output_variants: BTreeMap::from([
+            input_variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 (
                     "video".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
@@ -1591,13 +1518,13 @@ fn configure_document_for_online_demo(
                     "subtitles_en".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Subtitles,
-                        capture_kind: Some(OutputCaptureKind::File),
+                        capture_kind: mediapm_utils::value::Raw::Stated(OutputCaptureKind::File),
                         // yt-dlp language download selection stays in step options
                         // (`options.sub_langs`). `langs` narrows this variant's subtitle
                         // capture to English, and `capture_kind: file` captures that
                         // selected subtitle as one file bound directly, with no synthesized
                         // ZIP member.
-                        langs: "en".to_string(),
+                        langs: mediapm_utils::value::Raw::Stated("en".to_string()),
                         ..Default::default()
                     }),
                 ),
@@ -1636,8 +1563,8 @@ fn configure_document_for_online_demo(
                         ..Default::default()
                     }),
                 ),
-            ]),
-            options: BTreeMap::from([
+            ])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 ("uri".to_string(), TransformInputValue::String(DEMO_SOURCE_URI.to_string())),
                 (
                     "format".to_string(),
@@ -1650,79 +1577,83 @@ fn configure_document_for_online_demo(
                     TransformInputValue::String(DEMO_SAFE_SUB_LANGS.to_string()),
                 ),
                 ("write_auto_subs".to_string(), TransformInputValue::String("true".to_string())),
-            ]),
+            ])),
         },
         MediaStep {
             tool: MediaStepTool::Ffmpeg,
-            input_variants: vec!["video".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(vec!["video".to_string()]),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 "video_untagged".to_string(),
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
-                    extension: "mkv".to_string(),
+                    extension: mediapm_utils::value::Raw::Stated("mkv".to_string()),
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
         },
         MediaStep {
             tool: MediaStepTool::Ffmpeg,
-            input_variants: vec!["video_untagged".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(vec!["video_untagged".to_string()]),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 DEMO_DEFAULT_SAVE_POLICY_VARIANT.to_string(),
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
-                    extension: "mp4".to_string(),
+                    extension: mediapm_utils::value::Raw::Stated("mp4".to_string()),
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
         },
         MediaStep {
             tool: MediaStepTool::MediaTagger,
-            input_variants: vec!["video_untagged".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(vec!["video_untagged".to_string()]),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 "video".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
                     ..Default::default()
                 }),
-            )]),
-            options: media_tagger_options,
+            )])),
+            options: mediapm_utils::value::Raw::Stated(media_tagger_options),
         },
         MediaStep {
             tool: MediaStepTool::Rsgain,
-            input_variants: vec!["video".to_string()],
-            output_variants: BTreeMap::from([(
+            input_variants: mediapm_utils::value::Raw::Stated(vec!["video".to_string()]),
+            output_variants: mediapm_utils::value::Raw::Stated(BTreeMap::from([(
                 "video".to_string(),
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "output_content".to_string(),
-                    extension: "mkv".to_string(),
+                    extension: mediapm_utils::value::Raw::Stated("mkv".to_string()),
                     ..Default::default()
                 }),
-            )]),
-            options: BTreeMap::new(),
+            )])),
+            options: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
         },
     ];
 
-    document.media = BTreeMap::from([(
+    document.media = mediapm_utils::value::Raw::Stated(BTreeMap::from([(
         DEMO_MEDIA_ID.to_string(),
         MediaSourceSpec {
-            description: DEMO_WORKFLOW_DESCRIPTION.to_string(),
-            title: DEMO_EXPECTED_TITLE.to_string(),
-            artist: String::new(),
+            description: mediapm_utils::value::Raw::Stated(DEMO_WORKFLOW_DESCRIPTION.to_string()),
+            title: mediapm_utils::value::Raw::Stated(DEMO_EXPECTED_TITLE.to_string()),
+            artist: mediapm_utils::value::Raw::Stated(String::new()),
             identifiers: mediapm::config::MediaIdentifiers {
-                musicbrainz_recording_id: mediapm::config::IdentifierIntent::Explicit(
-                    mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
-                        .expect("demo recording MBID is valid"),
+                musicbrainz_recording_id: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::IdentifierIntent::Explicit(
+                        mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
+                            .expect("demo recording MBID is valid"),
+                    ),
                 ),
-                musicbrainz_release_id: mediapm::config::ReleaseChoice::Explicit(
-                    mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RELEASE_MBID)
-                        .expect("demo release MBID is valid"),
+                musicbrainz_release_id: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::ReleaseChoice::Explicit(
+                        mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RELEASE_MBID)
+                            .expect("demo release MBID is valid"),
+                    ),
                 ),
                 ..mediapm::config::MediaIdentifiers::default()
             },
-            metadata: BTreeMap::from([
+            metadata: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 (
                     "title".to_string(),
                     MediaMetadataValue::Fallback(vec![
@@ -1785,37 +1716,41 @@ fn configure_document_for_online_demo(
                     "source".to_string(),
                     MediaMetadataValue::Literal(DEMO_METADATA_SOURCE_LITERAL.to_string()),
                 ),
-            ]),
-            variant_hashes: BTreeMap::new(),
-            steps,
+            ])),
+            variant_hashes: mediapm_utils::value::Raw::Stated(BTreeMap::new()),
+            steps: mediapm_utils::value::Raw::Stated(steps),
         },
-    )]);
+    )]));
     let mut media_root_children = vec![
         HierarchyNode {
-            path: HierarchyPath::from(DEMO_UNTAGGED_MEDIA_FILE_NAME),
-            kind: HierarchyNodeKind::Media,
-            id: None,
-            media_id: Some(DEMO_MEDIA_ID.to_string()),
-            variant: Some(final_demo_output_variant().to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
+                DEMO_UNTAGGED_MEDIA_FILE_NAME,
+            )),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::value::Raw::Missing,
+            media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+            variant: mediapm_utils::value::Raw::Stated(final_demo_output_variant().to_string()),
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(Vec::new()),
         },
         HierarchyNode {
-            path: HierarchyPath::from(DEMO_TAGGED_MEDIA_FILE_NAME),
-            kind: HierarchyNodeKind::Media,
-            id: Some(DEMO_TAGGED_HIERARCHY_ID.to_string()),
-            media_id: Some(DEMO_MEDIA_ID.to_string()),
-            variant: Some("video".to_string()),
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: Vec::new(),
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
+                DEMO_TAGGED_MEDIA_FILE_NAME,
+            )),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Media),
+            id: mediapm_utils::value::Raw::Stated(DEMO_TAGGED_HIERARCHY_ID.to_string()),
+            media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+            variant: mediapm_utils::value::Raw::Stated("video".to_string()),
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(Vec::new()),
         },
     ];
     let mut sidecar_folder_children = Vec::new();
@@ -1833,31 +1768,35 @@ fn configure_document_for_online_demo(
 
         if relative_path.ends_with('/') {
             target_children.push(HierarchyNode {
-                path: HierarchyPath::from(hierarchy_path.trim_end_matches('/')),
-                kind: HierarchyNodeKind::MediaFolder,
-                id: None,
-                media_id: Some(DEMO_MEDIA_ID.to_string()),
-                variant: None,
-                variants: vec![variant.to_string()],
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
+                    hierarchy_path.trim_end_matches('/'),
+                )),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+                id: mediapm_utils::value::Raw::Missing,
+                media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+                variant: mediapm_utils::value::Raw::Missing,
+                variants: mediapm_utils::value::Raw::Stated(vec![variant.to_string()]),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(Vec::new()),
             });
         } else {
             target_children.push(HierarchyNode {
-                path: HierarchyPath::from(hierarchy_path.as_str()),
-                kind: HierarchyNodeKind::Media,
-                id: None,
-                media_id: Some(DEMO_MEDIA_ID.to_string()),
-                variant: Some(variant.to_string()),
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
+                    hierarchy_path.as_str(),
+                )),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Media),
+                id: mediapm_utils::value::Raw::Missing,
+                media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+                variant: mediapm_utils::value::Raw::Stated(variant.to_string()),
+                variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(Vec::new()),
             });
         }
     }
@@ -1866,17 +1805,17 @@ fn configure_document_for_online_demo(
         media_root_children.insert(
             0,
             HierarchyNode {
-                path: HierarchyPath::from("sidecars"),
-                kind: HierarchyNodeKind::Folder,
-                id: None,
-                media_id: None,
-                variant: None,
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: sidecar_folder_children,
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from("sidecars")),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+                id: mediapm_utils::value::Raw::Missing,
+                media_id: mediapm_utils::value::Raw::Missing,
+                variant: mediapm_utils::value::Raw::Missing,
+                variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(sidecar_folder_children),
             },
         );
     }
@@ -1887,59 +1826,59 @@ fn configure_document_for_online_demo(
     // This ordering keeps the writable parent available long enough to create
     // the nested `sidecars/` folder before the direct root projections are finalized.
     media_root_children.push(HierarchyNode {
-        path: HierarchyPath::default(),
-        kind: HierarchyNodeKind::MediaFolder,
-        id: None,
-        media_id: Some(DEMO_MEDIA_ID.to_string()),
-        variant: None,
-        variants: vec!["thumbnails".to_string()],
-        rename_files: vec![HierarchyFolderRenameRule {
+        path: mediapm_utils::value::Raw::Stated(HierarchyPath::default()),
+        kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+        id: mediapm_utils::value::Raw::Missing,
+        media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+        variant: mediapm_utils::value::Raw::Missing,
+        variants: mediapm_utils::value::Raw::Stated(vec!["thumbnails".to_string()]),
+        rename_files: mediapm_utils::value::Raw::Stated(vec![HierarchyFolderRenameRule {
             pattern: "^.*\\.([^.]+)$".to_string(),
             replacement:
                 "${media.metadata.artist} - ${media.metadata.title} [${media.id}].thumbnail.$1"
                     .to_string(),
-        }],
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+        }]),
+        format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::value::Raw::Stated(Vec::new()),
     });
 
     media_root_children.push(HierarchyNode {
-        path: HierarchyPath::default(),
-        kind: HierarchyNodeKind::MediaFolder,
-        id: None,
-        media_id: Some(DEMO_MEDIA_ID.to_string()),
-        variant: None,
-        variants: vec!["links".to_string()],
-        rename_files: vec![HierarchyFolderRenameRule {
+        path: mediapm_utils::value::Raw::Stated(HierarchyPath::default()),
+        kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+        id: mediapm_utils::value::Raw::Missing,
+        media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+        variant: mediapm_utils::value::Raw::Missing,
+        variants: mediapm_utils::value::Raw::Stated(vec!["links".to_string()]),
+        rename_files: mediapm_utils::value::Raw::Stated(vec![HierarchyFolderRenameRule {
             pattern: "^.*\\.([^.]+)$".to_string(),
             replacement: "${media.metadata.artist} - ${media.metadata.title} [${media.id}].link.$1"
                 .to_string(),
-        }],
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+        }]),
+        format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::value::Raw::Stated(Vec::new()),
     });
 
     // Now instantiate the extra thumbnails folder projection with folder-level
     // rename (same as the yt-dlp preset's `folder.$1` naming).
     media_root_children.push(HierarchyNode {
-        path: HierarchyPath::default(),
-        kind: HierarchyNodeKind::MediaFolder,
-        id: Some(format!("{DEMO_MEDIA_ID}.thumbnails.folder")),
-        media_id: Some(DEMO_MEDIA_ID.to_string()),
-        variant: None,
-        variants: vec!["thumbnails".to_string()],
-        rename_files: vec![HierarchyFolderRenameRule {
+        path: mediapm_utils::value::Raw::Stated(HierarchyPath::default()),
+        kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::MediaFolder),
+        id: mediapm_utils::value::Raw::Stated(format!("{DEMO_MEDIA_ID}.thumbnails.folder")),
+        media_id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_ID.to_string()),
+        variant: mediapm_utils::value::Raw::Missing,
+        variants: mediapm_utils::value::Raw::Stated(vec!["thumbnails".to_string()]),
+        rename_files: mediapm_utils::value::Raw::Stated(vec![HierarchyFolderRenameRule {
             pattern: r"^.*\.([^.]*)$".to_string(),
             replacement: "folder.$1".to_string(),
-        }],
-        format: PlaylistFormat::M3u8,
-        ids: Vec::new(),
-        sanitize_names: SanitizeNamesConfig::Default,
-        children: Vec::new(),
+        }]),
+        format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+        ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+        sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+        children: mediapm_utils::value::Raw::Stated(Vec::new()),
     });
 
     // NOTE: The yt-dlp preset's extra root thumbnail projection uses `folder.$1` naming
@@ -1947,53 +1886,55 @@ fn configure_document_for_online_demo(
     // above, alongside the preset-style thumbnail/link filenames inside explicit root folders
     // (`thumbnails/` and `links/`) using separate `media_folder(path="")` projections.
 
-    document.hierarchy = vec![
+    document.hierarchy = mediapm_utils::value::Raw::Stated(vec![
         HierarchyNode {
-            path: HierarchyPath::from(DEMO_LIBRARY_ROOT),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                path: HierarchyPath::from(DEMO_HIERARCHY_MEDIA_ROOT_TEMPLATE),
-                kind: HierarchyNodeKind::Folder,
-                id: Some(DEMO_MEDIA_FOLDER_HIERARCHY_ID.to_string()),
-                media_id: None,
-                variant: None,
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: Vec::new(),
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: media_root_children,
-            }],
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(DEMO_LIBRARY_ROOT)),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::value::Raw::Missing,
+            media_id: mediapm_utils::value::Raw::Missing,
+            variant: mediapm_utils::value::Raw::Missing,
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from(
+                    DEMO_HIERARCHY_MEDIA_ROOT_TEMPLATE,
+                )),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+                id: mediapm_utils::value::Raw::Stated(DEMO_MEDIA_FOLDER_HIERARCHY_ID.to_string()),
+                media_id: mediapm_utils::value::Raw::Missing,
+                variant: mediapm_utils::value::Raw::Missing,
+                variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(media_root_children),
+            }]),
         },
         HierarchyNode {
-            path: HierarchyPath::from("playlists"),
-            kind: HierarchyNodeKind::Folder,
-            id: None,
-            media_id: None,
-            variant: None,
-            variants: Vec::new(),
-            rename_files: Vec::new(),
-            format: PlaylistFormat::M3u8,
-            ids: Vec::new(),
-            sanitize_names: SanitizeNamesConfig::Default,
-            children: vec![HierarchyNode {
-                path: HierarchyPath::from("rickroll.m3u8"),
-                kind: HierarchyNodeKind::Playlist,
-                id: None,
-                media_id: None,
-                variant: None,
-                variants: Vec::new(),
-                rename_files: Vec::new(),
-                format: PlaylistFormat::M3u8,
-                ids: vec![
+            path: mediapm_utils::value::Raw::Stated(HierarchyPath::from("playlists")),
+            kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Folder),
+            id: mediapm_utils::value::Raw::Missing,
+            media_id: mediapm_utils::value::Raw::Missing,
+            variant: mediapm_utils::value::Raw::Missing,
+            variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+            rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+            format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+            ids: mediapm_utils::value::Raw::Stated(Vec::new()),
+            sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+            children: mediapm_utils::value::Raw::Stated(vec![HierarchyNode {
+                path: mediapm_utils::value::Raw::Stated(HierarchyPath::from("rickroll.m3u8")),
+                kind: mediapm_utils::value::Raw::Stated(HierarchyNodeKind::Playlist),
+                id: mediapm_utils::value::Raw::Missing,
+                media_id: mediapm_utils::value::Raw::Missing,
+                variant: mediapm_utils::value::Raw::Missing,
+                variants: mediapm_utils::value::Raw::Stated(Vec::new()),
+                rename_files: mediapm_utils::value::Raw::Stated(Vec::new()),
+                format: mediapm_utils::value::Raw::Stated(PlaylistFormat::M3u8),
+                ids: mediapm_utils::value::Raw::Stated(vec![
                     PlaylistItemRef::Object {
                         id: DEMO_TAGGED_HIERARCHY_ID.to_string(),
                         path: Some(PlaylistOutputMode::Relative),
@@ -2002,12 +1943,12 @@ fn configure_document_for_online_demo(
                         id: DEMO_TAGGED_HIERARCHY_ID.to_string(),
                         path: Some(PlaylistOutputMode::Absolute),
                     },
-                ],
-                sanitize_names: SanitizeNamesConfig::Default,
-                children: Vec::new(),
-            }],
+                ]),
+                sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
+                children: mediapm_utils::value::Raw::Stated(Vec::new()),
+            }]),
         },
-    ];
+    ]);
 
     // Expose all runtime-storage fields with explicit default values so the
     // written mediapm.ncl documents every runtime knob by default.
@@ -2019,18 +1960,19 @@ fn configure_document_for_online_demo(
     // an unset host value is omitted by the resolver.
     let stub_env_names = mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
 
-    document.runtime = runtime_boundary(RuntimeBoundaryDeviations {
-        // Materialized hierarchy root directory.
-        // Default: workspace root containing `mediapm.ncl`.
-        hierarchy_root_dir: Some("media".to_string()),
-        // Machine-managed mediapm state path relative to workspace root.
-        // Default: `.mediapm/state.json` (JSON always-write).
-        mediapm_state_config: Some(".mediapm/state.json".to_string()),
-        // Write every platform so the document can be synced from any host; the
-        // stub env names are present on all platforms for offline runs.
-        platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
-        ..RuntimeBoundaryDeviations::default()
-    });
+    document.runtime =
+        mediapm_utils::value::Raw::Stated(runtime_boundary(RuntimeBoundaryDeviations {
+            // Materialized hierarchy root directory.
+            // Default: workspace root containing `mediapm.ncl`.
+            hierarchy_root_dir: Some("media".to_string()),
+            // Machine-managed mediapm state path relative to workspace root.
+            // Default: `.mediapm/state.json` (JSON always-write).
+            mediapm_state_config: Some(".mediapm/state.json".to_string()),
+            // Write every platform so the document can be synced from any host; the
+            // stub env names are present on all platforms for offline runs.
+            platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
+            ..RuntimeBoundaryDeviations::default()
+        }));
 
     save_mediapm_document(&mediapm_ncl, &document)?;
     Ok(vec![
@@ -2068,7 +2010,7 @@ fn resolve_tool_binaries(
         let command = match &spec.kind {
             ToolKindSpec::Executable { command, .. } => command,
             ToolKindSpec::Builtin { builtin_id } => {
-                if !spec.runtime.content_map.is_empty() {
+                if !spec.runtime.value().content_map.value().is_empty() {
                     return Err(format!(
                         "builtin tool '{resolved_tool_id}' ('{builtin_id}') carries a content_map \
                          payload, which no builtin dispatches"
@@ -2088,7 +2030,7 @@ fn resolve_tool_binaries(
             );
         }
 
-        if spec.runtime.content_map.is_empty() {
+        if spec.runtime.value().content_map.value().is_empty() {
             return Err(format!(
                 "tool '{resolved_tool_id}' is missing content_map payload entries"
             )
@@ -2099,11 +2041,6 @@ fn resolve_tool_binaries(
     }
 
     Ok(binaries)
-}
-
-#[must_use]
-fn demo_ffprobe_command() -> &'static str {
-    DEMO_FFPROBE_COMMAND.get().map_or("ffprobe", String::as_str)
 }
 
 #[must_use]
@@ -2129,20 +2066,20 @@ fn derive_ffprobe_path_from_ffmpeg_command(ffmpeg_command: &str) -> Option<PathB
     None
 }
 
-fn configure_demo_ffprobe_command(
+/// Derives the ffprobe command for the generated machine document.
+///
+/// Falls back to bare `ffprobe` when the managed ffmpeg payload has no sibling
+/// ffprobe binary (the offline stub chain resolves ffprobe through `PATH`).
+fn demo_ffprobe_command(
     machine: &NickelDocument,
     tool_binaries: &BTreeMap<String, String>,
-) -> ExampleResult<()> {
+) -> ExampleResult<String> {
     let ffmpeg_tool_id = resolve_managed_tool_id(machine, "ffmpeg")?;
-
-    let ffprobe_command = tool_binaries
+    Ok(tool_binaries
         .get(&ffmpeg_tool_id)
         .and_then(|command| derive_ffprobe_path_from_ffmpeg_command(command))
         .and_then(|candidate| candidate.is_file().then_some(candidate))
-        .map_or_else(|| "ffprobe".to_string(), |candidate| candidate.display().to_string());
-
-    let _ = DEMO_FFPROBE_COMMAND.set(ffprobe_command);
-    Ok(())
+        .map_or_else(|| "ffprobe".to_string(), |candidate| candidate.display().to_string()))
 }
 
 fn assert_yt_dlp_concurrency_policy(
@@ -2150,7 +2087,11 @@ fn assert_yt_dlp_concurrency_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id).map_or(-1, |t| {
-        t.runtime.max_concurrent_calls.value().map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
+        t.runtime
+            .value()
+            .max_concurrent_calls
+            .value()
+            .map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX))
     });
 
     if observed == 1 {
@@ -2179,7 +2120,7 @@ fn assert_yt_dlp_retry_policy(
     yt_dlp_tool_id: &str,
 ) -> ExampleResult<i32> {
     let observed = find_managed_tool_spec(machine, yt_dlp_tool_id)
-        .map_or(-1, |t| *t.runtime.max_retries.value() as i32);
+        .map_or(-1, |t| *t.runtime.value().max_retries.value() as i32);
 
     if observed != 0 {
         return Err(format!(
@@ -2189,22 +2130,26 @@ fn assert_yt_dlp_retry_policy(
     }
 
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
-    let workflow = machine
-        .workflows
-        .iter()
-        .find(|workflow| workflow.name == workflow_id)
-        .ok_or_else(|| format!("machine config is missing managed workflow '{workflow_id}'"))?;
+    let workflow =
+        machine
+            .workflows
+            .value()
+            .iter()
+            .find(|workflow| workflow.name == workflow_id)
+            .ok_or_else(|| format!("machine config is missing managed workflow '{workflow_id}'"))?;
     let yt_dlp_steps = workflow
         .steps
+        .value()
         .iter()
         .filter(|step| step.tool.eq_ignore_ascii_case(yt_dlp_tool_id))
         .collect::<Vec<_>>();
-    let download_step_has_override = yt_dlp_steps
-        .iter()
-        .any(|step| step.runtime.as_ref().and_then(|runtime| runtime.max_retries) == Some(1));
+    let download_step_has_override = yt_dlp_steps.iter().any(|step| {
+        step.runtime.value().as_ref().and_then(|runtime| *runtime.max_retries.value()) == Some(1)
+    });
     let other_steps_inherit = yt_dlp_steps.iter().all(|step| {
-        step.runtime.as_ref().and_then(|runtime| runtime.max_retries).is_none()
-            || step.runtime.as_ref().and_then(|runtime| runtime.max_retries) == Some(1)
+        step.runtime.value().as_ref().and_then(|runtime| *runtime.max_retries.value()).is_none()
+            || step.runtime.value().as_ref().and_then(|runtime| *runtime.max_retries.value())
+                == Some(1)
     });
     if yt_dlp_steps.is_empty() || !download_step_has_override || !other_steps_inherit {
         return Err(format!(
@@ -2267,7 +2212,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     /// output path can.
     fn step_writes_extension(step: &mediapm_conductor::WorkflowStepSpec, extension: &str) -> bool {
         matches!(
-            step.inputs.get("output_path_0"),
+            step.inputs.value().get("output_path_0"),
             Some(mediapm_conductor::InputBinding::String(path))
                 if path.rsplit('.').next() == Some(extension)
         )
@@ -2276,6 +2221,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
     let workflow = machine
         .workflows
+        .value()
         .iter()
         .find(|w| w.name == workflow_id)
         .ok_or_else(|| format!("machine config is missing managed workflow '{workflow_id}'"))?;
@@ -2288,17 +2234,18 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
         .into());
     }
 
-    if workflow.description.as_deref() != Some(DEMO_WORKFLOW_DESCRIPTION) {
+    if workflow.description.value().as_deref() != Some(DEMO_WORKFLOW_DESCRIPTION) {
         return Err(format!(
             "managed workflow '{workflow_id}' must mirror description='{}' but observed '{}'",
             DEMO_WORKFLOW_DESCRIPTION,
-            workflow.description.as_deref().unwrap_or("<none>")
+            workflow.description.value().as_deref().unwrap_or("<none>")
         )
         .into());
     }
 
     let media_tool_ids = workflow
         .steps
+        .value()
         .iter()
         .enumerate()
         .map(|(index, step)| {
@@ -2341,7 +2288,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     for (required_tool, required_extension) in required_order {
         let found_index = find_next_stage_index(
             &workflow_id,
-            &workflow.steps,
+            workflow.steps.value().as_slice(),
             &media_tool_ids,
             required_tool,
             required_extension,
@@ -2361,7 +2308,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
         "full hierarchy-root template should stay aligned with nested-root constants"
     );
 
-    Ok((workflow_id, workflow.steps.len()))
+    Ok((workflow_id, workflow.steps.value().len()))
 }
 
 /// Asserts the generated conductor document carries the offline tagger pins and the
@@ -2387,7 +2334,7 @@ fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> Exam
         .find(|step| media_tool_id_from_conductor_tool_id(&step.tool) == Some("media-tagger"))
         .ok_or_else(|| format!("generated workflow '{workflow_id}' has no media-tagger step"))?;
     for (name, expected) in [("write_images", "none"), ("save_images_to_tags", "false")] {
-        match step.inputs.get(name) {
+        match step.inputs.value().get(name) {
             Some(mediapm_conductor::InputBinding::String(value)) if value == expected => {}
             other => {
                 return Err(format!(
@@ -2415,7 +2362,7 @@ fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> Exam
         ("musicbrainz_release_id", DEMO_MEDIA_TAGGER_RELEASE_MBID),
     ];
     for (name, expected) in expected_identifiers {
-        match step.inputs.get(name) {
+        match step.inputs.value().get(name) {
             Some(mediapm_conductor::InputBinding::String(value)) if value == expected => {}
             other => {
                 return Err(format!(
@@ -2427,7 +2374,7 @@ fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> Exam
     }
     for key in identifier_keys {
         if !matches!(key, "musicbrainz_recording_id" | "musicbrainz_release_id") {
-            if let Some(value) = step.inputs.get(key) {
+            if let Some(value) = step.inputs.value().get(key) {
                 return Err(format!(
                     "generated media-tagger input '{key}' must remain absent (default) but observed {value:?}"
                 )
@@ -2437,7 +2384,7 @@ fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> Exam
     }
     let mut seen_identifier_values = BTreeMap::<String, usize>::new();
     for key in identifier_keys {
-        if let Some(mediapm_conductor::InputBinding::String(value)) = step.inputs.get(key) {
+        if let Some(mediapm_conductor::InputBinding::String(value)) = step.inputs.value().get(key) {
             *seen_identifier_values.entry(value.clone()).or_insert(0) += 1;
         }
     }
@@ -2920,8 +2867,8 @@ fn ffprobe_payload_has_mkv_video_and_audio(payload: &serde_json::Value) -> bool 
 fn assert_mkv_video_audio_with_ffprobe(
     path: &Path,
     env_pairs: &[(String, String)],
+    ffprobe_command: &str,
 ) -> ExampleResult<()> {
-    let ffprobe_command = demo_ffprobe_command();
     let mut cmd = Command::new(ffprobe_command);
     mediapm_utils::child_env::apply_std(&mut cmd, env_pairs);
     let output = cmd
@@ -2973,10 +2920,15 @@ fn assert_mkv_video_audio_with_ffprobe(
 /// of the materialized file. The offline arm deliberately does not ask the chain's
 /// `ffprobe`: that answer is a pinned document, so a probe of it would confirm
 /// itself rather than the file.
-fn assert_media_facts(route: ToolRoute, path: &Path, context: &str) -> ExampleResult<()> {
+fn assert_media_facts(
+    route: ToolRoute,
+    path: &Path,
+    context: &str,
+    ffprobe_command: &str,
+) -> ExampleResult<()> {
     if route.is_online() {
         let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-        return assert_mkv_video_audio_with_ffprobe(path, &env_pairs);
+        return assert_mkv_video_audio_with_ffprobe(path, &env_pairs, ffprobe_command);
     }
     assert_fixture_media_facts(path, context)
 }
@@ -3304,8 +3256,8 @@ fn ffprobe_json_payload(
     path: &Path,
     show_entries: &str,
     env_pairs: &[(String, String)],
+    ffprobe_command: &str,
 ) -> ExampleResult<serde_json::Value> {
-    let ffprobe_command = demo_ffprobe_command();
     let mut cmd = Command::new(ffprobe_command);
     mediapm_utils::child_env::apply_std(&mut cmd, env_pairs);
     let output = cmd
@@ -3694,12 +3646,13 @@ fn assert_tagged_media_payload(
     Ok(())
 }
 
-fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
+fn assert_tagged_media_metadata(path: &Path, ffprobe_command: &str) -> ExampleResult<()> {
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     let payload = ffprobe_json_payload(
         path,
         "format=format_name,duration,nb_streams:stream=codec_type,codec_name,width,height,pix_fmt,field_order,r_frame_rate,display_aspect_ratio,sample_aspect_ratio,color_space,color_transfer,color_primaries,sample_rate,channel_layout,channels",
         &env_pairs,
+        ffprobe_command,
     )?;
     let tag_payload = read_tag_payload_from_media(path)?;
     assert_tagged_media_payload(&payload, &tag_payload)
@@ -3709,12 +3662,17 @@ fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
 ///
 /// `provider_title` is the live yt-dlp title read from `sidecars/info.json`, passed through to
 /// [`assert_untagged_format_tags`] so the tag check follows upstream's text.
-fn assert_untagged_media_metadata(path: &Path, provider_title: &str) -> ExampleResult<()> {
+fn assert_untagged_media_metadata(
+    path: &Path,
+    provider_title: &str,
+    ffprobe_command: &str,
+) -> ExampleResult<()> {
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     let payload = ffprobe_json_payload(
         path,
         "format=format_name,duration,nb_streams:stream=codec_type,codec_name,width,height,pix_fmt,field_order,r_frame_rate,display_aspect_ratio,sample_aspect_ratio,color_space,color_transfer,color_primaries,sample_rate,channel_layout,channels",
         &env_pairs,
+        ffprobe_command,
     )?;
     let format_name = payload
         .get("format")
@@ -4056,6 +4014,7 @@ struct ResolvedDemoOutput {
 fn resolve_demo_output_paths(
     route: ToolRoute,
     hierarchy_root: &Path,
+    ffprobe_command: &str,
 ) -> ExampleResult<ResolvedDemoOutput> {
     let interpolated_root = resolve_interpolated_demo_root(hierarchy_root)?;
     if !interpolated_root.exists() {
@@ -4116,9 +4075,13 @@ fn resolve_demo_output_paths(
         "[video] untagged",
     )?;
     assert_video_file_integrity(&video_path, "[video] untagged")?;
-    assert_media_facts(route, &video_path, "[video] untagged")?;
+    assert_media_facts(route, &video_path, "[video] untagged", ffprobe_command)?;
     if route.is_online() {
-        assert_untagged_media_metadata(&video_path, &resolved_metadata.provider_title)?;
+        assert_untagged_media_metadata(
+            &video_path,
+            &resolved_metadata.provider_title,
+            ffprobe_command,
+        )?;
     }
 
     let tagged_video_path = interpolated_root.join(&resolved_tagged_file_name);
@@ -4135,9 +4098,9 @@ fn resolve_demo_output_paths(
         "[video] tagged",
     )?;
     assert_video_file_integrity(&tagged_video_path, "[video] tagged")?;
-    assert_media_facts(route, &tagged_video_path, "[video] tagged")?;
+    assert_media_facts(route, &tagged_video_path, "[video] tagged", ffprobe_command)?;
     if route.is_online() {
-        assert_tagged_media_metadata(&tagged_video_path)?;
+        assert_tagged_media_metadata(&tagged_video_path, ffprobe_command)?;
     }
 
     let _sidecar_paths = assert_sidecar_files_present(&interpolated_root, &resolved_metadata)?;
@@ -4428,6 +4391,65 @@ where
     }
 }
 
+/// The result of one independent sync invocation.
+struct DemoSyncRun {
+    /// The sync summary reported by the library.
+    summary: mediapm::SyncSummary,
+}
+
+/// Runs one independent sync invocation on `workspace_root`.
+///
+/// Each call opens a fresh service, runs sync through the public library API,
+/// then shuts the service down and drops it before returning. No in-memory
+/// service, conductor, or CAS handle escapes this function.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the independent sync helper takes explicit per-invocation controls so no carrier crosses runs"
+)]
+async fn run_demo_sync(
+    _route: ToolRoute,
+    _roots: &ExampleRoots,
+    workspace_root: &Path,
+    runtime_storage: MediaRuntimeStorage,
+    timeouts: DemoTimeouts,
+    caller_owns_executable_timeout: bool,
+    caller_owns_rpc_timeout: bool,
+    no_progress: bool,
+    sync_label: &str,
+) -> ExampleResult<DemoSyncRun> {
+    let mut service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(workspace_root, runtime_storage)
+            .await
+            .map_err(|error| format!("opening filesystem sync service: {error}"))?;
+
+    let sync_result = async {
+        {
+            let _env_lock = example_isolation::lock_process_env();
+            apply_demo_conductor_budgets(
+                timeouts.workflow,
+                caller_owns_executable_timeout,
+                caller_owns_rpc_timeout,
+            );
+        }
+
+        print_lines(&[format_rule(sync_label)]);
+        mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
+        let summary = service
+            .sync_library_with_options(demo_sync_options(timeouts, no_progress))
+            .await
+            .map_err(|error| demo_sync_error("online demo sync failed", error))?;
+        Ok::<DemoSyncRun, Box<dyn Error>>(DemoSyncRun { summary })
+    }
+    .await;
+
+    let shutdown = service.shutdown().await;
+    drop(service);
+    reconcile_result_with_shutdown(
+        sync_result,
+        shutdown.map_err(|error| -> Box<dyn Error> { Box::new(error) }),
+    )
+}
+
 /// Runs the online demo end to end and returns the paths it wrote.
 ///
 /// `route` decides which upstream the run reaches and which post-sync assertions
@@ -4437,12 +4459,12 @@ where
 /// check made before the document is written or the service is constructed.
 /// `auth_file_flag` is the parsed `--auth-file`: only the online route resolves
 /// it (flag, env, or repo-local default), preflights that path, and installs it
-/// as the service's `paths.auth_file`, so preflight and the tagger gates consult
+/// as the service's auth-file override, so preflight and the tagger gates consult
 /// one store even though the workspace root is disposable.
 ///
-/// Shuts the conductor the service owns down before returning:
-/// `Conductor::shutdown` awaits the background pass that would otherwise write
-/// into the caller's removed directory.
+/// Each sync runs as an independent `mediapm sync` invocation: fresh service
+/// lifecycle, full per-sync options, shutdown and drop before the next run, and
+/// verification reads persisted outputs after both runs.
 #[expect(
     clippy::too_many_lines,
     reason = "this example keeps end-to-end demo orchestration and artifact assertions in one function for traceability"
@@ -4474,20 +4496,13 @@ async fn run_online_demo(
          one decision rather than two that could disagree"
     );
 
-    // Every early error leaves the demo body as this one result. The service
-    // stays outside the body so shutdown runs once whether the result is Ok
-    // or Err, and no return path can drop it unquieted.
     let mut output_root = roots.workspace_root.clone();
     let mut fallback_output: Option<mediapm_utils::temp::ManagedTempDir> = None;
-    let early_reset = reset_output_root(roots, user_supplied_workspace);
-    let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = Box::pin(async {
-        // A reset failure exits through the shared `Err` arm below, which
-        // prints the closing block once; printing here too would frame the
-        // same exit twice.
-        let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
-            report_failure_output_root(&roots.workspace_root, &mut fallback_output);
-        })?;
+        let (reset_root, reset_fallback) = reset_output_root(roots, user_supplied_workspace)
+            .inspect_err(|_error| {
+                report_failure_output_root(&roots.workspace_root, &mut fallback_output);
+            })?;
         output_root = reset_root;
         fallback_output = reset_fallback;
         print_lines(&start_framing_lines(&output_root));
@@ -4497,124 +4512,129 @@ async fn run_online_demo(
             .with_writer(std::io::stderr)
             .try_init();
 
-        let root = output_root.clone();
-        let workspace_root = root.clone();
+        let workspace_root = output_root.clone();
         let auth_file = online_auth_file(route, skip_auth_preflight, auth_file_flag)?;
         let runtime_storage = demo_runtime_storage(roots, auth_file.as_deref());
 
         let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
-        let logical_tool_ids =
+        let _logical_tool_ids =
             configure_document_for_online_demo(&workspace_root, tagger_endpoint.as_deref())?;
 
-        let created = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+        let first = run_demo_sync(
+            route,
+            roots,
             &workspace_root,
-            runtime_storage,
+            runtime_storage.clone(),
+            timeouts,
+            caller_owns_executable_timeout,
+            caller_owns_rpc_timeout,
+            false,
+            "first sync",
         )
-        .await
-        .map_err(|error| format!("opening filesystem sync service: {error}"))?;
-        service = Some(created);
-        let sync_service = service.as_mut().expect("the service was just installed");
+        .await?;
 
-        // One deadline for the whole run, both syncs included. It starts here,
-        // after the reset, auth, and service setup, so that setup time is not
-        // charged against the syncs: each sync is capped by what is left of
-        // it, and a second sync cannot start with a full budget after the
-        // first consumed the cap.
-        let overall_deadline = Instant::now().checked_add(timeouts.overall).ok_or_else(|| {
-            format!("overall timeout {}s is too large to represent", timeouts.overall.as_secs())
-        })?;
-        let sync_timeouts = timeouts_for_sync(timeouts, overall_deadline, "first")?;
-        {
-            let _env_lock = example_isolation::lock_process_env();
-            apply_demo_conductor_budgets(
-                timeouts.workflow,
-                caller_owns_executable_timeout,
-                caller_owns_rpc_timeout,
-            );
-        }
+        let effective_paths =
+            mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage);
+        let hierarchy_root = effective_paths.hierarchy_root_dir.clone();
+        let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
+        let first_state = load_mediapm_state_document(&effective_paths.mediapm_state_json)?;
+        let first_machine = load_machine(&effective_paths.conductor_generated_ncl)?;
+        let first_tool_ids = first_machine
+            .tools
+            .value()
+            .iter()
+            .filter_map(|(id, spec)| {
+                matches!(spec.kind, ToolKindSpec::Executable { .. }).then_some(id.clone())
+            })
+            .collect::<Vec<_>>();
+        let first_tool_binaries = resolve_tool_binaries(&first_machine, &first_tool_ids)?;
+        let first_ffprobe_command = demo_ffprobe_command(&first_machine, &first_tool_binaries)?;
+        let first_resolved =
+            resolve_demo_output_paths(route, &hierarchy_root, &first_ffprobe_command)?;
+        let offline_evidence = match offline {
+            Some(run) => Some(run.evidence(&first_resolved.metadata).await),
+            None => None,
+        };
 
-        print_lines(&[format_rule("first sync")]);
-        mediapm::output::print_auth_in_use(&sync_service.resolve_effective_paths()?.auth_file)?;
-        let summary = sync_service
-            .sync_library_with_options(demo_sync_options(sync_timeouts, false))
-            .await
-            .map_err(|error| demo_sync_error("online demo sync failed", error))?;
+        let second = run_demo_sync(
+            route,
+            roots,
+            &workspace_root,
+            runtime_storage.clone(),
+            timeouts,
+            caller_owns_executable_timeout,
+            caller_owns_rpc_timeout,
+            true,
+            "second sync (idempotency)",
+        )
+        .await?;
 
-        let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
-        let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
-        configure_demo_ffprobe_command(&machine, &tool_binaries)?;
+        // Verification reads persisted outputs after both independent runs.
+        let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
+        let second_run = SecondRunTally {
+            executed_steps: second.summary.workflow.executed,
+            cached_steps: second.summary.workflow.cached,
+            materialized_paths: second.summary.materialize.paths,
+            skipped_paths: second.summary.materialize.skipped,
+            removed_paths: second.summary.materialize.removed,
+            added_tools: second.summary.tools.added,
+            updated_tools: second.summary.tools.updated,
+            unchanged_tools: second.summary.tools.unchanged,
+            pruned_tools: second.summary.tools.pruned,
+            warning_count: second.summary.warnings.len(),
+        };
+        assert_second_sync_did_no_work(
+            &first.summary,
+            &second.summary,
+            &materialized_before,
+            &materialized_after,
+        )?;
 
+        let machine = load_machine(&effective_paths.conductor_generated_ncl)?;
+        let resolved_tool_ids = machine
+            .tools
+            .value()
+            .iter()
+            .filter_map(|(id, spec)| {
+                matches!(spec.kind, ToolKindSpec::Executable { .. }).then_some(id.clone())
+            })
+            .collect::<Vec<_>>();
+        let tool_binaries = resolve_tool_binaries(&machine, &resolved_tool_ids)?;
+        let ffprobe_command = demo_ffprobe_command(&machine, &tool_binaries)?;
         let yt_dlp_tool_id = resolve_managed_tool_id(&machine, "yt-dlp")?;
         let _ = assert_yt_dlp_concurrency_policy(&machine, &yt_dlp_tool_id)?;
         let _ = assert_yt_dlp_retry_policy(&machine, &yt_dlp_tool_id)?;
         let (_workflow_id, workflow_step_count) = assert_demo_workflow_shape(&machine)?;
-        let hierarchy_root = sync_service.resolve_effective_paths()?.hierarchy_root_dir;
-        let resolved = resolve_demo_output_paths(route, &hierarchy_root)?;
+        let resolved = resolve_demo_output_paths(route, &hierarchy_root, &ffprobe_command)?;
         let playlist_path = hierarchy_root.join("playlists").join("rickroll.m3u8");
         assert_playlist_content_format(&playlist_path)?;
         if route.is_online() {
             assert_tagged_media_replaygain_tags(&resolved.tagged_video).await?;
         }
-        let cas_root = sync_service.paths().runtime_root.join("store");
-        let lock = load_mediapm_state_document(&sync_service.paths().mediapm_state_json)?;
-        let cas = sync_service.conductor().cas();
+
+        let lock = load_mediapm_state_document(&effective_paths.mediapm_state_json)?;
+        let cas_root = effective_paths.runtime_root.join("store");
+        let cas = FileSystemCas::open(&cas_root).await?;
         assert_materialized_output_hardlinked_to_cas(
-            cas,
+            &cas,
             &hierarchy_root,
             &lock,
             &resolved.untagged_video,
         )
         .await?;
         assert_materialized_output_hardlinked_to_cas(
-            cas,
+            &cas,
             &hierarchy_root,
             &lock,
             &resolved.tagged_video,
         )
         .await?;
-        let offline_evidence = match offline {
-            Some(run) => Some(run.evidence(&resolved.metadata).await),
-            None => None,
-        };
-
-        // Second sync: the demo's idempotency proof. A full run always re-syncs
-        // and asserts the re-run did no work, so the artifact a human inspects
-        // shows the guarantee rather than claiming it. The materialized file set
-        // is snapshotted before and after, so a re-materialization (even one that
-        // rewrote identical bytes) fails the run.
-        let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
-        let second_timeouts = timeouts_for_sync(timeouts, overall_deadline, "idempotency")?;
-        let second_options = demo_sync_options(second_timeouts, true);
-        print_lines(&[format_rule("second sync (idempotency)")]);
-        let second = sync_service
-            .sync_library_with_options(second_options)
-            .await
-            .map_err(|error| demo_sync_error("online demo second sync failed", error))?;
-        let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
-        let second_run = SecondRunTally {
-            executed_steps: second.workflow.executed,
-            cached_steps: second.workflow.cached,
-            materialized_paths: second.materialize.paths,
-            skipped_paths: second.materialize.skipped,
-            removed_paths: second.materialize.removed,
-            added_tools: second.tools.added,
-            updated_tools: second.tools.updated,
-            unchanged_tools: second.tools.unchanged,
-            pruned_tools: second.tools.pruned,
-            warning_count: second.warnings.len(),
-        };
-        assert_second_sync_did_no_work(
-            &summary,
-            &second,
-            &materialized_before,
-            &materialized_after,
-        )?;
-
-        let store_size_bytes =
-            summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;
+        let store_size_bytes = summarize_store_size(&cas, &cas_root).await?;
+        drop(cas);
 
         let _yt_dlp_binary =
             tool_binaries.get(&yt_dlp_tool_id).ok_or("yt-dlp command selector missing")?;
+        let _ = first_state; // loaded after sync 1 to prove persisted state is loadable.
 
         let media_folder = resolved
             .tagged_video
@@ -4625,20 +4645,20 @@ async fn run_online_demo(
             schema: "manifest.v1.schema.json".to_owned(),
             generated_unix_epoch_seconds: unix_timestamp_seconds(),
             workflow_step_count,
-            executed_steps: summary.workflow.executed,
-            cached_steps: summary.workflow.cached,
-            materialized_paths: summary.materialize.paths,
-            removed_paths: summary.materialize.removed,
-            added_tools: summary.tools.added,
-            updated_tools: summary.tools.updated,
-            warning_count: summary.warnings.len(),
+            executed_steps: first.summary.workflow.executed,
+            cached_steps: first.summary.workflow.cached,
+            materialized_paths: first.summary.materialize.paths,
+            removed_paths: first.summary.materialize.removed,
+            added_tools: first.summary.tools.added,
+            updated_tools: first.summary.tools.updated,
+            warning_count: first.summary.warnings.len(),
             second_run: Some(second_run),
             store_size_bytes,
             offline: offline_evidence,
             media_folder: display_path(media_folder),
         };
 
-        let manifest_path = root.join("manifest.json");
+        let manifest_path = workspace_root.join("manifest.json");
         write_json_file(&manifest_path, &manifest)?;
         let manifest_schema = schemars::schema_for!(DemoManifest);
         let mut manifest_schema_value = serde_json::to_value(&manifest_schema)
@@ -4655,25 +4675,14 @@ async fn run_online_demo(
                 ),
             );
         }
-        write_json_file(&root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
+        write_json_file(&workspace_root.join("manifest.v1.schema.json"), &manifest_schema_value)?;
 
-        let paths = DemoRunPaths { output_root: root };
-        let probe_cache_file =
-            sync_service.paths().workspace_mediapm_cache_dir().join("metadata.json");
-        Ok((paths, probe_cache_file))
+        let probe_cache_file = effective_paths.workspace_mediapm_cache_dir().join("metadata.json");
+        Ok((DemoRunPaths { output_root: workspace_root.clone() }, probe_cache_file))
     })
     .await;
 
-    let shutdown = match service.as_ref() {
-        Some(service) => service.shutdown().await,
-        None => Ok(()),
-    };
-    drop(service);
-
-    // A shutdown failure cannot replace the error that ended the run. A
-    // successful run has no other error to report, so that one propagates.
-    let outcome = reconcile_result_with_shutdown(result, shutdown);
-    let (paths, probe_cache_file) = match outcome {
+    let (paths, probe_cache_file) = match result {
         Ok(values) => values,
         Err(error) => {
             report_failure_output_root(&output_root, &mut fallback_output);
@@ -4682,15 +4691,6 @@ async fn run_online_demo(
         }
     };
 
-    // S2's demo clause: the materializer's probe answers through the
-    // service's workspace `MetadataCache` (this demo calls no
-    // `add_local_source`, so the probe is that file's only writer here), and
-    // that cache persists on drop — `MetadataCache::open` touches no disk and
-    // `Drop` is the only production flush, so the file can be checked only
-    // once the service holding the handle is gone. Both routes reach the
-    // probe: every `${media.metadata.*}` name resolves through a variant
-    // binding, answered by the stub chain's PATH `ffprobe` offline and the
-    // host's online.
     if !probe_cache_file.is_file() {
         report_failure_output_root(&output_root, &mut fallback_output);
         print_lines(&end_framing_lines(&output_root, started.elapsed()));
@@ -4753,7 +4753,7 @@ struct DemoArgs {
     skip_auth_preflight: bool,
     /// `--no-cross-build`: stage no shims for the other platforms.
     no_cross_build: bool,
-    /// `--timeout-secs <N>`: overall deadline in seconds; `None` means the default.
+    /// `--timeout-secs <N>`: per-sync phase budget cap in seconds; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
@@ -6228,10 +6228,13 @@ mod tests {
     #[test]
     fn drifted_folder_name_warns_instead_of_failing() {
         let resolved = super::DemoResolvedMetadata {
-            title: "Never Gonna Give You Up (Remastered)".to_string(),
+            title: mediapm_utils::Value::Raw::Stated(
+                "Never Gonna Give You Up (Remastered)".to_string(),
+            ),
             artist: super::DEMO_METADATA_ARTIST.to_string(),
-            provider_title: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
-                .to_string(),
+            provider_title: mediapm_utils::Value::Raw::Stated(
+                "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)".to_string(),
+            ),
             video_id: super::ONLINE_DEMO_YT_DLP_VIDEO_ID.to_string(),
             media_id: super::DEMO_MEDIA_ID.to_string(),
             video_ext: "mkv".to_string(),
@@ -6282,8 +6285,10 @@ mod tests {
         super::configure_document_for_online_demo(workspace_root, Some("http://127.0.0.1:1"))?;
 
         let document = super::load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-        let source =
-            document.media.get(super::DEMO_MEDIA_ID).expect("the demo configures its own media id");
+        let source = document
+            .media_map()
+            .get(super::DEMO_MEDIA_ID)
+            .expect("the demo configures its own media id");
         let step = source
             .steps
             .iter()
@@ -6488,8 +6493,10 @@ mod tests {
         super::configure_document_for_online_demo(workspace_root, None)?;
 
         let document = super::load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-        let source =
-            document.media.get(super::DEMO_MEDIA_ID).expect("the demo configures its own media id");
+        let source = document
+            .media_map()
+            .get(super::DEMO_MEDIA_ID)
+            .expect("the demo configures its own media id");
         let super::MediaMetadataValue::Fallback(candidates) =
             source.metadata.get("title").expect("the demo configures a title")
         else {
@@ -6815,10 +6822,12 @@ mod tests {
                         },
                     }),
                 }),
-                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
-                    api_key: "demo-acoustid-key".to_owned(),
-                    user_api_key: "demo-acoustid-user-key".to_owned(),
-                }),
+                acoustid: mediapm_utils::value::Raw::Stated(
+                    mediapm::auth::store::AcoustIdCredential {
+                        api_key: "demo-acoustid-key".to_owned(),
+                        user_api_key: "demo-acoustid-user-key".to_owned(),
+                    },
+                ),
                 github: None,
             },
             cache: mediapm::auth::store::AuthCache {
@@ -6864,10 +6873,12 @@ mod tests {
         let auth = mediapm::auth::store::AuthFile {
             services: mediapm::auth::store::AuthServices {
                 musicbrainz: None,
-                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
-                    api_key: "demo-acoustid-key".to_owned(),
-                    user_api_key: "demo-acoustid-user-key".to_owned(),
-                }),
+                acoustid: mediapm_utils::value::Raw::Stated(
+                    mediapm::auth::store::AcoustIdCredential {
+                        api_key: "demo-acoustid-key".to_owned(),
+                        user_api_key: "demo-acoustid-user-key".to_owned(),
+                    },
+                ),
                 github: None,
             },
             cache: mediapm::auth::store::AuthCache::default(),
@@ -7000,14 +7011,10 @@ mod tests {
         });
     }
 
-    /// The resolver falls back to the documented defaults when no flag was given.
+    /// The resolver falls back to the documented defaults when no cap was given.
     #[test]
     fn demo_timeouts_fall_back_to_the_defaults() {
         let timeouts = super::demo_timeouts(None);
-        assert_eq!(
-            timeouts.overall,
-            std::time::Duration::from_secs(super::DEMO_OVERALL_TIMEOUT_SECS)
-        );
         assert_eq!(
             timeouts.tool_sync,
             std::time::Duration::from_secs(super::DEMO_TOOL_SYNC_TIMEOUT_SECS)
@@ -7022,10 +7029,9 @@ mod tests {
         );
     }
 
-    /// An overall-cap override is honored and caps the per-phase budgets; a
-    /// phase already below the cap keeps its default.
+    /// A per-sync cap override is honored independently of other syncs.
     #[test]
-    fn demo_timeouts_use_the_overall_override() {
+    fn demo_timeouts_use_the_per_sync_override() {
         let timeouts = super::demo_timeouts(Some(42));
         assert_eq!(
             timeouts,
@@ -7033,7 +7039,6 @@ mod tests {
                 tool_sync: std::time::Duration::from_secs(42),
                 workflow: std::time::Duration::from_secs(42),
                 materialize: std::time::Duration::from_secs(30),
-                overall: std::time::Duration::from_secs(42),
             }
         );
 
@@ -7041,125 +7046,8 @@ mod tests {
         assert_eq!(
             below_materialize.materialize,
             std::time::Duration::from_secs(10),
-            "an overall cap below the materialize default caps it too"
+            "a per-sync cap below the materialize default caps it too"
         );
-    }
-
-    /// Both syncs draw from one overall deadline, so their phase budgets
-    /// together can never exceed the cap, and no phase is ever handed zero.
-    #[test]
-    fn both_syncs_share_one_overall_cap() {
-        let cap = std::time::Duration::from_secs(120);
-        let timeouts = super::demo_timeouts(Some(cap.as_secs()));
-        let total = |t: super::DemoTimeouts| t.tool_sync + t.workflow + t.materialize;
-        let every_phase_reachable = |t: super::DemoTimeouts| {
-            t.tool_sync >= std::time::Duration::from_secs(1)
-                && t.workflow >= std::time::Duration::from_secs(1)
-                && t.materialize >= std::time::Duration::from_secs(1)
-        };
-
-        let first = super::cap_timeouts_to_remaining(timeouts, cap);
-        assert_eq!(total(first), cap, "the first sync spends the whole cap: {first:?}");
-        assert!(every_phase_reachable(first), "scaling keeps every phase reachable: {first:?}");
-
-        // `cap` never sees less than `MIN_SYNC_REMAINDER` in production:
-        // `timeouts_for_sync` refuses that case (see the floor test), so the
-        // rows here start at the smallest remainder it can split.
-        for consumed in [0, 1, 30, 60, 117] {
-            let remaining = cap.saturating_sub(std::time::Duration::from_secs(consumed));
-            let second = super::cap_timeouts_to_remaining(timeouts, remaining);
-            assert_eq!(second.overall, remaining, "the second sync sees only the remainder");
-            assert_eq!(
-                total(second),
-                remaining,
-                "after {consumed}s the second sync may spend at most the rest: {second:?}"
-            );
-            assert!(every_phase_reachable(second), "after {consumed}s: {second:?}");
-        }
-    }
-
-    /// The first sync, taken right after the deadline starts, reports the
-    /// nominal phase budgets and the overall cap: the sub-second sliver
-    /// between creating the deadline and reading it is rounded up, not
-    /// charged against the phases.
-    #[test]
-    fn the_first_sync_reports_the_nominal_budgets_and_overall_cap() {
-        let timeouts = super::demo_timeouts(None);
-        assert_eq!(
-            timeouts,
-            super::DemoTimeouts {
-                tool_sync: std::time::Duration::from_secs(600),
-                workflow: std::time::Duration::from_secs(300),
-                materialize: std::time::Duration::from_secs(30),
-                overall: std::time::Duration::from_secs(930),
-            }
-        );
-        // The sub-second sliver between starting the deadline and reading it
-        // exercises the rounding, and a stall under a second still rounds to
-        // the nominal 930 s.
-        let deadline = std::time::Instant::now() + timeouts.overall;
-        let first = super::timeouts_for_sync(timeouts, deadline, "first")
-            .expect("a fresh deadline funds the first sync");
-        assert_eq!(
-            first,
-            super::DemoTimeouts {
-                tool_sync: std::time::Duration::from_secs(600),
-                workflow: std::time::Duration::from_secs(300),
-                materialize: std::time::Duration::from_secs(30),
-                overall: std::time::Duration::from_secs(930),
-            },
-            "the first sync prints 600/300/30 with an overall cap of 930"
-        );
-    }
-
-    /// A remainder too small to fund every phase's floor is refused, never
-    /// split into a zero phase budget.
-    #[test]
-    fn a_remainder_below_the_phase_floor_stops_the_next_sync() {
-        let timeouts = super::demo_timeouts(None);
-        // Rounded up, one second is still under the three-phase floor.
-        let just_under = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        let error = super::timeouts_for_sync(timeouts, just_under, "idempotency")
-            .expect_err("a remainder under the floor must stop the sync");
-        assert!(
-            error.to_string().contains("overall timeout of 930s"),
-            "the error must name the overall timeout: {error}"
-        );
-        assert!(error.to_string().contains("idempotency"), "and the sync: {error}");
-        assert!(error.to_string().contains("1-second floor"), "and why it cannot start: {error}");
-
-        // Every remainder the cap accepts yields a usable budget per phase.
-        for remaining_secs in 3..=40 {
-            let remaining = std::time::Duration::from_secs(remaining_secs);
-            let capped = super::cap_timeouts_to_remaining(timeouts, remaining);
-            assert!(
-                capped.tool_sync >= std::time::Duration::from_secs(1)
-                    && capped.workflow >= std::time::Duration::from_secs(1)
-                    && capped.materialize >= std::time::Duration::from_secs(1),
-                "{remaining_secs}s must not scale a phase to zero: {capped:?}"
-            );
-            assert_eq!(
-                capped.tool_sync + capped.workflow + capped.materialize,
-                remaining,
-                "{remaining_secs}s is split exactly: {capped:?}"
-            );
-        }
-    }
-
-    /// An expired overall cap refuses the next sync with a clear message.
-    #[test]
-    fn an_expired_overall_cap_stops_the_next_sync() {
-        let timeouts = super::demo_timeouts(Some(10));
-        let expired = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(1))
-            .expect("one second before now is representable");
-        let error = super::timeouts_for_sync(timeouts, expired, "idempotency")
-            .expect_err("an expired cap must stop the sync");
-        assert!(
-            error.to_string().contains("overall timeout of 10s"),
-            "the error must name the overall timeout: {error}"
-        );
-        assert!(error.to_string().contains("idempotency"), "and the sync: {error}");
     }
 
     /// The offline route's refusal is one testable decision, not a `cfg` arm.
@@ -7260,7 +7148,7 @@ mod tests {
         let declared = document
             .media
             .values()
-            .flat_map(|source| source.steps.iter())
+            .flat_map(|source| source.steps.value().iter())
             .filter(|step| step.tool == mediapm::MediaStepTool::Ffmpeg)
             .filter_map(|step| step.output_variants.get(super::DEMO_DEFAULT_SAVE_POLICY_VARIANT))
             .collect::<Vec<_>>();
@@ -7643,8 +7531,8 @@ mod tests {
         );
         assert!(
             rpc_budget.parse::<u64>().expect("budget renders as seconds")
-                < super::DEMO_OVERALL_TIMEOUT_SECS,
-            "RPC budget must stay below the demo's overall cap"
+                < super::DEMO_WORKFLOW_TIMEOUT_SECS,
+            "RPC budget must stay below the per-sync workflow budget"
         );
 
         // The pins live in `mediapm.ncl`, but the conductor runs the generated
@@ -8137,20 +8025,12 @@ mod tests {
         assert!(!super::is_share_violation_remove_error(&std::io::Error::other("unrelated")));
     }
 
-    /// Pins the demo deadlines. Tool sync, workflow run and materialization are
-    /// independent; the overall cap covers all three.
+    /// Pins the demo phase budgets. `--timeout-secs` is a per-sync cap.
     #[test]
     fn demo_deadlines_are_round_and_independent() {
         assert_eq!(super::DEMO_TOOL_SYNC_TIMEOUT_SECS, 600);
         assert_eq!(super::DEMO_WORKFLOW_TIMEOUT_SECS, 300);
         assert_eq!(super::DEMO_MATERIALIZE_TIMEOUT_SECS, 30);
-        assert_eq!(super::DEMO_OVERALL_TIMEOUT_SECS, 930);
-        assert_eq!(
-            super::DEMO_OVERALL_TIMEOUT_SECS,
-            super::DEMO_TOOL_SYNC_TIMEOUT_SECS
-                + super::DEMO_WORKFLOW_TIMEOUT_SECS
-                + super::DEMO_MATERIALIZE_TIMEOUT_SECS
-        );
 
         let defaults = super::demo_timeouts(None);
         assert_eq!(
@@ -8159,7 +8039,6 @@ mod tests {
                 tool_sync: std::time::Duration::from_secs(600),
                 workflow: std::time::Duration::from_secs(300),
                 materialize: std::time::Duration::from_secs(30),
-                overall: std::time::Duration::from_secs(930),
             }
         );
 
@@ -8170,7 +8049,6 @@ mod tests {
                 tool_sync: std::time::Duration::from_secs(120),
                 workflow: std::time::Duration::from_secs(120),
                 materialize: std::time::Duration::from_secs(30),
-                overall: std::time::Duration::from_secs(120),
             }
         );
     }

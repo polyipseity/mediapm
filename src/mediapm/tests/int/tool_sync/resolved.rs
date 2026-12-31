@@ -236,12 +236,14 @@ async fn sync_exact_version_spec_skips_when_stored_fields_match()
     runtime.tools.insert(
         "media-tagger".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                vcs_hash: Some(mediapm::MEDIAPM_GIT_HASH.to_string()),
-                version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                tag: None,
-            }),
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields {
+                    vcs_hash: Some(mediapm::MEDIAPM_GIT_HASH.to_string()),
+                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    tag: None,
+                },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -278,19 +280,19 @@ async fn sync_exact_version_spec_skips_when_stored_fields_match()
     // skip path can find the active tool spec. Placeholder content-map
     // values (non-hash) pass the CAS availability check.
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         format!("media-tagger@{recorded_hash}"),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: "media-tagger".to_string(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );
@@ -355,12 +357,10 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
     runtime.tools.insert(
         "ffmpeg".to_string(),
         ToolRequirement {
-            version_spec: mediapm::ConfigVersionSpec::Exact(VersionSpecFields {
-                version: Some("7.1".to_string()),
-                vcs_hash: None,
-                tag: None,
-            }),
-            recheck_seconds: ToolRecheck::Never,
+            version_spec: mediapm_utils::Value::Raw::Stated(mediapm::ConfigVersionSpec::Exact(
+                VersionSpecFields { version: Some("7.1".to_string()), vcs_hash: None, tag: None },
+            )),
+            recheck_seconds: mediapm_utils::Value::Raw::Stated(ToolRecheck::Never),
             ..Default::default()
         },
     );
@@ -397,19 +397,19 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
     // Content map values are non-hash placeholders (external_data invariant
     // skips values that do not parse as `Hash`).
     let mut doc = NickelDocument::default();
-    doc.tools.insert(
+    doc.tools.value_mut().insert(
         conductor_key.clone(),
         ToolSpec {
-            version: None,
+            version: mediapm_utils::Value::Resolved::Default(None),
             name: conductor_key.clone(),
             kind: ToolKindSpec::default(),
-            runtime: ToolRuntime {
-                content_map,
-                payload_staging: mediapm_utils::value::Resolved::Explicit(
+            runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+                content_map: mediapm_utils::Value::Resolved::Explicit(content_map),
+                payload_staging: mediapm_utils::Value::Resolved::Explicit(
                     ConfigPayloadStaging::Copy,
                 ),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
     );

@@ -25,17 +25,19 @@ fn spec(name: &str, content_map_entries: &[(&str, &str)]) -> ToolSpec {
             success_codes: vec![0],
         },
         name: name.to_string(),
-        version: None,
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime {
-            content_map: content_map_entries
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
+        version: mediapm_utils::Value::Resolved::Default(None),
+        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+        runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
+            content_map: mediapm_utils::Value::Resolved::Explicit(
+                content_map_entries
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            ),
             ..ToolRuntime::default()
-        },
+        }),
     }
 }
 
@@ -44,7 +46,10 @@ fn doc_with_tools(entries: Vec<(&str, ToolSpec)>) -> NickelDocument {
     for (key, spec) in entries {
         tools.insert(key.to_string(), spec);
     }
-    NickelDocument { tools, ..NickelDocument::default() }
+    NickelDocument {
+        tools: mediapm_utils::Value::Resolved::Explicit(tools),
+        ..NickelDocument::default()
+    }
 }
 
 fn record(tool_id: &str, content_map_hash: &str, deployed_at_nanos: u64) -> ToolRegistryEntry {
@@ -71,7 +76,10 @@ fn a_tool_with_no_deployment_record_falls_back_to_the_content_map() {
     let (key, resolved) = find_active_tool_spec(&doc, &ToolDeployments::empty(), "yt-dlp")
         .expect("fallback spec must resolve");
     assert_eq!(key, live_key);
-    assert_eq!(resolved.runtime.content_map.get("bin/yt-dlp"), Some(&"h2".to_string()));
+    assert_eq!(
+        resolved.runtime.value().content_map.value().get("bin/yt-dlp"),
+        Some(&"h2".to_string())
+    );
 }
 
 #[test]
@@ -87,7 +95,10 @@ fn the_deployment_record_beats_a_first_key_with_a_live_map() {
     let (key, resolved) =
         find_active_tool_spec(&doc, &deployments, "yt-dlp").expect("active spec must resolve");
     assert_eq!(key, live_key);
-    assert_eq!(resolved.runtime.content_map.get("bin/yt-dlp"), Some(&"h-live".to_string()));
+    assert_eq!(
+        resolved.runtime.value().content_map.value().get("bin/yt-dlp"),
+        Some(&"h-live".to_string())
+    );
 }
 
 #[test]
@@ -109,19 +120,36 @@ fn a_stale_sibling_key_is_cleared_but_the_live_one_is_kept() {
     // Prefixed stale + legacy twin of that same deployment = 2 cleared.
     // The legacy-only bare key is kept (no prefixed same-deployment).
     assert_eq!(cleared, 2);
-    assert!(doc.tools["mediapm.tools.ffmpeg@old"].runtime.content_map.is_empty());
-    assert!(doc.tools["ffmpeg@old"].runtime.content_map.is_empty());
+    assert!(
+        doc.tools.value()["mediapm.tools.ffmpeg@old"]
+            .runtime
+            .value()
+            .content_map
+            .value()
+            .is_empty()
+    );
+    assert!(doc.tools.value()["ffmpeg@old"].runtime.value().content_map.value().is_empty());
     // Legacy-only deployment keeps its content map.
     assert_eq!(
-        doc.tools["ffmpeg"].runtime.content_map.get("bin/ffmpeg"),
+        doc.tools.value()["ffmpeg"].runtime.value().content_map.value().get("bin/ffmpeg"),
         Some(&"bare".to_string())
     );
     assert_eq!(
-        doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        doc.tools.value()["mediapm.tools.ffmpeg@new"]
+            .runtime
+            .value()
+            .content_map
+            .value()
+            .get("bin/ffmpeg"),
         Some(&"new".to_string())
     );
     assert_eq!(
-        doc.tools["mediapm.tools.deno@keep"].runtime.content_map.get("bin/deno"),
+        doc.tools.value()["mediapm.tools.deno@keep"]
+            .runtime
+            .value()
+            .content_map
+            .value()
+            .get("bin/deno"),
         Some(&"d".to_string())
     );
 }
@@ -140,7 +168,10 @@ fn a_deployment_naming_an_absent_key_falls_through() {
         find_active_tool_spec(&doc, &deployments, "yt-dlp").expect("fallback spec must resolve");
 
     assert_eq!(key, live_key);
-    assert_eq!(resolved.runtime.content_map.get("bin/yt-dlp"), Some(&"h2".to_string()));
+    assert_eq!(
+        resolved.runtime.value().content_map.value().get("bin/yt-dlp"),
+        Some(&"h2".to_string())
+    );
 }
 
 #[test]

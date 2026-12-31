@@ -725,7 +725,7 @@ async fn provision_entry(
     let tool_id = &entry.tool_id;
     let tool_req = &entry.tool_requirement;
     let is_builtin_code = is_builtin_source_ingest_requirement(tool_id);
-    let recheck = recheck_override.unwrap_or(tool_req.recheck_seconds);
+    let recheck = recheck_override.unwrap_or(tool_req.recheck_seconds_value());
 
     if recheck == ToolRecheck::Never && prior_tool_record(live_state, tool_id).is_none() {
         tracing::info!(
@@ -747,7 +747,7 @@ async fn provision_entry(
     if let Some(persisted) = prior_tool_record(live_state, tool_id)
         && recheck_permits_reuse(recheck, persisted.deployed_at)
     {
-        let spec_matches = match &tool_req.version_spec {
+        let spec_matches = match &tool_req.version_spec_value() {
             ConfigVersionSpec::Latest | ConfigVersionSpec::Inherit => true,
             ConfigVersionSpec::Exact(fields) => {
                 let resolved_spec = VersionSpec::Exact(fields.clone());
@@ -761,10 +761,15 @@ async fn provision_entry(
         };
         if spec_matches
             && let Some((key, spec)) = find_active_tool_spec(generated_doc, deployments, tool_id)
-            && content_map_hash(&spec.runtime.content_map) == persisted.content_map_hash
-            && workspace_content_map_is_available(workspace_cas, &spec.runtime.content_map).await
+            && content_map_hash(spec.runtime.value().content_map.value())
+                == persisted.content_map_hash
+            && workspace_content_map_is_available(
+                workspace_cas,
+                spec.runtime.value().content_map.value(),
+            )
+            .await
         {
-            let own_map = strip_inlined_deps_keys(&spec.runtime.content_map);
+            let own_map = strip_inlined_deps_keys(spec.runtime.value().content_map.value());
             // A first-skipped tool still resolves identity for its
             // dependents: publish its persisted bare version and its
             // reconstructed (pre-inline) own map so a same-step dependent's
@@ -796,7 +801,7 @@ async fn provision_entry(
         tool_id,
         matches!(payload_source, crate::tools::preset::PayloadSource::Fetch),
     );
-    let version_target = VersionSpec::from(&tool_req.version_spec);
+    let version_target = VersionSpec::from(&tool_req.version_spec_value());
     let mut resolved_canonical_version = String::new();
     // Composite canonical version (bare + gated same-step dep segments), kept
     // out of the resolve arm so the no-payload outcome can carry it.
@@ -826,7 +831,7 @@ async fn provision_entry(
             resolved_vcs_hash_value.clone_from(&metadata.resolved_vcs_hash);
 
             // Version validation.
-            match &tool_req.version_spec {
+            match &tool_req.version_spec_value() {
                 ConfigVersionSpec::Exact(fields) => {
                     if let Some(hash) = &fields.vcs_hash
                         && resolved_canonical_version != *hash
@@ -942,13 +947,17 @@ async fn provision_entry(
                 && record.canonical_version == expected_composite
                 && let Some((key, spec)) =
                     find_active_tool_spec(generated_doc, deployments, tool_id)
-                && content_map_hash(&spec.runtime.content_map) == record.content_map_hash
-                && workspace_content_map_is_available(workspace_cas, &spec.runtime.content_map)
-                    .await
+                && content_map_hash(spec.runtime.value().content_map.value())
+                    == record.content_map_hash
+                && workspace_content_map_is_available(
+                    workspace_cas,
+                    spec.runtime.value().content_map.value(),
+                )
+                .await
             {
                 // Build the skip outcome.
                 let human_readable_version = metadata.human_readable_version.clone();
-                let own_map = strip_inlined_deps_keys(&spec.runtime.content_map);
+                let own_map = strip_inlined_deps_keys(spec.runtime.value().content_map.value());
                 let backfill = ToolRegistryEntry {
                     tool_id: tool_id.clone(),
                     version: human_readable_version.clone(),
@@ -1265,10 +1274,10 @@ fn ensure_prefixed_tool_alias(
     content_map_hash: &str,
 ) {
     let prefixed = managed_tool_key(tool_id, content_map_hash);
-    if prefixed == existing_key || generated_doc.tools.contains_key(&prefixed) {
+    if prefixed == existing_key || generated_doc.tools.value().contains_key(&prefixed) {
         return;
     }
-    let Some(spec) = generated_doc.tools.get(existing_key).cloned() else {
+    let Some(spec) = generated_doc.tools.value().get(existing_key).cloned() else {
         return;
     };
     // Production builtins keep their builtin-id identity; never alias them into
@@ -1278,7 +1287,7 @@ fn ensure_prefixed_tool_alias(
     }
     let mut prefixed_spec = spec;
     prefixed_spec.name.clone_from(&prefixed);
-    generated_doc.tools.insert(prefixed, prefixed_spec);
+    generated_doc.tools.value_mut().insert(prefixed, prefixed_spec);
 }
 
 /// Stamp the current preset's policy into an already-persisted tool spec.
@@ -1290,27 +1299,24 @@ fn ensure_prefixed_tool_alias(
 /// `max_concurrent_calls`/`max_retries` override verbatim. `content_map` and
 /// `payload_staging` are mediapm-owned and never touched.
 fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::ToolRequirement) {
-    let o = &tool_req.runtime;
-    match o.pure {
-        crate::config::PureOverride::Inherit => {}
-        crate::config::PureOverride::Set(v) => runtime.pure = Some(v),
+    let o = tool_req.runtime_value();
+    if let Some(v) = o.pure.as_stated() {
+        runtime.pure = mediapm_utils::Value::Resolved::Explicit(Some(*v));
     }
-    if !o.inherited_env_vars.is_empty() {
-        let mut merged: BTreeSet<String> = runtime.inherited_env_vars.iter().cloned().collect();
-        merged.extend(o.inherited_env_vars.iter().cloned());
-        runtime.inherited_env_vars = merged.into_iter().collect();
-    }
-    match o.max_concurrent_calls {
-        crate::config::MaxConcurrentCallsOverride::Inherit => {}
-        crate::config::MaxConcurrentCallsOverride::Set(v) => {
-            runtime.max_concurrent_calls = mediapm_utils::Value::Resolved::Explicit(v);
+    if let Some(extra) = o.inherited_env_vars.as_stated() {
+        if !extra.is_empty() {
+            let mut merged: BTreeSet<String> =
+                runtime.inherited_env_vars.value().iter().cloned().collect();
+            merged.extend(extra.iter().cloned());
+            runtime.inherited_env_vars =
+                mediapm_utils::Value::Resolved::Explicit(merged.into_iter().collect());
         }
     }
-    match o.max_retries {
-        crate::config::MaxRetriesOverride::Inherit => {}
-        crate::config::MaxRetriesOverride::Value(n) => {
-            runtime.max_retries = mediapm_utils::Value::Resolved::Explicit(n);
-        }
+    if let Some(v) = o.max_concurrent_calls.as_stated() {
+        runtime.max_concurrent_calls = mediapm_utils::Value::Resolved::Explicit(*v);
+    }
+    if let Some(n) = o.max_retries.as_stated() {
+        runtime.max_retries = mediapm_utils::Value::Resolved::Explicit(*n);
     }
 }
 
@@ -1372,20 +1378,28 @@ fn stamp_preset_policy(
         .or_else(|| {
             generated_doc
                 .tools
+                .value()
                 .contains_key(conductor_tool_id)
                 .then(|| conductor_tool_id.to_string())
         });
     let Some(key) = key else {
         return;
     };
-    let Some(entry) = generated_doc.tools.get_mut(&key) else {
+    let Some(entry) = generated_doc.tools.value_mut().get_mut(&key) else {
         return;
     };
-    entry.runtime.pure = preset_runtime.pure;
-    entry.runtime.inherited_env_vars.clone_from(&preset_runtime.inherited_env_vars);
-    entry.runtime.max_concurrent_calls = preset_runtime.max_concurrent_calls;
-    entry.runtime.max_retries = preset_runtime.max_retries;
-    apply_runtime_override(&mut entry.runtime, tool_req);
+    let runtime = entry.runtime.value_mut();
+    runtime.pure = preset_runtime.pure;
+    runtime.inherited_env_vars = preset_runtime.inherited_env_vars;
+    runtime.max_concurrent_calls = preset_runtime.max_concurrent_calls;
+    runtime.max_retries = preset_runtime.max_retries;
+    apply_runtime_override(runtime, tool_req);
+    // T2: mutating through a Default wrapper keeps origin Default and the
+    // encoder drops the whole runtime. Promote the wrapper so explicit inner
+    // fields survive encoding.
+    if entry.runtime.is_default() {
+        entry.runtime = entry.runtime.clone().materialized();
+    }
 }
 
 /// Applies only the user runtime override to an existing doc entry (no preset stamp).
@@ -1404,19 +1418,24 @@ fn apply_runtime_override_to_doc_entry(
         .or_else(|| {
             generated_doc
                 .tools
+                .value()
                 .contains_key(conductor_tool_id)
                 .then(|| conductor_tool_id.to_string())
         })
         .or_else(|| {
             // Builtin specs are keyed by builtin id (e.g. "import@v1"); the
             // mediapm tool id may be the logical name ("import").
-            if generated_doc.tools.contains_key(logical_id) {
+            if generated_doc.tools.value().contains_key(logical_id) {
                 Some(logical_id.to_string())
             } else {
                 // Try resolving mediapm tool id to builtin id.
                 let kind = crate::tools::preset::conductor_kind(logical_id);
                 if let crate::tools::preset::ConductorKind::Builtin(builtin_id) = kind {
-                    generated_doc.tools.contains_key(builtin_id).then(|| builtin_id.to_string())
+                    generated_doc
+                        .tools
+                        .value()
+                        .contains_key(builtin_id)
+                        .then(|| builtin_id.to_string())
                 } else {
                     None
                 }
@@ -1425,14 +1444,21 @@ fn apply_runtime_override_to_doc_entry(
     let Some(key) = key else {
         return;
     };
-    if let Some(entry) = generated_doc.tools.get_mut(&key) {
+    if let Some(entry) = generated_doc.tools.value_mut().get_mut(&key) {
         // Reset only overrideable fields; keep mediapm-owned content_map/payload_staging.
         let defaults = ToolRuntime::default();
-        entry.runtime.pure = defaults.pure;
-        entry.runtime.inherited_env_vars = defaults.inherited_env_vars;
-        entry.runtime.max_concurrent_calls = defaults.max_concurrent_calls;
-        entry.runtime.max_retries = defaults.max_retries;
-        apply_runtime_override(&mut entry.runtime, tool_req);
+        let runtime = entry.runtime.value_mut();
+        runtime.pure = defaults.pure;
+        runtime.inherited_env_vars = defaults.inherited_env_vars;
+        runtime.max_concurrent_calls = defaults.max_concurrent_calls;
+        runtime.max_retries = defaults.max_retries;
+        apply_runtime_override(runtime, tool_req);
+        // T2: mutating through a Default wrapper keeps origin Default and the
+        // encoder drops the whole runtime. Promote the wrapper so explicit inner
+        // fields survive encoding.
+        if entry.runtime.is_default() {
+            entry.runtime = entry.runtime.clone().materialized();
+        }
     }
 }
 
@@ -1478,8 +1504,8 @@ fn apply_entry_outcome(
                 generated_doc,
                 deployments,
                 &key,
-                tool_req.max_input_slots,
-                tool_req.max_output_slots,
+                tool_req.max_input_slots_value(),
+                tool_req.max_output_slots_value(),
                 tool_req,
             );
             ensure_prefixed_tool_alias(
@@ -1499,8 +1525,8 @@ fn apply_entry_outcome(
                 generated_doc,
                 deployments,
                 &key,
-                tool_req.max_input_slots,
-                tool_req.max_output_slots,
+                tool_req.max_input_slots_value(),
+                tool_req.max_output_slots_value(),
                 tool_req,
             );
             ensure_prefixed_tool_alias(
@@ -1526,8 +1552,10 @@ fn apply_entry_outcome(
             // already inlined with same-step dep payloads by `provision_entry`.
             let map_hash: String = content_map_hash(&payload.content_map);
 
-            let ffmpeg_limits =
-                resolve_ffmpeg_slot_limits(tool_req.max_input_slots, tool_req.max_output_slots);
+            let ffmpeg_limits = resolve_ffmpeg_slot_limits(
+                tool_req.max_input_slots_value(),
+                tool_req.max_output_slots_value(),
+            );
             let mut definition = build_tool_spec(
                 &tool_id,
                 payload.content_map,
@@ -1537,14 +1565,16 @@ fn apply_entry_outcome(
             // The provider resolved this human-readable version, so the
             // generated document can carry the claim it actually made. A
             // workflow row reads it back through the merged tool spec.
-            definition.spec_mut().version = Some(payload.human_readable_version.clone());
+            definition.spec_mut().version = mediapm_utils::Value::Resolved::Explicit(Some(
+                payload.human_readable_version.clone(),
+            ));
             let tool_key = managed_tool_key(&tool_id, &map_hash);
             let mut spec = definition.into_spec();
             // Every mediapm-provisioned tool is a non-builtin entry in the
             // reserved namespace; the spec name is the exact catalogue key so a
             // step can reference it by id.
             spec.name.clone_from(&tool_key);
-            apply_runtime_override(&mut spec.runtime, tool_req);
+            apply_runtime_override(spec.runtime.value_mut(), tool_req);
 
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
@@ -1564,7 +1594,7 @@ fn apply_entry_outcome(
             live_state.entry(tool_id.clone()).or_default().push(record.clone());
             report.tool_records.push(record);
 
-            generated_doc.tools.insert(tool_key.clone(), spec);
+            generated_doc.tools.value_mut().insert(tool_key.clone(), spec);
             Some(tool_key)
         }
         EntryOutcome::FetchedNone {
@@ -1585,7 +1615,7 @@ fn apply_entry_outcome(
                 None
             } else {
                 let tool_key = managed_tool_key(&tool_id, "");
-                let entry = generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| {
+                let entry = generated_doc.tools.value_mut().entry(tool_key.clone()).or_insert_with(|| {
                     // A no-payload stub has no runnable command, but its runtime
                     // policy must still match the tool's declared definition (for
                     // example an impure tool stays impure) so the generated
@@ -1595,26 +1625,32 @@ fn apply_entry_outcome(
                             crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
                             crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
                         );
-                        build_tool_spec(&tool_id, BTreeMap::new(), &BTreeMap::new(), limits)
-                            .runtime()
+                        mediapm_utils::Value::Resolved::Default(
+                            build_tool_spec(&tool_id, BTreeMap::new(), &BTreeMap::new(), limits)
+                                .runtime(),
+                        )
                     } else {
-                        ToolRuntime::default()
+                        mediapm_utils::Value::Resolved::Default(ToolRuntime::default())
                     };
                     ToolSpec {
-                        version: None,
+                        version: mediapm_utils::Value::Resolved::Default(None),
                         name: tool_key.clone(),
                         kind: mediapm_conductor::ToolKindSpec::Executable {
                             command: Vec::new(),
                             env_vars: BTreeMap::new(),
                             success_codes: vec![0],
                         },
-                        inputs: BTreeMap::new(),
-                        default_inputs: BTreeMap::new(),
-                        outputs: BTreeMap::new(),
+                        inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+                        default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
+                        outputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
                         runtime: stub_runtime,
                     }
                 });
-                apply_runtime_override(&mut entry.runtime, tool_req);
+                apply_runtime_override(entry.runtime.value_mut(), tool_req);
+                // T2: same Default-wrapper footgun as the other stamp paths.
+                if entry.runtime.is_default() {
+                    entry.runtime = entry.runtime.clone().materialized();
+                }
                 Some(tool_key)
             };
             let record = ToolRegistryEntry {
@@ -1853,7 +1889,8 @@ pub(crate) fn resolve_dep_version_spec(
                 }
             })?;
             // Also error if the global tool itself has "inherit" (circular).
-            if global.version_spec == ConfigVersionSpec::Inherit {
+            let effective = global.version_spec_value();
+            if effective == ConfigVersionSpec::Inherit {
                 return Err(MediaPmError::ConfigValidation {
                     code: "MPM-E003",
                     context: format!("tool \"{parent_tool_id}\" dependency \"{dep_tool_id}\""),
@@ -1867,9 +1904,9 @@ pub(crate) fn resolve_dep_version_spec(
                     ),
                 });
             }
-            match &global.version_spec {
+            match effective {
                 ConfigVersionSpec::Latest => Ok(VersionSpec::Latest),
-                ConfigVersionSpec::Exact(fields) => Ok(VersionSpec::Exact(fields.clone())),
+                ConfigVersionSpec::Exact(fields) => Ok(VersionSpec::Exact(fields)),
                 ConfigVersionSpec::Inherit => unreachable!(), // caught above
             }
         }
@@ -1960,14 +1997,16 @@ fn build_provisioning_entries(
         });
 
         // Dependency entries — one per dep, with resolved version spec
-        for (dep_id, dep_spec) in &req.dependencies {
+        for (dep_id, dep_spec) in req.dependencies_map() {
             let resolved_spec = resolve_dep_version_spec(dep_spec, dep_id, decoded_tools, tool_id)?;
             let mut dep_req = decoded_tools.get(dep_id).cloned().unwrap_or_default();
             dep_req.version_spec = match resolved_spec {
-                VersionSpec::Latest => ConfigVersionSpec::Latest,
-                VersionSpec::Exact(fields) => ConfigVersionSpec::Exact(fields),
+                VersionSpec::Latest => mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Latest),
+                VersionSpec::Exact(fields) => {
+                    mediapm_utils::Value::Raw::Stated(ConfigVersionSpec::Exact(fields))
+                }
             };
-            dep_req.dependencies = BTreeMap::new();
+            dep_req.dependencies = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
             dep_entries.push(ProvisionEntry {
                 tool_id: dep_id.clone(),
                 tool_requirement: dep_req,
@@ -2036,7 +2075,7 @@ fn collect_same_step_dep_ids(
     known_dep_type: fn(&str, &str) -> Option<DependencyTypes>,
 ) -> Vec<String> {
     tool_req
-        .dependencies
+        .dependencies_map()
         .keys()
         .filter_map(|dep_id| {
             if !known_dep_type(tool_id, dep_id).is_some_and(DependencyTypes::contains_same_step) {
@@ -2174,7 +2213,7 @@ pub(crate) fn dep_segments_from_live_state(
         let Some(dep_group) = live_state.get(dep_id.as_str()) else {
             continue;
         };
-        let Some(dep_req) = tool_req.dependencies.get(&dep_id) else {
+        let Some(dep_req) = tool_req.dependencies_map().get(&dep_id) else {
             continue;
         };
         // Find the active entry for this dep. Inherit/Latest match any active
@@ -2229,7 +2268,7 @@ pub fn find_active_tool_spec<'a>(
             || managed_tool_logical_id(key) == tool_name
     };
     if let Some(active) = deployments.active_key(tool_name) {
-        if let Some((key, spec)) = doc.tools.get_key_value(active)
+        if let Some((key, spec)) = doc.tools.value().get_key_value(active)
             && matches_tool(spec, key)
         {
             return Some((key, spec));
@@ -2238,7 +2277,7 @@ pub fn find_active_tool_spec<'a>(
         // the document may still carry the pre-migration unprefixed key for the
         // same deployment.
         if let Some(legacy) = legacy_tool_key_from_prefixed(active)
-            && let Some((key, spec)) = doc.tools.get_key_value(legacy.as_str())
+            && let Some((key, spec)) = doc.tools.value().get_key_value(legacy.as_str())
             && matches_tool(spec, key)
         {
             return Some((key, spec));
@@ -2246,12 +2285,12 @@ pub fn find_active_tool_spec<'a>(
     }
     let mut fallback: Option<(&'a String, &'a ToolSpec)> = None;
     let mut legacy_fallback: Option<(&'a String, &'a ToolSpec)> = None;
-    for (key, spec) in &doc.tools {
+    for (key, spec) in doc.tools.value() {
         if !matches_tool(spec, key) {
             continue;
         }
         let is_prefixed = key.starts_with(MEDIAPM_TOOL_NAMESPACE);
-        if !spec.runtime.content_map.is_empty() {
+        if !spec.runtime.value().content_map.value().is_empty() {
             if is_prefixed {
                 return Some((key, spec));
             }
@@ -2285,7 +2324,7 @@ fn clear_superseded_content_maps(
     let legacy_prefix = format!("{tool_id}@");
     let prefixed = format!("{MEDIAPM_TOOL_NAMESPACE}.{tool_id}");
     let prefixed_prefix = format!("{prefixed}@");
-    let keys: Vec<String> = generated_doc.tools.keys().cloned().collect();
+    let keys: Vec<String> = generated_doc.tools.value().keys().cloned().collect();
     let stale: Vec<String> = keys
         .iter()
         .filter(|key| {
@@ -2309,8 +2348,9 @@ fn clear_superseded_content_maps(
             // workflow reconciliation.
             let legacy_hash = generated_doc
                 .tools
+                .value()
                 .get(key)
-                .map(|spec| content_map_hash(&spec.runtime.content_map))
+                .map(|spec| content_map_hash(spec.runtime.value().content_map.value()))
                 .unwrap_or_default();
             let has_prefixed_same_deployment = keys.iter().any(|other| {
                 if !other.starts_with(MEDIAPM_TOOL_NAMESPACE) {
@@ -2321,8 +2361,9 @@ fn clear_superseded_content_maps(
                 }
                 let prefixed_hash = generated_doc
                     .tools
+                    .value()
                     .get(other)
-                    .map(|spec| content_map_hash(&spec.runtime.content_map))
+                    .map(|spec| content_map_hash(spec.runtime.value().content_map.value()))
                     .unwrap_or_default();
                 !prefixed_hash.is_empty() && prefixed_hash == legacy_hash
             });
@@ -2330,13 +2371,17 @@ fn clear_superseded_content_maps(
                 continue;
             }
         }
-        if let Some(spec) = generated_doc.tools.get_mut(key) {
-            if spec.runtime.content_map.is_empty() {
+        if let Some(spec) = generated_doc.tools.value_mut().get_mut(key) {
+            if spec.runtime.value().content_map.value().is_empty() {
                 // Keep the historical "stale sibling seen" count stable for
                 // already-empty superseded entries.
                 cleared += 1;
             } else {
-                spec.runtime.content_map.clear();
+                spec.runtime.value_mut().content_map.value_mut().clear();
+                // T2: preserve the mutation when the runtime wrapper was Default.
+                if spec.runtime.is_default() {
+                    spec.runtime = spec.runtime.clone().materialized();
+                }
                 cleared += 1;
             }
         }
@@ -2508,73 +2553,79 @@ pub(crate) fn stamp_conductor_runtime(
         ))
     })?;
     let p = &runtime.paths;
-    document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
-        cas: runtime.cas.clone(),
-        conductor: runtime.conductor.clone(),
-        paths: mediapm_conductor::config::RuntimePathsConfig {
-            cas_store_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
-                &p.cas_store_dir,
-                &config_dir,
-                &paths.cas_store_dir,
-            )),
-            conductor_cache_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
-                &p.conductor_cache_dir,
-                &config_dir,
-                &paths.conductor_cache_dir,
-            )),
-            conductor_config_file: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
-                &p.conductor_config_file,
-                &config_dir,
-                &paths.conductor_user_ncl,
-            )),
-            conductor_dir: mediapm_utils::Value::Resolved::Explicit(paths.runtime_root.clone()),
-            conductor_env_example_file: mediapm_utils::Value::Resolved::Explicit(
-                effective_config_path(
-                    &p.conductor_env_example_file,
+    document.runtime = mediapm_utils::Value::Resolved::Explicit(
+        mediapm_conductor::config::ConductorRuntimeConfig {
+            cas: runtime.cas.clone(),
+            conductor: runtime.conductor.clone(),
+            paths: mediapm_conductor::config::RuntimePathsConfig {
+                cas_store_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
+                    &p.cas_store_dir,
                     &config_dir,
-                    &paths.env_example_file,
+                    &paths.cas_store_dir,
+                )),
+                conductor_cache_dir: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_cache_dir,
+                        &config_dir,
+                        &paths.conductor_cache_dir,
+                    ),
                 ),
-            ),
-            conductor_env_file: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
-                &p.conductor_env_file,
-                &config_dir,
-                &paths.env_file,
-            )),
-            conductor_gitignore_file: mediapm_utils::Value::Resolved::Explicit(
-                effective_config_path(
-                    &p.conductor_gitignore_file,
-                    &config_dir,
-                    &paths.gitignore_file,
+                conductor_config_file: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_config_file,
+                        &config_dir,
+                        &paths.conductor_user_ncl,
+                    ),
                 ),
-            ),
-            conductor_provisioned_tools_dir: mediapm_utils::Value::Resolved::Explicit(
-                effective_config_path(
-                    &p.conductor_provisioned_tools_dir,
-                    &config_dir,
-                    &paths.tools_dir,
+                conductor_dir: mediapm_utils::Value::Resolved::Explicit(paths.runtime_root.clone()),
+                conductor_env_example_file: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_env_example_file,
+                        &config_dir,
+                        &paths.env_example_file,
+                    ),
                 ),
-            ),
-            conductor_schemas_dir: mediapm_utils::Value::Resolved::Explicit(effective_config_path(
-                &p.conductor_schemas_dir,
-                &config_dir,
-                &paths.conductor_schemas_dir,
-            )),
-            conductor_state_config_file: mediapm_utils::Value::Resolved::Explicit(
-                effective_config_path(
-                    &p.conductor_state_config_file,
-                    &config_dir,
-                    &paths.conductor_state_config,
+                conductor_env_file: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(&p.conductor_env_file, &config_dir, &paths.env_file),
                 ),
-            ),
-            conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
-                effective_config_path(
-                    &p.conductor_step_outputs_dir,
-                    &config_dir,
-                    &paths.step_outputs_dir,
+                conductor_gitignore_file: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_gitignore_file,
+                        &config_dir,
+                        &paths.gitignore_file,
+                    ),
                 ),
-            ),
+                conductor_provisioned_tools_dir: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_provisioned_tools_dir,
+                        &config_dir,
+                        &paths.tools_dir,
+                    ),
+                ),
+                conductor_schemas_dir: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_schemas_dir,
+                        &config_dir,
+                        &paths.conductor_schemas_dir,
+                    ),
+                ),
+                conductor_state_config_file: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_state_config_file,
+                        &config_dir,
+                        &paths.conductor_state_config,
+                    ),
+                ),
+                conductor_step_outputs_dir: mediapm_utils::Value::Resolved::Explicit(
+                    effective_config_path(
+                        &p.conductor_step_outputs_dir,
+                        &config_dir,
+                        &paths.step_outputs_dir,
+                    ),
+                ),
+            },
         },
-    };
+    );
     Ok(())
 }
 
@@ -2672,7 +2723,7 @@ pub(crate) fn mirror_runtime_into_generated_document(
 ) -> Result<(), MediaPmError> {
     let mut document = load_conductor_generated_document(paths)?;
     stamp_conductor_runtime(&mut document, runtime, paths)?;
-    save_conductor_generated_document(paths, &document)
+    save_conductor_generated_document(paths, &mut document)
 }
 
 /// Records mediapm's effective step-output policy on a generated document.
@@ -2684,10 +2735,15 @@ pub(crate) fn stamp_step_output_policy(
     document: &mut NickelDocument,
     policy: &crate::config::RuntimeStepOutputConfig,
 ) {
-    document.runtime.conductor.step_outputs = mediapm_conductor::config::StepOutputPolicy {
-        enabled: policy.enabled,
-        retention_seconds: policy.retention_seconds,
-    };
+    document.runtime.value_mut().conductor.step_outputs =
+        mediapm_conductor::config::StepOutputPolicy {
+            enabled: policy.enabled,
+            retention_seconds: policy.retention_seconds,
+        };
+    // T2: preserve the mutation when the top-level runtime wrapper was Default.
+    if document.runtime.is_default() {
+        document.runtime = document.runtime.clone().materialized();
+    }
 }
 
 /// Runs the full tool-reconciliation cycle for the current workspace.
@@ -2896,7 +2952,10 @@ pub(crate) async fn reconcile_desired_tools_until(
     // set and the key order of `desired_tools`, so the two maps zip tool by
     // tool.
     for ((tool_id, declaration), (_, requirement)) in desired_tools.iter().zip(&decoded_tools) {
-        crate::tools::dependency::validate_dependency_keys(tool_id, &requirement.dependencies)?;
+        crate::tools::dependency::validate_dependency_keys(
+            tool_id,
+            requirement.dependencies_map(),
+        )?;
         crate::tools::dependency::validate_tool_requirement_fields(tool_id, declaration)?;
     }
 
@@ -2908,7 +2967,16 @@ pub(crate) async fn reconcile_desired_tools_until(
     // force for it.
     let tool_staging_choices: BTreeMap<String, ConfigPayloadStaging> = decoded_tools
         .iter()
-        .map(|(tool_id, requirement)| (tool_id.clone(), requirement.payload_staging))
+        .map(|(tool_id, requirement)| {
+            (
+                tool_id.clone(),
+                requirement
+                    .payload_staging
+                    .clone()
+                    .resolve(mediapm_conductor::ConfigPayloadStaging::default)
+                    .into_value(),
+            )
+        })
         .collect();
 
     // 1. Load or create generated document.
@@ -3200,7 +3268,7 @@ pub(crate) async fn reconcile_desired_tools_until(
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.builtin_id).collect();
     let provisioned_tool_ids: HashSet<&str> =
         entries.iter().map(|entry| entry.tool_id.as_str()).collect();
-    for key in generated_doc.tools.keys() {
+    for key in generated_doc.tools.value().keys() {
         let logical_id = managed_tool_logical_id(key);
         if !provisioned_tool_ids.contains(logical_id) {
             continue;
@@ -3245,8 +3313,12 @@ pub(crate) async fn reconcile_desired_tools_until(
     // filesystem sweep that follows grows this total by the entries it
     // discovers, so the bar shows actual prune progress and its position never
     // exceeds its total.
-    let prune_candidates =
-        generated_doc.tools.iter().filter(|(key, spec)| !keeps_entry(key.as_str(), spec)).count();
+    let prune_candidates = generated_doc
+        .tools
+        .value()
+        .iter()
+        .filter(|(key, spec)| !keeps_entry(key.as_str(), spec))
+        .count();
     // The document rewrite is not the only prune work: the filesystem sweep
     // always runs, and it removes any top-level entry no active tool claims
     // even when the document named nothing to drop. Reading the sweep's own
@@ -3284,16 +3356,16 @@ pub(crate) async fn reconcile_desired_tools_until(
         bar.set_animating(true);
     }
 
-    let tools_before_rewrite = generated_doc.tools.len();
-    generated_doc.tools.retain(|key, spec| keeps_entry(key, spec));
-    let actual_pruned = tools_before_rewrite - generated_doc.tools.len();
+    let tools_before_rewrite = generated_doc.tools.value().len();
+    generated_doc.tools.value_mut().retain(|key, spec| keeps_entry(key, spec));
+    let actual_pruned = tools_before_rewrite - generated_doc.tools.value().len();
     pruned_tools += actual_pruned;
     if let Some(ref bar) = prn_bar {
         bar.advance(actual_pruned as u64);
     }
 
     debug_assert!(
-        generated_doc.tools.iter().all(|(key, spec)| {
+        generated_doc.tools.value().iter().all(|(key, spec)| {
             !matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. })
                 || mediapm_conductor::tools::production_builtins()
                     .any(|builtin| builtin.builtin_id == key)
@@ -3301,6 +3373,7 @@ pub(crate) async fn reconcile_desired_tools_until(
         "a media tool was written with a builtin identity: {:?}",
         generated_doc
             .tools
+            .value()
             .iter()
             .filter(|(key, spec)| {
                 matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. })
@@ -3324,8 +3397,8 @@ pub(crate) async fn reconcile_desired_tools_until(
     // description here would make the second sync rewrite the document the
     // first sync wrote, and an unchanged library has to leave it byte-identical.
     let mut data_usage = self::external_data::DataUsageTracker::new();
-    for spec in generated_doc.tools.values() {
-        for hash_str in spec.runtime.content_map.values() {
+    for spec in generated_doc.tools.value().values() {
+        for hash_str in spec.runtime.value().content_map.value().values() {
             if let Ok(hash) = hash_str.parse::<Hash>() {
                 data_usage.record(hash, format!("managed tool content root for {}", spec.name));
             }
@@ -3333,11 +3406,12 @@ pub(crate) async fn reconcile_desired_tools_until(
     }
     let mut rebuilt = data_usage.finalize();
     for hash in self::external_data::referenced_hashes(&generated_doc) {
-        rebuilt
-            .entry(hash)
-            .or_insert(ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved });
+        rebuilt.entry(hash).or_insert(ExternalDataEntry {
+            description: mediapm_utils::Value::Resolved::Default(None),
+            save_mode: mediapm_utils::Value::Resolved::Explicit(OutputSaveMode::Saved),
+        });
     }
-    generated_doc.external_data = rebuilt;
+    generated_doc.external_data = mediapm_utils::Value::Resolved::Explicit(rebuilt);
 
     // 4-6. Everything the tail of the pass writes: the tools runtime directory,
     // the materialized payloads, the generated env file and document, and the
@@ -3379,7 +3453,9 @@ pub(crate) async fn reconcile_desired_tools_until(
                 (
                     conductor_tool_id.clone(),
                     ToolRuntime {
-                        content_map: spec.runtime.content_map.clone(),
+                        content_map: mediapm_utils::Value::Resolved::Explicit(
+                            spec.runtime.value().content_map.value().clone(),
+                        ),
                         ..ToolRuntime::default()
                     },
                 )
@@ -3402,7 +3478,7 @@ pub(crate) async fn reconcile_desired_tools_until(
         // of a fresh workspace's generated document, and boot never creates one
         // (it only refreshes an existing file), so the stamp is what keeps the
         // first conductor run from seeing its own defaults.
-        save_conductor_generated_document(paths, &generated_doc)?;
+        save_conductor_generated_document(paths, &mut generated_doc)?;
 
         // 6. Prune filesystem tool directories not in the active set. The
         //    provision cache keys directories by the sanitized conductor tool
@@ -3499,8 +3575,12 @@ fn stamp_payload_staging(
     tool_staging_choices: &BTreeMap<String, ConfigPayloadStaging>,
     library_payload_staging: PayloadStaging,
 ) {
-    generated_doc.runtime.conductor.provisioned_tools.payload_staging_strategy =
+    generated_doc.runtime.value_mut().conductor.provisioned_tools.payload_staging_strategy =
         mediapm_utils::Value::Resolved::Explicit(library_payload_staging);
+    // T2: preserve the mutation when the top-level runtime wrapper was Default.
+    if generated_doc.runtime.is_default() {
+        generated_doc.runtime = generated_doc.runtime.clone().materialized();
+    }
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
@@ -3511,11 +3591,16 @@ fn stamp_payload_staging(
         let logical_id = managed_tool_logical_id(conductor_tool_id);
         let staging =
             tool_staging_choices.get(logical_id).copied().unwrap_or(ConfigPayloadStaging::Inherit);
-        if let Some(spec) = generated_doc.tools.get_mut(&spec_key) {
-            if spec.runtime.content_map.is_empty() {
+        if let Some(spec) = generated_doc.tools.value_mut().get_mut(&spec_key) {
+            if spec.runtime.value().content_map.value().is_empty() {
                 continue;
             }
-            spec.runtime.payload_staging = mediapm_utils::Value::Resolved::Explicit(staging);
+            spec.runtime.value_mut().payload_staging =
+                mediapm_utils::Value::Resolved::Explicit(staging);
+            // T2: preserve the mutation when the runtime wrapper was Default.
+            if spec.runtime.is_default() {
+                spec.runtime = spec.runtime.clone().materialized();
+            }
         }
     }
 }
@@ -3530,7 +3615,7 @@ fn active_spec_key(
     deployments: &ToolDeployments,
     conductor_tool_id: &str,
 ) -> Option<String> {
-    if generated_doc.tools.contains_key(conductor_tool_id) {
+    if generated_doc.tools.value().contains_key(conductor_tool_id) {
         return Some(conductor_tool_id.to_string());
     }
     let logical = managed_tool_logical_id(conductor_tool_id);

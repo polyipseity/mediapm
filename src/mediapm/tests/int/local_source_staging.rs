@@ -69,17 +69,17 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
     assert_eq!(media_id, LOCAL_MEDIA_ID, "the fixture registers its own media id");
 
     let document = read_doc(&service.paths().mediapm_ncl);
-    let source = document.media.get(LOCAL_MEDIA_ID).expect("source is in the document");
+    let source = document.media_map().get(LOCAL_MEDIA_ID).expect("source is in the document");
     assert!(source.identifiers.is_empty(), "default local add has no identifiers");
-    for (idx, step) in source.steps.iter().enumerate() {
+    for (idx, step) in source.steps_list().iter().enumerate() {
         assert!(
-            !step.options.contains_key("recording_mbid")
-                && !step.options.contains_key("release_mbid"),
+            !step.options.as_stated().is_some_and(|o| o.contains_key("recording_mbid"))
+                && !step.options.as_stated().is_some_and(|o| o.contains_key("release_mbid")),
             "step #{idx} must not use old recording_mbid/release_mbid options"
         );
     }
-    let import_step = source.steps.first().expect("the source has an import step");
-    let named = match import_step.options.get("hash") {
+    let import_step = source.steps_list().first().expect("the source has an import step");
+    let named = match import_step.options.as_stated().and_then(|o| o.get("hash")) {
         Some(TransformInputValue::String(value)) => value.clone(),
         other => panic!("the import step must name a hash, got {other:?}"),
     };
@@ -177,10 +177,10 @@ async fn a_reopened_workspace_resolves_the_staged_hash() {
         .await
         .expect("add local source");
     let named = match read_doc(&first.paths().mediapm_ncl)
-        .media
+        .media_map()
         .get(LOCAL_MEDIA_ID)
-        .and_then(|source| source.steps.first())
-        .and_then(|step| step.options.get("hash"))
+        .and_then(|source| source.steps_list().first())
+        .and_then(|step| step.options_map().get("hash"))
     {
         Some(TransformInputValue::String(text)) => text.clone(),
         other => panic!("the import step must name a hash, got {other:?}"),
