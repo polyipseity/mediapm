@@ -458,64 +458,6 @@ const JELLYFIN_LINE: &str = "latest-10.x";
 /// The jellyfin version the mocked archive names carry.
 const JELLYFIN_VERSION: &str = "7.1.1";
 
-/// The host-OS payload URL of each managed tool the mount answered, and the
-/// stub bytes those payloads carry.
-pub struct ManagedToolUpstreams {
-    /// One payload URL per tool, for the OS slot this host runs.
-    host_payload_urls: BTreeMap<&'static str, String>,
-    /// The stub bytes read once after `stub_tool_path()` settles, shared by every
-    /// mounted host payload.
-    stub_bytes: Vec<u8>,
-}
-
-impl ManagedToolUpstreams {
-    /// The URL of the payload this host's OS slot serves for `tool`, or `None`
-    /// for a tool the mount does not cover.
-    ///
-    /// The bytes at that URL are the payload a sync would download and
-    /// materialize: the stub for the host's executable, wrapped in the asset's
-    /// own container (a bare binary for yt-dlp, an archive for the rest).
-    #[must_use]
-    pub fn host_payload_url(&self, tool: &str) -> Option<&str> {
-        self.host_payload_urls.get(tool).map(String::as_str)
-    }
-
-    /// The stub bytes every host payload executable carries.
-    ///
-    /// The mount reads the stub once, after `stub_tool_path()` settles, and uses
-    /// that same read for every payload it serves; this exposes the same bytes so
-    /// a caller can compare a fetched payload against them without a second read
-    /// that a concurrent rebuild could make differ.
-    #[must_use]
-    pub fn stub_bytes(&self) -> &[u8] {
-        &self.stub_bytes
-    }
-}
-
-/// Mounts every managed tool's upstream traffic with stub payloads for this
-/// host's OS slot.
-///
-/// The returned value names the host payload URL per tool, so a caller can fetch
-/// what a sync would download; the routes themselves are mounted on `mock`.
-///
-/// # Panics
-///
-/// Panics when the stub payload file cannot be read.
-#[must_use]
-pub async fn mount_managed_tool_upstreams(mock: &MockUpstream) -> ManagedToolUpstreams {
-    let stub = std::fs::read(stub_tool_path())
-        .unwrap_or_else(|error| panic!("cannot read the stub: {error}"));
-    let mut host_payload_urls = BTreeMap::new();
-
-    host_payload_urls.insert("yt-dlp", mount_yt_dlp(mock, &stub).await);
-    host_payload_urls.insert("deno", mount_deno(mock, &stub).await);
-    host_payload_urls.insert("rsgain", mount_rsgain(mock, &stub).await);
-    host_payload_urls.insert("sd", mount_sd(mock, &stub).await);
-    host_payload_urls.insert("ffmpeg", mount_ffmpeg(mock, &stub).await);
-
-    ManagedToolUpstreams { host_payload_urls, stub_bytes: stub }
-}
-
 /// Returns the file name the provider's `find_os_executable` resolves in a slot.
 ///
 /// The provider looks for `{tool_id}` and `{tool_id}.exe` in every slot, so

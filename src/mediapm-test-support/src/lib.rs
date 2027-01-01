@@ -63,7 +63,7 @@
 //!
 //! [`stub_media`] composes the pieces above into the two halves a hermetic run
 //! needs: [`stub_media::mount_offline_tool_chain`] writes an executable per
-//! managed tool, and [`stub_media::mount_managed_tool_upstreams`] answers the
+//! managed tool, and the generic stub payload generator supplies provisioned bytes.
 //! provider seams with those same executables, so a sync provisions them without
 //! a network. [`MockMusicBrainz`] answers the tagger's recording and release
 //! lookups. [`MockAuthServer`] answers the OAuth and `AcoustID` auth probes and
@@ -77,7 +77,7 @@ pub mod mock_upstream;
 pub mod normalize;
 pub mod picard_contract;
 pub mod seams;
-pub mod self_binary;
+ 
 pub mod stub_media;
 pub mod stub_payload;
 pub mod stub_tool;
@@ -97,10 +97,10 @@ pub use seams::{
     ALL_SEAMS, GITHUB_API_BASE, GITHUB_DOWNLOAD_BASE, JELLYFIN_BASE, MARTIN_RIEDL_BASE, SeamGuard,
     env_lock, lock_process_env, seam_pairs,
 };
-pub use self_binary::{SELF_BINARY_DIR_ENV, write_self_binary_fixtures};
+
 pub use stub_media::{
-    CHAIN_TOOLS, INVOCATION_RECORD_ENV, MANIFEST_ENV, ManagedToolUpstreams, OfflineToolChain,
-    StubInvocation, mount_managed_tool_upstreams, mount_offline_tool_chain,
+    CHAIN_TOOLS, INVOCATION_RECORD_ENV, MANIFEST_ENV, OfflineToolChain, StubInvocation,
+    mount_offline_tool_chain,
 };
 pub use stub_payload::{
     PayloadFormat, StubAsset, StubEntry, StubPayload, StubPayloadBuilder, host_arch, host_os,
