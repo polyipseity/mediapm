@@ -212,143 +212,35 @@ const REALISTIC_V2_DOC: &str = r#"
 // ---------------------------------------------------------------------------
 // S-C1: `MediaSourceSpecV1`
 // ---------------------------------------------------------------------------
-
-/// S-C1: `media.<id>` entries are closed `MediaSourceSpecV1` records — unknown
-/// fields must be rejected.
-#[test]
-fn strict_media_contract_rejects_unknown_media_field() {
-    expect_rejected("validate_document_v1", r"{ version = 1, media = { m1 = { bogus = 1 } } }");
-}
-
-/// S-C1: step `tool` is a closed string enum — unknown tool names must be
-/// rejected.
-#[test]
-fn strict_media_step_rejects_unknown_tool() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, media = { m1 = { steps = [ { tool = "wget" } ] } } }"#,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// S-C2: `HierarchyNodeV1`
+// S-C1..S-C6: closed v1 contract surfaces reject unknown/invalid fields
 // ---------------------------------------------------------------------------
 
-/// S-C2: hierarchy node `kind` is a closed string enum — unknown kinds must
-/// be rejected.
+/// S-C1..S-C6: closed records/enums reject unknown fields, unknown enum
+/// values, and fractional integers across media, hierarchy, runtime, tools,
+/// version specs, and state.
 #[test]
-fn strict_hierarchy_rejects_unknown_kind() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, hierarchy = [ { kind = "video" } ] }"#,
-    );
-}
-
-/// S-C2: hierarchy children are typed `HierarchyNodeV1` records (no `Dyn`) —
-/// free-form child records must be rejected.
-#[test]
-fn strict_hierarchy_rejects_free_form_child() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, hierarchy = [ { path = "a", bogus = true } ] }"#,
-    );
-}
-
-/// S-C2: hierarchy node `format` is a closed string enum.
-#[test]
-fn strict_hierarchy_rejects_unknown_format() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, hierarchy = [ { path = "a", format = "mp4" } ] }"#,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// S-C3: `MediaRuntimeStorageV1`
-// ---------------------------------------------------------------------------
-
-/// S-C3: `runtime` is a closed record — unknown fields must be rejected.
-#[test]
-fn strict_runtime_rejects_unknown_field() {
-    expect_rejected("validate_document_v1", r"{ version = 1, runtime = { bogus = 1 } }");
-}
-
-/// S-C3: integral runtime fields carry `IntegerNumberV1` — fractional values
-/// must be rejected.
-#[test]
-fn strict_runtime_rejects_fractional_ttl() {
-    expect_rejected(
-        "validate_document_v1",
-        r"{ version = 1, runtime = { instance_ttl_seconds = 2.5 } }",
-    );
-}
-
-/// S-C3: runtime enum arrays carry closed string enums — unknown
-/// materialization methods must be rejected.
-#[test]
-fn strict_runtime_rejects_unknown_materialization_method() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, runtime = { materialization_preference_order = ["write"] } }"#,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// S-C4: `ToolRequirementV1`
-// ---------------------------------------------------------------------------
-
-/// S-C4: tool requirement numeric fields carry `IntegerNumberV1` — fractional
-/// recheck intervals must be rejected.
-#[test]
-fn strict_tool_requirement_rejects_fractional_recheck() {
-    expect_rejected(
-        "validate_document_v1",
-        r"{ version = 1, tools = { ffmpeg = { recheck_seconds = 1.5 } } }",
-    );
-}
-
-/// S-C4: `ToolRequirementV1` is closed — unknown fields must be rejected.
-#[test]
-fn strict_tool_requirement_rejects_unknown_field() {
-    expect_rejected("validate_document_v1", r"{ version = 1, tools = { ffmpeg = { bogus = 1 } } }");
-}
-
-// ---------------------------------------------------------------------------
-// S-C5: version specs
-// ---------------------------------------------------------------------------
-
-/// S-C5: exact version specs are closed records — extra fields must be
-/// rejected.
-#[test]
-fn strict_version_spec_rejects_extra_field() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, tools = { ffmpeg = { version_spec = { vcs_hash = "abc", bogus = 1 } } } }"#,
-    );
-}
-
-/// S-C5: version spec strings are closed enums — unknown literals must be
-/// rejected.
-#[test]
-fn strict_version_spec_rejects_unknown_literal() {
-    expect_rejected(
-        "validate_document_v1",
-        r#"{ version = 1, tools = { ffmpeg = { version_spec = "inherits" } } }"#,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// S-C6: `MediaPmStateV1`
-// ---------------------------------------------------------------------------
-
-/// S-C6: `MediaPmStateV1` is a closed record — unknown fields must be
-/// rejected.
-#[test]
-fn strict_state_rejects_unknown_field() {
-    expect_rejected(
-        "MediaPmStateV1",
-        r#"{ version = 3, managed_files = { "a" = { media_id = "x", variant = "v", hash = "h" } }, bogus = 2 }"#,
-    );
+fn strict_v1_contracts_reject_unknown_and_invalid_fields() {
+    let cases: &[(&str, &str)] = &[
+        ("validate_document_v1", r"{ version = 1, media = { m1 = { bogus = 1 } } }"),
+        ("validate_document_v1", r#"{ version = 1, media = { m1 = { steps = [ { tool = "wget" } ] } } }"#),
+        ("validate_document_v1", r#"{ version = 1, hierarchy = [ { kind = "video" } ] }"#),
+        ("validate_document_v1", r#"{ version = 1, hierarchy = [ { path = "a", bogus = true } ] }"#),
+        ("validate_document_v1", r#"{ version = 1, hierarchy = [ { path = "a", format = "mp4" } ] }"#),
+        ("validate_document_v1", r"{ version = 1, runtime = { bogus = 1 } }"),
+        ("validate_document_v1", r"{ version = 1, runtime = { instance_ttl_seconds = 2.5 } }"),
+        ("validate_document_v1", r#"{ version = 1, runtime = { materialization_preference_order = ["write"] } }"#),
+        ("validate_document_v1", r"{ version = 1, tools = { ffmpeg = { recheck_seconds = 1.5 } } }"),
+        ("validate_document_v1", r"{ version = 1, tools = { ffmpeg = { bogus = 1 } } }"),
+        ("validate_document_v1", r#"{ version = 1, tools = { ffmpeg = { version_spec = { vcs_hash = "abc", bogus = 1 } } } }"#),
+        ("validate_document_v1", r#"{ version = 1, tools = { ffmpeg = { version_spec = "inherits" } } }"#),
+        (
+            "MediaPmStateV1",
+            r#"{ version = 3, managed_files = { "a" = { media_id = "x", variant = "v", hash = "h" } }, bogus = 2 }"#,
+        ),
+    ];
+    for (contract, source) in cases {
+        expect_rejected(contract, source);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -506,19 +398,13 @@ fn strict_v2_media_pm_state_not_exported() {
     expect_rejected_v2("MediaPmStateV2", r"{ version = 3, managed_files = {} }");
 }
 
-/// R1: the closed v2 envelope rejects a `state` field — the legacy state
-/// payload is dropped from the v2 config surface.
+/// R1: the closed v2 envelope rejects legacy state and unknown top-level fields.
 #[test]
-fn strict_v2_state_field_rejected() {
+fn strict_v2_rejects_legacy_state_and_unknown_top_level_fields() {
     expect_rejected_v2(
         "validate_document_v2",
         r"{ version = 2, state = { version = 3, managed_files = {} } }",
     );
-}
-
-/// R1: the closed v2 envelope rejects unknown top-level fields.
-#[test]
-fn strict_v2_rejects_unknown_top_level_field() {
     expect_rejected_v2("validate_document_v2", r"{ version = 2, bogus = 1 }");
 }
 
@@ -526,46 +412,19 @@ fn strict_v2_rejects_unknown_top_level_field() {
 // V3: payload staging surface
 // ---------------------------------------------------------------------------
 
-/// The library-wide default must be one of the three concrete strategies:
-/// `"inherit"` names "whatever the library chose", so it has nothing to
-/// resolve to when the library itself is choosing.
+/// V3 staging fields are closed: library default must be concrete, per-tool
+/// choice must be in the closed set, and unknown top-level fields are rejected.
 #[test]
-fn strict_v3_rejects_inherit_as_library_default() {
-    expect_rejected_v3(
-        "validate_document_v3",
-        r#"{ version = 3, runtime = { materialization = { payload_staging = "inherit" } } }"#,
-    );
-}
-
-/// A materialization method is not a staging strategy: `symlink` names how a
-/// staged payload is linked into the library, not how it reaches the step, so
-/// the library-level field must reject it.
-#[test]
-fn strict_v3_rejects_materialization_method_as_library_default() {
-    expect_rejected_v3(
-        "validate_document_v3",
-        r#"{ version = 3, runtime = { materialization = { payload_staging = "symlink" } } }"#,
-    );
-}
-
-/// A per-tool choice accepts `"inherit"` and the three concrete strategies and
-/// nothing else.
-#[test]
-fn strict_v3_rejects_unknown_per_tool_staging_strategy() {
-    expect_rejected_v3(
-        "validate_document_v3",
-        r#"{ version = 3, tools = { ffmpeg = { payload_staging = "symlink" } } }"#,
-    );
-    expect_rejected_v3(
-        "validate_document_v3",
-        r#"{ version = 3, tools = { ffmpeg = { payload_staging = "latest" } } }"#,
-    );
-}
-
-/// The closed v3 envelope rejects unknown top-level fields.
-#[test]
-fn strict_v3_rejects_unknown_top_level_field() {
-    expect_rejected_v3("validate_document_v3", r"{ version = 3, bogus = 1 }");
+fn strict_v3_rejects_invalid_staging_and_unknown_fields() {
+    for (contract, source) in [
+        ("validate_document_v3", r#"{ version = 3, runtime = { materialization = { payload_staging = "inherit" } } }"#),
+        ("validate_document_v3", r#"{ version = 3, runtime = { materialization = { payload_staging = "symlink" } } }"#),
+        ("validate_document_v3", r#"{ version = 3, tools = { ffmpeg = { payload_staging = "symlink" } } }"#),
+        ("validate_document_v3", r#"{ version = 3, tools = { ffmpeg = { payload_staging = "latest" } } }"#),
+        ("validate_document_v3", r"{ version = 3, bogus = 1 }"),
+    ] {
+        expect_rejected_v3(contract, source);
+    }
 }
 
 /// The runtime boundary rejects a misspelt knob even when no contract runs.
@@ -1071,103 +930,26 @@ fn assert_exported_sources(export_dir: &std::path::Path, label: &str, expected: 
     }
 }
 
+macro_rules! ncl_sources {
+    ($prefix:literal, $base:literal ; $($name:literal),+ $(,)?) => {
+        vec![$(
+            (concat!($prefix, "/", $name), ncl(include_str!(concat!($base, "/", $name)))),
+        )+]
+    };
+}
+
 fn mediapm_expected_exported_sources() -> Vec<(&'static str, String)> {
-    vec![
-        ("mediapm-config/mod.ncl", ncl(include_str!("../../src/config/versions/mod.ncl"))),
-        ("mediapm-config/v1.ncl", ncl(include_str!("../../src/config/versions/v1.ncl"))),
-        ("mediapm-config/v2.ncl", ncl(include_str!("../../src/config/versions/v2.ncl"))),
-        ("mediapm-config/v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
-        ("mediapm-config/v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
-        ("mediapm-config/v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
-        ("mediapm-config/v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
-        ("mediapm-config/v7.ncl", ncl(include_str!("../../src/config/versions/v7.ncl"))),
-        ("mediapm-config/v8.ncl", ncl(include_str!("../../src/config/versions/v8.ncl"))),
-        ("mediapm-config/v9.ncl", ncl(include_str!("../../src/config/versions/v9.ncl"))),
-        ("mediapm-config/v10.ncl", ncl(include_str!("../../src/config/versions/v10.ncl"))),
-        ("mediapm-config/v11.ncl", ncl(include_str!("../../src/config/versions/v11.ncl"))),
-        ("mediapm-config/v12.ncl", ncl(include_str!("../../src/config/versions/v12.ncl"))),
-        ("mediapm-config/v13.ncl", ncl(include_str!("../../src/config/versions/v13.ncl"))),
-        ("mediapm-config/v14.ncl", ncl(include_str!("../../src/config/versions/v14.ncl"))),
-        ("mediapm-config/v15.ncl", ncl(include_str!("../../src/config/versions/v15.ncl"))),
-        ("mediapm-config/v16.ncl", ncl(include_str!("../../src/config/versions/v16.ncl"))),
-        ("mediapm-config/v17.ncl", ncl(include_str!("../../src/config/versions/v17.ncl"))),
-        ("mediapm-config/v18.ncl", ncl(include_str!("../../src/config/versions/v18.ncl"))),
-        ("mediapm-config/v19.ncl", ncl(include_str!("../../src/config/versions/v19.ncl"))),
-        ("mediapm-config/v20.ncl", ncl(include_str!("../../src/config/versions/v20.ncl"))),
-    ]
+    ncl_sources!("mediapm-config", "../../src/config/versions";
+        "mod.ncl", "v1.ncl", "v2.ncl", "v3.ncl", "v4.ncl", "v5.ncl", "v6.ncl", "v7.ncl", "v8.ncl", "v9.ncl",
+        "v10.ncl", "v11.ncl", "v12.ncl", "v13.ncl", "v14.ncl", "v15.ncl", "v16.ncl", "v17.ncl", "v18.ncl", "v19.ncl", "v20.ncl"
+    )
 }
 
 fn conductor_expected_exported_sources() -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "conductor-config/mod.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/mod.ncl")),
-        ),
-        (
-            "conductor-config/v1.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v1.ncl")),
-        ),
-        (
-            "conductor-config/v2.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v2.ncl")),
-        ),
-        (
-            "conductor-config/v3.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v3.ncl")),
-        ),
-        (
-            "conductor-config/v4.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v4.ncl")),
-        ),
-        (
-            "conductor-config/v5.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v5.ncl")),
-        ),
-        (
-            "conductor-config/v6.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v6.ncl")),
-        ),
-        (
-            "conductor-config/v7.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v7.ncl")),
-        ),
-        (
-            "conductor-config/v8.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v8.ncl")),
-        ),
-        (
-            "conductor-config/v9.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v9.ncl")),
-        ),
-        (
-            "conductor-config/v10.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v10.ncl")),
-        ),
-        (
-            "conductor-config/v11.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v11.ncl")),
-        ),
-        (
-            "conductor-config/v12.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v12.ncl")),
-        ),
-        (
-            "conductor-config/v13.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v13.ncl")),
-        ),
-        (
-            "conductor-config/v14.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v14.ncl")),
-        ),
-        (
-            "conductor-config/v15.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v15.ncl")),
-        ),
-        (
-            "conductor-config/v16.ncl",
-            ncl(include_str!("../../../mediapm-conductor/src/config/versions/v16.ncl")),
-        ),
-    ]
+    ncl_sources!("conductor-config", "../../../mediapm-conductor/src/config/versions";
+        "mod.ncl", "v1.ncl", "v2.ncl", "v3.ncl", "v4.ncl", "v5.ncl", "v6.ncl", "v7.ncl", "v8.ncl",
+        "v9.ncl", "v10.ncl", "v11.ncl", "v12.ncl", "v13.ncl", "v14.ncl", "v15.ncl", "v16.ncl"
+    )
 }
 
 #[test]

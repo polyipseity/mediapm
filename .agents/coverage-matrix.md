@@ -90,10 +90,10 @@
 
 ## Schema strictness (S-A/S-B/S-C/S-D/S-E) and R1-R6
 
-- Conductor v2 schema strictness: S-A1 (S1): `NickelDocumentV2` closed envelope — no trailing `..`, unknown top... — `strict_v2_rejects_unknown_top_level_field`, `regression_v2_unknown_field_no_longer_silently_dropped` [covered]
+- Conductor v2 schema strictness: S-A1 (S1): `NickelDocumentV2` closed envelope — no trailing `..`, unknown top... — `strict_v2_rejects_malformed_closed_surface_fields`, `regression_v2_unknown_field_no_longer_silently_dropped` [covered]
 - Conductor v2 schema strictness: S-A2 (S4): `version` required in v2 envelope (no ` \ — see source [covered]
-- Conductor v2 schema strictness: S-A3 (S2): `ExternalContentRefV2.hash` → `NonEmptyStringV2` — `strict_v2_rejects_empty_hash` [covered]
-- Conductor v2 schema strictness: S-A4 (S2): `ToolRuntimeV2.inherited_env_vars` → `Array NonEmptyStringV2` — `strict_v2_rejects_empty_env_var_name` [covered]
+- Conductor v2 schema strictness: S-A3 (S2): `ExternalContentRefV2.hash` → `NonEmptyStringV2` — `strict_v2_rejects_malformed_closed_surface_fields` [covered]
+- Conductor v2 schema strictness: S-A4 (S2): `ToolRuntimeV2.inherited_env_vars` → `Array NonEmptyStringV2` — `strict_v2_rejects_malformed_closed_surface_fields` [covered]
 - Conductor v2 schema strictness: S-A5 (S1, S2): `platform_inherited_env_vars` closed to `windows\ — see source [covered]
 - Conductor v3 schema — payload staging decision: v3 envelope: `version` required, `value == 3` predicate, `NickelDocumentV3` c... — `strict_v3_rejects_an_unknown_staging_strategy`, `v3_nickel_schema_structure` [covered]
 - Conductor v3 schema — payload staging decision: The v3 contract still declares `ToolRuntimeV3.payload_root` as an optional `S... — `parity_v3_contract_and_rust_types_agree`, `v3_nickel_schema_structure`, `strict_v3_rejects_an_unknown_staging_strategy` [covered]
@@ -107,7 +107,7 @@
 - Conductor rust strictness: S-D2 (S7): `deny_unknown_fields` on `NickelEnvelopeLatest`, `WorkflowSpecLate... — `strict_serde_envelope_rejects_unknown_field`, `strict_serde_external_data_entry_rejects_unknown_field`, `strict_serde_latest_specs_reject_unknown_fields` [covered]
 - Conductor rust strictness: S-D2 (S7): manual unknown-key rejection in `ToolSpecLatest` custom Deserializ... — `strict_serde_tool_spec_latest_rejects_unknown_field`, `{"kind":"builtin","builtin_id":"echo@v1","name":"echo","bogus_field":1}`, `bogus_field` [covered]
 - Conductor rust strictness: S-D3 (S9, S2): typed `PlatformInheritedEnvVars` (fields `windows`/`linux`/`ma... — `strict_platform_env_rejects_unknown_key`, `strict_platform_env_rejects_empty_env_name`, `regression_valid_conductor_docs_still_round_trip` [covered]
-- Mediapm schema strictness: S-C1 (S2): `media` → `{ _ : MediaSourceSpecV1 }` strict contract (title/descr... — `strict_media_contract_rejects_unknown_media_field`, `strict_media_step_rejects_unknown_tool`, `parity_v1_ncl_evaluates_cleanly` [covered]
+- Mediapm schema strictness: S-C1 (S2): `media` → `{ _ : MediaSourceSpecV1 }` strict contract (title/descr... — `strict_v1_contracts_reject_unknown_and_invalid_fields`, `parity_v1_ncl_evaluates_cleanly` [covered]
 - Mediapm schema strictness: S-C2 (S1, S2): `HierarchyNodeV1` recursive strict contract (no `Dyn`; kind/fo... — `strict_hierarchy_rejects_unknown_kind`, `strict_hierarchy_rejects_free_form_child`, `strict_hierarchy_rejects_unknown_format` [covered]
 - Mediapm schema strictness: S-C3 (S1): `runtime` closed record enumerating all `MediaRuntimeStorage` fiel... — `strict_runtime_rejects_unknown_field`, `strict_runtime_rejects_fractional_ttl`, `instance_ttl_seconds = 2.5`, `strict_runtime_rejects_unknown_materialization_method` [covered]
 - Mediapm schema strictness: S-C4 (S1, S3): `ToolRequirementV1` — no `..`; `recheck_seconds`/`max_input_sl... — `strict_tool_requirement_rejects_fractional_recheck`, `recheck_seconds = 1.5`, `strict_tool_requirement_rejects_unknown_field` [covered]
@@ -116,7 +116,7 @@
 - Mediapm Rust strictness: S-E2 (S8): `MediaStep.output_variants` typed — `BTreeMap<String, OutputVarian... — `strict_output_variants_rejects_free_form_value`, `strict_output_variants_accepts_ytdlp_and_generic_shapes` [covered]
 - Mediapm Rust strictness: S-E3 (S9): `verify_on_read` typed — `Vec<String>` → `Vec<VerifyStrategy>` enu... — see source [covered]
 - Mediapm Rust strictness: S-E4 (S3): typed numeric fields reject fractional values at the serde boundar... — `strict_runtime_rejects_fractional_denominator`, `verify_on_read_sample_denominator = 1.5` [covered]
-- Regression requirements compliance: R1 — Every closed hole gets a reject test (each `..` removed, `Dyn`/`Value` r... — `strict_v2_rejects_unknown_top_level_field`, `strict_v2_rejects_empty_hash`, `strict_v2_rejects_empty_env_var_name`, `strict_v2_rejects_unknown_platform_key`, `strict_v1_rejects_*` [covered]
+- Regression requirements compliance: R1 — Every closed hole gets a reject test (each `..` removed, `Dyn`/`Value` r... — `strict_v2_rejects_malformed_closed_surface_fields`, `strict_v1_contracts_reject_unknown_and_invalid_fields`, `strict_v1_rejects_*` [covered]
 - Regression requirements compliance: R2 — No valid-doc regression (round-trip test for every tightened type) — `strict_v1_accepts_valid_legacy_document`, `parity_v1_ncl_evaluates_cleanly`, `regression_valid_conductor_docs_still_round_trip` [covered]
 - Regression requirements compliance: R3 — Migration round-trips stay green (`v1→v2`, `v2→v1`, `state.ncl→state.json`) — `parity_v1_to_v2_migration_output_passes_tightened_envelope`, `parity_v2_to_v1_migration_output_passes_tightened_v1`, `various_inputs_do_not_trigger_migrate_to_missing_def` [covered]
 - Regression requirements compliance: R4 — Parity tests updated, not weakened (`schema_sync.rs` assertions) — `parity_v1_nickel_schema_structure`, `schema_sync.rs`, `parity_v2_nickel_schema_structure` [covered]

@@ -168,43 +168,20 @@ const REALISTIC_V1_DOC: &str = r#"{
     },
 }"#;
 
-/// S-A1: unknown top-level fields are rejected (closed envelope, no `..`).
+/// S-A1/S-A3/S-A4/S-A5: closed v2 contract surfaces reject malformed fields.
 #[test]
-fn strict_v2_rejects_unknown_top_level_field() {
+fn strict_v2_rejects_malformed_closed_surface_fields() {
     let msg = decode_error(UNKNOWN_TOP_LEVEL_FIELD_DOC);
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
-}
-
-/// S-A3: `ExternalContentRefV2.hash` must be a non-empty string.
-#[test]
-fn strict_v2_rejects_empty_hash() {
     let msg = decode_error(EMPTY_HASH_DOC);
-    assert!(
-        msg.contains("hash") && msg.contains("contract"),
-        "error must mention the hash contract: {msg}"
-    );
-}
-
-/// S-A5: `platform_inherited_env_vars` is closed to windows/linux/macos.
-#[test]
-fn strict_v2_rejects_unknown_platform_key() {
+    assert!(msg.contains("hash") && msg.contains("contract"), "error must mention the hash contract: {msg}");
     let msg = decode_error(UNKNOWN_PLATFORM_KEY_DOC);
     assert!(
         msg.contains("other_os") || msg.contains("platform"),
         "error must mention the offending key or the platform contract: {msg}"
     );
-}
-
-/// S-A4/S3: integer-guarded `max_retries` rejects fractional values.
-#[test]
-fn strict_v2_rejects_fractional_max_retries() {
     let msg = decode_error(FRACTIONAL_MAX_RETRIES_DOC);
     assert!(msg.contains("contract"), "error must mention a contract violation: {msg}");
-}
-
-/// S-A4: `inherited_env_vars` entries must be non-empty strings.
-#[test]
-fn strict_v2_rejects_empty_env_var_name() {
     let msg = decode_error(EMPTY_ENV_VAR_NAME_DOC);
     assert!(msg.contains("contract"), "error must mention a contract violation: {msg}");
 }
