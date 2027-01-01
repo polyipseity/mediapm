@@ -107,9 +107,9 @@ mod tests {
             decode_document(text.as_bytes()).expect("the minimal document satisfies the contract");
         assert_eq!(decoded.runtime, NickelDocument::default().runtime);
         assert!(
-            decoded.tools.is_empty()
-                && decoded.workflows.is_empty()
-                && decoded.external_data.is_empty(),
+            decoded.tools.value().is_empty()
+                && decoded.workflows.value().is_empty()
+                && decoded.external_data.value().is_empty(),
             "the minimal document declares no payload"
         );
         assert!(
