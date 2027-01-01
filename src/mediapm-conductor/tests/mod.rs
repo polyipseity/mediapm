@@ -81,8 +81,8 @@ fn echo_tool(name: &str) -> ToolSpec {
         version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
         name: name.into(),
-        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
-        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        inputs: mediapm_utils::value::Resolved::defaulted(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::defaulted(BTreeMap::new()),
         outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
@@ -115,8 +115,8 @@ fn flaky_tool(name: &str) -> ToolSpec {
         version: mediapm_utils::value::Resolved::Explicit(None),
         kind: ToolKindSpec::Builtin { builtin_id: "flaky@v1".to_string() },
         name: name.into(),
-        inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
-        default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
+        inputs: mediapm_utils::value::Resolved::defaulted(BTreeMap::new()),
+        default_inputs: mediapm_utils::value::Resolved::defaulted(BTreeMap::new()),
         outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         runtime: mediapm_utils::value::Resolved::Explicit(ToolRuntime::default()),
     }
