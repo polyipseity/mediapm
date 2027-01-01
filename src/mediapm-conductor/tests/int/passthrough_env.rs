@@ -312,11 +312,13 @@ async fn a_declared_inherited_name_reaches_the_child_with_the_host_value() {
 
     let platform = mediapm_conductor::config::host_platform_inherited_env_var_key();
     let mut platform_vars = mediapm_conductor::config::PlatformInheritedEnvVars::default();
-    let declared = vec!["MEDIAPM_T3_DECLARED_INHERITED".to_string()];
+    let declared = || {
+        mediapm_utils::value::Resolved::Explicit(vec!["MEDIAPM_T3_DECLARED_INHERITED".to_string()])
+    };
     match platform {
-        "windows" => platform_vars.windows = declared,
-        "linux" => platform_vars.linux = declared,
-        "macos" => platform_vars.macos = declared,
+        "windows" => platform_vars.windows = declared(),
+        "linux" => platform_vars.linux = declared(),
+        "macos" => platform_vars.macos = declared(),
         _ => unreachable!("known host platform"),
     }
 

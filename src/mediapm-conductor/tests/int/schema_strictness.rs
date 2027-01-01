@@ -1860,6 +1860,7 @@ fn strict_v12_runtime_groups_carry_their_values() {
             .platform_inherited_env_vars
             .value()
             .macos
+            .value()
             .contains(&"PATH".to_string()),
         "the environment group keeps its platform list"
     );
@@ -2017,8 +2018,10 @@ fn regression_valid_conductor_docs_still_round_trip() {
             .environment
             .platform_inherited_env_vars
             .value()
-            .macos,
-        vec!["PATH".to_string()],
+            .macos
+            .value()
+            .as_slice(),
+        ["PATH".to_string()].as_slice(),
         "platform env vars preserved"
     );
 }
