@@ -162,13 +162,6 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
-            name: "MEDIAPM_SKIP_CROSS_BUILD",
-            default: "",
-            doc: "test-only: examples stage no cross-platform self-binary shims when set.",
-            group: EnvVarGroup::TestOnly,
-            scope: EnvVarScope::Runtime,
-        },
-        EnvVarEntry {
             name: "MEDIAPM_TAGGER_CACHE_DIR",
             default: "",
             doc: "tagger cache directory exported for payload ${env.*} resolution; derived from runtime paths by mediapm.",
@@ -278,7 +271,6 @@ mod tests {
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",
-            "MEDIAPM_SKIP_CROSS_BUILD",
         ] {
             assert!(
                 names.contains(&expected),
