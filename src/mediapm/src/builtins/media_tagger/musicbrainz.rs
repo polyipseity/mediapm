@@ -2779,96 +2779,61 @@ mod tests {
     }
 
     #[test]
-    fn build_ffmetadata_map_omits_genre_when_use_genres_is_false() {
+    fn build_ffmetadata_map_genre_modes_respect_use_genres_and_join() {
         let payload = genre_payload(
-            &serde_json::json!([{ "name": "rock", "count": 10 }]),
+            &serde_json::json!([
+                { "name": "rock", "count": 10 },
+                { "name": "electronic", "count": 10 }
+            ]),
             vec![("electronic".to_string(), 2)],
             vec![],
             vec![],
             vec![],
         );
-        let tags = build_ffmetadata_map(
-            &payload,
-            &WriteTags::parse("all").unwrap(),
-            true,
-            &GenreConfig {
-                use_genres: false,
-                only_my_genres: false,
-                max_genres: 5,
-                min_genre_usage: 90,
-                genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
-                join_genres: String::new(),
-                artists_genres: false,
-                folksonomy_tags: false,
-                standalone_artist_genres: true,
-            },
-        )
-        .expect("tags");
-        assert_eq!(genre_values(&tags), Vec::<&str>::new());
-    }
+        let base = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 90,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: false,
+            standalone_artist_genres: true,
+        };
 
-    #[test]
-    fn build_ffmetadata_map_emits_joined_genres_when_join_separator_is_set() {
-        let payload = genre_payload(
-            &serde_json::json!([
-                { "name": "rock", "count": 10 },
-                { "name": "electronic", "count": 10 }
-            ]),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
+        let disabled = GenreConfig {
+            use_genres: false,
+            genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
+            ..base.clone()
+        };
+        assert_eq!(
+            genre_values(
+                &build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &disabled)
+                    .expect("tags")
+            ),
+            Vec::<&str>::new(),
+            "use_genres=false omits genres"
         );
-        let tags = build_ffmetadata_map(
-            &payload,
-            &WriteTags::parse("all").unwrap(),
-            true,
-            &GenreConfig {
-                use_genres: true,
-                only_my_genres: false,
-                max_genres: 5,
-                min_genre_usage: 90,
-                genres_filter: String::new(),
-                join_genres: "; ".to_string(),
-                artists_genres: false,
-                folksonomy_tags: false,
-                standalone_artist_genres: true,
-            },
-        )
-        .expect("tags");
-        assert_eq!(genre_values(&tags), vec!["Electronic; Rock"]);
-    }
 
-    #[test]
-    fn build_ffmetadata_map_emits_multi_value_genres_when_join_is_empty() {
-        let payload = genre_payload(
-            &serde_json::json!([
-                { "name": "rock", "count": 10 },
-                { "name": "electronic", "count": 10 }
-            ]),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
+        let joined = GenreConfig { join_genres: "; ".to_string(), ..base.clone() };
+        assert_eq!(
+            genre_values(
+                &build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &joined)
+                    .expect("tags")
+            ),
+            vec!["Electronic; Rock"],
+            "join separator emits one joined genre value"
         );
-        let tags = build_ffmetadata_map(
-            &payload,
-            &WriteTags::parse("all").unwrap(),
-            true,
-            &GenreConfig {
-                use_genres: true,
-                only_my_genres: false,
-                max_genres: 5,
-                min_genre_usage: 90,
-                genres_filter: String::new(),
-                join_genres: String::new(),
-                artists_genres: false,
-                folksonomy_tags: false,
-                standalone_artist_genres: true,
-            },
-        )
-        .expect("tags");
-        assert_eq!(genre_values(&tags), vec!["Electronic", "Rock"]);
+
+        assert_eq!(
+            genre_values(
+                &build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &base)
+                    .expect("tags")
+            ),
+            vec!["Electronic", "Rock"],
+            "empty join separator emits multi-value genres"
+        );
     }
 
     #[test]
