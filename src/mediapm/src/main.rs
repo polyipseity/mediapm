@@ -2665,6 +2665,21 @@ mod tests {
         );
     }
 
+    /// A recovered retry leaves no failure and no warning, so the exit stays clean.
+    #[test]
+    fn sync_exits_zero_when_a_retry_recovered() {
+        let summary = mediapm::SyncSummary {
+            workflow: mediapm::WorkflowStep { executed: 2, ..Default::default() },
+            ..sync_summary()
+        };
+        assert_eq!(
+            sync_exit_status(&summary),
+            None,
+            "a recovered retry is not a warning and must not change the exit status; \
+             summary: {summary:?}"
+        );
+    }
+
     /// A path the run could not produce ends `mediapm sync` on the error status.
     ///
     /// The status holds whatever the counts around it say, so a run that wrote
