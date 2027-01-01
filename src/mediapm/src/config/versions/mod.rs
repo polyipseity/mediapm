@@ -2259,6 +2259,22 @@ mod tests {
             downgraded["runtime"], original["runtime"],
             "the round trip must preserve every stated runtime value"
         );
+
+        for source in [
+            r"{ version = 13, runtime = { environment = { profiler_enabled = true } } }",
+            r"{ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 17 } } }",
+        ] {
+            let original = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
+                .expect("a v13 document is the identity migration's fixed point");
+            let downgraded = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to 13 (shared.migrate_to 14 ({source}))"
+            ))
+            .expect("the v14 document migrates down");
+            assert_eq!(
+                downgraded["runtime"], original["runtime"],
+                "the round trip must preserve runtime for {source}"
+            );
+        }
     }
 
     /// V15 drops the unused profiler knob, and the down migration does not
@@ -2326,25 +2342,6 @@ mod tests {
     /// The recursive merge is the risk here: a V14-only child left beside its
     /// V13 replacement would show up as a materialized empty group the source
     /// never stated.
-    #[test]
-    fn v13_round_trip_covers_omitted_groups() {
-        for source in [
-            r"{ version = 13, runtime = { environment = { profiler_enabled = true } } }",
-            r"{ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 17 } } }",
-        ] {
-            let original = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
-                .expect("a v13 document is the identity migration's fixed point");
-            let downgraded = evaluate_mod_ncl_expression(&format!(
-                "shared.migrate_to 13 (shared.migrate_to 14 ({source}))"
-            ))
-            .expect("the v14 document migrates down");
-            assert_eq!(
-                downgraded["runtime"], original["runtime"],
-                "the round trip must preserve runtime for {source}"
-            );
-        }
-    }
-
     /// Boolean and partial verify-on-read policies fold into the V13 list with
     /// the V14 meaning.
     ///

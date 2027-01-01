@@ -51,6 +51,13 @@ fn serde_reject<T: serde::de::DeserializeOwned + std::fmt::Debug>(
     format!("{}", serde_json::from_value::<T>(value).expect_err("value must be rejected"))
 }
 
+fn assert_serde_unknown_field_rejected<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+    value: serde_json::Value,
+) {
+    let msg = serde_reject::<T>(value);
+    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
+}
+
 /// A v2 document with an extra top-level field unknown to the envelope.
 const UNKNOWN_TOP_LEVEL_FIELD_DOC: &str = r#"{
     version = 2,
@@ -427,6 +434,16 @@ const V1_DOC_WITH_BUILTIN_EMPTY_TOOLS_ENV: &str = r#"{
 /// A v1 `tool_configs.<builtin>.env_vars` declaration fails the load with a
 /// diagnostic naming the tool and the field.
 ///
+
+fn assert_builtin_env_var_rejected(source: &str) {
+    let msg = decode_error(source);
+    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
+    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
+    assert!(
+        msg.contains("is a builtin and declares"),
+        "the rejection must be the validator's own sentence, not a source-span accident: {msg}"
+    );
+}
 /// The up-hop used to drop the value in its builtin branch, so a document
 /// stated this and loaded as if it had said nothing — no run ever saw the
 /// declaration and nothing reported its absence. The rejection has to fire on
@@ -439,14 +456,7 @@ const V1_DOC_WITH_BUILTIN_EMPTY_TOOLS_ENV: &str = r#"{
 /// and asserting the same sentence in both entry paths pins them to one error.
 #[test]
 fn regression_a_v1_tool_config_env_value_on_a_builtin_is_rejected_at_load() {
-    let msg = decode_error(V1_DOC_WITH_BUILTIN_TOOL_CONFIG_ENV);
-    println!("REJECTED V1 DIAGNOSTIC: {msg}");
-    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
-    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
-    assert!(
-        msg.contains("is a builtin and declares"),
-        "the rejection must be the validator's own sentence, not a source-span accident: {msg}"
-    );
+    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_TOOL_CONFIG_ENV);
 }
 
 /// A builtin's identity pair — the down-hop's own encoding of an inherited
@@ -460,10 +470,7 @@ fn regression_a_v1_tool_config_env_value_on_a_builtin_is_rejected_at_load() {
 /// must not close the hole that made a builtin's declaration vanish.
 #[test]
 fn regression_a_builtin_identity_env_pair_is_rejected_at_load() {
-    let msg = decode_error(V1_DOC_WITH_BUILTIN_IDENTITY_TOOL_CONFIG_ENV);
-    println!("REJECTED V1 IDENTITY DIAGNOSTIC: {msg}");
-    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
-    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
+    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_IDENTITY_TOOL_CONFIG_ENV);
 }
 
 /// A latest-version builtin declaring `env_vars` fails the same load with the
@@ -476,14 +483,7 @@ fn regression_a_builtin_identity_env_pair_is_rejected_at_load() {
 /// meets rather than a different one per entry path.
 #[test]
 fn strict_v4_a_builtin_declaring_env_vars_is_rejected_at_load() {
-    let msg = decode_error(V4_DOC_WITH_BUILTIN_ENV);
-    println!("REJECTED V4 DIAGNOSTIC: {msg}");
-    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
-    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
-    assert!(
-        msg.contains("is a builtin and declares"),
-        "the rejection must be the validator's own sentence, not a source-span accident: {msg}"
-    );
+    assert_builtin_env_var_rejected(V4_DOC_WITH_BUILTIN_ENV);
 }
 
 /// A legacy `tool_configs.<builtin>` entry that names no environment value
@@ -531,14 +531,7 @@ fn regression_a_builtin_tool_config_entry_without_env_vars_still_loads() {
 /// satisfies the name assertions without `RejectBuiltinEnvVarsV4` existing.
 #[test]
 fn regression_a_v1_tools_side_env_value_on_a_builtin_is_rejected_at_load() {
-    let msg = decode_error(V1_DOC_WITH_BUILTIN_TOOLS_ENV);
-    println!("REJECTED V1 TOOLS-SIDE DIAGNOSTIC: {msg}");
-    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
-    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
-    assert!(
-        msg.contains("is a builtin and declares"),
-        "the rejection must be the validator's own sentence, not a source-span accident: {msg}"
-    );
+    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_TOOLS_ENV);
 }
 
 /// A builtin's identity pair stated on the tools side fails the same load
@@ -550,14 +543,7 @@ fn regression_a_v1_tools_side_env_value_on_a_builtin_is_rejected_at_load() {
 /// on the surface the pair rule does not touch.
 #[test]
 fn regression_a_builtin_identity_tools_side_env_pair_is_rejected_at_load() {
-    let msg = decode_error(V1_DOC_WITH_BUILTIN_IDENTITY_TOOLS_ENV);
-    println!("REJECTED V1 TOOLS-SIDE IDENTITY DIAGNOSTIC: {msg}");
-    assert!(msg.contains("echo"), "the error must name the tool: {msg}");
-    assert!(msg.contains("env_vars"), "the error must name the field: {msg}");
-    assert!(
-        msg.contains("is a builtin and declares"),
-        "the rejection must be the validator's own sentence, not a source-span accident: {msg}"
-    );
+    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_IDENTITY_TOOLS_ENV);
 }
 
 /// A builtin whose tools-side `env_vars` is the empty map still loads.
@@ -1706,46 +1692,34 @@ fn regression_v1_dyn_runtime_fields_no_longer_untyped() {
 /// S-D1: `ToolSpec` rejects unknown fields via serde.
 #[test]
 fn strict_serde_tool_spec_rejects_unknown_field() {
-    let msg = serde_reject::<ToolSpec>(serde_json::json!({
+    assert_serde_unknown_field_rejected::<ToolSpec>(serde_json::json!({
         "kind": { "kind": "builtin", "builtin_id": "echo@v1" },
         "name": "echo",
         "bogus_field": 1,
     }));
-    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
 }
 
 /// S-D1: `WorkflowSpec` rejects unknown fields via serde.
 #[test]
 fn strict_serde_workflow_spec_rejects_unknown_field() {
-    let msg = serde_reject::<WorkflowSpec>(serde_json::json!({
-        "name": "wf1",
-        "bogus_field": 1,
-    }));
-    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
+    assert_serde_unknown_field_rejected::<WorkflowSpec>(
+        serde_json::json!({ "name": "wf1", "bogus_field": 1 }),
+    );
 }
 
 /// S-D1: `WorkflowStepSpec` rejects unknown fields via serde.
 #[test]
 fn strict_serde_step_spec_rejects_unknown_field() {
-    let msg = serde_reject::<WorkflowStepSpec>(serde_json::json!({
-        "id": "s1",
-        "tool": "echo",
-        "bogus_field": 1,
-    }));
-    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
+    assert_serde_unknown_field_rejected::<WorkflowStepSpec>(
+        serde_json::json!({ "id": "s1", "tool": "echo", "bogus_field": 1 }),
+    );
 }
 
 /// S-D1: `ToolRuntime` rejects unknown fields via serde.
 #[test]
 fn strict_serde_runtime_rejects_unknown_field() {
-    let msg = serde_reject::<ToolRuntime>(serde_json::json!({
-        "bogus_field": 1,
-    }));
-    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
-
-    let msg = serde_reject::<ToolRuntime>(serde_json::json!({
-        "impure": true,
-    }));
+    assert_serde_unknown_field_rejected::<ToolRuntime>(serde_json::json!({ "bogus_field": 1 }));
+    let msg = serde_reject::<ToolRuntime>(serde_json::json!({ "impure": true }));
     assert!(msg.contains("impure"), "legacy impure config field must be rejected: {msg}");
 }
 
@@ -1966,10 +1940,7 @@ fn strict_serde_sub_specs_reject_unknown_fields() {
 /// S-D1: `NickelDocument` rejects unknown top-level fields via serde.
 #[test]
 fn strict_serde_document_rejects_unknown_field() {
-    let msg = serde_reject::<NickelDocument>(serde_json::json!({
-        "bogus_field": 1,
-    }));
-    assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
+    assert_serde_unknown_field_rejected::<NickelDocument>(serde_json::json!({ "bogus_field": 1 }));
 }
 
 /// S-D3: `platform_inherited_env_vars` is closed to windows/linux/macos in
