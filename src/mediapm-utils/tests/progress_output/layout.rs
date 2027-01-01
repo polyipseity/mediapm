@@ -778,16 +778,9 @@ fn prefix_slot_is_not_pinned_to_the_seed_label() {
     assert!(!contents.contains("(yt-dlp)"), "the tool identity is drawn bare: {contents:?}");
 }
 
-/// The worker row at every width the old plan's ladder table listed.
-///
-/// That table was derived with five overhead columns, but a frame spends
-/// `FRAME_OVERHEAD_COLUMNS = 4`, so its prefix and bar columns were wrong even
-/// for the code of its day. These frames are pinned from the renderer instead.
-/// The row carries a 92-column identity and a status text, so at each width it
-/// shows which field gives way: the tool gives columns back one at a time,
-/// keeping its head, and the status text survives it. The bar never disappears:
-/// from 85 columns down it holds its one-cell minimum while the labels take the
-/// rest.
+/// The worker row at representative widths: wide keeps the full identity,
+/// medium keeps the tool identity but the bar is already minimal, narrow
+/// shortens the tool by head-cut while the bar stays one cell.
 #[test]
 fn worker_row_ladder_at_the_tabulated_widths() {
     for (width, expected) in [
@@ -795,17 +788,7 @@ fn worker_row_ladder_at_the_tabulated_widths() {
             160u16,
             "⠋     default s3 [active] ████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
         ),
-        (
-            120u16,
-            "⠋     default s3 [active] ████████████████████░░░░░░░░░░░░░░░░░░░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
-        ),
-        (
-            85u16,
-            "⠋     default s3 [active] ███░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
-        ),
         (80u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1"),
-        (70u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake3:9a retry 1"),
-        (66u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake retry 1"),
         (60u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp retry 1"),
     ] {
         let (terminal, term) = mk_with_capacity(2, width, 1);

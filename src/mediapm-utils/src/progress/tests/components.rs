@@ -3,112 +3,114 @@ use super::*;
 // ---- render_prefix_components tests (Phase 2) -----------------------
 
 #[test]
-fn render_prefix_components_all_fields() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: String::new(),
-            tool_name: "wget".into(),
-            version: "1.2.3".into(),
-            phase: "fch".into(),
-            count: "2".into(),
-            total: "5".into(),
-        },
-        super::super::TrackStatus::Active,
-    );
-    assert_eq!(result, "\x1b[0mwget 1.2.3 [fch] 2/5", "all fields rendered");
-}
+fn render_prefix_components_renders_fields_markers_and_reset() {
+    use super::super::TrackStatus;
+    use super::super::inner::{PrefixComponents, render_prefix_components};
 
-#[test]
-fn render_prefix_components_empty_version() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: String::new(),
-            tool_name: "wget".into(),
-            version: String::new(),
-            phase: "fch".into(),
-            count: "2".into(),
-            total: "5".into(),
-        },
-        super::super::TrackStatus::Active,
-    );
-    assert_eq!(result, "\x1b[0mwget [fch] 2/5", "version omitted when empty");
-}
+    let cases: &[(PrefixComponents, TrackStatus, &str, &str)] = &[
+        (
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Active,
+            "\x1b[0mwget 1.2.3 [fch] 2/5",
+            "all fields rendered",
+        ),
+        (
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Active,
+            "\x1b[0mwget [fch] 2/5",
+            "version omitted when empty",
+        ),
+        (
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
+            TrackStatus::Active,
+            "\x1b[0mwget",
+            "only tool name when rest empty",
+        ),
+        (
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
+            TrackStatus::Active,
+            "\x1b[0mwget 1.2.3",
+            "version without phase/count",
+        ),
+        (
+            PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Failed,
+            "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
+            "failed marker rendered red",
+        ),
+        (
+            PrefixComponents {
+                marker: "W".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Warning,
+            "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
+            "warning marker rendered yellow",
+        ),
+        (
+            PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
+            TrackStatus::Active,
+            "\x1b[0m[F] wget",
+            "marker bracket uncolored for normal status",
+        ),
+    ];
 
-#[test]
-fn render_prefix_components_only_tool_name() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: String::new(),
-            tool_name: "wget".into(),
-            version: String::new(),
-            phase: String::new(),
-            count: String::new(),
-            total: String::new(),
-        },
-        super::super::TrackStatus::Active,
-    );
-    assert_eq!(result, "\x1b[0mwget", "only tool name when rest empty");
-}
+    for (parts, status, expected, label) in cases {
+        let result = render_prefix_components(parts, *status);
+        assert_eq!(result, *expected, "{label}");
+        assert!(result.starts_with("\x1b[0m"), "{label}: reset prefix");
+    }
 
-#[test]
-fn render_prefix_components_empty_phase_and_count() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: String::new(),
-            tool_name: "wget".into(),
-            version: "1.2.3".into(),
-            phase: String::new(),
-            count: String::new(),
-            total: String::new(),
-        },
-        super::super::TrackStatus::Active,
-    );
-    assert_eq!(result, "\x1b[0mwget 1.2.3", "version without phase/count");
-}
-
-#[test]
-fn render_prefix_components_marker_failed() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: "F".into(),
-            tool_name: "wget".into(),
-            version: "1.2.3".into(),
-            phase: "fch".into(),
-            count: "2".into(),
-            total: "5".into(),
-        },
-        super::super::TrackStatus::Failed,
-    );
-    assert_eq!(
-        result, "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
-        "failed marker rendered red"
-    );
-}
-
-#[test]
-fn render_prefix_components_marker_warning() {
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: "W".into(),
-            tool_name: "wget".into(),
-            version: "1.2.3".into(),
-            phase: "fch".into(),
-            count: "2".into(),
-            total: "5".into(),
-        },
-        super::super::TrackStatus::Warning,
-    );
-    assert_eq!(
-        result, "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
-        "warning marker rendered yellow"
-    );
-}
-
-#[test]
-fn render_prefix_components_normal_states_no_marker() {
-    for status in [super::super::TrackStatus::Active, super::super::TrackStatus::Success] {
-        let result = super::super::inner::render_prefix_components(
-            &super::super::inner::PrefixComponents {
+    // Normal states with an empty marker render no bracket.
+    for status in [TrackStatus::Active, TrackStatus::Success] {
+        let result = render_prefix_components(
+            &PrefixComponents {
                 marker: String::new(),
                 tool_name: "child".into(),
                 version: String::new(),
@@ -120,50 +122,26 @@ fn render_prefix_components_normal_states_no_marker() {
         );
         assert_eq!(result, "\x1b[0mchild", "{status:?}: no bracket for empty marker");
     }
-}
 
-#[test]
-fn render_prefix_components_marker_uncolored_when_status_normal() {
-    // A non-empty marker with a normal status renders uncolored (no SGR
-    // color codes around the bracket).
-    let result = super::super::inner::render_prefix_components(
-        &super::super::inner::PrefixComponents {
-            marker: "F".into(),
-            tool_name: "wget".into(),
-            version: String::new(),
-            phase: String::new(),
-            count: String::new(),
-            total: String::new(),
-        },
-        super::super::TrackStatus::Active,
+    // A non-normal marker glyph is still rendered uncolored for non-failed/warning status.
+    let warning_parts = PrefixComponents {
+        marker: "W".into(),
+        tool_name: "wget".into(),
+        version: String::new(),
+        phase: String::new(),
+        count: String::new(),
+        total: String::new(),
+    };
+    assert_eq!(
+        render_prefix_components(&warning_parts, TrackStatus::Active),
+        "\x1b[0m[W] wget",
+        "active renders marker uncolored"
     );
-    assert_eq!(result, "\x1b[0m[F] wget", "marker bracket uncolored for normal status");
-}
-
-#[test]
-fn render_prefix_components_always_starts_with_reset() {
-    for status in [
-        super::super::TrackStatus::Active,
-        super::super::TrackStatus::Failed,
-        super::super::TrackStatus::Warning,
-        super::super::TrackStatus::Success,
-    ] {
-        let result = super::super::inner::render_prefix_components(
-            &super::super::inner::PrefixComponents {
-                marker: "F".into(),
-                tool_name: "foo".into(),
-                version: String::new(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
-            status,
-        );
-        assert!(
-            result.starts_with("\x1b[0m"),
-            "{status:?}: expected \\x1b[0m prefix, got {result:?}"
-        );
-    }
+    assert_eq!(
+        render_prefix_components(&warning_parts, TrackStatus::Success),
+        "\x1b[0m[W] wget",
+        "success renders marker uncolored"
+    );
 }
 
 /// Render truncated prefix components with Active status for assertions.
@@ -196,44 +174,6 @@ fn regression_finish_success_stores_success_and_decodes() {
     h.finish_success();
     assert!(h.is_finished(), "finish_success marks the handle finished");
     assert_eq!(h.snapshot().status, TrackStatus::Success, "finish_success stores Success");
-}
-
-#[test]
-fn regression_render_prefix_components_status_markers() {
-    // Failed => red [F], Warning => yellow [W], others uncolored.
-    let parts = super::super::inner::PrefixComponents {
-        marker: "F".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: String::new(),
-        count: String::new(),
-        total: String::new(),
-    };
-    let failed = super::super::inner::render_prefix_components(&parts, TrackStatus::Failed);
-    assert_eq!(failed, "\x1b[0m\x1b[31m[F]\x1b[0m wget", "failed marker rendered red");
-
-    // Warning status colors the marker yellow; the marker glyph itself is
-    // carried by the `marker` field (set to "W" at construction).
-    let warning_parts = super::super::inner::PrefixComponents {
-        marker: "W".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: String::new(),
-        count: String::new(),
-        total: String::new(),
-    };
-    let warning =
-        super::super::inner::render_prefix_components(&warning_parts, TrackStatus::Warning);
-    assert_eq!(warning, "\x1b[0m\x1b[33m[W]\x1b[0m wget", "warning marker rendered yellow [W]");
-
-    for status in [TrackStatus::Active, TrackStatus::Success] {
-        let normal = super::super::inner::render_prefix_components(&parts, status);
-        assert!(
-            !normal.contains("\x1b[31m") && !normal.contains("\x1b[33m"),
-            "{status:?}: marker must be uncolored (no red/yellow SGR)"
-        );
-        assert!(normal.contains("[F]"), "{status:?}: uncolored [F] bracket still present");
-    }
 }
 
 #[test]
@@ -410,164 +350,39 @@ fn prefix_parts_wget() -> super::super::inner::PrefixComponents {
 }
 
 #[test]
-fn semantic_truncate_prefix_already_fits() {
-    let parts = prefix_parts_wget();
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 30);
-    assert_eq!(render_prefix(&result), "\x1b[0mwget 1.2.3 [fch] 2/5", "no truncation when fits");
-}
+fn semantic_truncate_prefix_fits_removes_and_shrinks_in_order() {
+    let full = prefix_parts_wget();
+    for (width, expected, label) in [
+        (30usize, "\x1b[0mwget 1.2.3 [fch] 2/5", "already fits"),
+        (17, "\x1b[0mwget 1. [fch] 2/5", "version shortened progressively"),
+        (15, "\x1b[0mwget [fch] 2/5", "version fully removed"),
+        (12, "\x1b[0mwget [fch]", "count/total removed atomically, not a partial pair"),
+        (11, "\x1b[0mwget [fch]", "version and count/total removed"),
+        (8, "\x1b[0mwget", "phase removed atomically, no partial bracket"),
+        (4, "\x1b[0mwget", "tool name survives after version/count/phase removal"),
+        (2, "\x1b[0mwg", "tool name shrinks progressively"),
+    ] {
+        let result = super::super::inner::semantic_truncate_prefix(&full, width);
+        assert_eq!(render_prefix(&result), expected, "width {width}: {label}");
+    }
 
-#[test]
-fn semantic_truncate_prefix_remove_version() {
-    let parts = prefix_parts_wget();
-    // max=17: version shrunk to "1."
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 17);
-    assert_eq!(render_prefix(&result), "\x1b[0mwget 1. [fch] 2/5", "version shortened by 3 chars");
-}
-
-#[test]
-fn semantic_truncate_prefix_remove_version_full() {
-    let parts = prefix_parts_wget();
-    // max=15: version fully removed
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 15);
-    assert_eq!(
-        render_prefix(&result),
-        "\x1b[0mwget [fch] 2/5",
-        "version fully removed when excess covers it"
-    );
-}
-
-#[test]
-fn semantic_truncate_prefix_remove_version_and_count_total() {
-    let parts = prefix_parts_wget();
-    // max=11: version and count/total removed
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 11);
-    assert_eq!(render_prefix(&result), "\x1b[0mwget [fch]", "version and count/total removed");
-}
-
-#[test]
-fn semantic_truncate_prefix_count_total_removed_atomically() {
-    let parts = prefix_parts_wget();
-    // max=12: version gone, count/total removed as one pair — a bare "2/"
-    // or "/5" must never appear.
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 12);
-    assert_eq!(render_prefix(&result), "\x1b[0mwget [fch]", "count/total removed as atomic pair");
-}
-
-#[test]
-fn semantic_truncate_prefix_phase_removed_atomically() {
-    let parts = prefix_parts_wget();
-    // max=8: count/total gone, phase removed entirely (never a bare "[f]")
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 8);
-    assert_eq!(render_prefix(&result), "\x1b[0mwget", "phase removed entirely, no partial bracket");
-}
-
-#[test]
-fn semantic_truncate_prefix_remove_version_count_phase() {
-    let parts = prefix_parts_wget();
-    // max=4: only tool name remains
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 4);
-    assert_eq!(
-        render_prefix(&result),
-        "\x1b[0mwget",
-        "tool name survives after version, count, phase removed"
-    );
-}
-
-#[test]
-fn semantic_truncate_prefix_tool_name_progressive_shrink() {
-    let parts = prefix_parts_wget();
-    // max=2: progressive shrink of tool name (no fallback string mangling)
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 2);
-    assert_eq!(render_prefix(&result), "\x1b[0mwg", "tool name shrunk to 2 chars");
-}
-
-/// A multi-word tool name cut just after its space keeps no trailing space.
-///
-/// The frame template adds the one separator before the bar, so a surviving
-/// space would render as two. Trimming may leave the name a column short of
-/// the budget, which only gives the bar more room.
-#[test]
-fn semantic_truncate_prefix_tool_name_shrink_drops_a_trailing_space() {
-    let parts = super::super::inner::PrefixComponents {
+    // A multi-word tool name cut just after its space keeps no trailing space.
+    let multi = super::super::inner::PrefixComponents {
         tool_name: "syncing tools".into(),
         ..Default::default()
     };
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 8);
-    assert_eq!(result.tool_name, "syncing");
-}
+    let result = super::super::inner::semantic_truncate_prefix(&multi, 8);
+    assert_eq!(result.tool_name, "syncing", "multi-word shrink drops trailing space");
 
-#[test]
-fn semantic_truncate_prefix_empty() {
-    let parts = super::super::inner::PrefixComponents::default();
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 30);
-    assert_eq!(render_prefix(&result), "\x1b[0m", "empty prefix stays empty");
-}
-
-#[test]
-fn semantic_truncate_prefix_marker_removed_before_tool_name() {
-    // Marker is truncatable data: dropped before the tool name shrinks.
-    let parts = super::super::inner::PrefixComponents {
-        marker: "F".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: "fch".into(),
-        count: "0".into(),
-        total: "1".into(),
-    };
-    // max=7: marker (4) + tool (4) = 8 > 7 — marker removed, tool intact.
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 7);
-    assert!(result.marker.is_empty(), "marker removed before tool name");
-    assert_eq!(render_prefix(&result), "\x1b[0mwget", "tool name intact after marker removal");
-    // max=3: marker removed first, then tool shrinks to 3 chars.
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 3);
-    assert_eq!(render_prefix(&result), "\x1b[0mwge", "marker dropped before tool shrank");
-}
-
-#[test]
-fn semantic_truncate_prefix_marker_preserved_when_fits() {
-    // max=9: after count/total and phase removal, marker (4) + tool (4)
-    // = 8 <= 9 — marker preserved.
-    let parts = super::super::inner::PrefixComponents {
-        marker: "F".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: "fch".into(),
-        count: "0".into(),
-        total: "1".into(),
-    };
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 9);
+    // Empty prefix stays empty.
+    let empty = super::super::inner::PrefixComponents::default();
     assert_eq!(
-        super::super::inner::render_prefix_components(&result, super::super::TrackStatus::Failed),
-        "\x1b[0m\x1b[31m[F]\x1b[0m wget",
-        "marker preserved when it fits"
+        render_prefix(&super::super::inner::semantic_truncate_prefix(&empty, 30)),
+        "\x1b[0m"
     );
-}
 
-#[test]
-fn semantic_truncate_prefix_marker_failed_effective_width() {
-    // max=4: marker (4) + tool (4) = 8 > 4 — marker removed so the tool
-    // name fits the effective width.
-    let parts = super::super::inner::PrefixComponents {
-        marker: "F".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: "fch".into(),
-        count: "0".into(),
-        total: "1".into(),
-    };
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 4);
-    assert_eq!(
-        super::super::inner::render_prefix_components(&result, super::super::TrackStatus::Failed),
-        "\x1b[0mwget",
-        "marker removed to fit effective width"
-    );
-}
-
-#[test]
-fn semantic_truncate_prefix_version_shrinks_first_long_version() {
-    // Regression: version must shrink (never mangle into a mid-char
-    // suffix) before any other component is touched.
-    let parts = super::super::inner::PrefixComponents {
+    // Long version shrinks before other components are touched.
+    let long_version = super::super::inner::PrefixComponents {
         marker: String::new(),
         tool_name: "ffmpeg".into(),
         version: "autobuild-2026-07-31".into(),
@@ -575,14 +390,55 @@ fn semantic_truncate_prefix_version_shrinks_first_long_version() {
         count: "2".into(),
         total: "2".into(),
     };
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 30);
     assert_eq!(
-        render_prefix(&result),
+        render_prefix(&super::super::inner::semantic_truncate_prefix(&long_version, 30)),
         "\x1b[0mffmpeg autobuild-202 [res] 2/2",
         "long version shrinks first, no mangled suffix"
     );
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 8);
-    assert_eq!(render_prefix(&result), "\x1b[0mffmpeg", "all optional components dropped");
+    assert_eq!(
+        render_prefix(&super::super::inner::semantic_truncate_prefix(&long_version, 8)),
+        "\x1b[0mffmpeg",
+        "all optional components dropped"
+    );
+}
+
+#[test]
+fn semantic_truncate_prefix_marker_removed_before_tool_name() {
+    use super::super::TrackStatus;
+    use super::super::inner::{
+        PrefixComponents, render_prefix_components, semantic_truncate_prefix,
+    };
+
+    // Marker is truncatable data: dropped before the tool name shrinks.
+    let parts = PrefixComponents {
+        marker: "F".into(),
+        tool_name: "wget".into(),
+        version: String::new(),
+        phase: "fch".into(),
+        count: "0".into(),
+        total: "1".into(),
+    };
+    let result = semantic_truncate_prefix(&parts, 7);
+    assert!(result.marker.is_empty(), "marker removed before tool name");
+    assert_eq!(render_prefix(&result), "\x1b[0mwget", "tool name intact after marker removal");
+    let result = semantic_truncate_prefix(&parts, 3);
+    assert_eq!(render_prefix(&result), "\x1b[0mwge", "marker dropped before tool shrank");
+
+    // Marker preserved when it fits.
+    let result = semantic_truncate_prefix(&parts, 9);
+    assert_eq!(
+        render_prefix_components(&result, TrackStatus::Failed),
+        "\x1b[0m\x1b[31m[F]\x1b[0m wget",
+        "marker preserved when it fits"
+    );
+
+    // Marker removed to fit effective width.
+    let result = semantic_truncate_prefix(&parts, 4);
+    assert_eq!(
+        render_prefix_components(&result, TrackStatus::Failed),
+        "\x1b[0mwget",
+        "marker removed to fit effective width"
+    );
 }
 
 /// Truncating an already truncated prefix at the same width must return it
@@ -632,95 +488,27 @@ pub(crate) fn render_suffix(parts: &SuffixComponents) -> String {
 }
 
 #[test]
-fn semantic_truncate_suffix_fits() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 100);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
-        "full suffix when fits"
-    );
-}
+fn semantic_truncate_suffix_removes_components_in_order() {
+    let full = suffix_parts_full();
+    for (width, expected, label) in [
+        (
+            100usize,
+            "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
+            "full suffix fits",
+        ),
+        (38, "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cache", "custom shrinks first"),
+        (32, "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02]", "custom fully removed"),
+        (30, "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s", "eta removed"),
+        (20, "\u{1b}[33m2/5\u{1b}[0m 0:00:05", "rate removed"),
+        (3, "\u{1b}[33m2/5\u{1b}[0m", "elapsed removed, count/total remains"),
+        (2, "", "count/total removed atomically, no partial pair"),
+    ] {
+        let result = super::super::inner::semantic_truncate_suffix(&full, width);
+        assert_eq!(render_suffix(&result), expected, "width {width}: {label}");
+    }
 
-#[test]
-fn semantic_truncate_suffix_remove_custom_partial() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 38);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cache",
-        "custom shrunk to keep=5 (38 visible)"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_remove_custom_all() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 32);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02]",
-        "custom fully removed (auto 32 <= 32)"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_removes_eta() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 30);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s",
-        "eta removed entirely (22 <= 30)"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_removes_rate() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 20);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m 0:00:05",
-        "rate removed entirely (11 <= 20)"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_removes_elapsed() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 3);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m",
-        "elapsed removed entirely (3 <= 3)"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_fits_count_total() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 4);
-    assert_eq!(
-        render_suffix(&result),
-        "\u{1b}[33m2/5\u{1b}[0m",
-        "count/total is the last unit and fits at 4"
-    );
-}
-
-#[test]
-fn semantic_truncate_suffix_removes_count_total() {
-    let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 2);
-    assert_eq!(render_suffix(&result), "", "count/total removed entirely (0 <= 2)");
-}
-
-#[test]
-fn semantic_truncate_suffix_count_total_atomic_no_partial() {
-    // Width 2: the full unit `2/5` (3 visible) does not fit, but a partial
-    // like `2/` (2 visible) would. Atomicity requires dropping the whole
-    // pair — a bare count or partial unit is never shown.
-    let parts = SuffixComponents {
+    // Auto components still remove in order when there is no custom field.
+    let no_custom = SuffixComponents {
         count: "2".into(),
         total: "5".into(),
         elapsed: "0:00:05".into(),
@@ -729,37 +517,25 @@ fn semantic_truncate_suffix_count_total_atomic_no_partial() {
         custom: String::new(),
         finalizing: false,
     };
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 2);
-    assert_eq!(render_suffix(&result), "", "no partial count/total at width 2");
-}
+    assert_eq!(
+        render_suffix(&super::super::inner::semantic_truncate_suffix(&no_custom, 10)),
+        "\u{1b}[33m2/5\u{1b}[0m",
+        "elapsed removed without custom"
+    );
 
-#[test]
-fn semantic_truncate_suffix_auto_components_removed_without_custom() {
-    // Full = 11 visible; at 10 elapsed is removed, leaving `2/5` (3).
-    let parts = SuffixComponents {
-        count: "2".into(),
-        total: "5".into(),
-        elapsed: "0:00:05".into(),
-        rate: None,
-        eta: None,
-        custom: String::new(),
-        finalizing: false,
-    };
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 10);
-    assert_eq!(render_suffix(&result), "\u{1b}[33m2/5\u{1b}[0m", "elapsed removed at 10");
-}
-
-#[test]
-fn semantic_truncate_suffix_empty_both() {
-    let result = super::super::inner::semantic_truncate_suffix(&SuffixComponents::default(), 30);
-    assert_eq!(render_suffix(&result), "", "both empty");
-}
-
-#[test]
-fn semantic_truncate_suffix_custom_only() {
-    let parts = SuffixComponents { custom: "custom".into(), ..Default::default() };
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 10);
-    assert_eq!(render_suffix(&result), "custom", "custom appended after empty auto");
+    // Empty stays empty; custom-only renders after an empty auto side.
+    assert_eq!(
+        render_suffix(&super::super::inner::semantic_truncate_suffix(
+            &SuffixComponents::default(),
+            30
+        )),
+        ""
+    );
+    let custom_only = SuffixComponents { custom: "custom".into(), ..Default::default() };
+    assert_eq!(
+        render_suffix(&super::super::inner::semantic_truncate_suffix(&custom_only, 10)),
+        "custom"
+    );
 }
 
 /// Truncating an already truncated suffix at the same width must return it
