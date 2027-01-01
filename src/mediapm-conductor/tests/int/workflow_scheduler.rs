@@ -507,6 +507,11 @@ async fn retry_releases_the_worker_for_the_re_dispatched_attempt() {
         "both steps execute once more on their retry: {summary:?}"
     );
     assert_eq!(summary.failed_steps, 0, "no step fails: {summary:?}");
+    assert_eq!(summary.blocked_steps, 0, "no step is blocked: {summary:?}");
+    assert!(
+        summary.warnings.is_empty(),
+        "a recovered retry must not produce warnings: {summary:?}"
+    );
     assert_eq!(
         summary.retried_steps, 2,
         "both steps succeed only after one retry, which requires the worker released: {summary:?}"

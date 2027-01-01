@@ -283,7 +283,7 @@ fn ops_on_worker_slots(recorded: &[RecordedProgressOp]) -> Vec<ProgressOp> {
     recorded.iter().filter(|entry| entry.bar != overall).map(|entry| entry.op.clone()).collect()
 }
 
-/// Counts all `advance` operations (step bars + overall bar).
+/// Counts `Advance` operations in the given ops slice.
 fn count_advances(ops: &[ProgressOp]) -> usize {
     ops.iter().filter(|op| matches!(op, ProgressOp::Advance { .. })).count()
 }
@@ -592,7 +592,7 @@ async fn single_step_success_progress_ops() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
+            ProgressOp::SetPosition { pos: 1 },
             // No status word is displayed: nothing was cached or failed and
             // no retry is waiting in the queue.
             ProgressOp::SetSuffixComponents {
@@ -666,14 +666,14 @@ async fn two_step_same_level_success_progress_ops() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
+            ProgressOp::SetPosition { pos: 1 },
             // Step 2 completes.
             idle_pc_count(1, 1),
             worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
+            ProgressOp::SetPosition { pos: 2 },
             // No status word is displayed: executed steps and settled work
             // have no place on the overall row.
             ProgressOp::SetSuffixComponents {
@@ -920,7 +920,7 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
+            ProgressOp::SetPosition { pos: 1 },
             // s2 becomes ready and takes the first free worker. Worker-1 sat
             // idle the whole run and fronts the FIFO queue, so s2 dispatches
             // there (0/1), not on worker-0.
@@ -935,7 +935,7 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
+            ProgressOp::SetPosition { pos: 2 },
             // Overall bar finishes with an empty status list: both steps
             // executed, and executed has no word on the final row.
             ProgressOp::SetSuffixComponents {
@@ -1081,7 +1081,6 @@ async fn regression_overall_advances_only_on_final_terminal() {
     assert_eq!(summary.retried_steps, 1);
     assert_eq!(summary.failed_steps, 0);
 
-    let ops = tracker.ops();
     let recorded = tracker.recorded();
     assert_eq!(
         count_markers_w(&ops_on_worker_slots(&recorded)),
@@ -1103,7 +1102,20 @@ async fn regression_overall_advances_only_on_final_terminal() {
         0,
         "recovered retry is informational only; no terminal failure marker on overall"
     );
-    assert_eq!(count_advances(&ops), 3, "2 step-bar advances + 1 overall advance");
+    assert_eq!(
+        count_advances(&ops_on_worker_slots(&recorded)),
+        2,
+        "2 step-bar advances; the overall bar uses SetPosition, not Advance"
+    );
+    let overall = ops_on_overall(&recorded);
+    assert!(
+        overall.contains(&ProgressOp::SetPosition { pos: 1 }),
+        "the successful completion advances the overall bar by position: {overall:?}"
+    );
+    assert!(
+        !overall.iter().any(|op| matches!(op, ProgressOp::Advance { .. })),
+        "overall bar must not use Advance: {overall:?}"
+    );
     tc.shutdown().await;
 }
 
@@ -1640,6 +1652,70 @@ async fn overall_bar_finishes_error_when_a_step_failed() {
          not rendered, so the two phases this run did not enter leave no word behind"
     );
     tc.shutdown().await;
+}
+
+/// A successful workflow whose step-output housekeeping produces warnings
+/// finishes the overall row as a warning: the run completed, but the summary
+/// carries warnings.
+#[tokio::test]
+async fn overall_bar_finishes_warning_when_summary_has_warnings() {
+    fix_worker_pool_size();
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = mediapm_conductor::RuntimeStoragePaths::new(dir.path());
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+            vec![WorkflowSpec {
+                name: "default".into(),
+                display_name: mediapm_utils::value::Resolved::Explicit(None),
+                description: mediapm_utils::value::Resolved::Explicit(None),
+                steps: mediapm_utils::value::Resolved::Explicit(vec![step(
+                    "s1", "echo@v1", "hello",
+                )]),
+            }],
+        ),
+    );
+    // A file where the outputs root belongs makes pruning's directory read
+    // fail without touching any workflow state.
+    std::fs::write(paths.conductor_dir.join("outputs"), b"not a directory")
+        .expect("block the outputs root");
+    let conductor = mediapm_conductor::Conductor::new(
+        paths,
+        mediapm_cas::InMemoryCas::new(),
+        mediapm_conductor::instance_key_secret::ResolvedSecretMode::Unkeyed,
+        None,
+    );
+
+    let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
+    let summary = conductor
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                progress_group: Some(Arc::new(tracker.clone())),
+                overall_bar: Some(Arc::new(overall)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("housekeeping problems must not fail the run");
+
+    assert!(
+        !summary.warnings.is_empty(),
+        "the prune/allocation failure must produce warnings: {summary:?}"
+    );
+    let ops = ops_on_overall(&tracker.recorded());
+    assert!(
+        ops.contains(&ProgressOp::FinishWarning),
+        "warning summary must finish the overall row yellow: {ops:?}"
+    );
+    assert!(
+        ops.contains(&ProgressOp::BeginFinalizing),
+        "the coordinator finalizes before the facade finishes: {ops:?}"
+    );
+    assert!(!ops.contains(&ProgressOp::FinishError), "a warning is not a failure: {ops:?}");
+    assert!(!ops.contains(&ProgressOp::FinishSuccess), "a warning is not clean success: {ops:?}");
+    conductor.shutdown().await.expect("conductor shutdown");
 }
 
 /// Regression: a retryable failed attempt shows red `[F]` until dispatch, is

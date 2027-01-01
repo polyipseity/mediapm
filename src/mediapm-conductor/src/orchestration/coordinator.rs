@@ -796,6 +796,23 @@ where
             // settled. A re-dispatch removes one from this count.
             #[cfg(feature = "progress")]
             let mut queued_retries = 0usize;
+            // Overall workflow progress buckets. A step lives in exactly one
+            // bucket; blocked steps fold into `failed` for the bar tally while
+            // `RunSummary.blocked_steps` stays separate.
+            #[cfg(feature = "progress")]
+            let mut overall_completed = 0usize;
+            #[cfg(feature = "progress")]
+            let mut overall_ongoing = total_steps;
+            #[cfg(feature = "progress")]
+            let mut overall_to_retry = 0usize;
+            #[cfg(feature = "progress")]
+            let mut overall_failed = 0usize;
+            #[cfg(feature = "progress")]
+            debug_assert_eq!(
+                overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                total_steps,
+                "workflow overall bucket invariant at start"
+            );
 
             // Compose the conductor-owned workflow progress screen: one overall
             // bar plus a fixed grid of `pool_size` worker-slot spinner bars
@@ -952,6 +969,21 @@ where
                         });
                         // Blocked steps do not advance the overall success
                         // numerator. They are counted separately in the suffix.
+                        #[cfg(feature = "progress")]
+                        {
+                            if attempt > 1 {
+                                queued_retries = queued_retries.saturating_sub(1);
+                                overall_to_retry -= 1;
+                            } else {
+                                overall_ongoing -= 1;
+                            }
+                            overall_failed += 1;
+                            debug_assert_eq!(
+                                overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                                total_steps,
+                                "workflow overall bucket invariant on blocked step"
+                            );
+                        }
                         release_dependents(
                             &step_id,
                             &mut settled_steps,
@@ -1107,6 +1139,13 @@ where
                     #[cfg(feature = "progress")]
                     if attempt > 1 {
                         queued_retries = queued_retries.saturating_sub(1);
+                        overall_to_retry -= 1;
+                        overall_ongoing += 1;
+                        debug_assert_eq!(
+                            overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                            total_steps,
+                            "workflow overall bucket invariant on retry dispatch"
+                        );
                     }
 
                     // Update the fixed worker-slot bar before dispatch so it
@@ -1410,6 +1449,16 @@ where
                             .or_default()
                             .insert(step_id.clone(), instance_key);
                         #[cfg(feature = "progress")]
+                        {
+                            overall_ongoing -= 1;
+                            overall_completed += 1;
+                            debug_assert_eq!(
+                                overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                                total_steps,
+                                "workflow overall bucket invariant on success"
+                            );
+                        }
+                        #[cfg(feature = "progress")]
                         if options.progress_group.is_some() {
                             worker_ongoing[worker_idx] = 0;
                             worker_steps_succeeded[worker_idx] += 1;
@@ -1451,7 +1500,7 @@ where
                         }
                         #[cfg(feature = "progress")]
                         if let Some(ref ob) = overall_bar {
-                            ob.advance(1);
+                            ob.set_position(overall_completed as u64);
                         }
                     }
                     Err((kind, e)) => {
@@ -1529,6 +1578,13 @@ where
                             #[cfg(feature = "progress")]
                             {
                                 queued_retries += 1;
+                                overall_ongoing -= 1;
+                                overall_to_retry += 1;
+                                debug_assert_eq!(
+                                    overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                                    total_steps,
+                                    "workflow overall bucket invariant on pending retry"
+                                );
                             }
                             ready.push_back((step_id.clone(), attempt + 1, Some(worker_idx)));
                         } else {
@@ -1536,6 +1592,16 @@ where
                             failed.insert(step_id.clone());
                             failed_step_details.push(detail.clone());
                             tracing::error!("{kind_label}: {detail}");
+                            #[cfg(feature = "progress")]
+                            {
+                                overall_ongoing -= 1;
+                                overall_failed += 1;
+                                debug_assert_eq!(
+                                    overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                                    total_steps,
+                                    "workflow overall bucket invariant on terminal failure"
+                                );
+                            }
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
                                 worker_ongoing[worker_idx] = 0;
@@ -1663,6 +1729,15 @@ where
                         },
                     ],
                 ));
+                debug_assert_eq!(
+                    overall_to_retry, 0,
+                    "workflow to_retry reaches zero at run end"
+                );
+                debug_assert_eq!(
+                    overall_completed + overall_ongoing + overall_to_retry + overall_failed,
+                    total_steps,
+                    "workflow overall bucket invariant at run end"
+                );
                 bar.begin_finalizing();
             }
 
