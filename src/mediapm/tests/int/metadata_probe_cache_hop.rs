@@ -89,7 +89,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
     let uri = Url::parse("local:metadata-probe-service-hop").expect("source URI must parse");
     let media_id = media_id_from_uri(&uri);
     let mut spec = MediaSourceSpec {
-        identifiers: mediapm::config::MediaIdentifiers::default(),
+        identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
         steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
             input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),
@@ -109,7 +109,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
         MediaMetadataValue::Variant(MediaMetadataVariantBinding {
             variant: VARIANT.to_string(),
             metadata_key: "title".to_string(),
-            transform: None,
+            transform: mediapm_utils::value::Raw::Missing,
         }),
     )]));
     service.add_media_source(&spec, media_id.clone(), &uri, None, None)?;

@@ -78,7 +78,7 @@ fn assert_secret_stays_private(
 /// hash (`kind=cas_hash`, mirroring `local_source_default_steps`).
 fn import_source_spec(hash: &str) -> MediaSourceSpec {
     MediaSourceSpec {
-        identifiers: mediapm::config::MediaIdentifiers::default(),
+        identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
         steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
             input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),

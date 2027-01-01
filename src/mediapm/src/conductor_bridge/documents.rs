@@ -517,9 +517,11 @@ mod tests {
         ensure_conductor_user_document(&paths).expect("generate the user document");
 
         let generated_platforms = PlatformInheritedEnvVars {
-            windows: vec!["GENERATED_WINDOWS".to_string()],
-            linux: vec!["GENERATED_LINUX".to_string()],
-            macos: vec!["GENERATED_MACOS".to_string()],
+            windows: mediapm_utils::Value::Resolved::Explicit(vec![
+                "GENERATED_WINDOWS".to_string(),
+            ]),
+            linux: mediapm_utils::Value::Resolved::Explicit(vec!["GENERATED_LINUX".to_string()]),
+            macos: mediapm_utils::Value::Resolved::Explicit(vec!["GENERATED_MACOS".to_string()]),
         };
         let mut generated = NickelDocument {
             runtime: mediapm_utils::Value::Resolved::Explicit(ConductorRuntimeConfig {

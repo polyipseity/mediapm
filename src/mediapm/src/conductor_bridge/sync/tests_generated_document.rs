@@ -489,10 +489,12 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
         cas: mediapm_conductor::config::RuntimeCasConfig {
             verify_on_read: mediapm_utils::Value::Resolved::Explicit(
                 mediapm_conductor::config::VerifyOnReadConfig {
-                    always: true,
-                    modified: false,
-                    sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
-                    stale: None,
+                    always: mediapm_utils::Value::Resolved::Explicit(true),
+                    modified: mediapm_utils::Value::Resolved::Explicit(false),
+                    sample: mediapm_utils::Value::Resolved::Explicit(Some(
+                        mediapm_conductor::config::SampleVerifyConfig { denominator: 7 },
+                    )),
+                    stale: mediapm_utils::Value::Resolved::Explicit(None),
                 },
             ),
             ..mediapm_conductor::config::RuntimeCasConfig::default()
@@ -501,9 +503,15 @@ fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
             environment: mediapm_conductor::config::RuntimePlatformEnvConfig {
                 platform_inherited_env_vars: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::config::PlatformInheritedEnvVars {
-                        windows: vec!["WINDOWS_VAR".to_string()],
-                        linux: vec!["LINUX_VAR".to_string()],
-                        macos: vec!["MACOS_VAR".to_string()],
+                        windows: mediapm_utils::Value::Resolved::Explicit(vec![
+                            "WINDOWS_VAR".to_string(),
+                        ]),
+                        linux: mediapm_utils::Value::Resolved::Explicit(vec![
+                            "LINUX_VAR".to_string(),
+                        ]),
+                        macos: mediapm_utils::Value::Resolved::Explicit(vec![
+                            "MACOS_VAR".to_string(),
+                        ]),
                     },
                 ),
             },

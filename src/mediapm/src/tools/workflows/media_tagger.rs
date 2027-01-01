@@ -405,15 +405,10 @@ fn build_media_tagger_metadata_inputs(
             source_identifiers
                 .musicbrainz_recording_id
                 .clone()
-                .resolve(Default::default)
+                .resolve(crate::config::source_types::default_recording_identifier_intent)
                 .into_value()
                 .as_str(),
-            defaults
-                .musicbrainz_recording_id
-                .clone()
-                .resolve(Default::default)
-                .into_value()
-                .as_str(),
+            crate::config::source_types::default_recording_identifier_intent().as_str(),
         ),
         (
             "musicbrainz_release_id",
@@ -703,13 +698,19 @@ pub(crate) fn build_media_tagger_spec(
         .map(|name| {
             (
                 name.to_string(),
-                mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+                mediapm_conductor::ToolInputSpec {
+                    kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                    required: mediapm_utils::Value::Resolved::Default(false),
+                },
             )
         })
         .collect();
     inputs.insert(
         INPUT_CONTENT.to_string(),
-        mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+        mediapm_conductor::ToolInputSpec {
+            kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+            required: mediapm_utils::Value::Resolved::Default(false),
+        },
     );
     let mut command = vec![
         command_path,

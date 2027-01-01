@@ -1166,7 +1166,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 description.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_default(),
             ),
             artist: mediapm_utils::Value::Raw::Stated(String::new()),
-            identifiers,
+            identifiers: mediapm_utils::Value::Raw::Stated(identifiers),
             metadata: mediapm_utils::Value::Raw::Missing,
             variant_hashes: mediapm_utils::Value::Raw::Missing,
             steps: mediapm_utils::Value::Raw::Stated(steps),
@@ -3345,10 +3345,10 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let mut service = MediaPmService::new_fs_at(dir.path()).await.expect("service opens");
         let source = MediaSourceSpec {
-            identifiers: MediaIdentifiers {
+            identifiers: mediapm_utils::Value::Raw::Stated(MediaIdentifiers {
                 isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
                 ..MediaIdentifiers::default()
-            },
+            }),
             ..MediaSourceSpec::default()
         };
         let uri = Url::parse("https://example.invalid/media").expect("a valid media uri");
@@ -3577,7 +3577,7 @@ mod tests {
             cas: mediapm_conductor::config::RuntimeCasConfig {
                 verify_on_read: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::config::VerifyOnReadConfig {
-                        always: true,
+                        always: mediapm_utils::Value::Resolved::Explicit(true),
                         ..mediapm_conductor::config::VerifyOnReadConfig::default()
                     },
                 ),

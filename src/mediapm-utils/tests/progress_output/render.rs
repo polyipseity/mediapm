@@ -720,22 +720,13 @@ fn warning_and_failed_children_render_fractional_colored_fills() {
     let out = String::from_utf8(term.contents_formatted()).expect("utf8");
     console::set_colors_enabled(was_enabled);
 
-    let warning_line = out
-        .lines()
-        .find(|l| strip_ansi(l).contains("warned"))
-        .expect("warning row");
-    let failed_line = out
-        .lines()
-        .find(|l| strip_ansi(l).contains("failed"))
-        .expect("failed row");
+    let warning_line = out.lines().find(|l| strip_ansi(l).contains("warned")).expect("warning row");
+    let failed_line = out.lines().find(|l| strip_ansi(l).contains("failed")).expect("failed row");
 
     // Warning: 1/4 is fractional, yellow, not full, and keeps [W].
     assert!(strip_ansi(warning_line).contains("[W]"), "warning marker must stay: {warning_line:?}");
     assert!(warning_line.contains("\x1b[33m█"), "warning fill must be yellow: {warning_line:?}");
-    assert!(
-        warning_line.contains('░'),
-        "warning row must keep a fractional bar: {warning_line:?}"
-    );
+    assert!(warning_line.contains('░'), "warning row must keep a fractional bar: {warning_line:?}");
 
     // Failed: 2/4 is fractional, red, and keeps [F].
     assert!(strip_ansi(failed_line).contains("[F]"), "failure marker must stay: {failed_line:?}");
@@ -760,10 +751,8 @@ fn overall_bar_stays_magenta_while_active_or_finalizing() {
 
     screen.tick();
     let active = String::from_utf8(term.contents_formatted()).expect("utf8");
-    let active_line = active
-        .lines()
-        .find(|line| strip_ansi(line).contains("overall"))
-        .expect("overall row");
+    let active_line =
+        active.lines().find(|line| strip_ansi(line).contains("overall")).expect("overall row");
     assert!(
         active_line.contains("\x1b[35m█"),
         "active overall fill must be magenta: {active_line:?}"
@@ -804,13 +793,9 @@ fn overall_bar_recolors_on_terminal_outcome() {
         ts.advance(Duration::from_secs(1));
         screen.tick();
         let out = String::from_utf8(term.contents_formatted()).expect("utf8");
-        let line =
-            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        let line = out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
         assert!(line.contains("\x1b[32m█"), "success overall fill must be green: {line:?}");
-        assert!(
-            !line.contains("\x1b[35m█"),
-            "success overall must not be magenta: {line:?}"
-        );
+        assert!(!line.contains("\x1b[35m█"), "success overall must not be magenta: {line:?}");
     }
 
     // Warning => yellow fill.
@@ -823,13 +808,9 @@ fn overall_bar_recolors_on_terminal_outcome() {
         ts.advance(Duration::from_secs(1));
         screen.tick();
         let out = String::from_utf8(term.contents_formatted()).expect("utf8");
-        let line =
-            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        let line = out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
         assert!(line.contains("\x1b[33m█"), "warning overall fill must be yellow: {line:?}");
-        assert!(
-            !line.contains("\x1b[35m█"),
-            "warning overall must not be magenta: {line:?}"
-        );
+        assert!(!line.contains("\x1b[35m█"), "warning overall must not be magenta: {line:?}");
     }
 
     // Failure => red fill.
@@ -842,8 +823,7 @@ fn overall_bar_recolors_on_terminal_outcome() {
         ts.advance(Duration::from_secs(1));
         screen.tick();
         let out = String::from_utf8(term.contents_formatted()).expect("utf8");
-        let line =
-            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        let line = out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
         assert!(line.contains("\x1b[31m█"), "failed overall fill must be red: {line:?}");
         assert!(!line.contains("\x1b[35m█"), "failed overall must not be magenta: {line:?}");
     }

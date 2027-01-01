@@ -68,7 +68,9 @@ fn document_with_media_id(
         media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             media_id.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::MediaIdentifiers::default(),
+                ),
                 variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     VARIANT.to_string(),
                     variant_hash.to_string(),
@@ -247,7 +249,9 @@ async fn sync_unreferenced_media_id(
     document.media_map_mut().insert(
         unreferenced_id.to_string(),
         MediaSourceSpec {
-            identifiers: mediapm::config::MediaIdentifiers::default(),
+            identifiers: mediapm_utils::value::Raw::Stated(
+                mediapm::config::MediaIdentifiers::default(),
+            ),
             variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                 VARIANT.to_string(),
                 hash.to_string(),

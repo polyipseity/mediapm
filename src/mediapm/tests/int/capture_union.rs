@@ -63,7 +63,9 @@ async fn seed_union_workspace(
     service
         .add_media_source(
             &MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::MediaIdentifiers::default(),
+                ),
                 steps: mediapm_utils::Value::Raw::Stated(
                     VARIANTS
                         .iter()

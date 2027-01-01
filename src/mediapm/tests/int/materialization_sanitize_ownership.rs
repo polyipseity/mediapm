@@ -38,7 +38,9 @@ fn single_media_document(
         media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::MediaIdentifiers::default(),
+                ),
                 metadata: mediapm_utils::Value::Raw::Stated(
                     metadata
                         .into_iter()

@@ -1839,7 +1839,7 @@ async fn materialize_playlist_entry(
         let (hierarchy_id, path_mode) = match item_ref {
             PlaylistItemRef::Shorthand(id) => (id.as_str(), PlaylistEntryPathMode::Relative),
             PlaylistItemRef::Object { id, path } => {
-                let mode = match path {
+                let mode = match path.as_stated() {
                     Some(PlaylistOutputMode::Absolute) => PlaylistEntryPathMode::Absolute,
                     Some(PlaylistOutputMode::Relative) | None => PlaylistEntryPathMode::Relative,
                 };

@@ -399,9 +399,15 @@ fn mediapm_v6_to_v7_migration_absent_or_empty_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let a = doc.media_map().get("a").expect("media a");
-    assert_eq!(a.identifiers, mediapm::config::MediaIdentifiers::default());
+    assert_eq!(
+        a.identifiers.clone().resolve(mediapm::config::MediaIdentifiers::default).into_value(),
+        mediapm::config::MediaIdentifiers::default()
+    );
     let b = doc.media_map().get("b").expect("media b");
-    assert_eq!(b.identifiers, mediapm::config::MediaIdentifiers::default());
+    assert_eq!(
+        b.identifiers.clone().resolve(mediapm::config::MediaIdentifiers::default).into_value(),
+        mediapm::config::MediaIdentifiers::default()
+    );
 }
 
 /// v6→v7 migration: "auto" -> acoustid.
@@ -417,7 +423,10 @@ fn mediapm_v6_to_v7_migration_auto_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media_map().get("demo").expect("demo");
-    assert_eq!(demo.identifiers, mediapm::config::MediaIdentifiers::default());
+    assert_eq!(
+        demo.identifiers.clone().resolve(mediapm::config::MediaIdentifiers::default).into_value(),
+        mediapm::config::MediaIdentifiers::default()
+    );
 }
 
 /// v6→v7 migration: "none" -> none.
@@ -435,7 +444,7 @@ fn mediapm_v6_to_v7_migration_none_becomes_none() {
     let demo = doc.media_map().get("demo").expect("demo");
     assert_eq!(
         demo.identifiers,
-        mediapm::config::MediaIdentifiers {
+        mediapm_utils::Value::Raw::Stated(mediapm::config::MediaIdentifiers {
             musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
                 mediapm::config::IdentifierIntent::None
             ),
@@ -451,7 +460,7 @@ fn mediapm_v6_to_v7_migration_none_becomes_none() {
             isrc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
             discid: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
             iswc: mediapm_utils::Value::Raw::Stated(mediapm::config::IdentifierIntent::None),
-        }
+        })
     );
 }
 
@@ -470,16 +479,16 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
     let demo = doc.media_map().get("demo").expect("demo");
     assert_eq!(
         demo.identifiers
-            .musicbrainz_recording_id
             .as_stated()
+            .and_then(|ids| ids.musicbrainz_recording_id.as_stated())
             .and_then(|v| v.as_explicit())
             .map(mediapm::Mbid::as_str),
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
     );
     assert_eq!(
         demo.identifiers
-            .musicbrainz_release_id
             .as_stated()
+            .and_then(|ids| ids.musicbrainz_release_id.as_stated())
             .and_then(|v| v.as_explicit())
             .map(mediapm::Mbid::as_str),
         Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")

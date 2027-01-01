@@ -470,9 +470,22 @@ pub fn explicit_document(
     let resolved = resolve_runtime_storage(&runtime_value, &base);
     let paths = explicit_runtime_paths(&resolved, config_dir)?;
 
+    let mut cas = resolved.cas.clone();
+    cas.verify_on_read =
+        mediapm_utils::Value::Resolved::Explicit(cas.verify_on_read.into_value().explicitized());
+    let mut conductor = resolved.conductor.clone();
+    let vars = conductor.environment.platform_inherited_env_vars.clone().into_value();
+    conductor.environment.platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
+        mediapm_conductor::config::PlatformInheritedEnvVars {
+            windows: mediapm_utils::Value::Resolved::Explicit(vars.windows.into_value()),
+            linux: mediapm_utils::Value::Resolved::Explicit(vars.linux.into_value()),
+            macos: mediapm_utils::Value::Resolved::Explicit(vars.macos.into_value()),
+        },
+    );
+
     let runtime = MediaRuntimeStorageLatest {
-        cas: mediapm_utils::Value::Raw::Stated(resolved.cas.clone()),
-        conductor: mediapm_utils::Value::Raw::Stated(resolved.conductor.clone()),
+        cas: mediapm_utils::Value::Raw::Stated(cas),
+        conductor: mediapm_utils::Value::Raw::Stated(conductor),
         mediapm: mediapm_utils::Value::Raw::Stated(v_latest::RuntimeMediapmConfigLatest {
             auth: v_latest::RuntimeMediapmAuthConfigLatest {
                 cache_ttl_seconds: mediapm_utils::Value::Raw::Stated(
@@ -1611,7 +1624,7 @@ mod tests {
             .clone()
             .resolve(mediapm_conductor::config::RuntimeCasConfig::default)
             .into_value();
-        assert!(cas.verify_on_read.value().sample.is_some());
+        assert!(cas.verify_on_read.value().sample.value().is_some());
         assert_eq!(
             cas.reconstructed_cache_ttl_seconds,
             mediapm_utils::Value::Resolved::Default(
@@ -2652,8 +2665,7 @@ mod tests {
             "sibling environment fields must survive v14->v15: {up_false_default}"
         );
         assert_eq!(
-            up_false_default["runtime"]["lifecycle"]["instance_ttl_seconds"],
-            17,
+            up_false_default["runtime"]["lifecycle"]["instance_ttl_seconds"], 17,
             "sibling runtime fields must survive v14->v15: {up_false_default}"
         );
 
@@ -2705,8 +2717,7 @@ mod tests {
             "sibling environment fields must survive v15->v14: {down}"
         );
         assert_eq!(
-            down["runtime"]["lifecycle"]["instance_ttl_seconds"],
-            17,
+            down["runtime"]["lifecycle"]["instance_ttl_seconds"], 17,
             "sibling runtime fields must survive v15->v14: {down}"
         );
 
@@ -2769,9 +2780,7 @@ mod tests {
             "current v15->v16 migration drops verify_materialization (field absent from v16 materialization contract): {up}"
         );
         assert!(
-            up["runtime"]["materialization"]
-                .get("materialization_preference_order")
-                .is_none(),
+            up["runtime"]["materialization"].get("materialization_preference_order").is_none(),
             "old field name must not remain: {up}"
         );
         assert!(
@@ -2953,9 +2962,7 @@ mod tests {
         )
         .expect("v16 omitted sanitize_paths migrates up");
         assert!(
-            up_omitted["runtime"]["materialization"]
-                .get("sanitize_paths")
-                .is_none(),
+            up_omitted["runtime"]["materialization"].get("sanitize_paths").is_none(),
             "omitted sanitize_paths must not be injected on v16->v17: {up_omitted}"
         );
 
@@ -3023,9 +3030,7 @@ mod tests {
         )
         .expect("v17 omitted sanitize_paths migrates down");
         assert!(
-            down_omitted["runtime"]["materialization"]
-                .get("sanitize_paths")
-                .is_none(),
+            down_omitted["runtime"]["materialization"].get("sanitize_paths").is_none(),
             "omitted sanitize_paths must not be injected on v17->v16: {down_omitted}"
         );
 
@@ -3114,23 +3119,18 @@ mod tests {
         )
         .expect("v20 without schema dir keys migrates up");
         assert!(
-            up_omitted["runtime"]["paths"]
-                .get("conductor_schemas_dir")
-                .is_none(),
+            up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
             "omitted conductor_schema_dir must not be injected: {up_omitted}"
         );
         assert!(
-            up_omitted["runtime"]["paths"]
-                .get("mediapm_schemas_dir")
-                .is_none(),
+            up_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none(),
             "omitted mediapm_schema_dir must not be injected: {up_omitted}"
         );
 
         // Absent runtime/paths: no injection.
-        let up_no_paths = evaluate_mod_ncl_expression(
-            "shared.migrate_to 21 { version = 20, runtime = {} }",
-        )
-        .expect("v20 with empty runtime migrates up");
+        let up_no_paths =
+            evaluate_mod_ncl_expression("shared.migrate_to 21 { version = 20, runtime = {} }")
+                .expect("v20 with empty runtime migrates up");
         assert_eq!(up_no_paths, serde_json::json!({ "version": 21, "runtime": {} }));
 
         // Down migration.
@@ -3193,15 +3193,11 @@ mod tests {
         )
         .expect("v21 empty paths migrate down");
         assert!(
-            down_omitted["runtime"]["paths"]
-                .get("conductor_schema_dir")
-                .is_none(),
+            down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none(),
             "omitted conductor_schemas_dir must not be injected on down: {down_omitted}"
         );
         assert!(
-            down_omitted["runtime"]["paths"]
-                .get("mediapm_schemas_dir")
-                .is_none(),
+            down_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none(),
             "omitted mediapm_schemas_dir must not be injected on down: {down_omitted}"
         );
     }

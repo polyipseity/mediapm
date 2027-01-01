@@ -521,9 +521,9 @@ fn all_platform_inherited_env_vars(
         names
     };
     mediapm_conductor::config::PlatformInheritedEnvVars {
-        windows: names_for("windows"),
-        linux: names_for("linux"),
-        macos: names_for("macos"),
+        windows: mediapm_utils::Value::Resolved::Explicit(names_for("windows")),
+        linux: mediapm_utils::Value::Resolved::Explicit(names_for("linux")),
+        macos: mediapm_utils::Value::Resolved::Explicit(names_for("macos")),
     }
 }
 
@@ -594,7 +594,9 @@ fn configure_document_for_local_tool_chain(
     document.media = mediapm_utils::value::Raw::Stated(BTreeMap::from([(
         DEMO_MEDIA_ID.to_string(),
         MediaSourceSpec {
-            identifiers: mediapm::config::MediaIdentifiers::default(),
+            identifiers: mediapm_utils::value::Raw::Stated(
+                mediapm::config::MediaIdentifiers::default(),
+            ),
             description: mediapm_utils::value::Raw::Stated(
                 "Local demo pipeline exercising import".to_string(),
             ),
@@ -691,13 +693,13 @@ fn configure_document_for_local_tool_chain(
                     // rendered from the library root.
                     PlaylistItemRef::Object {
                         id: DEMO_UNTAGGED_HIERARCHY_ID.to_string(),
-                        path: Some(PlaylistOutputMode::Absolute),
+                        path: mediapm_utils::Value::Raw::Stated(PlaylistOutputMode::Absolute),
                     },
                     // Object form with the explicit relative mode: the same id
                     // again, spelled out rather than implied.
                     PlaylistItemRef::Object {
                         id: DEMO_UNTAGGED_HIERARCHY_ID.to_string(),
-                        path: Some(PlaylistOutputMode::Relative),
+                        path: mediapm_utils::Value::Raw::Stated(PlaylistOutputMode::Relative),
                     },
                 ]),
                 sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),
@@ -1543,6 +1545,8 @@ mod tests {
             .as_stated()
             .expect("runtime")
             .conductor
+            .as_stated()
+            .expect("conductor")
             .environment
             .platform_inherited_env_vars;
         for platform in ["windows", "linux", "macos"] {

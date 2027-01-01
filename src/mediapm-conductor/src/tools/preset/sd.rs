@@ -25,11 +25,41 @@ pub fn apply(
     ];
 
     let inputs = BTreeMap::from([
-        ("leading_args".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ("trailing_args".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ("content".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ("pattern".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ("replacement".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
+        (
+            "leading_args".into(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
+        (
+            "trailing_args".into(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
+        (
+            "content".into(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
+        (
+            "pattern".into(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
+        (
+            "replacement".into(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
     ]);
 
     let outputs = BTreeMap::from([

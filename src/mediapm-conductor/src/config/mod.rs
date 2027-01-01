@@ -82,15 +82,54 @@ pub enum ToolInputKind {
 }
 
 /// Specification for one tool input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolInputSpec {
     /// Declared value kind for this input.
-    #[serde(default)]
-    pub kind: ToolInputKind,
+    #[serde(
+        default = "default_tool_input_kind_resolved",
+        skip_serializing_if = "is_tool_input_kind_default_resolved"
+    )]
+    pub kind: mediapm_utils::Value::Resolved<ToolInputKind>,
     /// Whether this input is required for every tool call.
-    #[serde(default)]
-    pub required: bool,
+    #[serde(
+        default = "default_tool_input_required_resolved",
+        skip_serializing_if = "is_tool_input_required_default_resolved"
+    )]
+    pub required: mediapm_utils::Value::Resolved<bool>,
+}
+
+fn default_tool_input_kind_resolved() -> mediapm_utils::Value::Resolved<ToolInputKind> {
+    mediapm_utils::Value::Resolved::Default(ToolInputKind::default())
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if invokes the predicate with &T"
+)]
+fn is_tool_input_kind_default_resolved(v: &mediapm_utils::Value::Resolved<ToolInputKind>) -> bool {
+    matches!(v, mediapm_utils::Value::Resolved::Default(ToolInputKind::String))
+}
+
+fn default_tool_input_required_resolved() -> mediapm_utils::Value::Resolved<bool> {
+    mediapm_utils::Value::Resolved::Default(false)
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if invokes the predicate with &T"
+)]
+fn is_tool_input_required_default_resolved(v: &mediapm_utils::Value::Resolved<bool>) -> bool {
+    matches!(v, mediapm_utils::Value::Resolved::Default(false))
+}
+
+impl Default for ToolInputSpec {
+    fn default() -> Self {
+        Self {
+            kind: default_tool_input_kind_resolved(),
+            required: default_tool_input_required_resolved(),
+        }
+    }
 }
 
 /// Whether to persist a captured output to CAS: a boolean, or `"full"`.
@@ -691,35 +730,83 @@ impl Default for ToolRuntime {
 /// names must be non-empty. An absent platform field resolves to that
 /// platform's default list; an explicitly stated empty array means the tool
 /// inherits no names from that platform.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlatformInheritedEnvVars {
     /// Variable names inherited on Windows.
     #[serde(
-        default = "default_windows_platform_inherited_env_var_names",
-        deserialize_with = "deserialize_non_empty_env_names"
+        default = "default_windows_platform_inherited_env_vars_resolved",
+        skip_serializing_if = "is_platform_env_list_default_resolved"
     )]
-    pub windows: Vec<String>,
+    pub windows: mediapm_utils::Value::Resolved<Vec<String>>,
     /// Variable names inherited on Linux.
     #[serde(
-        default = "default_linux_platform_inherited_env_var_names",
-        deserialize_with = "deserialize_non_empty_env_names"
+        default = "default_linux_platform_inherited_env_vars_resolved",
+        skip_serializing_if = "is_platform_env_list_default_resolved"
     )]
-    pub linux: Vec<String>,
+    pub linux: mediapm_utils::Value::Resolved<Vec<String>>,
     /// Variable names inherited on macOS.
     #[serde(
-        default = "default_macos_platform_inherited_env_var_names",
-        deserialize_with = "deserialize_non_empty_env_names"
+        default = "default_macos_platform_inherited_env_vars_resolved",
+        skip_serializing_if = "is_platform_env_list_default_resolved"
     )]
-    pub macos: Vec<String>,
+    pub macos: mediapm_utils::Value::Resolved<Vec<String>>,
+}
+
+impl<'de> Deserialize<'de> for PlatformInheritedEnvVars {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Repr {
+            #[serde(default = "default_windows_platform_inherited_env_vars_resolved")]
+            windows: mediapm_utils::Value::Resolved<Vec<String>>,
+            #[serde(default = "default_linux_platform_inherited_env_vars_resolved")]
+            linux: mediapm_utils::Value::Resolved<Vec<String>>,
+            #[serde(default = "default_macos_platform_inherited_env_vars_resolved")]
+            macos: mediapm_utils::Value::Resolved<Vec<String>>,
+        }
+
+        let repr = Repr::deserialize(deserializer)?;
+        for (name, value) in
+            [("windows", &repr.windows), ("linux", &repr.linux), ("macos", &repr.macos)]
+        {
+            if let Some(empty) = value.value().iter().find(|n| n.is_empty()) {
+                return Err(serde::de::Error::custom(format!(
+                    "environment variable names must be non-empty (found empty name {empty:?} in {name})"
+                )));
+            }
+        }
+        Ok(Self { windows: repr.windows, linux: repr.linux, macos: repr.macos })
+    }
+}
+
+fn default_windows_platform_inherited_env_vars_resolved()
+-> mediapm_utils::Value::Resolved<Vec<String>> {
+    mediapm_utils::Value::Resolved::Default(default_windows_platform_inherited_env_var_names())
+}
+
+fn default_linux_platform_inherited_env_vars_resolved()
+-> mediapm_utils::Value::Resolved<Vec<String>> {
+    mediapm_utils::Value::Resolved::Default(default_linux_platform_inherited_env_var_names())
+}
+
+fn default_macos_platform_inherited_env_vars_resolved()
+-> mediapm_utils::Value::Resolved<Vec<String>> {
+    mediapm_utils::Value::Resolved::Default(default_macos_platform_inherited_env_var_names())
+}
+
+fn is_platform_env_list_default_resolved(v: &mediapm_utils::Value::Resolved<Vec<String>>) -> bool {
+    matches!(v, mediapm_utils::Value::Resolved::Default(_))
 }
 
 impl Default for PlatformInheritedEnvVars {
     fn default() -> Self {
         Self {
-            windows: default_windows_platform_inherited_env_var_names(),
-            linux: default_linux_platform_inherited_env_var_names(),
-            macos: default_macos_platform_inherited_env_var_names(),
+            windows: default_windows_platform_inherited_env_vars_resolved(),
+            linux: default_linux_platform_inherited_env_vars_resolved(),
+            macos: default_macos_platform_inherited_env_vars_resolved(),
         }
     }
 }
@@ -749,7 +836,9 @@ impl PlatformInheritedEnvVars {
     /// absent field resolves to the platform defaults instead.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.windows.is_empty() && self.linux.is_empty() && self.macos.is_empty()
+        self.windows.value().is_empty()
+            && self.linux.value().is_empty()
+            && self.macos.value().is_empty()
     }
 
     /// Returns the env var names configured for `platform` (`"windows"`,
@@ -757,29 +846,12 @@ impl PlatformInheritedEnvVars {
     #[must_use]
     pub fn env_names_for(&self, platform: &str) -> Option<&Vec<String>> {
         match platform {
-            "windows" => Some(&self.windows),
-            "linux" => Some(&self.linux),
-            "macos" => Some(&self.macos),
+            "windows" => Some(self.windows.value()),
+            "linux" => Some(self.linux.value()),
+            "macos" => Some(self.macos.value()),
             _ => None,
         }
     }
-}
-
-/// Deserializes one platform's inherited env var name list, rejecting empty
-/// names (mirrors the Nickel `NonEmptyStringV2` contract, S-D3).
-fn deserialize_non_empty_env_names<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error as _;
-
-    let names = Vec::<String>::deserialize(deserializer)?;
-    if let Some(empty) = names.iter().find(|name| name.is_empty()) {
-        return Err(D::Error::custom(format!(
-            "environment variable names must be non-empty (found empty name {empty:?})"
-        )));
-    }
-    Ok(names)
 }
 
 /// Deserializes a tool's literal environment map, rejecting a name a child
@@ -877,16 +949,29 @@ impl Default for InstanceKeySecretConfig {
 /// Strategies are independent and OR together, so a read is verified when any
 /// enabled strategy asks for it. Every strategy disabled is a valid policy: it
 /// turns verification off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Per-strategy origin is preserved so an omitted key inside a stated object
+/// stays omitted on save, while an explicitly stated key keeps its origin even
+/// when it equals the default.
+#[derive(Debug, Clone, Copy, Eq)]
 pub struct VerifyOnReadConfig {
     /// Verify every read.
-    pub always: bool,
+    pub always: mediapm_utils::Value::Resolved<bool>,
     /// Verify a read whose artifact changed since it was last recorded.
-    pub modified: bool,
+    pub modified: mediapm_utils::Value::Resolved<bool>,
     /// Verify a sampled fraction of reads, when enabled.
-    pub sample: Option<SampleVerifyConfig>,
+    pub sample: mediapm_utils::Value::Resolved<Option<SampleVerifyConfig>>,
     /// Verify a read of an artifact older than the timeout, when enabled.
-    pub stale: Option<StaleVerifyConfig>,
+    pub stale: mediapm_utils::Value::Resolved<Option<StaleVerifyConfig>>,
+}
+
+impl PartialEq for VerifyOnReadConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.always.value() == other.always.value()
+            && self.modified.value() == other.modified.value()
+            && self.sample.value() == other.sample.value()
+            && self.stale.value() == other.stale.value()
+    }
 }
 
 /// Parameters of the sampled verify-on-read strategy.
@@ -920,17 +1005,42 @@ impl Default for StaleVerifyConfig {
 impl Default for VerifyOnReadConfig {
     fn default() -> Self {
         Self {
-            always: false,
-            modified: true,
-            sample: Some(SampleVerifyConfig::default()),
-            stale: Some(StaleVerifyConfig::default()),
+            always: mediapm_utils::Value::Resolved::Default(false),
+            modified: mediapm_utils::Value::Resolved::Default(true),
+            sample: mediapm_utils::Value::Resolved::Default(Some(SampleVerifyConfig::default())),
+            stale: mediapm_utils::Value::Resolved::Default(Some(StaleVerifyConfig::default())),
         }
     }
 }
 
 impl VerifyOnReadConfig {
     /// Every strategy disabled: verification is off.
-    pub const DISABLED: Self = Self { always: false, modified: false, sample: None, stale: None };
+    pub const DISABLED: Self = Self {
+        always: mediapm_utils::Value::Resolved::Explicit(false),
+        modified: mediapm_utils::Value::Resolved::Explicit(false),
+        sample: mediapm_utils::Value::Resolved::Explicit(None),
+        stale: mediapm_utils::Value::Resolved::Explicit(None),
+    };
+
+    pub(crate) fn explicit_default() -> Self {
+        Self {
+            always: mediapm_utils::Value::Resolved::Explicit(false),
+            modified: mediapm_utils::Value::Resolved::Explicit(true),
+            sample: mediapm_utils::Value::Resolved::Explicit(Some(SampleVerifyConfig::default())),
+            stale: mediapm_utils::Value::Resolved::Explicit(Some(StaleVerifyConfig::default())),
+        }
+    }
+
+    /// Marks every strategy as explicitly stated, preserving each value.
+    #[doc(hidden)]
+    pub fn explicitized(self) -> Self {
+        Self {
+            always: mediapm_utils::Value::Resolved::Explicit(*self.always.value()),
+            modified: mediapm_utils::Value::Resolved::Explicit(*self.modified.value()),
+            sample: mediapm_utils::Value::Resolved::Explicit(*self.sample.value()),
+            stale: mediapm_utils::Value::Resolved::Explicit(*self.stale.value()),
+        }
+    }
 
     /// Maps the policy to the CAS trigger strategies it enables.
     ///
@@ -941,16 +1051,16 @@ impl VerifyOnReadConfig {
         use mediapm_cas::VerifyTriggerStrategy;
 
         let mut strategies = Vec::new();
-        if self.always {
+        if *self.always.value() {
             strategies.push(VerifyTriggerStrategy::Always);
         }
-        if self.modified {
+        if *self.modified.value() {
             strategies.push(VerifyTriggerStrategy::Modified);
         }
-        if let Some(sample) = self.sample {
+        if let Some(sample) = self.sample.value() {
             strategies.push(VerifyTriggerStrategy::Sample { denominator: sample.denominator });
         }
-        if let Some(stale) = self.stale {
+        if let Some(stale) = self.stale.value() {
             strategies.push(VerifyTriggerStrategy::Stale {
                 timeout: std::time::Duration::from_secs(stale.timeout_seconds),
             });
@@ -966,20 +1076,31 @@ impl VerifyOnReadConfig {
     fn from_wire_value(value: &serde_json::Value) -> Result<Self, String> {
         match value {
             serde_json::Value::Bool(false) => Ok(Self::DISABLED),
-            serde_json::Value::Bool(true) => Ok(Self::default()),
+            serde_json::Value::Bool(true) => Ok(Self::explicit_default()),
             serde_json::Value::Object(map) => {
                 let mut config = Self::default();
                 for (name, stated) in map {
                     match name.as_str() {
                         "always" => {
-                            config.always = parse_parameterless_verify_strategy("always", stated)?;
+                            config.always = mediapm_utils::Value::Resolved::Explicit(
+                                parse_parameterless_verify_strategy("always", stated)?,
+                            );
                         }
                         "modified" => {
-                            config.modified =
-                                parse_parameterless_verify_strategy("modified", stated)?;
+                            config.modified = mediapm_utils::Value::Resolved::Explicit(
+                                parse_parameterless_verify_strategy("modified", stated)?,
+                            );
                         }
-                        "sample" => config.sample = parse_sample_verify_strategy(stated)?,
-                        "stale" => config.stale = parse_stale_verify_strategy(stated)?,
+                        "sample" => {
+                            config.sample = mediapm_utils::Value::Resolved::Explicit(
+                                parse_sample_verify_strategy(stated)?,
+                            );
+                        }
+                        "stale" => {
+                            config.stale = mediapm_utils::Value::Resolved::Explicit(
+                                parse_stale_verify_strategy(stated)?,
+                            );
+                        }
                         other => {
                             return Err(format!(
                                 "verify_on_read has no strategy {other:?}; expected always, \
@@ -1104,24 +1225,41 @@ impl<'de> Deserialize<'de> for VerifyOnReadConfig {
 }
 
 impl Serialize for VerifyOnReadConfig {
-    /// Writes the canonical strategy object: every strategy is stated.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        let value = serde_json::json!({
-            "always": self.always,
-            "modified": if self.modified { serde_json::json!({}) } else { serde_json::Value::Bool(false) },
-            "sample": match self.sample {
+        // Emit the expanded object form whenever any strategy is explicit so
+        // generated docs and explicit user saves name every stated key.
+        // Omitted (default) strategies are skipped, preserving user-doc origin.
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if self.always.is_explicit() {
+            map.serialize_entry("always", self.always.value())?;
+        }
+        if self.modified.is_explicit() {
+            let v: serde_json::Value = if *self.modified.value() {
+                serde_json::json!({})
+            } else {
+                serde_json::Value::Bool(false)
+            };
+            map.serialize_entry("modified", &v)?;
+        }
+        if self.sample.is_explicit() {
+            let v: serde_json::Value = match self.sample.value() {
                 Some(sample) => serde_json::json!({ "denominator": sample.denominator }),
                 None => serde_json::Value::Bool(false),
-            },
-            "stale": match self.stale {
+            };
+            map.serialize_entry("sample", &v)?;
+        }
+        if self.stale.is_explicit() {
+            let v: serde_json::Value = match self.stale.value() {
                 Some(stale) => serde_json::json!({ "timeout_seconds": stale.timeout_seconds }),
                 None => serde_json::Value::Bool(false),
-            },
-        });
-        value.serialize(serializer)
+            };
+            map.serialize_entry("stale", &v)?;
+        }
+        map.end()
     }
 }
 
@@ -2417,7 +2555,7 @@ mod tests {
         }))
         .expect("the largest u32 denominator must decode");
         assert_eq!(
-            config.cas.verify_on_read.value().sample,
+            *config.cas.verify_on_read.value().sample.value(),
             Some(SampleVerifyConfig { denominator: u32::MAX })
         );
     }
@@ -2446,13 +2584,18 @@ mod tests {
             "cas": { "verify_on_read": { "sample": { "denominator": 10 } } },
         }))
         .expect("a partial object decodes");
-        assert_eq!(
-            *config.cas.verify_on_read.value(),
-            VerifyOnReadConfig {
-                sample: Some(SampleVerifyConfig { denominator: 10 }),
-                ..VerifyOnReadConfig::default()
-            }
-        );
+        let expected = VerifyOnReadConfig {
+            sample: mediapm_utils::Value::Resolved::Explicit(Some(SampleVerifyConfig {
+                denominator: 10,
+            })),
+            ..VerifyOnReadConfig::default()
+        };
+        let actual = *config.cas.verify_on_read.value();
+        assert_eq!(actual, expected);
+        assert!(actual.sample.is_explicit());
+        assert!(actual.always.is_default());
+        assert!(actual.modified.is_default());
+        assert!(actual.stale.is_default());
     }
 
     /// Documents that the resolved `ConductorRuntimeConfig` carries plain
@@ -2466,12 +2609,12 @@ mod tests {
             PayloadStaging::InPlace
         );
         let platform = cfg.conductor.environment.platform_inherited_env_vars.value();
-        assert_eq!(platform.windows.len(), 46);
-        assert_eq!(platform.linux.len(), 51);
-        assert_eq!(platform.macos.len(), 40);
+        assert_eq!(platform.windows.value().len(), 46);
+        assert_eq!(platform.linux.value().len(), 51);
+        assert_eq!(platform.macos.value().len(), 40);
         assert!(
             !platform.is_empty(),
-            "default platform lists are stated, so the struct is not empty"
+            "default platform lists are present, so the struct is not empty"
         );
     }
 
@@ -2492,10 +2635,10 @@ mod tests {
     #[test]
     fn verify_on_read_defaults_are_the_documented_values() {
         let policy = VerifyOnReadConfig::default();
-        assert!(!policy.always);
-        assert!(policy.modified);
-        assert_eq!(policy.sample, Some(SampleVerifyConfig { denominator: 1024 }));
-        assert_eq!(policy.stale, Some(StaleVerifyConfig { timeout_seconds: 2_592_000 }));
+        assert!(!*policy.always.value());
+        assert!(*policy.modified.value());
+        assert_eq!(*policy.sample.value(), Some(SampleVerifyConfig { denominator: 1024 }));
+        assert_eq!(*policy.stale.value(), Some(StaleVerifyConfig { timeout_seconds: 2_592_000 }));
     }
 
     /// The resolved runtime config enables the conductor-owned secret and its
@@ -2564,25 +2707,32 @@ mod tests {
         let absent: RuntimePlatformEnvConfig =
             serde_json::from_str("{}").expect("absent platform_inherited_env_vars");
         assert!(absent.platform_inherited_env_vars.is_default());
-        assert_eq!(absent.platform_inherited_env_vars.value().windows.len(), 46);
-        assert_eq!(absent.platform_inherited_env_vars.value().linux.len(), 51);
-        assert_eq!(absent.platform_inherited_env_vars.value().macos.len(), 40);
+        assert_eq!(absent.platform_inherited_env_vars.value().windows.value().len(), 46);
+        assert_eq!(absent.platform_inherited_env_vars.value().linux.value().len(), 51);
+        assert_eq!(absent.platform_inherited_env_vars.value().macos.value().len(), 40);
 
         let stated: RuntimePlatformEnvConfig = serde_json::from_str(
             r#"{"platform_inherited_env_vars":{"linux":["PATH"],"macos":[]}}"#,
         )
         .expect("stated platform_inherited_env_vars");
         assert!(stated.platform_inherited_env_vars.is_explicit());
-        assert_eq!(stated.platform_inherited_env_vars.value().linux, vec!["PATH".to_string()]);
+        assert_eq!(
+            stated.platform_inherited_env_vars.value().linux.value(),
+            &vec!["PATH".to_string()]
+        );
         assert!(
-            stated.platform_inherited_env_vars.value().macos.is_empty(),
+            stated.platform_inherited_env_vars.value().macos.value().is_empty(),
             "an explicitly empty array yields an empty environment for that platform"
         );
         assert_eq!(
-            stated.platform_inherited_env_vars.value().windows.len(),
+            stated.platform_inherited_env_vars.value().windows.value().len(),
             46,
             "an absent platform field inside a stated block resolves to that platform's defaults"
         );
+        // Per-platform presence is explicit where stated.
+        assert!(stated.platform_inherited_env_vars.value().linux.is_explicit());
+        assert!(stated.platform_inherited_env_vars.value().macos.is_explicit());
+        assert!(stated.platform_inherited_env_vars.value().windows.is_default());
     }
 
     // ── CaptureKind (T1) ──────────────────────────────────────────────────

@@ -154,7 +154,13 @@ fn stub_tool(
             inputs
                 .iter()
                 .map(|(name, kind)| {
-                    ((*name).to_string(), ToolInputSpec { kind: *kind, required: false })
+                    (
+                        (*name).to_string(),
+                        ToolInputSpec {
+                            kind: mediapm_utils::Value::Resolved::Explicit(*kind),
+                            required: mediapm_utils::Value::Resolved::Default(false),
+                        },
+                    )
                 })
                 .collect(),
         ),

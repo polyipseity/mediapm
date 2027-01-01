@@ -190,11 +190,15 @@ fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
     boundary.conductor_mut().environment.platform_inherited_env_vars =
         mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
-                windows: vec!["PATH".to_string()],
-                linux: vec!["PATH".to_string()],
-                macos: vec!["PATH".to_string()],
+                windows: mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]),
+                linux: mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]),
+                macos: mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]),
             },
         );
+    let cas = boundary.cas_mut();
+    cas.verify_on_read = mediapm_utils::Value::Resolved::Explicit(
+        cas.verify_on_read.clone().into_value().explicitized(),
+    );
     boundary
 }
 

@@ -178,24 +178,6 @@ where
     Ok(methods)
 }
 
-/// Platform-grouped inherited environment variable configuration.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlatformInheritedEnvVars {
-    /// Variables inherited on all platforms.
-    #[serde(default)]
-    pub shared: Vec<String>,
-    /// Variables inherited on macOS.
-    #[serde(default)]
-    pub macos: Vec<String>,
-    /// Variables inherited on Linux.
-    #[serde(default)]
-    pub linux: Vec<String>,
-    /// Variables inherited on Windows.
-    #[serde(default)]
-    pub windows: Vec<String>,
-}
-
 /// Resolved runtime path layout (mediapm context defaults).
 ///
 /// Each field carries the effective value and its origin (`Default` vs
@@ -788,14 +770,14 @@ mod tests {
             cas: mediapm_conductor::config::RuntimeCasConfig {
                 verify_on_read: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::config::VerifyOnReadConfig {
-                        always: true,
-                        modified: false,
-                        sample: Some(mediapm_conductor::config::SampleVerifyConfig {
-                            denominator: 7,
-                        }),
-                        stale: Some(mediapm_conductor::config::StaleVerifyConfig {
-                            timeout_seconds: 42,
-                        }),
+                        always: mediapm_utils::Value::Resolved::Explicit(true),
+                        modified: mediapm_utils::Value::Resolved::Explicit(false),
+                        sample: mediapm_utils::Value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::SampleVerifyConfig { denominator: 7 },
+                        )),
+                        stale: mediapm_utils::Value::Resolved::Explicit(Some(
+                            mediapm_conductor::config::StaleVerifyConfig { timeout_seconds: 42 },
+                        )),
                     },
                 ),
                 maintenance_interval_seconds: mediapm_utils::Value::Resolved::Explicit(

@@ -44,20 +44,38 @@ fn build_sd_inputs() -> BTreeMap<String, ToolInputSpec> {
     BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Explicit(ToolInputKind::StringList),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Explicit(ToolInputKind::StringList),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
-        (INPUT_CONTENT.to_string(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
+        (
+            INPUT_CONTENT.to_string(),
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
+        ),
         (
             INPUT_SD_PATTERN.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_SD_REPLACEMENT.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
     ])
 }

@@ -99,7 +99,9 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .environment
             .platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
-                linux: vec!["ACOUSTID_API_KEY".to_string()],
+                linux: mediapm_utils::Value::Resolved::Explicit(vec![
+                    "ACOUSTID_API_KEY".to_string(),
+                ]),
                 ..Default::default()
             },
         );
@@ -110,8 +112,16 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.value().conductor.environment.platform_inherited_env_vars.value().linux,
-        vec!["ACOUSTID_API_KEY".to_string()],
+        generated
+            .runtime
+            .value()
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .value()
+            .linux
+            .value(),
+        &vec!["ACOUSTID_API_KEY".to_string()],
         "the generated document must carry the linux names the config declares",
     );
     assert_eq!(
@@ -123,6 +133,7 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .platform_inherited_env_vars
             .value()
             .windows
+            .value()
             .len(),
         46,
         "a platform the config does not name takes the Windows defaults",
@@ -136,6 +147,7 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .platform_inherited_env_vars
             .value()
             .macos
+            .value()
             .len(),
         40,
         "a platform the config does not name takes the macOS defaults",
@@ -157,8 +169,10 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .environment
             .platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(
             mediapm_conductor::config::PlatformInheritedEnvVars {
-                linux: vec!["ACOUSTID_API_KEY".to_string()],
-                macos: Vec::new(),
+                linux: mediapm_utils::Value::Resolved::Explicit(vec![
+                    "ACOUSTID_API_KEY".to_string(),
+                ]),
+                macos: mediapm_utils::Value::Resolved::Explicit(Vec::new()),
                 ..Default::default()
             },
         );
@@ -176,6 +190,7 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .platform_inherited_env_vars
             .value()
             .macos
+            .value()
             .is_empty(),
         "an explicitly empty platform list in the config must reach the generated document as empty",
     );
@@ -188,6 +203,7 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
             .platform_inherited_env_vars
             .value()
             .windows
+            .value()
             .len(),
         46,
         "a platform still absent from the config keeps its defaults",
@@ -236,6 +252,7 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
             .platform_inherited_env_vars
             .value()
             .linux
+            .value()
             .len(),
         51
     );
@@ -248,6 +265,7 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
             .platform_inherited_env_vars
             .value()
             .macos
+            .value()
             .len(),
         40
     );
@@ -260,6 +278,7 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
             .platform_inherited_env_vars
             .value()
             .windows
+            .value()
             .len(),
         46
     );

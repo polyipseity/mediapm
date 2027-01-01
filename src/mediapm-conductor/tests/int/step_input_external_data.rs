@@ -54,7 +54,10 @@ fn write_declared_input_workflow(tc: &TestConductor, hash: Hash) {
         name: "reader".into(),
         inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
             "in0".into(),
-            ToolInputSpec { kind: ToolInputKind::Content, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::value::Resolved::Default(ToolInputKind::Content),
+                required: mediapm_utils::value::Resolved::Default(false),
+            },
         )])),
         default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
         outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),

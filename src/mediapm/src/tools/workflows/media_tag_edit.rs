@@ -60,35 +60,59 @@ pub(crate) fn build_media_tag_edit_spec(
     let inputs = BTreeMap::from([
         (
             INPUT_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: true },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Explicit(true),
+            },
         ),
         (
             INPUT_COVER_ART_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_ACTION.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_FFMETADATA_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_METADATA.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_TAG_NAME_POLICY.to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             "delete_tags".to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             "delete_stream_tags".to_string(),
-            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
     ]);
 
@@ -197,12 +221,12 @@ mod tests {
         assert_eq!(spec.name, MEDIA_TAG_EDIT_TOOL_ID);
         assert_eq!(runtime.content_map.value().len(), 4);
         assert_eq!(runtime.pure, mediapm_utils::Value::Resolved::Explicit(Some(true)));
-        assert!(spec.inputs.value()[INPUT_CONTENT].required);
+        assert!(*spec.inputs.value()[INPUT_CONTENT].required.value());
         assert!(!spec.inputs.value().contains_key("tag_payload_content"));
-        assert!(!spec.inputs.value()[INPUT_COVER_ART_CONTENT].required);
-        assert!(!spec.inputs.value()[INPUT_ACTION].required);
-        assert!(!spec.inputs.value()[INPUT_FFMETADATA_CONTENT].required);
-        assert!(!spec.inputs.value()[INPUT_METADATA].required);
+        assert!(!*spec.inputs.value()[INPUT_COVER_ART_CONTENT].required.value());
+        assert!(!*spec.inputs.value()[INPUT_ACTION].required.value());
+        assert!(!*spec.inputs.value()[INPUT_FFMETADATA_CONTENT].required.value());
+        assert!(!*spec.inputs.value()[INPUT_METADATA].required.value());
         assert_eq!(
             spec.default_inputs.value().get(INPUT_ACTION),
             Some(&mediapm_conductor::InputBinding::String("apply".to_string()))

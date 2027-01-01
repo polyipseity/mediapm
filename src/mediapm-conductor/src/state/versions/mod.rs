@@ -989,12 +989,12 @@ mod tests {
         assert!(!instance.outputs["content"].saved_nk);
 
         // Post-decode wire keeps the explicit invalidation marker (not masked).
-        let encoded =
-            serde_json::from_slice::<serde_json::Value>(&encode_state_json(&decoded, None).unwrap())
-                .unwrap();
-        let instances = encoded["tool_call_instances"]
-            .as_object()
-            .expect("tool_call_instances is a map");
+        let encoded = serde_json::from_slice::<serde_json::Value>(
+            &encode_state_json(&decoded, None).unwrap(),
+        )
+        .unwrap();
+        let instances =
+            encoded["tool_call_instances"].as_object().expect("tool_call_instances is a map");
         let (_wire_key, inst) = instances.iter().next().expect("one instance");
         assert_eq!(inst["invalidated_at_nk"], serde_json::json!(11));
         assert_eq!(inst["outputs"]["content"]["saved_nk"], serde_json::json!(false));
@@ -1031,9 +1031,8 @@ mod tests {
             &encode_state_json(&decoded_no_inv, None).unwrap(),
         )
         .unwrap();
-        let wire_instances = wire_no_inv["tool_call_instances"]
-            .as_object()
-            .expect("tool_call_instances is a map");
+        let wire_instances =
+            wire_no_inv["tool_call_instances"].as_object().expect("tool_call_instances is a map");
         let (_wire_key, wire_inst) = wire_instances.iter().next().expect("one instance");
         assert_eq!(wire_inst["invalidated_at_nk"], serde_json::Value::Null);
     }
@@ -1058,10 +1057,7 @@ mod tests {
             "conductor_gc_last_referenced_at": 42
         });
         let blob = serde_json::to_vec(&legacy).expect("legacy blob serializes");
-        let hash = cas
-            .put(blob.into())
-            .await
-            .expect("legacy blob stores in CAS");
+        let hash = cas.put(blob.into()).await.expect("legacy blob stores in CAS");
 
         let envelope = serde_json::json!({
             "version": 1,
@@ -1083,11 +1079,8 @@ mod tests {
         assert_eq!(decoded.version, 7);
         assert_eq!(decoded.conductor_gc_ran_at, Timestamp::from_unix_nanos(99));
         assert_eq!(decoded.tool_call_instances.len(), 1);
-        let (key, instance) = decoded
-            .tool_call_instances
-            .iter()
-            .next()
-            .expect("one migrated instance");
+        let (key, instance) =
+            decoded.tool_call_instances.iter().next().expect("one migrated instance");
         assert_eq!(*key, DerivedHash::Unkeyed(Hash::from_content(b"legacy-key")));
         assert_eq!(instance.tool_call_id, "echo@v1");
         assert_eq!(instance.last_referenced_at_nk, Timestamp::from_unix_nanos(42));

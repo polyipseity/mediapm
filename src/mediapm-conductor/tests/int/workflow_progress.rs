@@ -827,10 +827,7 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
     }
     assert_eq!(
         idle,
-        BTreeSet::from([
-            "[idle]".to_string(),
-            "\x1b[31m[F]\x1b[0m [idle]".to_string(),
-        ]),
+        BTreeSet::from(["[idle]".to_string(), "\x1b[31m[F]\x1b[0m [idle]".to_string(),]),
         "a slot with no step running names no tool; retry pending uses red [F]"
     );
     assert_eq!(
@@ -1140,11 +1137,7 @@ async fn regression_pending_retry_trends_to_zero() {
 
     let recorded = tracker.recorded();
     let worker_ops = ops_on_worker_slots(&recorded);
-    assert_eq!(
-        count_markers_w(&worker_ops),
-        0,
-        "pending retry uses red [F], not [W]"
-    );
+    assert_eq!(count_markers_w(&worker_ops), 0, "pending retry uses red [F], not [W]");
     assert_eq!(
         count_markers_f(&worker_ops),
         1,

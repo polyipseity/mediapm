@@ -117,7 +117,7 @@ pub(super) async fn resolve_metadata_value(
                 ))
             })?;
 
-            let value = if let Some(transform) = &binding.transform {
+            let value = if let Some(transform) = binding.transform.as_stated() {
                 apply_metadata_regex_transform(&resolved, transform)
             } else {
                 resolved
@@ -143,7 +143,7 @@ pub(super) async fn resolve_metadata_value(
                         )
                         .await?
                         {
-                            let value = if let Some(transform) = &binding.transform {
+                            let value = if let Some(transform) = binding.transform.as_stated() {
                                 apply_metadata_regex_transform(&value, transform)
                             } else {
                                 value
@@ -682,7 +682,7 @@ mod tests {
                         MediaMetadataValue::Variant(MediaMetadataVariantBinding {
                             variant: "default".to_string(),
                             metadata_key: "title".to_string(),
-                            transform: None,
+                            transform: mediapm_utils::Value::Raw::Missing,
                         }),
                     )])),
                     ..MediaSourceSpec::default()
