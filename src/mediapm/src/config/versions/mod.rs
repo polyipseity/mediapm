@@ -2847,12 +2847,6 @@ mod tests {
         check_v15_v16_down_preserves_presence_and_injected_groups();
     }
 
-    /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
-    /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
-    /// settings, including explicit values equal to old defaults and the known
-    /// `sanitize_names="default"` expansion on down-migration. Known
-    /// injected-group behavior (current contract): both directions inject an
-    /// empty `runtime.materialization` for a version-only document.
     fn check_v16_v17_up() {
         let up = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 17 {
@@ -2933,16 +2927,17 @@ mod tests {
         );
     }
 
+    /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
+    /// settings, including explicit values equal to old defaults and the known
+    /// `sanitize_names="default"` expansion on down-migration. Known
+    /// injected-group behavior (current contract): both directions inject an
+    /// empty `runtime.materialization` for a version-only document.
     #[test]
     fn v16_v17_migration_preserves_sanitize_presence_and_known_injected_group_behavior() {
         check_v16_v17_up();
         check_v16_v17_down();
     }
 
-    /// v20<->v21 preserves explicit/omitted presence for the renamed schema-dir
-    /// v20<->v21 preserves explicit/omitted presence for the renamed schema-dir
-    /// path fields, including explicit values equal to the old defaults. No
-    /// runtime/paths group is injected when absent (omission preserved).
     fn check_v20_v21_up() {
         let up = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 21 {
@@ -3043,6 +3038,9 @@ mod tests {
         assert!(down_omitted["runtime"]["paths"].get("mediapm_schema_dir").is_none());
     }
 
+    /// v20<->v21 preserves explicit/omitted presence for the renamed schema-dir
+    /// path fields, including explicit values equal to the old defaults. No
+    /// runtime/paths group is injected when absent (omission preserved).
     #[test]
     fn v20_v21_migration_preserves_schema_dir_presence_and_old_default_values() {
         check_v20_v21_up();
