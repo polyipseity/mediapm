@@ -1046,7 +1046,11 @@ async fn regression_worker_invariant_holds() {
         0,
         "the overall row does not carry the failure marker"
     );
-    assert_eq!(count_advances(&ops), 4, "3 step-bar advances + 1 overall advance");
+    assert_eq!(
+        count_advances(&ops),
+        3,
+        "3 step-bar advances; overall bar does not advance on terminal failure"
+    );
     tc.shutdown().await;
 }
 
@@ -1950,7 +1954,6 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishError,
-            ProgressOp::Advance { delta: 1 },
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },

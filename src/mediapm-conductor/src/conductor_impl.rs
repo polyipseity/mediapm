@@ -678,17 +678,19 @@ where
         #[cfg(feature = "progress")]
         let overall_bar = options.overall_bar.clone();
         #[cfg(feature = "progress")]
-        let finish_overall = |failed: bool| {
+        let finish_overall = |failed: bool, has_warnings: bool| {
             if let Some(bar) = overall_bar.as_ref() {
                 if failed {
                     bar.finish_error();
+                } else if has_warnings {
+                    bar.finish_warning();
                 } else {
                     bar.finish_success();
                 }
             }
         };
         #[cfg(not(feature = "progress"))]
-        let finish_overall = |_failed: bool| {};
+        let finish_overall = |_failed: bool, _has_warnings: bool| {};
         let mut options = options;
         let diagnostic_sink = options.diagnostic_sink.clone();
         let summary_sink = options.summary_sink.clone();
@@ -708,7 +710,7 @@ where
             let config_paths = match discover_config_paths(self.storage_paths()) {
                 Ok(paths) => paths,
                 Err(error) => {
-                    finish_overall(true);
+                    finish_overall(true, false);
                     return Err(error);
                 }
             };
@@ -718,7 +720,7 @@ where
             let config_fingerprints = match config_source_fingerprints(&config_paths) {
                 Ok(fingerprints) => fingerprints,
                 Err(error) => {
-                    finish_overall(true);
+                    finish_overall(true, false);
                     return Err(error);
                 }
             };
@@ -728,7 +730,7 @@ where
             ) {
                 Ok(value) => value,
                 Err(error) => {
-                    finish_overall(true);
+                    finish_overall(true, false);
                     return Err(error);
                 }
             };
@@ -740,7 +742,7 @@ where
         let client = match self.ensure_actor_client(Some(&unified)).await {
             Ok(client) => client,
             Err(error) => {
-                finish_overall(true);
+                finish_overall(true, false);
                 return Err(error);
             }
         };
@@ -756,7 +758,7 @@ where
             {
                 Ok(value) => value,
                 Err(error) => {
-                    finish_overall(true);
+                    finish_overall(true, false);
                     return Err(error);
                 }
             };
@@ -814,7 +816,7 @@ where
         {
             Ok(value) => value,
             Err(error) => {
-                finish_overall(true);
+                finish_overall(true, false);
                 if let Some(warning) = allocation_warning.as_deref() {
                     crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
                 }
@@ -833,7 +835,7 @@ where
         if let Err(error) =
             save_state_file_gated(self.storage_paths(), &updated_state, &self.runtime_gate).await
         {
-            finish_overall(true);
+            finish_overall(true, false);
             if let Some(warning) = allocation_warning.as_deref() {
                 crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
             }
@@ -858,7 +860,7 @@ where
         summary.warnings.extend(outcome.warnings);
         summary.warnings.extend(allocation_warning);
         summary.elapsed = run_started.elapsed();
-        finish_overall(summary.failed_steps > 0);
+        finish_overall(summary.failed_steps + summary.blocked_steps > 0, !summary.warnings.is_empty());
         for warning in &summary.warnings {
             crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
         }

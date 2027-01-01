@@ -950,10 +950,8 @@ where
                             step_id: step_id.clone(),
                             blocked_by,
                         });
-                        #[cfg(feature = "progress")]
-                        if let Some(ref ob) = overall_bar {
-                            ob.advance(1);
-                        }
+                        // Blocked steps do not advance the overall success
+                        // numerator. They are counted separately in the suffix.
                         release_dependents(
                             &step_id,
                             &mut settled_steps,
@@ -1576,10 +1574,9 @@ where
                                 bar.advance(1);
                                 bar.finish_error();
                             }
-                            #[cfg(feature = "progress")]
-                            if let Some(ref ob) = overall_bar {
-                                ob.advance(1);
-                            }
+                            // Terminal failure does not advance the overall
+                            // success numerator. The overall bar position
+                            // tracks successful completions only.
                         }
                     }
                 }
@@ -1645,6 +1642,7 @@ where
                 let cached_count = u32::try_from(cached_steps).unwrap_or(u32::MAX);
                 let failed_count = u32::try_from(failed_steps).unwrap_or(u32::MAX);
                 let retry_count = u32::try_from(queued_retries).unwrap_or(u32::MAX);
+                let blocked_count = u32::try_from(blocked_steps).unwrap_or(u32::MAX);
                 bar.set_suffix_components(mediapm_utils::progress::SuffixComponents::status_list(
                     &[
                         mediapm_utils::progress::StatusCount {
@@ -1658,6 +1656,10 @@ where
                         mediapm_utils::progress::StatusCount {
                             word: "to retry",
                             count: Some(retry_count),
+                        },
+                        mediapm_utils::progress::StatusCount {
+                            word: "blocked",
+                            count: Some(blocked_count),
                         },
                     ],
                 ));
