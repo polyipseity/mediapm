@@ -536,6 +536,9 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
         user_cache_dir_override: Some(roots.cache_root.clone()),
         user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
+        tool_payload_generator: Some(mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+            mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+        })),
         ..MediaRuntimeStorage::default()
     }
 }
@@ -4261,7 +4264,6 @@ impl<'a> OfflineRun<'a> {
         let chain = stub_media::mount_offline_tool_chain(chain_dir.path(), &fixture);
 
         let upstream = MockUpstream::start().await;
-        let _upstreams = stub_media::mount_managed_tool_upstreams(&upstream).await;
         let mock = MockMusicBrainz::start().await;
         mount_pinned_release_override(&mock).await;
 
@@ -5074,21 +5076,9 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked shims under the cache
-    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
-    // provisioner's own hard error instead. The env lock serializes the write
-    // against other examples.
-    {
-        let _env_lock = example_isolation::lock_process_env();
-        mediapm_example_support::platform_binaries::ensure_self_binaries(
-            &roots.cache_root,
-            mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
-                args.no_cross_build,
-            ),
-        )?;
-    }
+    // Payload provisioning uses the generic fallback chain. Examples install a
+    // stub payload generator via runtime storage so they do not need network
+    // payload downloads.
 
     // The route has exactly one selector now: `--online`. A bare invocation is
     // the stub chain, so a run has to ask for the real upstream by name

@@ -1,8 +1,8 @@
 //! Provider source definitions for `media-tagger`.
 //!
-//! `media-tagger` is a self-binary payload tool: sync provisions the mediapm
-//! executable as its payload, so there are no external sources to fetch and
-//! [`sources`] is empty.
+//! `media-tagger` is a mediapm self-binary builtin. Its payload is resolved
+//! through a generic fallback chain (local sibling, exact-version release URL,
+//! debug-only GitHub Actions artifact, optional runtime generation).
 //!
 //! Canonical version: mediapm build-time git hash (VCS hash kind, fixed at
 //! code-writing time).
@@ -14,11 +14,11 @@
 
 use mediapm_conductor::tools::provider::ResolvedToolFetch;
 
-/// Returns the source descriptors for `media-tagger`: none.
+/// Returns the source descriptors for `media-tagger`.
 ///
-/// The mediapm binary is provisioned by sync as a self-binary payload, so this
-/// tool has no external fetch sources.
+/// The mediapm binary is provisioned as a normal CAS payload through the
+/// builtin fallback chain.
 #[must_use]
-pub(crate) fn sources() -> ResolvedToolFetch {
-    ResolvedToolFetch { tool_id: "media-tagger".to_string(), sources: Vec::new() }
+pub(crate) fn sources(generator_installed: bool) -> ResolvedToolFetch {
+    super::fallback::mediapm_builtin_sources("media-tagger", generator_installed)
 }

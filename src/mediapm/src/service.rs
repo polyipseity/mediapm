@@ -1720,7 +1720,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             recheck_override,
             &state,
             runtime_storage.user_cache_dir_override.as_deref(),
-            runtime_storage.self_binary_dir_override.as_deref(),
             &tool_screen,
             Some(Arc::clone(&tool_overall)),
             deadline,

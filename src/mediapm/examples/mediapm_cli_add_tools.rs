@@ -22,7 +22,6 @@ use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, OutputSaveMode, ToolKindSpec, ToolRuntime, ToolSpec,
     config::ExternalDataEntry, decode_document, encode_document,
 };
-use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
     format_example_end, format_example_section, format_example_start, print_error,
@@ -219,23 +218,7 @@ async fn main() -> ExampleResult<()> {
         )
     );
 
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked shims under the cache
-    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
-    // provisioner's own hard error instead. The env lock serializes the write
-    // against other examples.
-    let outcome: ExampleResult<()> = async {
-        {
-            let _env_lock = mediapm::example_isolation::lock_process_env();
-            platform_binaries::ensure_self_binaries(
-                &roots.cache_root,
-                PreflightOptions::from_flag(cli.no_cross_build),
-            )?;
-        }
-        run_add_tools_example(&roots).await
-    }
-    .await;
+    let outcome: ExampleResult<()> = run_add_tools_example(&roots).await;
     match &outcome {
         Ok(()) => println!(
             "{}",

@@ -79,18 +79,9 @@ fn main() {
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))
             .expect("resolve example roots");
 
-    // Stage the self-binary payload set the same way the syncing examples do,
-    // so this screen stays reproducible on a host with no cross toolchain.
-    {
-        let _env_lock = mediapm::example_isolation::lock_process_env();
-        mediapm_example_support::platform_binaries::ensure_self_binaries(
-            &roots.cache_root,
-            mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
-                args.no_cross_build,
-            ),
-        )
-        .expect("stage platform binaries");
-    }
+    // Payload provisioning uses the generic fallback chain. Examples install a
+    // stub payload generator via runtime storage.
+
 
     let scenario = tool_sync::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
     let config = support::cli::screen_config(&args, &scenario);

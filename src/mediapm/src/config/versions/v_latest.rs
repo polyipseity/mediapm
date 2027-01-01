@@ -487,6 +487,6 @@ pub fn resolve_runtime_storage(
         user_cache_dir_override: None,
         user_config_dir_override: None,
         provisioned_tool_ttl_override: None,
-        self_binary_dir_override: None,
+        tool_payload_generator: None,
     }
 }

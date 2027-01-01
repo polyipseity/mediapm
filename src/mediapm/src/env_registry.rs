@@ -162,13 +162,6 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             scope: EnvVarScope::Runtime,
         },
         EnvVarEntry {
-            name: "MEDIAPM_SELF_BINARY_DIR",
-            default: "",
-            doc: "test-only: directory standing in for the running executable; its libexec/mediapm/ holds hermetic self-binary fixtures for sync provisioning tests.",
-            group: EnvVarGroup::TestOnly,
-            scope: EnvVarScope::Runtime,
-        },
-        EnvVarEntry {
             name: "MEDIAPM_SKIP_CROSS_BUILD",
             default: "",
             doc: "test-only: examples stage no cross-platform self-binary shims when set.",
@@ -285,7 +278,6 @@ mod tests {
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",
-            "MEDIAPM_SELF_BINARY_DIR",
             "MEDIAPM_SKIP_CROSS_BUILD",
         ] {
             assert!(

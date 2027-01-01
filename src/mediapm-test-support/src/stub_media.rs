@@ -772,6 +772,68 @@ async fn mount_ffmpeg(mock: &MockUpstream, stub: &[u8]) -> String {
     host_url
 }
 
+/// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
+///
+/// The bytes match the container/entry shape the mock upstream serves for that
+/// tool, so provisioner extraction works the same way. Host-platform payloads
+/// carry the real stub tool binary when available; non-host payloads carry a
+/// small deterministic placeholder.
+pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let stub = std::fs::read(crate::stub_tool::stub_tool_path())
+        .map_err(|e| format!("read stub tool: {e}"))?;
+
+    let bytes = match tool_id {
+        "yt-dlp" => {
+            if is_host_os(os) { stub.clone() } else { format!("yt-dlp stub for {os}\n").into_bytes() }
+        }
+        "deno" => {
+            let entries = slot_entries("deno", os, if is_host_os(os) { Some(&stub) } else { None });
+            PayloadFormat::Zip.pack(&entries)
+        }
+        "rsgain" => {
+            let format = match os {
+                "linux" => PayloadFormat::TarXz,
+                _ => PayloadFormat::Zip,
+            };
+            let entries = slot_entries("rsgain", os, if is_host_os(os) { Some(&stub) } else { None });
+            format.pack(&entries)
+        }
+        "sd" => {
+            let format = match os {
+                "windows" => PayloadFormat::Zip,
+                _ => PayloadFormat::TarGz,
+            };
+            let entries = slot_entries("sd", os, if is_host_os(os) { Some(&stub) } else { None });
+            format.pack(&entries)
+        }
+        "ffmpeg" => match os {
+            "windows" | "linux" => {
+                let format = match os {
+                    "windows" => PayloadFormat::Zip,
+                    _ => PayloadFormat::TarXz,
+                };
+                let entries = slot_entries("ffmpeg", os, if is_host_os(os) { Some(&stub) } else { None });
+                format.pack(&entries)
+            }
+            "macos" => {
+                let is_host = is_host_os("macos") && arch == provider_host_arch();
+                let entries = slot_entries("ffmpeg", arch, if is_host { Some(&stub) } else { None });
+                PayloadFormat::Zip.pack(&entries)
+            }
+            _ => return Err(format!("unsupported ffmpeg os: {os}")),
+        },
+        "media-tagger" | "media-tag-edit" => {
+            let is_host = is_host_os(os) && arch == provider_host_arch();
+            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
+        }
+        _ => {
+            let is_host = is_host_os(os) && arch == provider_host_arch();
+            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
+        }
+    };
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

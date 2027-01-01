@@ -34,16 +34,12 @@ use mediapm_conductor::config::PlatformInheritedEnvVars;
 use mediapm_conductor::provision::{RetainEvent, retain_only_tool_dirs_with_progress};
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
-use mediapm_conductor::tools::PAYLOAD_README_FILE_NAME;
-use mediapm_conductor::tools::payload_readme::{
-    PayloadReadmeProvenance, PayloadReadmeRow, render_payload_readme,
-};
+ 
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, PayloadStaging, TaskPool, ToolRuntime, ToolSpec,
 };
-use mediapm_platforms::{PLATFORMS, Platform};
 use mediapm_utils::progress::PrefixComponents;
 
 use crate::config::ToolRecheck;
@@ -72,16 +68,6 @@ use crate::source_metadata::resolve_conductor_cas_root;
 use crate::sync_report::PhaseDeadline;
 use crate::tools::downloader::ToolDownloadCache;
 use crate::tools::provider::{self, GitHubAuth};
-
-/// Environment hook standing in for the running executable's directory.
-///
-/// The resolver looks for the payload set under `libexec/mediapm/` there, the
-/// same shape an installation has. A caller that sets
-/// [`MediaRuntimeStorage::self_binary_dir_override`] wins over it; the running
-/// executable's own directory is the fallback.
-///
-/// [`MediaRuntimeStorage::self_binary_dir_override`]: crate::config::MediaRuntimeStorage::self_binary_dir_override
-const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
 
 /// The provisioning phase in which a managed-tool failure occurred.
 ///
@@ -196,434 +182,6 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
     }
 }
 
-/// A resolved self-binary source for one platform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ResolvedSelfBinary {
-    /// The platform this binary targets.
-    platform: Platform,
-    /// Filesystem path to the binary bytes.
-    source_path: std::path::PathBuf,
-}
-
-/// The cargo profile a build runs as, as far as self-binary candidate
-/// selection cares.
-///
-/// Only a debug build consults the development candidate under `target/`; a
-/// release build must never resolve a payload from a directory that exists
-/// only on a developer's machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BuildProfile {
-    Debug,
-    Release,
-}
-
-impl BuildProfile {
-    /// The profile this binary was compiled as.
-    fn current() -> Self {
-        if cfg!(debug_assertions) { Self::Debug } else { Self::Release }
-    }
-}
-
-/// Returns the Cargo profile name implied by `current_exe()`, when it sits
-/// under a `target/` directory (`.../target/<triple?>/<profile>/...`).
-///
-/// The profile is the path component immediately under `target/` when the
-/// binary is at `target/<profile>/name`, or the component under the triple
-/// when at `target/<triple>/<profile>/name`. Returns `None` when the exe is
-/// not under a `target/` directory.
-fn target_profile_from_exe(exe: &Path) -> Option<String> {
-    let components: Vec<_> = exe.components().collect();
-    let target_pos =
-        components.iter().rposition(|c| c.as_os_str() == std::ffi::OsStr::new("target"))?;
-    // components[target_pos] == "target"; profile is either target_pos+1
-    // (target/debug/mediapm) or target_pos+2 (target/<triple>/debug/mediapm).
-    let after = components.get(target_pos + 1)?.as_os_str().to_string_lossy().to_string();
-    // If the component after target looks like a known profile, use it.
-    if matches!(after.as_str(), "debug" | "release") {
-        return Some(after);
-    }
-    // Otherwise assume it's a target triple and look one deeper.
-    let after2 = components.get(target_pos + 2)?.as_os_str().to_string_lossy().to_string();
-    if matches!(after2.as_str(), "debug" | "release") {
-        return Some(after2);
-    }
-    // Custom profile under a target triple: target/<triple>/<custom-profile>/...
-    // (`after` is the triple, `after2` is the profile). Only when another path
-    // component follows `after2` (the binary name) do we treat this as the
-    // triple/profile layout; otherwise keep the direct `target/<profile>/...`
-    // fallback below.
-    if !after2.is_empty() && components.get(target_pos + 3).is_some() {
-        return Some(after2);
-    }
-    // Fall back: treat the component after target as the profile name (custom
-    // profiles like `release-lto` are also valid directory names).
-    if after.is_empty() { None } else { Some(after) }
-}
-
-/// Returns the `target/` directory containing `current_exe()`, if any.
-///
-/// Used with [`target_profile_from_exe`] to place the development candidate.
-fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
-    let components: Vec<_> = exe.components().collect();
-    let target_pos =
-        components.iter().rposition(|c| c.as_os_str() == std::ffi::OsStr::new("target"))?;
-    let mut path = std::path::PathBuf::new();
-    for c in &components[..=target_pos] {
-        path.push(c.as_os_str());
-    }
-    Some(path)
-}
-
-/// The directory holding the installed self-binary payload set:
-/// `<exe-dir>/libexec/mediapm/`.
-///
-/// FHS reserves `libexec/<app>/` for programs another program runs, which is
-/// exactly what this payload set is, so the per-platform binaries sit one
-/// directory below the executable instead of beside it.
-fn installed_self_binary_dir(current_exe: &Path) -> std::path::PathBuf {
-    current_exe.parent().unwrap_or_else(|| Path::new(".")).join("libexec").join("mediapm")
-}
-
-/// The production candidate: `<exe-dir>/libexec/mediapm/<release-name>`.
-fn installed_self_binary_path(platform: Platform, current_exe: &Path) -> std::path::PathBuf {
-    installed_self_binary_dir(current_exe).join(platform.release_name())
-}
-
-/// The development-only candidate: `target/<triple>/<profile>/mediapm[.exe]`.
-///
-/// Consulted only by a debug build (see [`BuildProfile`]). It is a convenience
-/// for a source checkout, never a production source: a release build must not
-/// depend on a cargo target directory that exists only on a developer's
-/// machine.
-fn development_self_binary_path(platform: Platform, current_exe: &Path) -> std::path::PathBuf {
-    let profile = target_profile_from_exe(current_exe).unwrap_or_else(|| "release".to_string());
-    target_dir_from_exe(current_exe)
-        .unwrap_or_else(|| std::path::PathBuf::from("target"))
-        .join(platform.target_triple)
-        .join(profile)
-        .join(format!("mediapm{}", platform.exe_suffix))
-}
-
-/// Candidate paths in resolution order for a build of `profile`.
-///
-/// The second entry is `Some` only for [`BuildProfile::Debug`], so a release
-/// build never resolves a payload from `target/`. Taking the profile as an
-/// argument keeps both arms executable in any test build.
-fn self_binary_candidates_for(
-    platform: Platform,
-    current_exe: &Path,
-    profile: BuildProfile,
-) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
-    let installed = installed_self_binary_path(platform, current_exe);
-    let development = match profile {
-        BuildProfile::Debug => Some(development_self_binary_path(platform, current_exe)),
-        BuildProfile::Release => None,
-    };
-    (installed, development)
-}
-
-/// Candidate paths in resolution order for this build.
-fn self_binary_candidates(
-    platform: Platform,
-    current_exe: &Path,
-) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
-    self_binary_candidates_for(platform, current_exe, BuildProfile::current())
-}
-
-/// The hard error for a platform with no payload on disk.
-///
-/// A release build names exactly one production path. A debug build also names
-/// the development target candidate in one sentence, marked development-only:
-/// it is never a production source.
-fn missing_self_binary_message(
-    platform: Platform,
-    installed: &Path,
-    development: Option<&Path>,
-) -> String {
-    let development = development.map_or_else(String::new, |path| {
-        format!(
-            " and development-only '{}' (a debug build consults it; never production)",
-            path.display()
-        )
-    });
-    format!(
-        "self-binary payload for {os}/{arch} is missing: looked for installed '{installed}'{development}; build it with `{command}`",
-        os = platform.os,
-        arch = platform.arch,
-        installed = installed.display(),
-        command = platform.build_command(),
-    )
-}
-
-/// Resolves the mediapm executable for one platform (D12).
-///
-/// Discovery order per platform:
-/// 1. installed layout (production) — `<exe-dir>/libexec/mediapm/` named
-///    `mediapm-<os>-<arch>[.exe]`;
-/// 2. development layout (consulted by debug builds only) —
-///    `target/<triple>/<profile>/mediapm[.exe]`, where `<profile>` comes from
-///    the running binary's own path when it sits under `target/`, else
-///    `release`. A release build never consults this candidate; it is never
-///    production.
-///
-/// A missing platform is a hard error naming every candidate the build
-/// consulted and the exact build command.
-fn resolve_self_binary_for_platform(
-    platform: Platform,
-    current_exe: &Path,
-) -> Result<ResolvedSelfBinary, ProvisionFailure> {
-    let (installed, development) = self_binary_candidates(platform, current_exe);
-
-    for candidate in std::iter::once(&installed).chain(development.iter()) {
-        if candidate.is_file() {
-            return Ok(ResolvedSelfBinary { platform, source_path: candidate.clone() });
-        }
-    }
-
-    Err(ProvisionFailure {
-        phase: ProvisionPhase::Fetch,
-        source: MediaPmError::Workflow(missing_self_binary_message(
-            platform,
-            &installed,
-            development.as_deref(),
-        )),
-    })
-}
-
-/// Resolves self-binary payloads for all supported platforms (D12/R79).
-///
-/// Returns one [`ResolvedSelfBinary`] per matrix entry, in matrix order. The
-/// same table is the single source of truth for both `content_map` keys and
-/// `os_exec_paths` (R79).
-fn resolve_self_binary_platforms(
-    current_exe: &Path,
-) -> Result<Vec<ResolvedSelfBinary>, ProvisionFailure> {
-    PLATFORMS
-        .into_iter()
-        .map(|platform| resolve_self_binary_for_platform(platform, current_exe))
-        .collect()
-}
-
-async fn provision_self_binary_payload(
-    workspace_cas: &FileSystemCas,
-    self_binary_dir_override: Option<&Path>,
-) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
-    // The caller-set override is a host fact and wins over the test hook; the
-    // running executable's directory is the fallback for a real installation.
-    let env_dir = std::env::var_os(SELF_BINARY_DIR_ENV).map(std::path::PathBuf::from);
-    if let Some(dir) = self_binary_source_dir(self_binary_dir_override, env_dir.as_deref()) {
-        return provision_self_binary_payload_from_exe(workspace_cas, &dir.join("mediapm")).await;
-    }
-    #[cfg(test)]
-    {
-        // Default test fallback: use hermetic fixtures so existing sync tests
-        // that provision self-payload tools remain runnable without 3 real
-        // cross-built platform binaries on disk. The fixture is bound here so
-        // its root lives exactly as long as this provisioning call.
-        let fixture = SelfBinaryTestFixture::create();
-        let fake_exe = fixture.dir().join("mediapm");
-        return provision_self_binary_payload_from_exe(workspace_cas, &fake_exe).await;
-    }
-    #[cfg(not(test))]
-    {
-        let exe = std::env::current_exe().map_err(|error| ProvisionFailure {
-            phase: ProvisionPhase::Fetch,
-            source: MediaPmError::Workflow(format!("resolving mediapm binary path: {error}")),
-        })?;
-        provision_self_binary_payload_from_exe(workspace_cas, &exe).await
-    }
-}
-
-/// Picks the directory the self-binary payload resolves its siblings from.
-///
-/// Precedence: the caller-set override, then `MEDIAPM_SELF_BINARY_DIR`, then
-/// `None`, which means the running executable's own directory.
-fn self_binary_source_dir<'a>(
-    override_dir: Option<&'a Path>,
-    env_dir: Option<&'a Path>,
-) -> Option<&'a Path> {
-    override_dir.or(env_dir)
-}
-
-/// First line of an example-only shim payload.
-///
-/// `mediapm-example-support`'s `platform_binaries::SHIM_HEADER` writes it, and no
-/// real `mediapm` binary starts with it. A shim reaches this provisioner only
-/// when an example staged one for a platform whose OS is the host OS, which
-/// must fail loudly instead of executing text as an executable.
-const EXAMPLE_SHIM_HEADER: &[u8] = b"mediapm-shim v1";
-
-/// Tool id the self-binary payload README names.
-///
-/// The payload is the mediapm release set shared by every media tool whose
-/// payload source is the running binary (`media-tagger`, `media-tag-edit`), so
-/// a fixed id keeps one README (and one content map) for identical bytes.
-const SELF_BINARY_PAYLOAD_TOOL_ID: &str = "mediapm";
-
-/// Lowercase hex SHA-256 of `bytes`.
-///
-/// The payload README tabulates SHA-256, the digest a user can compare against
-/// a published release checksum, while the content map addresses entries by
-/// BLAKE3.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(bytes))
-}
-
-/// Whether `platform`'s payload is one only this host could run.
-///
-/// The OS alone decides, not the matrix entry: the macOS entry is fixed to
-/// `aarch64`, so an `x86_64` macOS host matches no entry yet still cannot run a
-/// macOS shim.
-fn shim_is_refused(platform: Platform, host_os: &str) -> bool {
-    platform.os == host_os
-}
-
-async fn provision_self_binary_payload_from_exe(
-    workspace_cas: &FileSystemCas,
-    current_exe: &Path,
-) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
-    provision_self_binary_payload_with_host(
-        workspace_cas,
-        current_exe,
-        mediapm_platforms::host(&PLATFORMS),
-    )
-    .await
-}
-
-/// Stages the self-binary payload for `host`.
-///
-/// `host` is the resolved matrix entry ([`mediapm_platforms::host`]). `None`
-/// means this host is outside the matrix: it owns no payload, so staging fails
-/// fast instead of provisioning the fixed-arch binary for its OS (an Intel mac
-/// would otherwise get the `aarch64` macOS payload and fail at exec with no
-/// diagnostic). Taking the answer as a parameter keeps both branches testable
-/// on any host.
-async fn provision_self_binary_payload_with_host(
-    workspace_cas: &FileSystemCas,
-    current_exe: &Path,
-    host: Option<&Platform>,
-) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
-    if host.is_none() {
-        return Err(ProvisionFailure {
-            phase: ProvisionPhase::Fetch,
-            source: MediaPmError::Workflow(format!(
-                "mediapm self-binary payload: this host ({}/{}) is not in the platform matrix ({}); build from source on a supported platform",
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                PLATFORMS
-                    .iter()
-                    .map(|platform| format!("{}/{}", platform.os, platform.arch))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )),
-        });
-    }
-    let resolved = resolve_self_binary_platforms(current_exe)?;
-    let mut content_map = BTreeMap::new();
-    let mut os_exec_paths = BTreeMap::new();
-    // README provenance: the same table the downloaded path writes, gathered
-    // while each release-set member is read.
-    let mut readme_rows: Vec<(String, String, String)> = Vec::new();
-    for entry in &resolved {
-        let bytes = std::fs::read(&entry.source_path).map_err(|error| ProvisionFailure {
-            phase: ProvisionPhase::Fetch,
-            source: MediaPmError::Workflow(format!(
-                "reading mediapm self-binary for {}/{} at '{}': {error}",
-                entry.platform.os,
-                entry.platform.arch,
-                entry.source_path.display(),
-            )),
-        })?;
-        if shim_is_refused(entry.platform, std::env::consts::OS)
-            && bytes.starts_with(EXAMPLE_SHIM_HEADER)
-        {
-            return Err(ProvisionFailure {
-                phase: ProvisionPhase::Fetch,
-                source: MediaPmError::Workflow(format!(
-                    "example shim invoked as an executable; the {}/{} payload at '{}' must be the real mediapm binary: build it on an {} {} host with `cargo platforms build`",
-                    entry.platform.os,
-                    entry.platform.arch,
-                    entry.source_path.display(),
-                    entry.platform.arch,
-                    entry.platform.os,
-                )),
-            });
-        }
-        let sha256 = sha256_hex(&bytes);
-        let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
-            phase: ProvisionPhase::Process,
-            source: MediaPmError::Workflow(format!(
-                "storing mediapm self-binary for {}/{} in CAS: {error}",
-                entry.platform.os, entry.platform.arch,
-            )),
-        })?;
-        let key = entry.platform.content_key();
-        readme_rows.push((key.clone(), sha256, entry.platform.release_name()));
-        content_map.insert(key, hash.to_string());
-        os_exec_paths.insert(entry.platform.os.to_string(), entry.platform.exec_name());
-    }
-    // The README documents the release set at the payload root, inside the
-    // content map, so its own bytes are hashed and recorded like every other
-    // payload entry. Rows arrive in platform matrix order, the order the
-    // payload addresses its assets in.
-    record_self_binary_readme(workspace_cas, &readme_rows, &mut content_map).await?;
-    let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
-    let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
-    Ok(crate::conductor_bridge::sync::provision::FetchedToolPayload {
-        content_map,
-        os_exec_paths,
-        human_readable_version: hr,
-        canonical_version: canonical.clone(),
-        resolved_tag: None,
-        resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        resolved_vcs_hash: Some(canonical),
-        warnings: Vec::new(),
-    })
-}
-
-/// Writes the self-binary payload README into the CAS and records it in
-/// `content_map`.
-///
-/// `rows` are `(content-map key, SHA-256, release layout name)` in payload
-/// order, each release layout name becoming the row's provenance. An empty
-/// content map gets no README: it would turn an empty payload into a non-empty
-/// one.
-async fn record_self_binary_readme(
-    workspace_cas: &FileSystemCas,
-    rows: &[(String, String, String)],
-    content_map: &mut BTreeMap<String, String>,
-) -> Result<(), ProvisionFailure> {
-    if content_map.is_empty() {
-        return Ok(());
-    }
-    let rows: Vec<PayloadReadmeRow<'_>> = rows
-        .iter()
-        .map(|(path, sha256, provenance)| PayloadReadmeRow {
-            path,
-            sha256,
-            provenance: PayloadReadmeProvenance::ReleaseLayout(provenance),
-        })
-        .collect();
-    let readme = render_payload_readme(SELF_BINARY_PAYLOAD_TOOL_ID, &rows);
-    let readme_hash =
-        workspace_cas.put(readme.into_bytes().into()).await.map_err(|error| ProvisionFailure {
-            phase: ProvisionPhase::Process,
-            source: MediaPmError::Workflow(format!(
-                "storing mediapm self-binary payload README in CAS: {error}"
-            )),
-        })?;
-    if content_map.insert(PAYLOAD_README_FILE_NAME.to_string(), readme_hash.to_string()).is_some() {
-        return Err(ProvisionFailure {
-            phase: ProvisionPhase::Process,
-            source: MediaPmError::Workflow(format!(
-                "mediapm self-binary payload: '{PAYLOAD_README_FILE_NAME}' is already a content-map key"
-            )),
-        });
-    }
-    Ok(())
-}
-
 /// The pre-resolve `[res]` row of a fetch-provider entry.
 ///
 /// The row is created before the lookup so the entry shows a child bar from
@@ -717,7 +275,7 @@ async fn provision_entry(
     github_token: Option<&GitHubAuth<'_>>,
     effective_group: &dyn ProgressScreenApi,
     recheck_override: Option<ToolRecheck>,
-    self_binary_dir_override: Option<&Path>,
+    generator: Option<&crate::tools::provider::ToolPayloadGenerator>,
     gates: &pool::DepGates,
     publisher: &mut pool::DepPublisher,
     dep_indices: &BTreeMap<String, usize>,
@@ -809,11 +367,12 @@ async fn provision_entry(
     let mut resolved_tag_value: Option<String> = None;
     let mut resolved_version_value: Option<String> = None;
     let mut resolved_vcs_hash_value: Option<String> = None;
-    let pre_resolved = match provider::resolve_tool_fetch(
+    let pre_resolved = match provider::resolve_tool_fetch_with_generator(
         tool_id,
         &version_target,
         Some((cache, TOOL_METADATA_DOMAIN)),
         github_token,
+        generator,
     )
     .await
     {
@@ -1008,9 +567,6 @@ async fn provision_entry(
 
     // Fetch and import tool payload.
     let payload_result = match payload_source {
-        crate::tools::preset::PayloadSource::SelfBinary => {
-            provision_self_binary_payload(workspace_cas, self_binary_dir_override).await.map(Some)
-        }
         crate::tools::preset::PayloadSource::Fetch => {
             let Some(resolve_bar) = resolve_row.take() else {
                 return Err(ProvisionFailure {
@@ -1020,6 +576,12 @@ async fn provision_entry(
                     ),
                 });
             };
+            let resolver = crate::tools::provider::fallback::ToolPayloadResolver {
+                github_token,
+                generator,
+                cache: Some(cache),
+                cache_domain: mediapm_conductor::cache_user_level::TOOL_CONTENT_DOMAIN,
+            };
             fetch_and_import_tool_payload(
                 workspace_cas,
                 tool_id,
@@ -1027,6 +589,7 @@ async fn provision_entry(
                 effective_group,
                 resolve_bar,
                 pre_resolved,
+                Some(&resolver),
             )
             .await
         }
@@ -2781,7 +2344,7 @@ pub(crate) async fn reconcile_desired_tools(
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
     user_cache_dir_override: Option<&Path>,
-    self_binary_dir_override: Option<&Path>,
+    _self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
@@ -2804,7 +2367,6 @@ pub(crate) async fn reconcile_desired_tools(
         recheck_override,
         state,
         user_cache_dir_override,
-        self_binary_dir_override,
         progress_group,
         overall_bar,
         None,
@@ -2875,7 +2437,6 @@ pub(crate) async fn reconcile_desired_tools_until(
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
     user_cache_dir_override: Option<&Path>,
-    self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
     deadline: Option<PhaseDeadline>,
@@ -3097,6 +2658,8 @@ pub(crate) async fn reconcile_desired_tools_until(
     let dep_view: &BTreeMap<String, usize> = &dep_indices;
     let progress_view: &OverallProgress = &progress;
     let deployments_view: &ToolDeployments = &deployments;
+    let generator_view: Option<&crate::tools::provider::ToolPayloadGenerator> =
+        runtime.tool_payload_generator.as_ref();
     let pool_provision = pool::run_pool(jobs, &task_pool, |job, gates, mut publisher| async move {
         let outcome = provision_entry(
             &job.input,
@@ -3108,7 +2671,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             github_token_view,
             progress_group,
             recheck_override,
-            self_binary_dir_override,
+            generator_view,
             &gates,
             &mut publisher,
             dep_view,
@@ -3632,53 +3195,3 @@ mod tests_tool_pinning;
 #[cfg(test)]
 mod tests_tool_sync_cache;
 
-/// A hermetic self-binary fixture root owned by one caller's scope.
-///
-/// Holds the three release-named stand-ins `resolve_self_binary_platforms`
-/// looks for under `libexec/mediapm/`, the installed layout. The root is a fresh `mediapm-output-*` directory, unique per
-/// call: two nextest processes can never share a path and read each other's
-/// half-written fixture. Every file is created with `create_new`, which refuses
-/// an existing path (including a symlink) rather than following it. Dropping the
-/// fixture removes the root, so a caller never keeps just the path.
-#[cfg(test)]
-struct SelfBinaryTestFixture {
-    /// The root holding the platform stand-ins.
-    root: mediapm_utils::temp::ManagedTempDir,
-}
-
-#[cfg(test)]
-impl SelfBinaryTestFixture {
-    /// Writes the three release-named stand-ins under a fresh root.
-    fn create() -> Self {
-        use std::io::Write;
-        let root = mediapm_utils::temp::output_dir().expect("create self-binary fixture dir");
-        let payload_dir = root.path().join("libexec").join("mediapm");
-        std::fs::create_dir_all(&payload_dir).expect("create self-binary payload dir");
-        for platform in PLATFORMS {
-            let path = payload_dir.join(platform.release_name());
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .expect("create self-binary fixture");
-            file.write_all(format!("{}-self-binary", platform.os).as_bytes())
-                .expect("write self-binary fixture");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = std::fs::symlink_metadata(&path).expect("meta").permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&path, perms).expect("chmod");
-            }
-        }
-        Self { root }
-    }
-
-    /// The fixture root, standing in for the executable's directory.
-    fn dir(&self) -> &Path {
-        self.root.path()
-    }
-}
-
-#[cfg(test)]
-mod tests_self_binary;

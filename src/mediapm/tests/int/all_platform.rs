@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::common::stub_upstream::mock_all_managed_tools;
 use crate::common::{
-    read_generated_doc, service_with_cache, test_sync_progress_overrides,
-    write_self_binary_fixtures,
+    install_stub_tool_payload_generator, read_generated_doc, service_with_cache,
+    test_sync_progress_overrides,
 };
 use mediapm::{MediaPmService, MediaRuntimeStorage};
 use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolSpec};
@@ -180,39 +180,29 @@ async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
     Ok(())
 }
 
-/// The runtime-storage override alone provisions the self-binary payload, with
-/// `MEDIAPM_SELF_BINARY_DIR` absent for the whole test.
+/// A runtime generator alone provisions the self-binary payload, with no
+/// self-binary env hook in play.
 #[tokio::test]
-async fn self_binary_override_provisions_without_the_env_hook() -> Result<(), mediapm::MediaPmError>
-{
-    assert!(
-        std::env::var_os(mediapm_test_support::SELF_BINARY_DIR_ENV).is_none(),
-        "the env hook must be absent so the override is the only source",
-    );
-
+async fn runtime_generator_provisions_builtin_payload() -> Result<(), mediapm::MediaPmError> {
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     let mut storage = MediaRuntimeStorage {
         user_cache_dir_override: Some(cache_root.path().to_path_buf()),
         user_config_dir_override: Some(cache_root.path().join("user-config")),
-        self_binary_dir_override: Some(write_self_binary_fixtures(root.path())),
         ..MediaRuntimeStorage::default()
     };
+    install_stub_tool_payload_generator(&mut storage);
     storage.tools.insert("media-tagger".to_string(), tool_requirement());
 
     let mut service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), storage).await?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
-    assert!(
-        std::env::var_os(mediapm_test_support::SELF_BINARY_DIR_ENV).is_none(),
-        "the sync must not set the env hook",
-    );
     let doc = read_generated_doc(&service);
     let spec = active_tool_spec(&doc, "media-tagger");
     assert!(
         !spec.runtime.value().content_map.value().is_empty(),
-        "the override must provision the self-binary payload",
+        "the runtime generator must provision the builtin payload",
     );
     service.shutdown().await.expect("service shutdown");
     Ok(())

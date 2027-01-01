@@ -8,6 +8,7 @@
 //! appropriate per-tool module.
 
 pub(crate) mod deno;
+pub(crate) mod fallback;
 pub(crate) mod ffmpeg;
 pub(crate) mod import;
 #[cfg(feature = "media-tag-edit")]
@@ -25,6 +26,8 @@ use mediapm_conductor::http::client::{GatedResponse, send_gated};
 use mediapm_conductor::tools::provider::{
     DownloadedSource, ResolvedToolFetch, SourceProducer, VersionSpec,
 };
+
+pub use fallback::ToolPayloadGenerator;
 use rand::Rng;
 
 #[cfg(test)]
@@ -1257,6 +1260,74 @@ pub(crate) fn canonical_version_after_fetch(
 /// `None` for an anonymous request. It authenticates every GitHub API request
 /// this resolve makes and is never logged.
 ///
+/// Wraps resolved sources with a trailing runtime generator candidate when a
+/// generator is installed.
+///
+/// `Fetch` becomes `Chain([Fetch, Generated])`. `Chain` gains a trailing
+/// `Generated` candidate when not already present. `NoPayload` stays
+/// `NoPayload`.
+fn wrap_generated_fallback(fetch: &mut ResolvedToolFetch, tool_name: &str) {
+    for source in &mut fetch.sources {
+        let generated = mediapm_conductor::tools::provider::PayloadCandidate::External {
+            stage: mediapm_conductor::tools::provider::ExternalPayloadStage::Generated {
+                tool_id: tool_name.to_string(),
+                os: source.os.clone(),
+                arch: source.arch.clone(),
+            },
+        };
+        match &mut source.producer {
+            SourceProducer::NoPayload => {}
+            SourceProducer::Fetch { urls } => {
+                let urls = std::mem::take(urls);
+                source.producer = SourceProducer::Chain {
+                    candidates: vec![
+                        mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls },
+                        generated,
+                    ],
+                };
+            }
+            SourceProducer::Chain { candidates } => {
+                let already_present = candidates.iter().any(|candidate| {
+                    matches!(
+                        candidate,
+                        mediapm_conductor::tools::provider::PayloadCandidate::External {
+                            stage:
+                                mediapm_conductor::tools::provider::ExternalPayloadStage::Generated {
+                                    tool_id,
+                                    os,
+                                    arch,
+                                }
+                        } if tool_id == tool_name && os == &source.os && arch == &source.arch
+                    )
+                });
+                if !already_present {
+                    candidates.push(generated);
+                }
+            }
+        }
+    }
+}
+
+/// # Errors
+///
+/// Returns an error when the tool name is not recognised.
+pub(crate) async fn resolve_tool_fetch(
+    tool_name: &str,
+    version_target: &VersionSpec,
+    metadata_cache: Option<(&Cache, &str)>,
+    github_token: Option<&GitHubAuth<'_>>,
+) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
+    resolve_tool_fetch_with_generator(tool_name, version_target, metadata_cache, github_token, None)
+        .await
+}
+
+/// Resolves source descriptors and canonical version for the named managed tool,
+/// optionally wrapping fetch producers with a runtime generator fallback.
+///
+/// When `generator` is installed, `Fetch` producers become a chain of
+/// `[Fetch, Generated]` and existing chains gain a trailing `Generated`
+/// candidate when not already present. `NoPayload` stays `NoPayload`.
+///
 /// # Errors
 ///
 /// Returns an error when the tool name is not recognised.
@@ -1264,16 +1335,17 @@ pub(crate) fn canonical_version_after_fetch(
     clippy::too_many_lines,
     reason = "resolve dispatch covers six per-tool providers with distinct URL rewrite and metadata handling"
 )]
-pub(crate) async fn resolve_tool_fetch(
+pub(crate) async fn resolve_tool_fetch_with_generator(
     tool_name: &str,
     version_target: &VersionSpec,
     metadata_cache: Option<(&Cache, &str)>,
     github_token: Option<&GitHubAuth<'_>>,
+    generator: Option<&ToolPayloadGenerator>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
     let tracker = metadata_cache.map(|(cache, domain)| MetadataCacheTracker::new(cache, domain));
     let tracker_ref = tracker.as_ref();
 
-    let (fetch, mut metadata) = match tool_name {
+    let (mut fetch, mut metadata) = match tool_name {
         n if n.eq_ignore_ascii_case("yt-dlp") => {
             if let Some(tag) = pinned_tag(version_target) {
                 resolve_pinned_github_tool(
@@ -1290,7 +1362,7 @@ pub(crate) async fn resolve_tool_fetch(
                     yt_dlp::resolve_latest_tag(tracker_ref, github_token).await?;
                 let mut fetch = yt_dlp::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer;
+                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
                     for url in urls.iter_mut() {
                         *url = url.replace("/latest/download/", &format!("/download/{tag}/"));
                     }
@@ -1397,7 +1469,7 @@ pub(crate) async fn resolve_tool_fetch(
                 let (tag, commit_hash, mc) = deno::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = deno::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer;
+                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
                     for url in urls.iter_mut() {
                         *url = url.replace("/latest/download/", &format!("/download/{tag}/"));
                     }
@@ -1433,7 +1505,7 @@ pub(crate) async fn resolve_tool_fetch(
                 let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
                 let mut fetch = rsgain::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer;
+                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
                     for url in urls.iter_mut() {
                         *url = url
                             .replace("/latest/download/", &format!("/download/{tag}/"))
@@ -1459,7 +1531,7 @@ pub(crate) async fn resolve_tool_fetch(
             let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
             let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
             (
-                media_tagger::sources(),
+                media_tagger::sources(generator.is_some()),
                 ResolvedToolMetadata {
                     human_readable_version: hr,
                     canonical_version: canonical.clone(),
@@ -1501,7 +1573,7 @@ pub(crate) async fn resolve_tool_fetch(
             let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
             let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
             (
-                media_tag_edit::sources(),
+                media_tag_edit::sources(generator.is_some()),
                 ResolvedToolMetadata {
                     human_readable_version: hr,
                     canonical_version: canonical.clone(),
@@ -1532,7 +1604,7 @@ pub(crate) async fn resolve_tool_fetch(
                 let (tag, commit_hash, mc) = sd::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = sd::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer;
+                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
                     for url in urls.iter_mut() {
                         *url = url
                             .replace("/latest/download/", &format!("/download/{tag}/"))
@@ -1570,6 +1642,9 @@ pub(crate) async fn resolve_tool_fetch(
             .into_iter()
             .map(|warning| format!("tool {tool_name}: {warning}"))
             .collect();
+    }
+    if generator.is_some() {
+        wrap_generated_fallback(&mut fetch, tool_name);
     }
     Ok((fetch, metadata))
 }
@@ -1611,15 +1686,13 @@ mod tests {
         );
     }
 
-    /// Whether a tool id resolves with no external fetch sources.
+    /// Whether a tool id resolves with no fetchable payload sources.
     ///
-    /// Conductor builtins have no payload at all; mediapm self-binary tools
-    /// have a payload but no downloadable fetch sources.
+    /// Only conductor builtins with no payload resolve to an empty source list.
     fn has_no_fetch_sources(name: &str) -> bool {
         matches!(
             crate::tools::preset::payload_source_for_tool_id(name),
-            crate::tools::preset::PayloadSource::SelfBinary
-                | crate::tools::preset::PayloadSource::NoPayload
+            crate::tools::preset::PayloadSource::NoPayload
         )
     }
 
@@ -1713,9 +1786,7 @@ mod tests {
                 _ => unreachable!(),
             }
             if has_no_fetch_sources(name) {
-                // No downloadable payload to fetch: conductor builtins have no
-                // payload at all, and mediapm self-binary tools provision the
-                // local binary instead of fetching.
+                // No downloadable payload to fetch: conductor builtins have no payload.
                 assert!(
                     fetch.sources.is_empty(),
                     "tool {name}: expected no fetch sources, got {:?}",
@@ -3719,7 +3790,13 @@ mod tests {
 
         for tool in crate::tools::preset::media_tool_ids() {
             match crate::tools::preset::payload_source_for_tool_id(tool) {
-                PayloadSource::Fetch => {}
+                PayloadSource::Fetch => {
+                    // Mediapm self-binary builtins are provisioned as raw binaries
+                    // through a fallback chain; there is no upstream archive wrapper.
+                    if tool == "media-tagger" || tool == "media-tag-edit" {
+                        continue;
+                    }
+                }
                 PayloadSource::NoPayload => {
                     match tool {
                         // `import` configures the conductor's `import@v1`
@@ -3737,11 +3814,6 @@ mod tests {
                              skips it silently"
                         ),
                     }
-                    continue;
-                }
-                PayloadSource::SelfBinary => {
-                    // The running mediapm binary is staged directly as the
-                    // payload; there is no upstream archive to unpack.
                     continue;
                 }
             }
@@ -3892,5 +3964,172 @@ mod tests {
             managed_tool_key("sd", &second_hash),
             "the managed tool key, and the instance key derived from it, do not churn"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_task5 {
+    use mediapm_conductor::tools::provider::{
+        ExternalPayloadStage, PayloadCandidate, SourceProducer, VersionSpec,
+    };
+
+    use super::ToolPayloadGenerator;
+    use crate::tools::downloader::ToolDownloadCache;
+
+    fn assert_builtin_chain(tool_id: &str, generator_installed: bool) {
+        let fetch = super::fallback::mediapm_builtin_sources(tool_id, generator_installed);
+        assert_eq!(fetch.tool_id, tool_id);
+        assert_eq!(fetch.sources.len(), mediapm_platforms::PLATFORMS.len());
+        for (source, platform) in fetch.sources.iter().zip(mediapm_platforms::PLATFORMS.iter()) {
+            assert_eq!(source.os, platform.os);
+            assert_eq!(source.arch, platform.arch);
+            let SourceProducer::Chain { candidates } = &source.producer else {
+                panic!("expected chain producer for {tool_id} {}", platform.os);
+            };
+            assert!(
+                candidates
+                    .iter()
+                    .any(|c| matches!(c, PayloadCandidate::LocalFile { path } if path.ends_with(platform.release_name()))),
+                "missing local sibling candidate for {tool_id} {}: {candidates:?}",
+                platform.os
+            );
+            let expected_url = format!(
+                "{}/polyipseity/mediapm/releases/download/v{}/{}",
+                super::github_download_base(),
+                env!("CARGO_PKG_VERSION"),
+                platform.release_name()
+            );
+            assert!(
+                candidates.iter().any(|c| matches!(
+                    c,
+                    PayloadCandidate::Fetch { urls } if urls == &vec![expected_url.clone()]
+                )),
+                "missing exact-version fetch candidate for {tool_id} {}: {candidates:?}",
+                platform.os
+            );
+            let has_artifact = candidates.iter().any(|c| {
+                matches!(
+                    c,
+                    PayloadCandidate::External {
+                        stage: ExternalPayloadStage::GithubActionsArtifact {
+                            owner,
+                            repo,
+                            workflow,
+                            artifact,
+                            member,
+                        }
+                    } if owner == "polyipseity"
+                        && repo == "mediapm"
+                        && workflow == "release-rolling.yml"
+                        && artifact == "mediapm-platforms"
+                        && member == &platform.release_name()
+                )
+            });
+            if cfg!(debug_assertions) {
+                assert!(has_artifact, "debug build should include artifact stage for {tool_id} {}", platform.os);
+            } else {
+                assert!(!has_artifact, "release build must not include artifact stage for {tool_id} {}", platform.os);
+            }
+            let has_generated = candidates.iter().any(|c| {
+                matches!(
+                    c,
+                    PayloadCandidate::External { stage: ExternalPayloadStage::Generated { tool_id: tid, os, arch } }
+                        if tid == tool_id && os == platform.os && arch == platform.arch
+                )
+            });
+            assert_eq!(has_generated, generator_installed, "generated candidate presence mismatch for {tool_id} {}", platform.os);
+        }
+    }
+
+    #[test]
+    fn mediapm_builtin_sources_are_fallback_chain() {
+        assert_builtin_chain("media-tagger", false);
+        assert_builtin_chain("media-tag-edit", false);
+        assert_builtin_chain("media-tagger", true);
+    }
+
+    #[tokio::test]
+    async fn mediapm_builtin_canonical_version_is_unchanged_by_stage() {
+        let (_fetch, meta) = super::resolve_tool_fetch("media-tagger", &VersionSpec::Latest, None, None)
+            .await
+            .expect("resolve");
+        assert_eq!(meta.canonical_version, crate::global::MEDIAPM_GIT_HASH);
+        let (_fetch2, meta2) = super::resolve_tool_fetch_with_generator(
+            "media-tagger",
+            &VersionSpec::Latest,
+            None,
+            None,
+            Some(&ToolPayloadGenerator::new(|_, _, _| Err("unused".to_string()))),
+        )
+        .await
+        .expect("resolve with generator");
+        assert_eq!(meta2.canonical_version, crate::global::MEDIAPM_GIT_HASH);
+    }
+
+    async fn seeded_yt_dlp_cache() -> (ToolDownloadCache, mediapm_utils::temp::ManagedTempDir) {
+        let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
+        let cache = ToolDownloadCache::open(temp_dir.path(), "test_metadata.json", 3600)
+            .await
+            .unwrap();
+        let api = super::github_api_base();
+        let api_url = format!("{api}/repos/yt-dlp/yt-dlp/releases/latest");
+        cache
+            .store_bytes(
+                "default",
+                &api_url,
+                b"2025.07.15\na1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+            )
+            .await;
+        (cache, temp_dir)
+    }
+
+    #[tokio::test]
+    async fn resolve_tool_fetch_preserves_fetch_without_generator() {
+        let _env = crate::example_isolation::lock_process_env();
+        let (cache, _tmp) = seeded_yt_dlp_cache().await;
+        let (fetch, _meta) = super::resolve_tool_fetch_with_generator(
+            "yt-dlp",
+            &VersionSpec::Latest,
+            Some((&*cache, "default")),
+            None,
+            None,
+        )
+        .await
+        .expect("resolve yt-dlp");
+        assert!(!fetch.sources.is_empty());
+        for source in &fetch.sources {
+            assert!(matches!(source.producer, SourceProducer::Fetch { .. }));
+        }
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resolve_tool_fetch_appends_generation_when_enabled() {
+        let _env = crate::example_isolation::lock_process_env();
+        let (cache, _tmp) = seeded_yt_dlp_cache().await;
+        let generator = ToolPayloadGenerator::new(|_, _, _| Err("unused".to_string()));
+        let (fetch, _meta) = super::resolve_tool_fetch_with_generator(
+            "yt-dlp",
+            &VersionSpec::Latest,
+            Some((&*cache, "default")),
+            None,
+            Some(&generator),
+        )
+        .await
+        .expect("resolve yt-dlp with generator");
+        assert!(!fetch.sources.is_empty());
+        for source in &fetch.sources {
+            match &source.producer {
+                SourceProducer::Chain { candidates } => {
+                    assert!(matches!(candidates.first(), Some(PayloadCandidate::Fetch { .. })));
+                    assert!(matches!(
+                        candidates.last(),
+                        Some(PayloadCandidate::External { stage: ExternalPayloadStage::Generated { .. } })
+                    ));
+                }
+                other => panic!("expected chain, got {other:?}"),
+            }
+        }
+        cache.shutdown().await;
     }
 }

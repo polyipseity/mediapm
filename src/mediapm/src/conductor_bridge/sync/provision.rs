@@ -14,8 +14,8 @@ use mediapm_cas::CasApi;
 use mediapm_conductor::TaskPool;
 use mediapm_conductor::cache_user_level::TOOL_CONTENT_DOMAIN;
 use mediapm_conductor::tools::provider::{
-    ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
-    process_tool_sources_with_recorded_version,
+    PayloadStageResolver, ResolvedSource, ResolvedToolFetch, SourceProducer,
+    fetch_tool_sources_with_resolver, process_tool_sources_with_recorded_version,
 };
 use mediapm_utils::progress::{
     PrefixComponents, ProviderPhase, ProviderProgressCallback, ProviderProgressState, StatusCount,
@@ -109,8 +109,15 @@ pub(super) enum PreResolveOutcome {
 /// binaries, and a chain that mixes them would show a wrong item total here
 /// rather than a wrong extraction there.
 fn is_archive_source(producer: &SourceProducer) -> bool {
-    let SourceProducer::Fetch { urls } = producer;
-    urls.first().is_some_and(|url| infer_archive_format(url).is_some())
+    let url = match producer {
+        SourceProducer::Fetch { urls } => urls.first(),
+        SourceProducer::Chain { candidates } => candidates.iter().find_map(|c| match c {
+            mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => urls.first(),
+            _ => None,
+        }),
+        SourceProducer::NoPayload => None,
+    };
+    url.is_some_and(|url| infer_archive_format(url).is_some())
 }
 
 /// Infers archive format from a URL's file extension.
@@ -265,6 +272,7 @@ pub(super) async fn fetch_and_import_tool_payload(
     group: &dyn ProgressScreenApi,
     resolve_bar: Arc<dyn ProgressBarApi>,
     outcome: PreResolveOutcome,
+    resolver: Option<&dyn PayloadStageResolver>,
 ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
     // Track created bars so we can mark them red on error.
     let mut error_bars: Vec<Arc<dyn crate::output::ProgressBarApi>> = Vec::new();
@@ -420,7 +428,14 @@ pub(super) async fn fetch_and_import_tool_payload(
     let source_pool = TaskPool::for_source_fetch();
     let (prefetch_results, downloaded_result) = tokio::join!(
         probe_expected_sizes(&fetch.sources, prefetch_cap()),
-        fetch_tool_sources(&fetch, cache, TOOL_CONTENT_DOMAIN, fetch_progress, &source_pool)
+        fetch_tool_sources_with_resolver(
+            &fetch,
+            cache,
+            TOOL_CONTENT_DOMAIN,
+            fetch_progress,
+            &source_pool,
+            resolver,
+        )
     );
     // Barrier: record prefetch results before derived work (process phase).
     apply_expected_sizes(&mut fetch.sources, prefetch_results.clone());
@@ -633,11 +648,18 @@ async fn probe_expected_sizes(sources: &[ResolvedSource], cap: usize) -> Vec<(us
         .iter()
         .enumerate()
         .filter_map(|(idx, source)| {
-            let SourceProducer::Fetch { urls } = &source.producer;
-            let url = urls.first()?;
+            let url = match &source.producer {
+                SourceProducer::Fetch { urls } => urls.first()?.clone(),
+                SourceProducer::Chain { candidates } => candidates.iter().find_map(|c| match c {
+                    mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
+                        urls.first().cloned()
+                    }
+                    _ => None,
+                })?,
+                SourceProducer::NoPayload => return None,
+            };
             let client = client.clone();
             let semaphore = semaphore.clone();
-            let url = url.clone();
             Some(async move {
                 let _permit = semaphore.acquire().await.expect("semaphore closed");
                 // Ask with the method the fetch uses. martin-riedl answers
@@ -752,7 +774,7 @@ mod tests {
         outcome: PreResolveOutcome,
     ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
         let resolve_row = resolve_row(group, tool_id, &outcome);
-        fetch_and_import_tool_payload(cas, tool_id, cache, group, resolve_row, outcome).await
+        fetch_and_import_tool_payload(cas, tool_id, cache, group, resolve_row, outcome, None).await
     }
 
     #[tokio::test]

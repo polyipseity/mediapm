@@ -75,31 +75,23 @@ pub(crate) fn read_doc(path: &Path) -> mediapm::MediaPmDocument {
     mediapm::load_mediapm_document(path).expect("mediapm.ncl should load")
 }
 
-/// Writes the self-binary stand-ins under `root` and returns the directory
-/// to pass as `self_binary_dir_override`.
+/// Returns a runtime payload generator for tests.
 ///
-/// A tool sync provisions the `mediapm` executable itself for every supported
-/// platform, resolving one release-layout sibling per platform under
-/// `libexec/mediapm/` beside the running binary. Integration tests run the real
-/// provisioner (the in-crate fallback is `cfg(test)`-only, and this is a
-/// separate crate), so the service reads generated stand-ins from this
-/// directory, shaped exactly like an installation. The platform list comes from
-/// `mediapm`'s matrix, never from a copy here.
-pub(crate) fn write_self_binary_fixtures(root: &Path) -> std::path::PathBuf {
-    let exe_dir = root.join("self-binary");
-    let dir = exe_dir.join("libexec").join("mediapm");
-    std::fs::create_dir_all(&dir).expect("create self-binary fixture dir");
-    // A root can host more than one service in sequence, so only the
-    // stand-ins that are still missing are written.
-    let missing: Vec<_> = mediapm::self_binary_spec::platforms()
-        .into_iter()
-        .filter(|(_, _, name)| !dir.join(name).is_file())
-        .collect();
-    if !missing.is_empty() {
-        mediapm_test_support::write_self_binary_fixtures(&dir, &missing)
-            .expect("write self-binary fixtures");
+/// Bytes match the stub payload format the provisioner expects for each tool,
+/// so both builtin and managed tool provisioning can complete without network
+/// payload downloads. The generator is installed only by tests/examples that
+/// opt in.
+pub(crate) fn stub_tool_payload_generator() -> mediapm::ToolPayloadGenerator {
+    mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+        mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+    })
+}
+
+/// Installs the stub payload generator on `runtime` when none is set.
+pub(crate) fn install_stub_tool_payload_generator(runtime: &mut MediaRuntimeStorage) {
+    if runtime.tool_payload_generator.is_none() {
+        runtime.tool_payload_generator = Some(stub_tool_payload_generator());
     }
-    exe_dir
 }
 
 /// Creates a `MediaPmService` with hermetic cache/config overrides: a fresh
@@ -122,7 +114,7 @@ pub(crate) async fn service_with_cache(
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     runtime.user_cache_dir_override = Some(cache_root.path().to_path_buf());
     runtime.user_config_dir_override = Some(cache_root.path().join("user-config"));
-    runtime.self_binary_dir_override = Some(write_self_binary_fixtures(root.path()));
+    install_stub_tool_payload_generator(&mut runtime);
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
     Ok((service, root, cache_root))
@@ -139,11 +131,11 @@ pub(crate) async fn service_in_tempdir() -> Result<
     mediapm::MediaPmError,
 > {
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
-    let runtime = MediaRuntimeStorage {
+    let mut runtime = MediaRuntimeStorage {
         user_config_dir_override: Some(root.path().join("user-config")),
-        self_binary_dir_override: Some(write_self_binary_fixtures(root.path())),
         ..MediaRuntimeStorage::default()
     };
+    install_stub_tool_payload_generator(&mut runtime);
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
     Ok((service, root))
@@ -162,9 +154,9 @@ pub(crate) async fn service_at(
     let mut runtime_storage = MediaRuntimeStorage {
         user_cache_dir_override: Some(root.join("tool-cache")),
         user_config_dir_override: Some(root.join("tool-cache/user-config")),
-        self_binary_dir_override: Some(write_self_binary_fixtures(root)),
         ..MediaRuntimeStorage::default()
     };
+    install_stub_tool_payload_generator(&mut runtime_storage);
     if let Some(hierarchy_root_dir) = hierarchy_root_dir {
         runtime_storage.paths.mediapm_hierarchy_root_dir =
             mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(hierarchy_root_dir));
