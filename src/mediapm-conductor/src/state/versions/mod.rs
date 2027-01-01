@@ -924,4 +924,192 @@ mod tests {
         let err = peek_version_marker(json.as_bytes()).expect_err("a marker beyond u32 must fail");
         assert!(err.to_string().contains("exceeds u32 range"), "unexpected error: {err}");
     }
+
+    /// An isolated v4 document decodes through the forward ladder to v7 and
+    /// preserves explicit/omitted v4 fields (including live_instances seed and
+    /// an explicit invalidation marker) without default-masking.
+    #[test]
+    fn a_v4_document_decodes_through_the_forward_ladder() {
+        let key = Hash::from_content(b"key");
+        let out = Hash::from_content(b"out");
+        let json = format!(
+            r#"{{
+                "version": 4,
+                "tool_call_instances": {{
+                    "{key}": {{
+                        "instance_key": "{key}",
+                        "tool_call_id": "echo@v1",
+                        "impure": false,
+                        "invalidated_at": 11,
+                        "executed_at": 7,
+                        "step_ids": ["step-0-echo"],
+                        "command_args": [],
+                        "env_vars": {{}},
+                        "materialized_inputs": {{}},
+                        "outputs": {{
+                            "content": {{
+                                "hash": "{out}",
+                                "capture": {{
+                                    "name": "content",
+                                    "capture": "file:out.bin",
+                                    "save": "false",
+                                    "allow_empty": false,
+                                    "include_topmost_folder": true
+                                }}
+                            }}
+                        }}
+                    }}
+                }},
+                "aux": {{
+                    "tool_call_instance_counter": 2,
+                    "conductor_gc_epoch": 9,
+                    "instances": {{
+                        "{key}": {{ "last_referenced_at": 42 }}
+                    }},
+                    "live_instances": {{ "default": ["{key}"] }}
+                }}
+            }}"#,
+        );
+
+        let decoded = decode_state_json(json.as_bytes()).expect("a v4 document decodes");
+        assert_eq!(decoded.version, 7);
+        assert_eq!(decoded.conductor_gc_ran_at, Timestamp::from_unix_nanos(9));
+        assert_eq!(
+            decoded.step_instances[""]["step-0-echo"],
+            DerivedHash::Unkeyed(key),
+            "v4 step_ids (string list) migrate to v7 step_instances under the empty workflow id",
+        );
+        let instance = &decoded.tool_call_instances[&DerivedHash::Unkeyed(key)];
+        assert_eq!(instance.invalidated_at_nk, Some(Timestamp::from_unix_nanos(11)));
+        assert_eq!(instance.executed_at_nk, Timestamp::from_unix_nanos(7));
+        assert_eq!(instance.last_referenced_at_nk, Timestamp::from_unix_nanos(42));
+        assert_eq!(instance.key_version, 7);
+        assert_eq!(instance.attempted_key_version_nk, 7);
+        assert_eq!(instance.outputs["content"].hash_nk, Some(out));
+        assert!(!instance.outputs["content"].saved_nk);
+
+        // Post-decode wire keeps the explicit invalidation marker (not masked).
+        let encoded =
+            serde_json::from_slice::<serde_json::Value>(&encode_state_json(&decoded, None).unwrap())
+                .unwrap();
+        let instances = encoded["tool_call_instances"]
+            .as_object()
+            .expect("tool_call_instances is a map");
+        let (_wire_key, inst) = instances.iter().next().expect("one instance");
+        assert_eq!(inst["invalidated_at_nk"], serde_json::json!(11));
+        assert_eq!(inst["outputs"]["content"]["saved_nk"], serde_json::json!(false));
+
+        // An omitted invalidation marker stays absent (null) on the v7 wire.
+        let no_invalidation = format!(
+            r#"{{
+                "version": 4,
+                "tool_call_instances": {{
+                    "{key}": {{
+                        "instance_key": "{key}",
+                        "tool_call_id": "echo@v1",
+                        "impure": false,
+                        "executed_at": 7,
+                        "step_ids": [],
+                        "command_args": [],
+                        "env_vars": {{}},
+                        "materialized_inputs": {{}},
+                        "outputs": {{}}
+                    }}
+                }},
+                "aux": {{
+                    "tool_call_instance_counter": 0,
+                    "conductor_gc_epoch": 0,
+                    "instances": {{}}
+                }}
+            }}"#
+        );
+        let decoded_no_inv = decode_state_json(no_invalidation.as_bytes())
+            .expect("a v4 document without invalidation decodes");
+        let inst_no_inv = &decoded_no_inv.tool_call_instances[&DerivedHash::Unkeyed(key)];
+        assert_eq!(inst_no_inv.invalidated_at_nk, None);
+        let wire_no_inv = serde_json::from_slice::<serde_json::Value>(
+            &encode_state_json(&decoded_no_inv, None).unwrap(),
+        )
+        .unwrap();
+        let wire_instances = wire_no_inv["tool_call_instances"]
+            .as_object()
+            .expect("tool_call_instances is a map");
+        let (_wire_key, wire_inst) = wire_instances.iter().next().expect("one instance");
+        assert_eq!(wire_inst["invalidated_at_nk"], serde_json::Value::Null);
+    }
+
+    /// A v1 CAS-backed document decodes through the full forward ladder to v7.
+    /// This is a positive fixture: the CAS stores the legacy instance blob and
+    /// the envelope references it.
+    #[tokio::test]
+    async fn a_v1_cas_backed_document_decodes_through_the_forward_ladder() {
+        use mediapm_cas::CasApi as _;
+
+        let cas = mediapm_cas::storage::in_memory::new_in_memory_cas();
+        let out_hash = Hash::from_content(b"out");
+        let legacy = serde_json::json!({
+            "instance_key": "legacy-key",
+            "tool_id": "echo@v1",
+            "inputs": [{"key": "k", "value": "v"}],
+            "outputs": [{"name": "stdout", "hash": out_hash.to_string(), "save_mode": "Saved"}],
+            "worker_index": 0,
+            "executed": true,
+            "rematerialized": false,
+            "conductor_gc_last_referenced_at": 42
+        });
+        let blob = serde_json::to_vec(&legacy).expect("legacy blob serializes");
+        let hash = cas
+            .put(blob.into())
+            .await
+            .expect("legacy blob stores in CAS");
+
+        let envelope = serde_json::json!({
+            "version": 1,
+            "instances": {
+                "legacy-key": { "hash": hash.to_string() }
+            },
+            "aux": {
+                "tool_call_instance_counter": 7,
+                "conductor_gc_epoch": 99,
+                "instances": {},
+                "live_instances": {}
+            }
+        });
+        let encoded = serde_json::to_vec(&envelope).expect("envelope serializes");
+
+        let decoded = decode_state_json_with_cas(&cas, &encoded)
+            .await
+            .expect("v1 CAS-backed document decodes");
+        assert_eq!(decoded.version, 7);
+        assert_eq!(decoded.conductor_gc_ran_at, Timestamp::from_unix_nanos(99));
+        assert_eq!(decoded.tool_call_instances.len(), 1);
+        let (key, instance) = decoded
+            .tool_call_instances
+            .iter()
+            .next()
+            .expect("one migrated instance");
+        assert_eq!(*key, DerivedHash::Unkeyed(Hash::from_content(b"legacy-key")));
+        assert_eq!(instance.tool_call_id, "echo@v1");
+        assert_eq!(instance.last_referenced_at_nk, Timestamp::from_unix_nanos(42));
+        assert_eq!(instance.key_version, 7);
+        assert_eq!(instance.attempted_key_version_nk, 7);
+        assert_eq!(instance.invalidated_at_nk, None);
+        // v2->v3 migration drops save_modes and records outputs as spec-unknown;
+        // v6 migration drops sentinel-captured outputs.
+        assert!(
+            instance.outputs.is_empty(),
+            "legacy v1 output migrates through v2->v3 as spec-unknown and is dropped by v6: {instance:?}"
+        );
+
+        // Post-decode wire: no aux map, explicit nulls preserved.
+        let wire: serde_json::Value =
+            serde_json::from_slice(&encode_state_json(&decoded, None).unwrap()).unwrap();
+        assert_eq!(wire["version"], 7);
+        assert!(wire.get("aux").is_none());
+        let wire_inst = wire["tool_call_instances"]
+            .as_object()
+            .and_then(|m| m.values().next())
+            .expect("one encoded instance");
+        assert_eq!(wire_inst["invalidated_at_nk"], serde_json::Value::Null);
+    }
 }

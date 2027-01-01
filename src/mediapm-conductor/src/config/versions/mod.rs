@@ -3921,4 +3921,419 @@ mod tests {
             Some("PATH")
         );
     }
+
+    /// v6->v5 down-migration preserves explicit step max_retries and preserves
+    /// omission (null/absent max_retries means the override is dropped, falling
+    /// back to the v5 default). Tool runtime max_concurrent_calls omission is
+    /// preserved.
+    #[test]
+    fn v6_v5_down_migration_preserves_step_retry_presence_and_omission() {
+        let down: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    runtime = { max_retries = 2 },
+                },
+            },
+            workflows = [{
+                name = "w",
+                steps = [
+                    { id = "s1", tool = "t", runtime = { max_retries = 3 } },
+                    { id = "s2", tool = "t", runtime = { max_retries = null } },
+                    { id = "s3", tool = "t", runtime = {} },
+                    { id = "s4", tool = "t" },
+                ],
+            }],
+        }"#,
+                5,
+                "configuration document",
+            )
+            .expect("v6 migrates down to v5");
+        assert_eq!(down["version"].as_f64(), Some(5.0));
+        // Explicit numeric max_retries preserved as bare v5 field.
+        assert_eq!(
+            down["workflows"][0]["steps"][0]["max_retries"].as_f64(),
+            Some(3.0),
+            "explicit step max_retries must be preserved on v6->v5: {down}"
+        );
+        assert!(
+            down["workflows"][0]["steps"][0].get("runtime").is_none(),
+            "v5 step must not carry a runtime group: {down}"
+        );
+        // Null max_retries (inherit tool) is dropped - v5 has no nullable retry.
+        assert!(
+            down["workflows"][0]["steps"][1].get("max_retries").is_none(),
+            "null max_retries must be dropped on v6->v5 (falls back to v5 default): {down}"
+        );
+        // Empty runtime / no runtime also produce no max_retries.
+        assert!(
+            down["workflows"][0]["steps"][2].get("max_retries").is_none(),
+            "empty runtime must not inject max_retries on v6->v5: {down}"
+        );
+        assert!(
+            down["workflows"][0]["steps"][3].get("max_retries").is_none(),
+            "absent runtime must not inject max_retries on v6->v5: {down}"
+        );
+        // Tool runtime max_concurrent_calls absent stays absent.
+        assert!(
+            down["tools"]["t"]["runtime"]
+                .get("max_concurrent_calls")
+                .is_none(),
+            "absent max_concurrent_calls must not be injected on v6->v5: {down}"
+        );
+        // Other tool runtime fields preserved.
+        assert_eq!(
+            down["tools"]["t"]["runtime"]["max_retries"].as_f64(),
+            Some(2.0),
+            "tool runtime max_retries must be preserved: {down}"
+        );
+    }
+
+    /// v7->v6 down-migration stringifies array step inputs and preserves
+    /// omission/non-array values (no injection).
+    #[test]
+    fn v7_v6_down_migration_preserves_input_presence_and_stringifies_arrays() {
+        let down: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 7,
+            workflows = [{
+                name = "w",
+                steps = [
+                    { id = "s1", tool = "t", inputs = { a = ["x", "y"], b = "plain" } },
+                    { id = "s2", tool = "t" },
+                ],
+            }],
+        }"#,
+                6,
+                "configuration document",
+            )
+            .expect("v7 migrates down to v6");
+        assert_eq!(down["version"].as_f64(), Some(6.0));
+        let a = down["workflows"][0]["steps"][0]["inputs"]["a"]
+            .as_str()
+            .expect("array input must be stringified on v7->v6");
+        let parsed: serde_json::Value =
+            serde_json::from_str(a).expect("stringified array input must be valid JSON");
+        assert_eq!(
+            parsed,
+            serde_json::json!(["x", "y"]),
+            "array input content must be preserved on v7->v6: {down}"
+        );
+        assert_eq!(
+            down["workflows"][0]["steps"][0]["inputs"]["b"],
+            serde_json::json!("plain"),
+            "string input must be preserved on v7->v6: {down}"
+        );
+        assert!(
+            down["workflows"][0]["steps"][1].get("inputs").is_none(),
+            "omitted inputs must stay omitted on v7->v6: {down}"
+        );
+    }
+
+    /// v7<->v8 preserves explicit/omitted presence: v7->v8 drops
+    /// `runtime.payload_root` but preserves other runtime fields and omission;
+    /// v8->v7 preserves the document shape (no payload_root injection).
+    #[test]
+    fn v7_v8_migration_preserves_runtime_presence_and_drops_payload_root() {
+        let up: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 7,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    runtime = { payload_root = "/tmp/payload", max_retries = 2 },
+                },
+                "no_payload" = {
+                    kind = "executable",
+                    name = "no_payload",
+                    command = ["true"],
+                    runtime = { max_retries = 1 },
+                },
+                "no_runtime" = {
+                    kind = "executable",
+                    name = "no_runtime",
+                    command = ["true"],
+                },
+            },
+        }"#,
+                8,
+                "configuration document",
+            )
+            .expect("v7 migrates up to v8");
+        assert_eq!(up["version"].as_f64(), Some(8.0));
+        assert!(
+            up["tools"]["t"]["runtime"].get("payload_root").is_none(),
+            "payload_root must be dropped on v7->v8: {up}"
+        );
+        assert_eq!(
+            up["tools"]["t"]["runtime"]["max_retries"].as_f64(),
+            Some(2.0),
+            "other runtime fields must be preserved on v7->v8: {up}"
+        );
+        assert!(
+            up["tools"]["no_payload"]["runtime"]
+                .get("payload_root")
+                .is_none(),
+            "absent payload_root must stay absent on v7->v8: {up}"
+        );
+        assert_eq!(
+            up["tools"]["no_payload"]["runtime"]["max_retries"].as_f64(),
+            Some(1.0),
+        );
+        assert!(
+            up["tools"]["no_runtime"].get("runtime").is_none(),
+            "absent runtime must stay absent on v7->v8: {up}"
+        );
+
+        let down: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 8,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    runtime = { max_retries = 2 },
+                },
+            },
+        }"#,
+                7,
+                "configuration document",
+            )
+            .expect("v8 migrates down to v7");
+        assert_eq!(down["version"].as_f64(), Some(7.0));
+        assert!(
+            down["tools"]["t"]["runtime"].get("payload_root").is_none(),
+            "v8->v7 must not inject payload_root (omission preserved): {down}"
+        );
+        assert_eq!(
+            down["tools"]["t"]["runtime"]["max_retries"].as_f64(),
+            Some(2.0),
+            "runtime fields must be preserved on v8->v7: {down}"
+        );
+    }
+
+    /// v12<->v13 preserves explicit/omitted presence for the payload-staging
+    /// move (`runtime.materialization.payload_staging` <->
+    /// `runtime.conductor.provisioned_tool_payload_staging`) and keeps omission
+    /// when the field is absent.
+    #[test]
+    fn v12_v13_migration_preserves_payload_staging_presence_and_omission() {
+        let up: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 12,
+            runtime = {
+                materialization = { payload_staging = "copy" },
+            },
+        }"#,
+                13,
+                "configuration document",
+            )
+            .expect("v12 migrates up to v13");
+        assert_eq!(up["version"].as_f64(), Some(13.0));
+        assert_eq!(
+            up["runtime"]["conductor"]["provisioned_tool_payload_staging"],
+            serde_json::json!("copy"),
+            "payload_staging must move to conductor.provisioned_tool_payload_staging: {up}"
+        );
+        assert!(
+            up["runtime"].get("materialization").is_none(),
+            "v12 materialization group must be removed on v12->v13: {up}"
+        );
+
+        let up_omitted: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 12, runtime = { materialization = {} } }"#,
+                13,
+                "configuration document",
+            )
+            .expect("v12 without payload_staging migrates up");
+        assert!(
+            up_omitted["runtime"].get("conductor").is_none(),
+            "absent payload_staging must not inject conductor group: {up_omitted}"
+        );
+        assert!(
+            up_omitted["runtime"].get("materialization").is_none(),
+            "empty materialization must not survive as v13 field: {up_omitted}"
+        );
+
+        let down: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 13,
+            runtime = {
+                conductor = { provisioned_tool_payload_staging = "copy" },
+                paths = { step_outputs = "out", conductor_config_file = "c.ncl" },
+            },
+        }"#,
+                12,
+                "configuration document",
+            )
+            .expect("v13 migrates down to v12");
+        assert_eq!(down["version"].as_f64(), Some(12.0));
+        assert_eq!(
+            down["runtime"]["materialization"]["payload_staging"],
+            serde_json::json!("copy"),
+            "provisioned_tool_payload_staging must move back to materialization.payload_staging: {down}"
+        );
+        assert!(
+            down["runtime"].get("conductor").is_none(),
+            "v13 conductor group must not survive on v13->v12: {down}"
+        );
+        assert_eq!(
+            down["runtime"]["paths"]["step_outputs"],
+            serde_json::json!("out"),
+            "step_outputs path must be preserved on v13->v12: {down}"
+        );
+        assert!(
+            down["runtime"]["paths"].get("conductor_config_file").is_none(),
+            "v13-only path fields must be dropped on v13->v12: {down}"
+        );
+
+        let down_omitted: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 13, runtime = { conductor = {} } }"#,
+                12,
+                "configuration document",
+            )
+            .expect("v13 without payload_staging migrates down");
+        assert!(
+            down_omitted["runtime"].get("materialization").is_none(),
+            "absent payload_staging must not inject materialization on v13->v12: {down_omitted}"
+        );
+    }
+
+    /// v16<->v17 preserves explicit/omitted presence for the renamed conductor
+    /// schema-dir path field (including explicit values equal to the old
+    /// default). No runtime/paths group is injected when absent.
+    #[test]
+    fn v16_v17_migration_preserves_schema_dir_presence_and_old_default_values() {
+        let up: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 16,
+            runtime = {
+                paths = {
+                    conductor_schema_dir = "custom/schemas",
+                },
+            },
+        }"#,
+                17,
+                "configuration document",
+            )
+            .expect("v16 migrates up to v17");
+        assert_eq!(up["version"].as_f64(), Some(17.0));
+        assert_eq!(
+            up["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!("custom/schemas"),
+            "conductor_schema_dir must be renamed to conductor_schemas_dir: {up}"
+        );
+        assert!(
+            up["runtime"]["paths"].get("conductor_schema_dir").is_none(),
+            "old key must not remain after up migration: {up}"
+        );
+
+        // Explicit value equal to old default is preserved verbatim.
+        let up_default: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 16, runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor" } } }"#,
+                17,
+                "configuration document",
+            )
+            .expect("v16 old-default schema dir migrates up");
+        assert_eq!(
+            up_default["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!(".mediapm/schemas/conductor"),
+        );
+
+        // Omitted key stays omitted.
+        let up_omitted: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 16, runtime = { paths = {} } }"#,
+                17,
+                "configuration document",
+            )
+            .expect("v16 without schema dir migrates up");
+        assert!(
+            up_omitted["runtime"]["paths"]
+                .get("conductor_schemas_dir")
+                .is_none(),
+            "omitted conductor_schema_dir must not be injected: {up_omitted}"
+        );
+
+        // Absent runtime/paths: no injection.
+        let up_no_paths: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 16, runtime = {} }"#,
+                17,
+                "configuration document",
+            )
+            .expect("v16 empty runtime migrates up");
+        assert_eq!(
+            up_no_paths,
+            serde_json::json!({ "version": 17.0, "runtime": {} })
+        );
+
+        let down: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+            version = 17,
+            runtime = {
+                paths = {
+                    conductor_schemas_dir = "custom/schemas",
+                },
+            },
+        }"#,
+                16,
+                "configuration document",
+            )
+            .expect("v17 migrates down to v16");
+        assert_eq!(down["version"].as_f64(), Some(16.0));
+        assert_eq!(
+            down["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!("custom/schemas"),
+            "conductor_schemas_dir must be renamed back to conductor_schema_dir: {down}"
+        );
+        assert!(
+            down["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
+            "new key must not remain after down migration: {down}"
+        );
+
+        let down_default: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 17, runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor" } } }"#,
+                16,
+                "configuration document",
+            )
+            .expect("v17 old-default schema dir migrates down");
+        assert_eq!(
+            down_default["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!(".mediapm/schemas/conductor"),
+        );
+
+        let down_omitted: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{ version = 17, runtime = { paths = {} } }"#,
+                16,
+                "configuration document",
+            )
+            .expect("v17 empty paths migrate down");
+        assert!(
+            down_omitted["runtime"]["paths"]
+                .get("conductor_schema_dir")
+                .is_none(),
+            "omitted conductor_schemas_dir must not be injected on down: {down_omitted}"
+        );
+    }
 }
