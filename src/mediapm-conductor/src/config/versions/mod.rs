@@ -4155,7 +4155,7 @@ mod tests {
 
         let up_omitted: serde_json::Value =
             crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 12, runtime = { materialization = {} } }"#,
+                r"{ version = 12, runtime = { materialization = {} } }",
                 13,
                 "configuration document",
             )
@@ -4203,7 +4203,7 @@ mod tests {
 
         let down_omitted: serde_json::Value =
             crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 13, runtime = { conductor = {} } }"#,
+                r"{ version = 13, runtime = { conductor = {} } }",
                 12,
                 "configuration document",
             )
@@ -4259,7 +4259,7 @@ mod tests {
         // Omitted key stays omitted.
         let up_omitted: serde_json::Value =
             crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 16, runtime = { paths = {} } }"#,
+                r"{ version = 16, runtime = { paths = {} } }",
                 17,
                 "configuration document",
             )
@@ -4272,7 +4272,7 @@ mod tests {
         // Absent runtime/paths: no injection.
         let up_no_paths: serde_json::Value =
             crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 16, runtime = {} }"#,
+                r"{ version = 16, runtime = {} }",
                 17,
                 "configuration document",
             )
