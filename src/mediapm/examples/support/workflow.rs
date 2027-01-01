@@ -55,10 +55,11 @@ use crate::support::{ScreenConfig, capture_terminal};
 /// The workflow screen in each of the three shapes it is captured in.
 ///
 /// `baseline` draws the screen as it shipped. `dense` runs a whole worker pool at
-/// once and is read while the level is unwinding, so active, idle and warned
+/// once and is read while the level is unwinding, so active, idle and failed
 /// slots share the band. `states` draws tool names and a version wider than any
 /// committed transcript, which is the only thing the other two leave out once the
-/// baseline has already drawn a warned slot, a failed slot and an idle one.
+/// baseline has already drawn a retry-pending failed slot, a terminal failed slot
+/// and an idle one.
 pub const SCENARIOS: [Scenario; 3] = [
     Scenario::new(ScenarioName::Baseline, 7, render_workflow_screen),
     Scenario::new(ScenarioName::Dense, 12, render_dense),
@@ -99,8 +100,9 @@ enum WorkerSlot {
         /// Conductor tool name the step runs.
         tool: String,
     },
-    /// The step failed and the coordinator will retry it, so the marker is
-    /// `W`. Identifiers are cleared, exactly as the coordinator clears them.
+    /// The failed attempt is waiting for a retry, so the marker is the red
+    /// `F`. The coordinator clears it when it dispatches the retry. Identifiers
+    /// are cleared, exactly as the coordinator clears them.
     PendingRetry,
     /// The step failed with no retry left, so the marker is `F`.
     Failed,
@@ -140,7 +142,7 @@ impl WorkerSlot {
                 total: String::new(),
             },
             Self::PendingRetry => WorkerBarLabel {
-                status_marker: "W".to_string(),
+                status_marker: "F".to_string(),
                 workflow_id: String::new(),
                 step_id: String::new(),
                 tool: String::new(),
@@ -181,8 +183,8 @@ fn dispatch(bar: &ProgressBarHandle, workflow_id: &str, step_id: &str, tool: &st
 /// `running workflows`: the coordinator never installs a label on it, so its
 /// prefix never moves and its progress comes from the built-in position and
 /// total. The child bars are the worker slots the coordinator pre-creates one
-/// per pool member. Two slots end in a warning state (`[W]` for a step the
-/// coordinator will retry, `[F]` for one it will not), one drops its
+/// per pool member. Two slots end in a failed state (`[F]` for a step the
+/// coordinator will retry and `[F]` for one it will not), one drops its
 /// identifiers and reads `[idle]`, one never receives a step, and one is still
 /// running when the transcript is read.
 ///
@@ -263,24 +265,24 @@ pub fn render_workflow_screen(config: ScreenConfig) -> String {
     clock.advance(Duration::from_secs(2));
 
     // The third slot's step fails while the step still allows a retry, so the
-    // slot takes the `W` marker.
+    // slot shows the red `F` marker until the coordinator dispatches the retry.
     dispatch(&workers[2], "default", "s5", "import");
     screen.tick();
     clock.advance(Duration::from_secs(4));
     WorkerSlot::PendingRetry.apply(&workers[2]);
     workers[2].advance(1);
-    workers[2].finish_warning();
+    workers[2].finish_error();
     overall.advance(1);
     screen.tick();
     clock.advance(Duration::from_secs(1));
 
-    // The fourth slot's step fails with no retry left, so the slot takes `F`.
+    // The fourth slot's step fails with no retry left, so the slot keeps `F`.
     dispatch(&workers[3], "default", "s6", "export");
     screen.tick();
     clock.advance(Duration::from_secs(5));
     WorkerSlot::Failed.apply(&workers[3]);
     workers[3].advance(1);
-    workers[3].finish_warning();
+    workers[3].finish_error();
     overall.advance(1);
     screen.tick();
     clock.advance(Duration::from_secs(1));
@@ -297,11 +299,10 @@ pub fn render_workflow_screen(config: ScreenConfig) -> String {
     screen.tick();
 
     // The per-step bar is still running and the overall bar has counted four
-    // of the twelve steps. A workflow that lost a step finishes with a warning
-    // rather than success.
+    // of the twelve steps. A workflow that lost a step ends in the error state.
     step_bar.advance(1);
     overall.set_position(4);
-    overall.finish_warning();
+    overall.finish_error();
     screen.join();
     drop(terminal);
     grid.contents()
@@ -319,10 +320,11 @@ pub fn render_workflow_screen(config: ScreenConfig) -> String {
 /// starts. A level that has just begun is eleven copies of the same `[active]`
 /// row, and what a band this wide is for is the three slot states side by side.
 /// Seven of the eleven steps have returned: six left their slots on `[idle]`,
-/// and one failed with a retry left, so its slot carries the `W` the coordinator
-/// puts on a step it will run again. The other four are still running. The pinned
-/// overall row names one of those four rather than the step that finished last,
-/// which is the state it is in whenever a level is in flight.
+/// and one failed with a retry left, so its slot carries the red `F` the
+/// coordinator puts on a failed attempt until it is dispatched again. The
+/// other four are still running. The pinned overall row names one of those
+/// four rather than the step that finished last, which is the state it is in
+/// whenever a level is in flight.
 ///
 /// There is no per-step bar here, and that is a shape rather than an oversight. A
 /// conductor step opens no bar of its own, so a band this wide would carry one
@@ -408,19 +410,21 @@ fn render_dense(config: ScreenConfig) -> String {
         clock.advance(Duration::from_secs(2));
     }
 
-    // The next step failed with a retry left, so its slot takes the `W` marker.
+    // The next step failed with a retry left, so its slot takes the red `F`
+    // marker until the coordinator dispatches the retry.
     screen.tick();
     clock.advance(Duration::from_secs(3));
     WorkerSlot::PendingRetry.apply(&workers[RETRYING]);
     workers[RETRYING].advance(1);
-    workers[RETRYING].finish_warning();
+    workers[RETRYING].finish_error();
     overall.advance(1);
     screen.tick();
     clock.advance(Duration::from_secs(2));
 
     overall.set_position(RETURNED as u64 + 1);
     screen.tick();
-    overall.finish_warning();
+    // The workflow lost a step, so the overall bar ends in the error state.
+    overall.finish_error();
     screen.join();
     drop(terminal);
     grid.contents()
@@ -428,10 +432,10 @@ fn render_dense(config: ScreenConfig) -> String {
 
 /// The labels wider than any committed transcript.
 ///
-/// Four slots and two per-step bars. The baseline has already drawn a warned
-/// slot, a failed slot and an idle one, so this scenario spends its width on the
-/// two ways a label gives up columns, which is what the shorter seeds never
-/// reach.
+/// Four slots and two per-step bars. The baseline has already drawn a
+/// retry-pending failed slot, a terminal failed slot and an idle one, so this
+/// scenario spends its width on the two ways a label gives up columns, which is
+/// what the shorter seeds never reach.
 ///
 /// The tool names come from the workflow document: `WorkerBarLabel.tool` is the
 /// step's own `ToolSpec.name`, which for a managed tool is the bare id and for a
@@ -456,7 +460,7 @@ fn render_states(config: ScreenConfig) -> String {
 /// Draw the states scenario with cell colours left in the returned text.
 ///
 /// The transcript path reads `contents`, which drops colours. Tests that pin a
-/// warning row's palette read this path instead, so both come from one renderer
+/// failed row's palette read this path instead, so both come from one renderer
 /// and cannot disagree about which row they drew.
 #[cfg(test)]
 #[must_use]
@@ -518,7 +522,7 @@ fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) ->
     clock.advance(Duration::from_secs(2));
     WorkerSlot::PendingRetry.apply(&workers[1]);
     workers[1].advance(1);
-    workers[1].finish_warning();
+    workers[1].finish_error();
     overall.advance(1);
     screen.tick();
     clock.advance(Duration::from_secs(1));
@@ -529,7 +533,7 @@ fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) ->
     clock.advance(Duration::from_secs(2));
     WorkerSlot::Failed.apply(&workers[2]);
     workers[2].advance(1);
-    workers[2].finish_warning();
+    workers[2].finish_error();
     overall.advance(1);
     screen.tick();
     clock.advance(Duration::from_secs(1));
@@ -574,7 +578,8 @@ fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) ->
     clock.advance(Duration::from_secs(4));
 
     overall.set_position(2);
-    overall.finish_warning();
+    // The workflow lost steps, so the overall bar ends in the error state.
+    overall.finish_error();
     screen.join();
     drop(terminal);
     finish(grid)

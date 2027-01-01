@@ -1,5 +1,5 @@
 ⠇        s7 █ 13s transcode-lo
-·       [W] █ 2s
+·       [F] █ 2s
 ·       [F] █ 2s
 ·           █ 0s
 ⠇           █ 2/5 4s 3/m 1m ff

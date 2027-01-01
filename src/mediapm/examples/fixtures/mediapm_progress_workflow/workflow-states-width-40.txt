@@ -1,5 +1,5 @@
 ⠇          default s7 █ 13s transcode-lo
-·          [W] [idle] █ 2s
+·          [F] [idle] █ 2s
 ·          [F] [idle] █ 2s
 ·              [idle] █ 0s
 ⠇     ault s7 autobui █ 2/5 4s 3/m 1m ff
