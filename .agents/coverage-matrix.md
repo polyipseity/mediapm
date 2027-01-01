@@ -3,6 +3,7 @@
 `[covered]` means a named test asserts the claim. `[by-design]` means named evidence stands in for a test (compiler, gate, code, or document).
 
 ## Document config value carriers and typed defaults
+
 - Document config value carriers: `Value::Raw<T>` distinguishes absence from explicit statement (miss... — `value::tests::missing_round_trips_through_field_serde`, `value::tests::stated_round_trips_through_field_serde` [covered]
 - Document config value carriers: `Value::Resolved<T>` carries effective value + origin; explicit-equ... — `value::tests::resolve_maps_missing_to_default_and_stated_to_explicit`, `value::tests::explicit_equal_to_default_stays_stated`, `value::tests::materialize_makes_default_explicit` [covered]
 - Document config value carriers: Stated parsing/validation is fallible; empty required strings rejected — `value::tests::resolve_with_validates_stated_and_defaults_missing`, `value::tests::raw_try_map_stated_preserves_missing` [covered]
@@ -12,6 +13,7 @@
 - Typed-default completion, uv CI Python, example independence: Full mediapm/conductor migration-ladder presence audit (both directions, ever... — `mediapm::config::versions::tests::adjacent_hop_migrations_preserve_minimal_document_omission` [covered]
 
 ## Progress contract (budget, exact output, screen ownership)
+
 - MultiItemBudget architecture: MultiItemBudget struct (new, with_capacity, add_item, item_count, s... — `new_creates_empty`, `with_capacity_pre_allocates`, `add_item_increases_count`, `add_item_sets_initial_total` [covered]
 - MultiItemBudget architecture: MultiItemBudget aggregate() for progress bars — `aggregate_sums_all_items`, `aggregate_indeterminate_items_contribute_zero` [covered]
 - MultiItemBudget architecture: MultiItemBudget concurrent safety (Send + Sync) — `concurrent_read_write_no_data_races`, `send_sync_trait_bounds`, `clone_shares_items_and_progress` [covered]
@@ -25,6 +27,7 @@
 - Progress terminal and screen ownership: S2 — using a screen after its `join()` panics — `add_bar_after_join_panics`, `progress/tests/screen.rs` [covered]
 
 ## Workflow/materialization screens, post-finish/exit, sync budgets
+
 - Conductor workflow progress screen: `RunWorkflowOptions.progress_group` field is `#[cfg(feature = "progress")]` a... — `RunWorkflowOptions::default()` [by-design]
 - Conductor workflow progress screen: Coordinator passes the overall bar to the caller's screen with no label of it... — `overall_row_installs_no_label_and_sets_total_once`, `single_step_success_progress_ops`, `two_step_sequential_levels_progress_ops`, `tests/int/workflow_progress.rs` [covered]
 - Conductor workflow progress screen: Per-worker child bar created before dispatch, seeded `idle` and labelled with... — `single_step_success_progress_ops`, `two_step_same_level_success_progress_ops`, `three_step_same_level_progress_ops` [covered]
@@ -42,6 +45,7 @@
 - Sync phase budgets: A conductor run deadline becomes the workflow `PhaseTimeout`: the conductor a... — `a_run_deadline_stops_a_sleeping_step_and_removes_its_sandbox`, `src/mediapm-conductor/tests/int/step_rpc_layering.rs:248`, `a_builtin_step_is_stopped_by_its_run_deadline` [covered]
 
 ## Script tests and temp dirs
+
 - Script tests: Bash janitor dry-run + real-run (sandboxed `TMPDIR`, `mediapm-*` di... — `bash_janitor_dry_run_and_real_run` [covered]
 - Script tests: Bash janitor self-test script (`test-clean-mediapm-temp: OK`; every... — `bash_janitor_self_test` [covered]
 - Script tests: Pwsh janitor dry-run + real-run (sandboxed `TMP`/`TMPDIR`/`TEMP`, s... — `pwsh_janitor_dry_run_and_real_run` [covered]
@@ -58,6 +62,7 @@
 - Temp directory spec: Bash janitor dry-run and real-run semantics — `tests/scripts/test-clean-mediapm-temp.sh` [covered]
 
 ## Example execution/isolation/independence, hermetic demo, teardown
+
 - Example main-execution policy: Policy documented: every example `main()` is exercised by an embedded test; t... — see source [by-design]
 - Example main-execution policy: Plain `#[test]` calls `super::main().expect(...)` for `#[tokio::main]` mains... — `cas_demo::tests::main_is_exercised`, `cas_maintenance::tests::main_is_exercised`, `mediapm_demo`, `mediapm_demo_online` [covered]
 - Example main-execution policy: cas examples: `main_is_exercised` runs in-memory CAS demos end to end — `cas_demo::tests::main_is_exercised`, `cas_maintenance::tests::main_is_exercised`, `cargo test -p mediapm-cas --example cas_demo --example cas_maintenance` [covered]
@@ -75,6 +80,7 @@
 - Example invocation, shared gates, and temp teardown: CAS keeps its gate behavior after delegating to the shared `DirGate` — `close_on_idle_gate_returns_immediately`, `closed_gate_refuses_without_running_the_operation`, `close_waits_for_an_in_flight_lease`, `panicking_lease_still_releases` [covered]
 
 ## Demo double-run/provenance/online content verification
+
 - Demo double-run idempotency: Item — see source [covered]
 - Demo double-run idempotency: An immediate second demo sync executes no workflow instances, materializes no... — `an_immediate_second_demo_sync_is_fully_cached` [covered]
 - Demo artifact provenance: Item — see source [covered]
@@ -83,6 +89,7 @@
 - Demo online content verification: Shared helpers: `assert_valid_image_magic_bytes` in `demo_hierarchy_spec.rs` — `src/mediapm/examples/mediapm_demo_online.rs:1962` [by-design]
 
 ## Schema strictness (S-A/S-B/S-C/S-D/S-E) and R1-R6
+
 - Conductor v2 schema strictness: S-A1 (S1): `NickelDocumentV2` closed envelope — no trailing `..`, unknown top... — `strict_v2_rejects_unknown_top_level_field`, `regression_v2_unknown_field_no_longer_silently_dropped` [covered]
 - Conductor v2 schema strictness: S-A2 (S4): `version` required in v2 envelope (no ` \ — see source [covered]
 - Conductor v2 schema strictness: S-A3 (S2): `ExternalContentRefV2.hash` → `NonEmptyStringV2` — `strict_v2_rejects_empty_hash` [covered]
@@ -117,6 +124,7 @@
 - Regression requirements compliance: R6 — Naming convention for selective runs (`strict_*`, `regression_*`, `parit... — see source [covered]
 
 ## Picard 3.0.4 parity gate (trimmed)
+
 - Picard 3.0.4 parity gate: A committed, hash-verified Picard 3.0.4 source copy is CI truth; the offline driver exe... — `python3 scripts/picard-parity/driver.py`, `scripts/picard-parity/vendor/provenance.json`, `verify_qt_import_blocker`, `scripts/test-runner/src/gates/picard.rs` [covered]
 - Picard 3.0.4 parity gate: Provenance LF hashes also verify on a CRLF or CR checkout. — `scripts/test-runner/src/gates/picard.rs`, `vendored_hashes_ignore_host_line_endings`, `driver.py` [covered]
 - Picard 3.0.4 parity gate: The parity oracle compares the touched tag keys/values `genre`, `~usertags`, `~rating`,... — `src/mediapm/src/builtins/media_tagger/musicbrainz.rs`, `picard_parity_matches_touched_tags_and_inc_sets` [covered]
@@ -125,6 +133,7 @@
 - Picard 3.0.4 parity gate: `cargo --locked test-all` runs `test-runner test`, which runs the Picard gate after a s... — `scripts/test-runner/src/test.rs`, `gates::picard::enforce`, `python3 scripts/picard-parity/driver.py`, `scripts/test-runner/src/gates/picard.rs` [covered]
 
 ## Instance-key/state v7/v9
+
 - Instance-key secret, state v7, and keyed v9: Keyed digests use `blake3-keyed:` with 64 lowercase hex characters, reject un... — `keyed_hash::tests::keyed_hash_uses_distinct_prefix`, `keyed_hash::tests::keyed_hash_rejects_unkeyed_wire_text` [covered]
 - Instance-key secret, state v7, and keyed v9: Lowercase hex encoding rejects odd length and non-hex characters; strict secr... — `hex_codec::tests::encode_renders_lowercase_hex`, `decode_rejects_odd_length`, `decode_rejects_non_hex_characters` [covered]
 - Instance-key secret, state v7, and keyed v9: Strict generated format enforces the byte-frequency sanity check: three repea... — `instance_key_secret::tests::generated_secret_round_trips_under_strict_parse`, `byte_distribution_check_allows_three_repeats_and_rejects_four` [covered]
@@ -134,6 +143,7 @@
 - Instance-key secret, state v7, and keyed v9: Force generation replaces a null verifier and an existing secret file; force... — `instance_key_secret::tests::force_generate_replaces_null_verifier_state`, `force_generate_replaces_existing_secret_file`, `force_disable_with_non_null_verifier_returns_unkeyed` [covered]
 
 ## Runtime configs, ranked merge, maintenance cursors, explicit generation
+
 - Runtime configs, ranked merge, maintenance cursors, and explicit generation: Ranked config sources: a lower rank number wins, user documents sit at rank 0 and gener... — `standard_footings_use_rank_zero_for_user_and_one_for_generated`, `src/mediapm-conductor/src/config/source.rs` [covered]
 - Runtime configs, ranked merge, maintenance cursors, and explicit generation: A `RANK:PATH` argument parses the rank before the first colon, keeps a Windows drive co... — `a_ranked_argument_parses_rank_before_the_first_colon`, `a_ranked_argument_keeps_a_windows_drive_colon`, `a_malformed_ranked_argument_reports_the_exact_error` [covered]
 - Runtime configs, ranked merge, maintenance cursors, and explicit generation: The spawned conductor CLI honors the rank surface: the lower-rank config wins the value... — `lower_rank_config_wins_in_the_spawned_cli`, `src/mediapm-conductor/tests/int/cli_config_rank.rs` [covered]
@@ -141,6 +151,7 @@
 - Runtime configs, ranked merge, maintenance cursors, and explicit generation: A named `--config` path that does not exist fails the spawned conductor CLI rather than... — `missing_explicit_config_path_fails_the_spawned_cli`, `src/mediapm-conductor/tests/int/cli_config_rank.rs` [covered]
 
 ## Output save policy and state v5
+
 - Output save policy and state v5: `"auto"` resolves in one order: a materialized variant is `"full"`, otherwise the media... — `tools::workflows::tests::auto_save_resolves_materialized_then_final_then_impure_then_unsaved` [covered]
 - Output save policy and state v5: The resolver's answer reaches the capture spec the conductor records, because retention... — `tools::workflows::tests::auto_save_reaches_the_generated_capture_specs` [covered]
 - Output save policy and state v5: An explicit policy is answered with itself and never consults the context; the derived... — `tools::workflows::tests::auto_save_leaves_an_explicit_policy_alone`, `strict_output_save_accepts_auto_and_rejects_anything_else`, `src/mediapm/tests/int/schema_strictness.rs` [covered]
@@ -148,6 +159,7 @@
 - Output save policy and state v5: The collector roots an unsaved output only while its producing instance is reachable: i... — `gc::tests::an_unsaved_output_of_a_superseded_instance_is_reclaimed`, `an_unsaved_output_of_a_reachable_instance_survives_the_pass` [covered]
 
 ## Payload staging, staged variants, skip sweep, builtin ids, HTTP gate, cache/provision/env
+
 - Tool payload staging strategies: A step stages its tool payload by the strategy the document declares, and all... — `payload_staging_matrix`, `src/mediapm-conductor/src/orchestration/step_worker/payload_staging.rs` [covered]
 - Tool payload staging strategies: `in_place` executes the provisioned payload and leaves the step sandbox witho... — `a_step_executes_the_provisioned_payload` [covered]
 - Tool payload staging strategies: A relative output path lands in the sandbox under `in_place`, never in the pa... — `a_relative_output_still_lands_in_the_sandbox` [covered]
@@ -167,6 +179,7 @@
 - Env registry and .env.example: Each crate's table catalogues that crate's readers: the brief's per... — `the_conductor_table_catalogues_the_conductor_surface`, `the_conductor_seam_entries_declare_debug_builds_only`, `the_conductor_cli_table_catalogues_its_clap_env_readers` [covered]
 
 ## Lock, shutdown, CLI/error codes, metadata caches, maintenance, identity, payload/README, controller
+
 - DirectoryLockGuard: DirectoryLockGuard two-layer architecture: DashMap + flock — `directory_lock_new_releases_on_drop`, `directory_lock_same_process_contention`, `directory_lock_cross_process_contention` [covered]
 - Conductor shutdown bounded wait: Shutdown is bounded rather than waiting on the step's own deadline:... — `cancellation_reaps_child_before_removing_sandbox_cwd`, `executable_timeout_reaps_child_before_removing_sandbox_cwd` [by-design]
 - Shared CLI output vocabulary: `mediapm-utils::report` is the one owner of human glyphs, prefixes,... — `src/mediapm-utils/src/report.rs`, `cli_output_code_uses_only_the_shared_vocabulary`, `example_sources_use_the_shared_framing`, `the_scan_catches_code_and_exempts_docs_and_tests` [covered]
