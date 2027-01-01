@@ -433,8 +433,6 @@ const V1_DOC_WITH_BUILTIN_EMPTY_TOOLS_ENV: &str = r#"{
 
 /// A v1 `tool_configs.<builtin>.env_vars` declaration fails the load with a
 /// diagnostic naming the tool and the field.
-///
-
 fn assert_builtin_env_var_rejected(source: &str) {
     let msg = decode_error(source);
     assert!(msg.contains("echo"), "the error must name the tool: {msg}");

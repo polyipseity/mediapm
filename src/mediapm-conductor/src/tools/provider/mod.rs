@@ -9337,16 +9337,14 @@ mod tests {
         assert!(tgz_estimate > tgz.len() as u64, "tar.gz ISIZE exceeds compressed size");
         assert_eq!(tgz_estimate, expected_tar, "tar.gz ISIZE matches tar stream size");
 
-        let txz_entries: [(&str, &[u8]); 1] = [("y.bin", &[0u8; 500])];
-        let txz = synthetic_tar_xz(&txz_entries);
-        let txz_expected: u64 = txz_entries
-            .iter()
-            .map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512)
-            .sum::<u64>()
-            + 1024;
-        let txz_estimate = estimate_uncompressed_size(&txz, Some("tar.xz"));
-        assert!(txz_estimate > txz.len() as u64, "tar.xz index exceeds compressed size");
-        assert_eq!(txz_estimate, txz_expected, "tar.xz index matches tar stream size");
+        let xz_entries: [(&str, &[u8]); 1] = [("y.bin", &[0u8; 500])];
+        let xz_archive = synthetic_tar_xz(&xz_entries);
+        let xz_expected: u64 =
+            xz_entries.iter().map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512).sum::<u64>()
+                + 1024;
+        let xz_estimate = estimate_uncompressed_size(&xz_archive, Some("tar.xz"));
+        assert!(xz_estimate > xz_archive.len() as u64, "tar.xz index exceeds compressed size");
+        assert_eq!(xz_estimate, xz_expected, "tar.xz index matches tar stream size");
 
         let bytes = [0u8; 100];
         assert_eq!(estimate_uncompressed_size(&bytes, None), 0, "None format returns 0");

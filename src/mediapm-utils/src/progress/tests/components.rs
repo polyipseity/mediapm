@@ -60,45 +60,6 @@ fn render_prefix_components_renders_fields_markers_and_reset() {
             "\x1b[0mwget 1.2.3",
             "version without phase/count",
         ),
-        (
-            PrefixComponents {
-                marker: "F".into(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
-            TrackStatus::Failed,
-            "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
-            "failed marker rendered red",
-        ),
-        (
-            PrefixComponents {
-                marker: "W".into(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
-            TrackStatus::Warning,
-            "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
-            "warning marker rendered yellow",
-        ),
-        (
-            PrefixComponents {
-                marker: "F".into(),
-                tool_name: "wget".into(),
-                version: String::new(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
-            TrackStatus::Active,
-            "\x1b[0m[F] wget",
-            "marker bracket uncolored for normal status",
-        ),
     ];
 
     for (parts, status, expected, label) in cases {
@@ -122,6 +83,58 @@ fn render_prefix_components_renders_fields_markers_and_reset() {
         );
         assert_eq!(result, "\x1b[0mchild", "{status:?}: no bracket for empty marker");
     }
+}
+
+#[test]
+fn render_prefix_components_renders_markers_by_status() {
+    use super::super::TrackStatus;
+    use super::super::inner::{PrefixComponents, render_prefix_components};
+
+    assert_eq!(
+        render_prefix_components(
+            &PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Failed,
+        ),
+        "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
+        "failed marker rendered red"
+    );
+    assert_eq!(
+        render_prefix_components(
+            &PrefixComponents {
+                marker: "W".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
+            TrackStatus::Warning,
+        ),
+        "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
+        "warning marker rendered yellow"
+    );
+    assert_eq!(
+        render_prefix_components(
+            &PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
+            TrackStatus::Active,
+        ),
+        "\x1b[0m[F] wget",
+        "marker bracket uncolored for normal status"
+    );
 
     // A non-normal marker glyph is still rendered uncolored for non-failed/warning status.
     let warning_parts = PrefixComponents {

@@ -4728,6 +4728,7 @@ mod tests {
 
     /// Source identifier defaults are omitted; non-default intents and all seven keys are inherited.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "table-driven consolidation test")]
     fn media_tagger_workflow_inherits_source_identifier_intents() {
         use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
 

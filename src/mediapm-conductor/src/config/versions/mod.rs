@@ -1607,8 +1607,6 @@ mod tests {
         );
     }
 
-    /// P1/R73: `option_args` in tool `default_inputs` is refused with guidance.
-
     /// v9 carries the step-output policy: stated fields win, an absent group
     /// keeps the defaults, and `null` retention means "never expire".
     #[test]
