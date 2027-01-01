@@ -196,9 +196,8 @@ fn fully_stated_boundary() -> MediaRuntimeStorageLatest {
             },
         );
     let cas = boundary.cas_mut();
-    cas.verify_on_read = mediapm_utils::Value::Resolved::Explicit(
-        cas.verify_on_read.clone().into_value().explicitized(),
-    );
+    cas.verify_on_read =
+        mediapm_utils::Value::Resolved::Explicit(cas.verify_on_read.into_value().explicitized());
     boundary
 }
 

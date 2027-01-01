@@ -1678,7 +1678,7 @@ mod tests {
                     .contains("${media.metadata.artist} - ${media.metadata.title} [${media.id}]")
                 && demo_config.contains("${media.id}")
                 && demo_config.contains("${media.metadata.video_ext_untagged}"),
-            "demo hierarchy output should use Jellyfin-style media-id layout with metadata-driven extensions"
+            "demo hierarchy output should use the media-id layout with metadata-driven extensions"
         );
 
         let playlist =

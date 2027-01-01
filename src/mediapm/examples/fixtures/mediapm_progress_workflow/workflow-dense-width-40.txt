@@ -4,7 +4,7 @@
 ·                    [idle] █ 1m6s
 ·                    [idle] █ 1m4s
 ·                    [idle] █ 1m1s
-·                [W] [idle] █ 1m
+·                [F] [idle] █ 1m
 ⠙       default s8 [active] █ 55s media-
 ⠙       default s9 [active] █ 47s import
 ⠙      default s10 [active] █ 38s archiv

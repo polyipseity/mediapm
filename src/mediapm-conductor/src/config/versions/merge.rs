@@ -1992,7 +1992,7 @@ mod tests {
         assert!(merged.external_data.is_explicit());
         assert!(merged.runtime.is_explicit());
         assert!(merged.tools.value().is_empty());
-        assert!(merged.workflows.value().is_empty());
+        assert_eq!(merged.workflows.value().as_slice(), []);
         assert!(merged.external_data.value().is_empty());
 
         let mut missing = envelope();
@@ -2022,7 +2022,7 @@ mod tests {
         let merged = merge_documents(&[source("/dummy/a.ncl", doc)]).unwrap();
         let step_outputs = &merged.runtime.value().conductor.step_outputs;
         assert!(step_outputs.enabled.is_explicit());
-        assert_eq!(*step_outputs.enabled.value(), false);
+        assert!(!*step_outputs.enabled.value());
         assert!(step_outputs.retention_seconds.is_default());
     }
 }

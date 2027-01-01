@@ -3935,9 +3935,9 @@ mod tests {
         );
     }
 
-    /// v6->v5 down-migration preserves explicit step max_retries and preserves
-    /// omission (null/absent max_retries means the override is dropped, falling
-    /// back to the v5 default). Tool runtime max_concurrent_calls omission is
+    /// v6->v5 down-migration preserves explicit step `max_retries` and preserves
+    /// omission (null/absent `max_retries` means the override is dropped, falling
+    /// back to the v5 default). Tool runtime `max_concurrent_calls` omission is
     /// preserved.
     #[test]
     fn v6_v5_down_migration_preserves_step_retry_presence_and_omission() {
@@ -4047,7 +4047,7 @@ mod tests {
 
     /// v7<->v8 preserves explicit/omitted presence: v7->v8 drops
     /// `runtime.payload_root` but preserves other runtime fields and omission;
-    /// v8->v7 preserves the document shape (no payload_root injection).
+    /// v8->v7 preserves the document shape (no `payload_root` injection).
     #[test]
     fn v7_v8_migration_preserves_runtime_presence_and_drops_payload_root() {
         let up: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
@@ -4317,7 +4317,7 @@ mod tests {
 
         let down_omitted: serde_json::Value =
             crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 17, runtime = { paths = {} } }"#,
+                r"{ version = 17, runtime = { paths = {} } }",
                 16,
                 "configuration document",
             )

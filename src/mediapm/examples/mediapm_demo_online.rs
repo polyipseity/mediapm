@@ -95,6 +95,8 @@
 //!     └── rickroll.m3u8                                      # playlist, 2 entries
 //! ```
 //!
+//! The `folder.<ext>` folder-image convention is inspired by Jellyfin's folder-image structure.
+//!
 //! ## Link filename formats (two families)
 //!
 //! | Location | Format owner | Title provenance | Bracket id |
@@ -810,7 +812,7 @@ fn resolve_demo_metadata_template(template: &str, metadata: &DemoResolvedMetadat
 /// on the real-upstream route: no chain copy applies the tagging step's
 /// `FFmetadata` document, so a stub-chain run's name carries the container's own
 /// tags and still has this shape.
-fn parse_jellyfin_root_folder_name(folder_name: &str) -> Option<(String, String, String)> {
+fn parse_media_root_folder_name(folder_name: &str) -> Option<(String, String, String)> {
     let (stem, media_id_segment) = folder_name.rsplit_once(" [")?;
     let media_id = media_id_segment.strip_suffix(']')?.trim();
     let (artist, title) = stem.trim().split_once(" - ")?;
@@ -834,8 +836,8 @@ fn load_resolved_demo_metadata(interpolated_root: &Path) -> ExampleResult<DemoRe
             )
         })?;
 
-    let (artist, folder_title, media_id) = parse_jellyfin_root_folder_name(folder_name)
-        .ok_or_else(|| {
+    let (artist, folder_title, media_id) =
+        parse_media_root_folder_name(folder_name).ok_or_else(|| {
             format!(
                 "expected interpolated media root '{}' to match '<artist> - <title> [<media-id>]'",
                 interpolated_root.display()
@@ -2620,8 +2622,7 @@ fn assert_flat_media_root_sidecar_families(
 ) -> ExampleResult<()> {
     // Root projections carry the media-id suffix (` [{media.id}].`) from the hierarchy
     // rename templates; the title text before it is live metadata and is NOT asserted.
-    let Some((_, _, expected_media_id)) = parse_jellyfin_root_folder_name(expected_output_base)
-    else {
+    let Some((_, _, expected_media_id)) = parse_media_root_folder_name(expected_output_base) else {
         return Err(format!(
             "expected media output base '{expected_output_base}' to match '<artist> - <title> [<media-id>]'"
         )
@@ -3726,7 +3727,7 @@ fn resolve_interpolated_demo_root(hierarchy_root: &Path) -> ExampleResult<PathBu
     let parent = hierarchy_root.join(DEMO_LIBRARY_ROOT);
     if !parent.is_dir() {
         return Err(
-            format!("expected Jellyfin root '{}' to exist after sync", parent.display()).into()
+            format!("expected media root '{}' to exist after sync", parent.display()).into()
         );
     }
 

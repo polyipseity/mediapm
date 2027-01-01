@@ -5,8 +5,9 @@
 //! pool member and reused for every dispatch, plus the pinned `workflow`
 //! overall bar. A worker slot reads `[idle]` when nothing is running on it,
 //! the workflow, step and tool names plus `[active]` when a step is, and
-//! the `[W]` or `[F]` marker when a step ended in a warning or a failure. The
-//! per-step bar above the overall bar carries a version and a progress tally.
+//! the `[F]` marker when a failed attempt is awaiting retry or a failure is
+//! terminal. The per-step bar above the overall bar carries a version and a
+//! progress tally.
 //!
 //! A worker row carries the workflow, the step and the tool it is running:
 //! `default s3 [active]` once the tool has yielded, with the tool name at the
@@ -334,35 +335,27 @@ mod tests {
         }
     }
 
-    /// A warned worker row wore the done style's green fill even though its
-    /// marker was yellow or red. These two rows pin the palette on screen B.
+    /// Failed worker rows keep the red marker and red fill. The first row is a
+    /// failed attempt waiting for retry; the second is a terminal failure.
     ///
     /// Neither row runs a tool, but the screen settles one suffix width for
     /// every row, and a step row here carries a long tool identity, so the
     /// fill is short. That width is intended; only the colour is under test
     /// here.
     #[test]
-    fn states_warning_and_failure_rows_have_their_palette() {
+    fn states_failed_rows_render_red_marker_and_fill() {
         let was_enabled = console::colors_enabled();
         console::set_colors_enabled(true);
         let scenario = scenario(ScenarioName::States);
         let grid = render_states_formatted(ScreenConfig { width: 100, height: scenario.height() });
         console::set_colors_enabled(was_enabled);
         let rows: Vec<&str> = grid.lines().collect();
-        assert_eq!(
-            rows[1],
-            concat!(
-                "·                               \x1b[33m[W]\x1b[m [idle] ",
-                "\x1b[33m███████\x1b[m 2s                                               \x1b[m"
-            )
+        let expected = concat!(
+            "·                               \x1b[31m[F]\x1b[m [idle] ",
+            "\x1b[31m███████\x1b[m 2s                                               \x1b[m"
         );
-        assert_eq!(
-            rows[2],
-            concat!(
-                "·                               \x1b[31m[F]\x1b[m [idle] ",
-                "\x1b[33m███████\x1b[m 2s                                               \x1b[m"
-            )
-        );
+        assert_eq!(rows[1], expected);
+        assert_eq!(rows[2], expected);
     }
 
     /// `examples-and-demos.instructions.md` requires this test to call

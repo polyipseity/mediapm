@@ -926,7 +926,7 @@ mod tests {
     }
 
     /// An isolated v4 document decodes through the forward ladder to v7 and
-    /// preserves explicit/omitted v4 fields (including live_instances seed and
+    /// preserves explicit/omitted v4 fields (including `live_instances` seed and
     /// an explicit invalidation marker) without default-masking.
     #[test]
     fn a_v4_document_decodes_through_the_forward_ladder() {

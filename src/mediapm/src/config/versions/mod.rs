@@ -2671,13 +2671,13 @@ mod tests {
 
         // Explicit true is also dropped on up.
         let up_true = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 15 {
+            r"shared.migrate_to 15 {
   version = 14,
   runtime = {
     environment = { profiler_enabled = true },
     retry_impure = true,
   },
-}"#,
+}",
         )
         .expect("v14 with explicit true removed fields migrates up");
         assert!(
@@ -2740,7 +2740,7 @@ mod tests {
     /// contract): v15->v16 injects empty `runtime.materialization` and
     /// `runtime.conductor`; v16->v15 injects an empty `runtime.materialization`.
     #[test]
-    fn v15_v16_migration_preserves_presence_and_injected_group_behavior() {
+    fn check_v15_v16_up_preserves_presence_and_injected_groups() {
         let up = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 16 {
   version = 15,
@@ -2758,93 +2758,48 @@ mod tests {
         assert_eq!(up["version"], 16);
         assert_eq!(
             up["runtime"]["materialization"]["strategy_order"],
-            serde_json::json!(["copy", "hardlink"]),
-            "materialization_preference_order must become strategy_order: {up}"
+            serde_json::json!(["copy", "hardlink"])
         );
-        // Current contract (raw migration output): v15->v16 keeps the
-        // `path_sanitization` field name when the source used it (it does not
-        // rename to `sanitize_paths`), while still preserving the explicit
-        // value. The v16 schema expects `sanitize_paths`; this name mismatch is
-        // pinned here as observed historical behavior (no ncl contract change).
-        assert_eq!(
-            up["runtime"]["materialization"]["path_sanitization"],
-            serde_json::json!(false),
-            "explicit false path_sanitization value must be preserved on v15->v16 (name preserved by current migration): {up}"
-        );
-        assert!(
-            up["runtime"]["materialization"].get("sanitize_paths").is_none(),
-            "current v15->v16 migration does not rename path_sanitization to sanitize_paths: {up}"
-        );
-        assert!(
-            up["runtime"]["materialization"].get("verify_materialization").is_none(),
-            "current v15->v16 migration drops verify_materialization (field absent from v16 materialization contract): {up}"
-        );
-        assert!(
-            up["runtime"]["materialization"].get("materialization_preference_order").is_none(),
-            "old field name must not remain: {up}"
-        );
-        assert!(
-            up["runtime"]["materialization"].get("payload_staging").is_none(),
-            "payload_staging must move out of materialization: {up}"
-        );
+        // Current contract: v15->v16 keeps `path_sanitization` name (no rename to
+        // `sanitize_paths`) while preserving the explicit value.
+        assert_eq!(up["runtime"]["materialization"]["path_sanitization"], serde_json::json!(false));
+        assert!(up["runtime"]["materialization"].get("sanitize_paths").is_none());
+        assert!(up["runtime"]["materialization"].get("verify_materialization").is_none());
+        assert!(up["runtime"]["materialization"].get("materialization_preference_order").is_none());
+        assert!(up["runtime"]["materialization"].get("payload_staging").is_none());
         assert_eq!(
             up["runtime"]["conductor"]["provisioned_tool_payload_staging"],
-            serde_json::json!("copy"),
-            "payload_staging must move to conductor.provisioned_tool_payload_staging: {up}"
+            serde_json::json!("copy")
         );
-
-        // Explicit true path_sanitization (old default/inherit-global value) is
-        // preserved by the v15->v16 migration (name preserved by current contract).
         let up_true_default = evaluate_mod_ncl_expression(
             r"shared.migrate_to 16 { version = 15, runtime = { materialization = { path_sanitization = true } } }",
         )
         .expect("v15 true path_sanitization migrates up");
         assert_eq!(
             up_true_default["runtime"]["materialization"]["path_sanitization"],
-            serde_json::json!(true),
-            "explicit true path_sanitization (old default) must be preserved: {up_true_default}"
+            serde_json::json!(true)
         );
-
-        // Omitted fields stay omitted; the injected empty groups are the only
-        // groups present (known injected-group behavior).
         let up_omitted = evaluate_mod_ncl_expression(
             r"shared.migrate_to 16 { version = 15, runtime = { materialization = {} } }",
         )
         .expect("v15 empty materialization migrates up");
-        assert_eq!(
-            up_omitted["runtime"]["materialization"],
-            serde_json::json!({}),
-            "no v16 materialization fields must be injected when v15 had none: {up_omitted}"
-        );
-        assert_eq!(
-            up_omitted["runtime"]["conductor"],
-            serde_json::json!({}),
-            "known injected-group behavior: v15->v16 injects empty conductor: {up_omitted}"
-        );
-
-        // Known injected-group behavior for version-only docs.
+        assert_eq!(up_omitted["runtime"]["materialization"], serde_json::json!({}));
+        assert_eq!(up_omitted["runtime"]["conductor"], serde_json::json!({}));
         let up_minimal = evaluate_mod_ncl_expression("shared.migrate_to 16 { version = 15 }")
             .expect("minimal v15 migrates up");
         assert_eq!(
             up_minimal,
-            serde_json::json!({
-                "version": 16,
-                "runtime": { "conductor": {}, "materialization": {} }
-            })
+            serde_json::json!({"version": 16, "runtime": {"conductor": {}, "materialization": {}}})
         );
+    }
 
+    fn check_v15_v16_down_preserves_presence_and_injected_groups() {
         let down = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 15 {
   version = 16,
   runtime = {
-    materialization = {
-      strategy_order = ["copy", "hardlink"],
-      sanitize_paths = false,
-      verify_materialization = false,
-    },
-    conductor = {
-      provisioned_tool_payload_staging = "copy",
-    },
+    materialization = { strategy_order = ["copy", "hardlink"], sanitize_paths = false, verify_materialization = false },
+    conductor = { provisioned_tool_payload_staging = "copy" },
   },
 }"#,
         )
@@ -2852,71 +2807,47 @@ mod tests {
         assert_eq!(down["version"], 15);
         assert_eq!(
             down["runtime"]["materialization"]["materialization_preference_order"],
-            serde_json::json!(["copy", "hardlink"]),
-            "strategy_order must become materialization_preference_order: {down}"
+            serde_json::json!(["copy", "hardlink"])
         );
         assert_eq!(
             down["runtime"]["materialization"]["path_sanitization"],
-            serde_json::json!(false),
-            "sanitize_paths must become path_sanitization: {down}"
+            serde_json::json!(false)
         );
         assert_eq!(
             down["runtime"]["materialization"]["payload_staging"],
-            serde_json::json!("copy"),
-            "provisioned_tool_payload_staging must move to materialization.payload_staging: {down}"
+            serde_json::json!("copy")
         );
-        assert!(
-            down["runtime"]["materialization"].get("verify_materialization").is_none(),
-            "current v16->v15 migration drops verify_materialization (not carried through): {down}"
-        );
-        assert!(
-            down["runtime"].get("conductor").is_none(),
-            "v16 conductor group must not survive as a v15 field: {down}"
-        );
-
+        assert!(down["runtime"]["materialization"].get("verify_materialization").is_none());
+        assert!(down["runtime"].get("conductor").is_none());
         let down_true_default = evaluate_mod_ncl_expression(
             r"shared.migrate_to 15 { version = 16, runtime = { materialization = { sanitize_paths = true }, conductor = {} } }",
         )
         .expect("v16 true sanitize_paths migrates down");
         assert_eq!(
             down_true_default["runtime"]["materialization"]["path_sanitization"],
-            serde_json::json!(true),
-            "explicit true sanitize_paths must be preserved as path_sanitization: {down_true_default}"
+            serde_json::json!(true)
         );
-
-        // Omitted fields stay omitted; only the known injected materialization
-        // group appears on down-migration.
         let down_omitted = evaluate_mod_ncl_expression(
             r"shared.migrate_to 15 { version = 16, runtime = { materialization = {}, conductor = {} } }",
         )
         .expect("v16 empty groups migrate down");
-        assert_eq!(
-            down_omitted["runtime"]["materialization"],
-            serde_json::json!({}),
-            "no v15 materialization fields must be injected when v16 had none: {down_omitted}"
-        );
-        assert!(
-            down_omitted["runtime"].get("conductor").is_none(),
-            "empty conductor must be dropped on v16->v15: {down_omitted}"
-        );
-
+        assert_eq!(down_omitted["runtime"]["materialization"], serde_json::json!({}));
+        assert!(down_omitted["runtime"].get("conductor").is_none());
         let down_minimal = evaluate_mod_ncl_expression("shared.migrate_to 15 { version = 16 }")
             .expect("minimal v16 migrates down");
         assert_eq!(
             down_minimal,
-            serde_json::json!({ "version": 15, "runtime": { "materialization": {} } })
+            serde_json::json!({"version": 15, "runtime": {"materialization": {}}})
         );
     }
 
-    /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
-    /// settings, including explicit values equal to old defaults and the known
-    /// sanitize_names="default" expansion on down-migration. Known
-    /// injected-group behavior (current contract): both directions inject an
-    /// empty `runtime.materialization` for a version-only document.
     #[test]
-    fn v16_v17_migration_preserves_sanitize_presence_and_known_injected_group_behavior() {
-        // Up: explicit true (v16 default/inherit-global) becomes "default";
-        // explicit false stays false; omitted stays omitted.
+    fn v15_v16_migration_preserves_presence_and_injected_group_behavior() {
+        check_v15_v16_up_preserves_presence_and_injected_groups();
+        check_v15_v16_down_preserves_presence_and_injected_groups();
+    }
+
+    fn check_v16_v17_up() {
         let up = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 17 {
   version = 16,
@@ -2933,50 +2864,29 @@ mod tests {
         assert_eq!(up["version"], 17);
         assert_eq!(
             up["runtime"]["materialization"]["sanitize_paths"],
-            serde_json::json!("default"),
-            "v16 sanitize_paths=true (old default) must become v17 \"default\": {up}"
+            serde_json::json!("default")
         );
         assert_eq!(
             up["runtime"]["materialization"]["verify_materialization"],
-            serde_json::json!(false),
-            "explicit false verify_materialization must be preserved: {up}"
+            serde_json::json!(false)
         );
-        assert_eq!(
-            up["hierarchy"][0]["sanitize_names"],
-            serde_json::json!("inherit"),
-            "v16 node sanitize_names=true must become v17 \"inherit\": {up}"
-        );
-        assert_eq!(
-            up["hierarchy"][0]["children"][0]["sanitize_names"],
-            serde_json::json!(false),
-            "explicit false node sanitize_names must be preserved: {up}"
-        );
-        assert!(
-            up["hierarchy"][0]["children"][1].get("sanitize_names").is_none(),
-            "omitted node sanitize_names must stay omitted: {up}"
-        );
-
-        // Omitted sanitize_paths stays omitted.
+        assert_eq!(up["hierarchy"][0]["sanitize_names"], serde_json::json!("inherit"));
+        assert_eq!(up["hierarchy"][0]["children"][0]["sanitize_names"], serde_json::json!(false));
+        assert!(up["hierarchy"][0]["children"][1].get("sanitize_names").is_none());
         let up_omitted = evaluate_mod_ncl_expression(
             r"shared.migrate_to 17 { version = 16, runtime = { materialization = {} } }",
         )
         .expect("v16 omitted sanitize_paths migrates up");
-        assert!(
-            up_omitted["runtime"]["materialization"].get("sanitize_paths").is_none(),
-            "omitted sanitize_paths must not be injected on v16->v17: {up_omitted}"
-        );
-
-        // Known injected-group behavior: version-only doc gets empty materialization.
+        assert!(up_omitted["runtime"]["materialization"].get("sanitize_paths").is_none());
         let up_minimal = evaluate_mod_ncl_expression("shared.migrate_to 17 { version = 16 }")
             .expect("minimal v16 migrates up");
         assert_eq!(
             up_minimal,
-            serde_json::json!({ "version": 17, "runtime": { "materialization": {} } })
+            serde_json::json!({"version": 17, "runtime": {"materialization": {}}})
         );
+    }
 
-        // Down: "default" becomes true; "inherit" becomes true for nodes;
-        // "default" on nodes expands to the built-in map (known injection/expansion
-        // contract, pinned here as current behavior).
+    fn check_v16_v17_down() {
         let down = evaluate_mod_ncl_expression(
             r#"shared.migrate_to 16 {
   version = 17,
@@ -2992,54 +2902,140 @@ mod tests {
         )
         .expect("v17 migrates down to v16");
         assert_eq!(down["version"], 16);
-        assert_eq!(
-            down["runtime"]["materialization"]["sanitize_paths"],
-            serde_json::json!(true),
-            "v17 sanitize_paths=\"default\" must become v16 true: {down}"
-        );
+        assert_eq!(down["runtime"]["materialization"]["sanitize_paths"], serde_json::json!(true));
         assert_eq!(
             down["runtime"]["materialization"]["verify_materialization"],
-            serde_json::json!(true),
-            "explicit true verify_materialization must be preserved: {down}"
+            serde_json::json!(true)
         );
-        assert_eq!(
-            down["hierarchy"][0]["sanitize_names"],
-            serde_json::json!(true),
-            "v17 node sanitize_names=\"inherit\" must become v16 true: {down}"
-        );
+        assert_eq!(down["hierarchy"][0]["sanitize_names"], serde_json::json!(true));
         assert_eq!(
             down["hierarchy"][0]["children"][0]["sanitize_names"],
-            serde_json::json!({
-                "<": "_", ">": "_", ":": "_", "\"": "_", "|": "_",
-                "?": "_", "*": "_", "/": "_", "\\": "_"
-            }),
-            "v17 node sanitize_names=\"default\" must expand to the v16 built-in map on down migration (known contract): {down}"
+            serde_json::json!({"<": "_", ">": "_", ":": "_", "\"": "_", "|": "_", "?": "_", "*": "_", "/": "_", "\\": "_"})
         );
-        assert_eq!(
-            down["hierarchy"][0]["children"][1]["sanitize_names"],
-            serde_json::json!(false),
-            "explicit false node sanitize_names must be preserved down: {down}"
-        );
-        assert!(
-            down["hierarchy"][0]["children"][2].get("sanitize_names").is_none(),
-            "omitted node sanitize_names must stay omitted down: {down}"
-        );
-
+        assert_eq!(down["hierarchy"][0]["children"][1]["sanitize_names"], serde_json::json!(false));
+        assert!(down["hierarchy"][0]["children"][2].get("sanitize_names").is_none());
         let down_omitted = evaluate_mod_ncl_expression(
             r"shared.migrate_to 16 { version = 17, runtime = { materialization = {} } }",
         )
         .expect("v17 omitted sanitize_paths migrates down");
-        assert!(
-            down_omitted["runtime"]["materialization"].get("sanitize_paths").is_none(),
-            "omitted sanitize_paths must not be injected on v17->v16: {down_omitted}"
-        );
-
+        assert!(down_omitted["runtime"]["materialization"].get("sanitize_paths").is_none());
         let down_minimal = evaluate_mod_ncl_expression("shared.migrate_to 16 { version = 17 }")
             .expect("minimal v17 migrates down");
         assert_eq!(
             down_minimal,
-            serde_json::json!({ "version": 16, "runtime": { "materialization": {} } })
+            serde_json::json!({"version": 16, "runtime": {"materialization": {}}})
         );
+    }
+
+    /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
+    /// settings, including explicit values equal to old defaults and the known
+    /// `sanitize_names="default"` expansion on down-migration. Known
+    /// injected-group behavior (current contract): both directions inject an
+    /// empty `runtime.materialization` for a version-only document.
+    #[test]
+    fn v16_v17_migration_preserves_sanitize_presence_and_known_injected_group_behavior() {
+        check_v16_v17_up();
+        check_v16_v17_down();
+    }
+
+    fn check_v20_v21_up() {
+        let up = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 21 {
+  version = 20,
+  runtime = { paths = {
+    conductor_schema_dir = "custom/conductor-schemas",
+    mediapm_schema_dir = "custom/mediapm-schemas",
+    conductor_config_file = "custom/conductor.ncl",
+  } },
+}"#,
+        )
+        .expect("v20 migrates up to v21");
+        assert_eq!(up["version"], 21);
+        assert_eq!(
+            up["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!("custom/conductor-schemas")
+        );
+        assert_eq!(
+            up["runtime"]["paths"]["mediapm_schemas_dir"],
+            serde_json::json!("custom/mediapm-schemas")
+        );
+        assert!(up["runtime"]["paths"].get("conductor_schema_dir").is_none());
+        assert!(up["runtime"]["paths"].get("mediapm_schema_dir").is_none());
+        assert_eq!(
+            up["runtime"]["paths"]["conductor_config_file"],
+            serde_json::json!("custom/conductor.ncl")
+        );
+        let up_defaults = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 21 {
+  version = 20,
+  runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor", mediapm_schema_dir = ".mediapm/schemas/mediapm" } },
+}"#,
+        )
+        .expect("v20 explicit old-default schema dirs migrate up");
+        assert_eq!(
+            up_defaults["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!(".mediapm/schemas/conductor")
+        );
+        assert_eq!(
+            up_defaults["runtime"]["paths"]["mediapm_schemas_dir"],
+            serde_json::json!(".mediapm/schemas/mediapm")
+        );
+        let up_omitted = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_config_file = "custom/conductor.ncl" } } }"#,
+        )
+        .expect("v20 without schema dir keys migrates up");
+        assert!(up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none());
+        assert!(up_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none());
+        let up_no_paths =
+            evaluate_mod_ncl_expression("shared.migrate_to 21 { version = 20, runtime = {} }")
+                .expect("v20 with empty runtime migrates up");
+        assert_eq!(up_no_paths, serde_json::json!({"version": 21, "runtime": {}}));
+    }
+
+    fn check_v20_v21_down() {
+        let down = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 20 {
+  version = 21,
+  runtime = { paths = {
+    conductor_schemas_dir = "custom/conductor-schemas",
+    mediapm_schemas_dir = "custom/mediapm-schemas",
+    conductor_config_file = "custom/conductor.ncl",
+  } },
+}"#,
+        )
+        .expect("v21 migrates down to v20");
+        assert_eq!(down["version"], 20);
+        assert_eq!(
+            down["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!("custom/conductor-schemas")
+        );
+        assert_eq!(
+            down["runtime"]["paths"]["mediapm_schema_dir"],
+            serde_json::json!("custom/mediapm-schemas")
+        );
+        assert!(down["runtime"]["paths"].get("conductor_schemas_dir").is_none());
+        assert!(down["runtime"]["paths"].get("mediapm_schemas_dir").is_none());
+        let down_defaults = evaluate_mod_ncl_expression(
+            r#"shared.migrate_to 20 {
+  version = 21,
+  runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor", mediapm_schemas_dir = ".mediapm/schemas/mediapm" } },
+}"#,
+        )
+        .expect("v21 explicit old-default schema dirs migrate down");
+        assert_eq!(
+            down_defaults["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!(".mediapm/schemas/conductor")
+        );
+        assert_eq!(
+            down_defaults["runtime"]["paths"]["mediapm_schema_dir"],
+            serde_json::json!(".mediapm/schemas/mediapm")
+        );
+        let down_omitted = evaluate_mod_ncl_expression(
+            r"shared.migrate_to 20 { version = 21, runtime = { paths = {} } }",
+        )
+        .expect("v21 empty paths migrate down");
+        assert!(down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none());
+        assert!(down_omitted["runtime"]["paths"].get("mediapm_schema_dir").is_none());
     }
 
     /// v20<->v21 preserves explicit/omitted presence for the renamed schema-dir
@@ -3047,159 +3043,8 @@ mod tests {
     /// runtime/paths group is injected when absent (omission preserved).
     #[test]
     fn v20_v21_migration_preserves_schema_dir_presence_and_old_default_values() {
-        // Explicit custom values are renamed and preserved verbatim.
-        let up = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 21 {
-  version = 20,
-  runtime = {
-    paths = {
-      conductor_schema_dir = "custom/conductor-schemas",
-      mediapm_schema_dir = "custom/mediapm-schemas",
-      conductor_config_file = "custom/conductor.ncl",
-    },
-  },
-}"#,
-        )
-        .expect("v20 migrates up to v21");
-        assert_eq!(up["version"], 21);
-        assert_eq!(
-            up["runtime"]["paths"]["conductor_schemas_dir"],
-            serde_json::json!("custom/conductor-schemas"),
-            "conductor_schema_dir must be renamed to conductor_schemas_dir: {up}"
-        );
-        assert_eq!(
-            up["runtime"]["paths"]["mediapm_schemas_dir"],
-            serde_json::json!("custom/mediapm-schemas"),
-            "mediapm_schema_dir must be renamed to mediapm_schemas_dir: {up}"
-        );
-        assert!(
-            up["runtime"]["paths"].get("conductor_schema_dir").is_none(),
-            "old key must not remain after up migration: {up}"
-        );
-        assert!(
-            up["runtime"]["paths"].get("mediapm_schema_dir").is_none(),
-            "old key must not remain after up migration: {up}"
-        );
-        assert_eq!(
-            up["runtime"]["paths"]["conductor_config_file"],
-            serde_json::json!("custom/conductor.ncl"),
-            "unrelated path fields must be preserved: {up}"
-        );
-
-        // Explicit values equal to the old defaults are preserved verbatim.
-        let up_defaults = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 21 {
-  version = 20,
-  runtime = {
-    paths = {
-      conductor_schema_dir = ".mediapm/schemas/conductor",
-      mediapm_schema_dir = ".mediapm/schemas/mediapm",
-    },
-  },
-}"#,
-        )
-        .expect("v20 explicit old-default schema dirs migrate up");
-        assert_eq!(
-            up_defaults["runtime"]["paths"]["conductor_schemas_dir"],
-            serde_json::json!(".mediapm/schemas/conductor"),
-            "explicit old-default conductor schema dir must be preserved: {up_defaults}"
-        );
-        assert_eq!(
-            up_defaults["runtime"]["paths"]["mediapm_schemas_dir"],
-            serde_json::json!(".mediapm/schemas/mediapm"),
-            "explicit old-default mediapm schema dir must be preserved: {up_defaults}"
-        );
-
-        // Omitted schema dir keys stay omitted (no injection).
-        let up_omitted = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 21 {
-  version = 20,
-  runtime = { paths = { conductor_config_file = "custom/conductor.ncl" } },
-}"#,
-        )
-        .expect("v20 without schema dir keys migrates up");
-        assert!(
-            up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
-            "omitted conductor_schema_dir must not be injected: {up_omitted}"
-        );
-        assert!(
-            up_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none(),
-            "omitted mediapm_schema_dir must not be injected: {up_omitted}"
-        );
-
-        // Absent runtime/paths: no injection.
-        let up_no_paths =
-            evaluate_mod_ncl_expression("shared.migrate_to 21 { version = 20, runtime = {} }")
-                .expect("v20 with empty runtime migrates up");
-        assert_eq!(up_no_paths, serde_json::json!({ "version": 21, "runtime": {} }));
-
-        // Down migration.
-        let down = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 20 {
-  version = 21,
-  runtime = {
-    paths = {
-      conductor_schemas_dir = "custom/conductor-schemas",
-      mediapm_schemas_dir = "custom/mediapm-schemas",
-      conductor_config_file = "custom/conductor.ncl",
-    },
-  },
-}"#,
-        )
-        .expect("v21 migrates down to v20");
-        assert_eq!(down["version"], 20);
-        assert_eq!(
-            down["runtime"]["paths"]["conductor_schema_dir"],
-            serde_json::json!("custom/conductor-schemas"),
-            "conductor_schemas_dir must be renamed back to conductor_schema_dir: {down}"
-        );
-        assert_eq!(
-            down["runtime"]["paths"]["mediapm_schema_dir"],
-            serde_json::json!("custom/mediapm-schemas"),
-            "mediapm_schemas_dir must be renamed back to mediapm_schema_dir: {down}"
-        );
-        assert!(
-            down["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
-            "new key must not remain after down migration: {down}"
-        );
-        assert!(
-            down["runtime"]["paths"].get("mediapm_schemas_dir").is_none(),
-            "new key must not remain after down migration: {down}"
-        );
-
-        let down_defaults = evaluate_mod_ncl_expression(
-            r#"shared.migrate_to 20 {
-  version = 21,
-  runtime = {
-    paths = {
-      conductor_schemas_dir = ".mediapm/schemas/conductor",
-      mediapm_schemas_dir = ".mediapm/schemas/mediapm",
-    },
-  },
-}"#,
-        )
-        .expect("v21 explicit old-default schema dirs migrate down");
-        assert_eq!(
-            down_defaults["runtime"]["paths"]["conductor_schema_dir"],
-            serde_json::json!(".mediapm/schemas/conductor"),
-        );
-        assert_eq!(
-            down_defaults["runtime"]["paths"]["mediapm_schema_dir"],
-            serde_json::json!(".mediapm/schemas/mediapm"),
-        );
-
-        let down_omitted = evaluate_mod_ncl_expression(
-            r"shared.migrate_to 20 { version = 21, runtime = { paths = {} } }",
-        )
-        .expect("v21 empty paths migrate down");
-        assert!(
-            down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none(),
-            "omitted conductor_schemas_dir must not be injected on down: {down_omitted}"
-        );
-        assert!(
-            down_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none(),
-            "omitted mediapm_schemas_dir must not be injected on down: {down_omitted}"
-        );
+        check_v20_v21_up();
+        check_v20_v21_down();
     }
 
     /// v17<->v18 preserves empty runtime/paths group presence without injecting

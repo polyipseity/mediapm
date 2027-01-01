@@ -372,12 +372,12 @@ impl<'de> serde::Deserialize<'de> for PlatformInheritedEnvVarsLatest {
         for (name, value) in
             [("windows", &repr.windows), ("linux", &repr.linux), ("macos", &repr.macos)]
         {
-            if let Some(names) = value.as_stated() {
-                if let Some(empty) = names.iter().find(|n| n.is_empty()) {
-                    return Err(serde::de::Error::custom(format!(
-                        "environment variable names must be non-empty (found empty name {empty:?} in {name})"
-                    )));
-                }
+            if let Some(names) = value.as_stated()
+                && let Some(empty) = names.iter().find(|n| n.is_empty())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "environment variable names must be non-empty (found empty name {empty:?} in {name})"
+                )));
             }
         }
         Ok(Self { windows: repr.windows, linux: repr.linux, macos: repr.macos })
@@ -1276,6 +1276,51 @@ fn resolve_raw_path(
     Ok(validated.resolve(std::path::PathBuf::new))
 }
 
+fn resolve_runtime_paths(
+    paths: RuntimePathsConfigLatest,
+) -> Result<RuntimePathsConfig, ConductorError> {
+    Ok(RuntimePathsConfig {
+        cas_store_dir: resolve_raw_path("runtime.paths.cas_store_dir", paths.cas_store_dir)?,
+        conductor_cache_dir: resolve_raw_path(
+            "runtime.paths.conductor_cache_dir",
+            paths.conductor_cache_dir,
+        )?,
+        conductor_config_file: resolve_raw_path(
+            "runtime.paths.conductor_config_file",
+            paths.conductor_config_file,
+        )?,
+        conductor_dir: resolve_raw_path("runtime.paths.conductor_dir", paths.conductor_dir)?,
+        conductor_env_example_file: resolve_raw_path(
+            "runtime.paths.conductor_env_example_file",
+            paths.conductor_env_example_file,
+        )?,
+        conductor_env_file: resolve_raw_path(
+            "runtime.paths.conductor_env_file",
+            paths.conductor_env_file,
+        )?,
+        conductor_gitignore_file: resolve_raw_path(
+            "runtime.paths.conductor_gitignore_file",
+            paths.conductor_gitignore_file,
+        )?,
+        conductor_provisioned_tools_dir: resolve_raw_path(
+            "runtime.paths.conductor_provisioned_tools_dir",
+            paths.conductor_provisioned_tools_dir,
+        )?,
+        conductor_schemas_dir: resolve_raw_path(
+            "runtime.paths.conductor_schemas_dir",
+            paths.conductor_schemas_dir,
+        )?,
+        conductor_state_config_file: resolve_raw_path(
+            "runtime.paths.conductor_state_config_file",
+            paths.conductor_state_config_file,
+        )?,
+        conductor_step_outputs_dir: resolve_raw_path(
+            "runtime.paths.conductor_step_outputs_dir",
+            paths.conductor_step_outputs_dir,
+        )?,
+    })
+}
+
 impl TryFrom<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig {
     type Error = ConductorError;
 
@@ -1339,52 +1384,7 @@ impl TryFrom<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeCon
                     mediapm_utils::Value::Raw::Stated(v) => v.resolve(),
                 },
             },
-            paths: RuntimePathsConfig {
-                cas_store_dir: resolve_raw_path(
-                    "runtime.paths.cas_store_dir",
-                    rt.paths.cas_store_dir,
-                )?,
-                conductor_cache_dir: resolve_raw_path(
-                    "runtime.paths.conductor_cache_dir",
-                    rt.paths.conductor_cache_dir,
-                )?,
-                conductor_config_file: resolve_raw_path(
-                    "runtime.paths.conductor_config_file",
-                    rt.paths.conductor_config_file,
-                )?,
-                conductor_dir: resolve_raw_path(
-                    "runtime.paths.conductor_dir",
-                    rt.paths.conductor_dir,
-                )?,
-                conductor_env_example_file: resolve_raw_path(
-                    "runtime.paths.conductor_env_example_file",
-                    rt.paths.conductor_env_example_file,
-                )?,
-                conductor_env_file: resolve_raw_path(
-                    "runtime.paths.conductor_env_file",
-                    rt.paths.conductor_env_file,
-                )?,
-                conductor_gitignore_file: resolve_raw_path(
-                    "runtime.paths.conductor_gitignore_file",
-                    rt.paths.conductor_gitignore_file,
-                )?,
-                conductor_provisioned_tools_dir: resolve_raw_path(
-                    "runtime.paths.conductor_provisioned_tools_dir",
-                    rt.paths.conductor_provisioned_tools_dir,
-                )?,
-                conductor_schemas_dir: resolve_raw_path(
-                    "runtime.paths.conductor_schemas_dir",
-                    rt.paths.conductor_schemas_dir,
-                )?,
-                conductor_state_config_file: resolve_raw_path(
-                    "runtime.paths.conductor_state_config_file",
-                    rt.paths.conductor_state_config_file,
-                )?,
-                conductor_step_outputs_dir: resolve_raw_path(
-                    "runtime.paths.conductor_step_outputs_dir",
-                    rt.paths.conductor_step_outputs_dir,
-                )?,
-            },
+            paths: resolve_runtime_paths(rt.paths)?,
         })
     }
 }
