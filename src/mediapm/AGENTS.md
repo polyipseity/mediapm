@@ -25,6 +25,6 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 - Document-config fields use `Value::Raw<T>`/`Value::Resolved<T>` (`mediapm_utils::Value`); omission and explicit values stay distinct. Runtime splits `mediapm`/`cas`/`conductor`; no `runtime.tools`. `save` default `"auto"`.
 - User-scope settings: user config dir (`config/user_config.rs`), `MEDIAPM_USER_*`, or `--user-*`; precedence CLI > env > JSON.
 - Bridge owns generated doc/state writes under `<mediapm_dir>`. Tool identity/provisioning: `.agents/skills/mediapm-tool-provisioning/SKILL.md`.
-- `media-tagger` and `media-tag-edit` are mediapm builtins (payload = mediapm self-binary), run as `mediapm tool ... --sandbox .`.
+- `media-tagger` and `media-tag-edit` are mediapm builtins provisioned through the generic fallback chain (local sibling, exact `v{version}` release, debug-only Actions artifact, optional generation), run as `mediapm tool ... --sandbox .`.
 - Materialization: CAS -> target directly, no staging; skip by recorded bytes and `zip_member` hash/length; fallback is a notice.
 - Tests: fast loop `cargo test-pkg mediapm`; full gates CI-owned. Demos: `mediapm_demo`/`mediapm_demo_online`.

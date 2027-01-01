@@ -29,4 +29,4 @@ applyTo: "src/**/*.rs"
 
 - No entry-count cap. Tool caches clock-expire; materializer records expire on change. User cache TTLs: 7d generic/content, 1d tool metadata; workspace tools on `lifecycle.provisioned_tool_ttl_seconds`.
 - Tag/image: one `TagKey` per emitted global tag, one `ImageType` per embeddable type; exhaustive match + `ALL`-subset test. Scopes never overlap.
-- Tool identity: `.agents/skills/mediapm-tool-provisioning/SKILL.md`. Mediapm builtins take the external path (self-binary payload, declared deps/inputs, CAS payload, hashed key); `import` configures `import@v1`.
+- Tool identity: `.agents/skills/mediapm-tool-provisioning/SKILL.md`. Mediapm builtins use the generic payload fallback chain (self-binary/local sibling, exact-version release, debug-only Actions artifact, optional generation), declared deps/inputs, CAS payload, hashed key; `import` configures `import@v1`.
