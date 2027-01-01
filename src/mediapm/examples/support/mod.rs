@@ -18,14 +18,13 @@
 //! failure.
 //!
 //! The files under `examples/fixtures/` hold the transcripts these renderers
-//! produce, one per width. The directory listing is the list of widths: no
-//! source file names them, and adding one is adding one file.
+//! produce, one per scenario and width. The directory listing is the list of
+//! transcripts: no source file names them, and adding one is adding one file.
+//! Each transcript is named `<stem>-<scenario>-width-<N>.txt`.
 //!
 //! The scenario axis lives in `support/scenarios.rs` rather than here, and an
-//! example opts into it by declaring it. That split is what lets one of the three
-//! screens move onto the axis while the other two have not: this file compiles
-//! into every example binary, so an item here that only one screen called would
-//! read as dead code in the other two, which build under `deny(warnings)`.
+//! example opts into it by declaring it. This file compiles into every example
+//! binary, so it keeps only helpers every screen can call.
 
 use std::fmt;
 use std::sync::Arc;
@@ -34,13 +33,9 @@ use std::sync::Arc;
 pub mod cli;
 
 #[cfg(test)]
-use std::ops::RangeInclusive;
-#[cfg(test)]
 use std::path::{Path, PathBuf};
 
 use indicatif::InMemoryTerm;
-#[cfg(test)]
-use mediapm_utils::progress::assert_frames_match;
 use mediapm_utils::progress::{
     DimensionSource, ProgressTerminal, TestDimensionSource, TestTimeSource, TimeSource,
 };
@@ -65,7 +60,7 @@ pub const DEFAULT_HEIGHT: u16 = 24;
 /// A bar needs room for a spinner, a prefix, a fill, and a suffix, so a width
 /// this small shows only the left edge of every line. Nothing crashes there;
 /// the bound exists so a mistyped width does not read as a real transcript.
-const MIN_WIDTH: u16 = 8;
+pub(super) const MIN_WIDTH: u16 = 8;
 
 /// Largest width the harness accepts.
 ///
@@ -73,15 +68,6 @@ const MIN_WIDTH: u16 = 8;
 /// `MAX_SUFFIX_WIDTH` whatever the terminal is, so past a few hundred columns
 /// the extra width is empty space on every line.
 const MAX_WIDTH: u16 = 500;
-
-/// Terminal widths the no-wrap sweep walks, inclusive.
-///
-/// The upper end is the widest committed transcript. The lower end is
-/// [`MIN_WIDTH`], the narrowest the harness accepts, which is well below any
-/// transcript: a transcript says what one width drew and cannot say that the
-/// widths beside it neither wrapped nor went empty.
-#[cfg(test)]
-const SWEEP_WIDTHS: RangeInclusive<u16> = MIN_WIDTH..=120;
 
 /// Shortest height the harness accepts.
 const MIN_HEIGHT: u16 = 2;
@@ -263,165 +249,14 @@ pub(super) fn fixture_directory(example: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/fixtures").join(example)
 }
 
-/// Read the terminal width a transcript filename names.
-///
-/// The name is `<stem>-width-<N>.txt`, where `N` is the `--width` the example
-/// was run at. Anything else is an error naming the file, because a stray
-/// `README.txt` or a `.bak` left in the directory would otherwise sit there
-/// unread and quietly reduce what the screen is covered at.
-///
-/// A width above [`u16::MAX`] is the same kind of error: the harness takes a
-/// `u16` and the number in the name has to be one it could have been run at.
-#[cfg(test)]
-fn fixture_width(path: &Path, stem: &str) -> u16 {
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let parse_failure = || {
-        panic!(
-            "{name} is not a transcript filename: expected {stem}-width-<N>.txt, \
-             where N is a terminal width the example accepts"
-        )
-    };
-    name.strip_prefix(&format!("{stem}-width-"))
-        .and_then(|rest| rest.strip_suffix(".txt"))
-        .and_then(|digits| digits.parse::<u16>().ok())
-        .unwrap_or_else(parse_failure)
-}
-
-/// Whether a transcript filename is the shape this matcher claims.
-///
-/// `<stem>-width-<N>.txt` is this matcher's shape and
-/// `<stem>-<scenario>-width-<N>.txt` is the scenario axis's. A directory holds
-/// both once a screen has adopted the axis and its baseline transcripts keep the
-/// names they were captured with, so each matcher claims the names it can read
-/// and steps over the ones it cannot. Neither steps over a name that fits
-/// neither shape, so a file in the directory still cannot go unread.
-#[cfg(test)]
-fn names_the_size_only_shape(path: &Path, stem: &str) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    name.starts_with(&format!("{stem}-width-")) && name.ends_with(".txt")
-}
-
-/// Render a screen at every width its committed transcripts name and compare.
-///
-/// The directory listing decides which widths are checked, so a new transcript
-/// is covered the moment it lands and no source file has to learn about it.
-/// Each transcript carries the one trailing newline that `main`'s `println!`
-/// adds, which is why the comparison strips it before matching the grid.
-///
-/// The comparison is [`assert_frames_match`], which holds every column to an
-/// exact match except the spinner column. That column advances with wall-clock
-/// spacing between draws rather than with anything the layout says, so pinning
-/// it made the transcripts a record of the machine that captured them. The grid
-/// arrives with its escape sequences still in it, because the comparison strips
-/// them itself.
-#[cfg(test)]
-pub fn assert_every_transcript_matches(
-    example: &str,
-    stem: &str,
-    height: u16,
-    render: impl Fn(ScreenConfig) -> String,
-) {
-    let directory = fixture_directory(example);
-    let transcripts: Vec<PathBuf> = read_dir_sorted(&directory)
-        .into_iter()
-        .filter(|path| names_the_size_only_shape(path, stem))
-        .collect();
-    assert!(
-        !transcripts.is_empty(),
-        "{} holds no size-only transcripts, so {example} would be covered at no width at all",
-        directory.display()
-    );
-    for path in transcripts {
-        let width = fixture_width(&path, stem);
-        let recorded = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        let grid = render(ScreenConfig { width, height });
-        let Some(without_trailing_newline) = recorded.strip_suffix('\n') else {
-            panic!("{} does not end with a newline", path.display());
-        };
-        assert!(
-            !without_trailing_newline.ends_with('\n'),
-            "{} ends with a blank line, so it no longer matches stdout",
-            path.display()
-        );
-        assert_frames_match(
-            without_trailing_newline,
-            &grid,
-            &format!("{} does not match what {example} renders at --width {width}", path.display()),
-        );
-    }
-}
-
-/// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that no row wraps.
-///
-/// The failure this exists for: a row wider than the terminal spills onto the
-/// line below, where a suffix reads as a second bar. Before the width budget
-/// landed, the captured grid grew an interleaved blank line per row from 40
-/// columns down, because the prefix slot was sized from the seed label and
-/// never shrank.
-///
-/// It does not assert the bar's width beyond the one-cell minimum every live
-/// row keeps: how many columns a screen's bar gets is a property of that
-/// screen's labels, not of the width, so pinning one number here would be
-/// wrong for two of the three screens.
-///
-/// Whether a narrow row says anything is checked by
-/// [`assert_narrow_rows_carry_a_label_or_a_count`] instead, because that is a
-/// separate property with its own failure.
-///
-/// Width is counted in characters, not bytes. The spinner glyph is three bytes
-/// of UTF-8 and one column, so counting bytes lets a row that visibly wraps
-/// pass, which is the one thing this test is here to catch.
-#[cfg(test)]
-pub fn assert_no_row_wraps_over_sweep_widths(
-    screen: &str,
-    render: impl Fn(ScreenConfig) -> String,
-) {
-    for width in SWEEP_WIDTHS {
-        let grid = render(ScreenConfig { width, height: DEFAULT_HEIGHT });
-        for row in grid.lines() {
-            assert!(
-                row.chars().count() <= usize::from(width),
-                "{screen} at width {width} draws a row of {} columns, which wraps: {row:?}",
-                row.chars().count()
-            );
-        }
-    }
-}
-
-/// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that exactly
-/// one space separates every field from every bar.
-///
-/// The bar anchors the row: the spinner and the prefix sit to its left, the
-/// suffix to its right, and the frame template alone joins them. A suffix that
-/// prepends its own separator widens the gap after the bar on every row, and a
-/// prefix that trails one widens the gap before it.
-///
-/// One exception is tolerated, and only before the bar: a prefix field that
-/// settles to zero columns leaves the template's two separators side by side,
-/// so the row reads `⠋  ░`. There is no label to separate from the bar there,
-/// and the two spaces are the template's around an empty field, not a field's
-/// own. After the bar the check is unconditional, and a row that ends at its
-/// bar has no separator left to check.
-#[cfg(test)]
-pub fn assert_one_space_around_every_bar_over_sweep_widths(
-    screen: &str,
-    render: impl Fn(ScreenConfig) -> String,
-) {
-    for width in SWEEP_WIDTHS {
-        let grid = render(ScreenConfig { width, height: DEFAULT_HEIGHT });
-        for row in grid.lines() {
-            assert_one_space_around_every_bar(row, &format!("{screen} at width {width}"));
-        }
-    }
-}
-
 /// Assert that `row` puts exactly one space on each side of its bar.
 ///
-/// See [`assert_one_space_around_every_bar_over_sweep_widths`] for the one
-/// tolerated exception: an empty prefix field before the bar.
+/// A prefix field that settles to zero columns leaves the template's two
+/// separators side by side, so the row reads `⠋  ░`. There is no label to
+/// separate from the bar there, and the two spaces are the template's around an
+/// empty field, not a field's own.
 #[cfg(test)]
-fn assert_one_space_around_every_bar(row: &str, context: &str) {
+pub(super) fn assert_one_space_around_every_bar(row: &str, context: &str) {
     if row.trim().is_empty() {
         return;
     }
@@ -452,45 +287,6 @@ fn assert_one_space_around_every_bar(row: &str, context: &str) {
     }
 }
 
-/// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that a row
-/// never goes back to saying nothing.
-///
-/// A row can satisfy "does not wrap" by carrying nothing but its spinner and
-/// its bar, which is how the old prefix bug hid: the label was pushed off the
-/// line, the fill shrank to a sliver, and both properties looked fine. A bar
-/// alone does not settle it either, because every live row draws one now, so
-/// a one-cell bar beside an empty label would pass without a row carrying any
-/// information. [`says_anything`] therefore counts only label, tally, and
-/// timing text.
-///
-/// At the very bottom of the range a row can still be reduced to its bar: the
-/// fixed frame spends four columns and the bar one more, so a narrow terminal
-/// leaves little for both label slots, and a suffix that reserves its tally can
-/// take all of it. The assertion is on the shape of that band and not on its
-/// absence: once a screen has a width at which every row says something, no
-/// wider width may have one that does not. A row going empty again at 40 after
-/// being readable at 20 would be the bug this catches.
-#[cfg(test)]
-pub fn assert_narrow_rows_carry_a_label_or_a_count(
-    screen: &str,
-    render: impl Fn(ScreenConfig) -> String,
-) {
-    let mut seen_readable_width = false;
-    for width in SWEEP_WIDTHS {
-        let grid = render(ScreenConfig { width, height: DEFAULT_HEIGHT });
-        let empty: Vec<&str> = grid.lines().filter(|row| !says_anything(row)).collect();
-        if empty.is_empty() {
-            seen_readable_width = true;
-            continue;
-        }
-        assert!(
-            !seen_readable_width,
-            "{screen} at width {width} draws {empty:?}, but every row of this screen already \
-             read at a narrower width"
-        );
-    }
-}
-
 /// Whether a rendered row says anything beyond its spinner and its bar.
 ///
 /// Label, tally, and timing text all count. A bar cell does not: every live row
@@ -498,7 +294,7 @@ pub fn assert_narrow_rows_carry_a_label_or_a_count(
 /// spinner is skipped rather than trimmed so the glyph itself can never be the
 /// answer.
 #[cfg(test)]
-fn says_anything(row: &str) -> bool {
+pub(super) fn says_anything(row: &str) -> bool {
     row.chars()
         .skip(1)
         .filter(|cell| !BAR_CELLS.contains(cell))

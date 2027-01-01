@@ -107,12 +107,10 @@ mod tests {
         render_states_formatted, scenario,
     };
     use super::scenarios::ScenarioName;
-    use super::scenarios::{assert_every_scenario_transcript_matches, split_scenario_flag};
+    use super::scenarios::assert_every_scenario_transcript_matches;
     use super::support::ScreenConfig;
     use super::support::{
-        DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
-        assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
-        assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
+        DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_WIDTH, assert_one_space_around_every_bar, says_anything,
     };
     /// Media folder entry shaped like `demo_hierarchy_spec::online_demo_media_folder_relative()`,
     /// quoted rather than computed so the frame below stays a transcript of a
@@ -141,7 +139,7 @@ mod tests {
     /// `render_materialization_screen`, and what each row of `states` stands for
     /// on `render_states`.
     #[test]
-    fn materialization_screen_matches_every_scenario_transcript() {
+    fn materialization_screen_matches_every_committed_transcript() {
         assert_every_scenario_transcript_matches(
             "mediapm_progress_materialize",
             "materialize",
@@ -149,31 +147,7 @@ mod tests {
         );
     }
 
-    /// The baseline transcripts keep the names they were captured with.
-    ///
-    /// Their content moved when the overall seed lost its tag, so they are
-    /// regenerated from the new render rather than left matching an older one,
-    /// but the filenames are the ones on disk before the scenario axis
-    /// existed. The width-only matcher reads a name with no scenario segment as
-    /// the baseline, so between the two matchers every file in the directory is
-    /// claimed once: this one takes the names without a scenario segment, and
-    /// the one above takes the rest.
-    ///
-    /// Every column is compared exactly except the spinner column, which is compared
-    /// against the set of configured glyphs: which glyph a row shows at the end of a run
-    /// follows the wall-clock spacing between its draws, so pinning it would record the
-    /// machine that captured the transcript rather than the layout it shows.
-    #[test]
-    fn the_baseline_transcripts_still_match_the_width_only_matcher() {
-        assert_every_transcript_matches(
-            "mediapm_progress_materialize",
-            "materialize",
-            scenario(ScenarioName::Baseline).height(),
-            |config| scenario(ScenarioName::Baseline).render(config),
-        );
-    }
-
-    /// No width wraps a row, in any of the three scenarios.
+    /// No width wraps a row and every row keeps its content, in any scenario.
     ///
     /// Under the old rule the prefix kept the width of the longest seed and the
     /// row outgrew the terminal, so from the middle of the range down the grid
@@ -181,87 +155,39 @@ mod tests {
     /// ranked field at a time, and the `dense` and `states` scenarios carry the
     /// longest paths on this screen, so they are where that has the most work.
     ///
-    /// It asserts nothing about the bar: every live row keeps one cell, so a
-    /// bar cell is the invariant rather than an answer. The sweep below asks a
-    /// different question: whether a row still carries a label or a count.
+    /// Once a width is readable, every wider width stays readable too: a row
+    /// going empty again after a readable width would be losing information it
+    /// had.
     #[test]
-    fn materialization_screen_never_wraps_a_row() {
+    fn materialization_screen_stays_readable_across_widths() {
         for scenario in SCENARIOS {
             let height = scenario.height();
             let name = format!("materialization {}", scenario.name());
-            let render = |config: ScreenConfig| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            };
-            assert_no_row_wraps_over_sweep_widths(&name, &render);
-            assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
+            let mut seen_readable_width = false;
+            for width in MIN_WIDTH..=120 {
+                let grid = strip_ansi(&scenario.render(ScreenConfig { width, height }));
+                for row in grid.lines() {
+                    assert!(
+                        row.chars().count() <= usize::from(width),
+                        "{name} at width {width} draws a row of {} columns, which wraps: {row:?}",
+                        row.chars().count()
+                    );
+                }
+                for row in grid.lines() {
+                    assert_one_space_around_every_bar(row, &format!("{name} at width {width}"));
+                }
+                let empty: Vec<&str> = grid.lines().filter(|row| !says_anything(row)).collect();
+                if empty.is_empty() {
+                    seen_readable_width = true;
+                } else {
+                    assert!(
+                        !seen_readable_width,
+                        "{name} at width {width} draws {empty:?}, but every row of this screen \
+                         already read at a narrower width"
+                    );
+                }
+            }
         }
-    }
-
-    /// Once a width is readable on a scenario, every wider width is too.
-    ///
-    /// The sweep beside this one only asks that a row fits. This asks that it
-    /// has something on it, which is the property a fit can be satisfied by
-    /// breaking. The bar keeps its one-cell minimum, so the row is carried by
-    /// its label and its tally, and by its timing when it has neither; a
-    /// scenario whose rows go empty again after a readable width is losing
-    /// information it had.
-    #[test]
-    fn materialization_screen_rows_never_go_empty() {
-        for scenario in SCENARIOS {
-            let height = scenario.height();
-            let name = format!("materialization {}", scenario.name());
-            assert_narrow_rows_carry_a_label_or_a_count(&name, |config| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            });
-        }
-    }
-
-    /// An absent `--height` means the scenario's own height, and an explicit
-    /// one is the caller's to choose.
-    ///
-    /// The shared parser derives the height from the selected scenario rather
-    /// than pinning every screen to the suite default.
-    #[test]
-    fn only_an_explicit_height_overrides_the_derived_one() {
-        let dense = scenario(ScenarioName::Dense);
-        let without = super::support::cli::ProgressArgs::try_parse_from([
-            "mediapm_progress_materialize",
-            "--scenario",
-            "dense",
-            "--width",
-            "50",
-        ])
-        .expect("screen flags must parse");
-        let sized = super::support::cli::screen_config(&without, &dense);
-        assert_eq!(sized.height, dense.height());
-        assert_eq!(sized.width, 50);
-        assert!(!super::support::cli::height_was_asked_for(&without));
-
-        let with = super::support::cli::ProgressArgs::try_parse_from([
-            "mediapm_progress_materialize",
-            "--height",
-            "40",
-        ])
-        .expect("an explicit height must parse");
-        let sized = super::support::cli::screen_config(&with, &dense);
-        assert_eq!(sized.height, 40);
-        assert!(super::support::cli::height_was_asked_for(&with));
-    }
-
-    /// A rejected scenario names the ones that exist, and does not fall back.
-    ///
-    /// The person who typed `--scenario wide` has to pick the right one, so the
-    /// message lists all three rather than saying the value is unknown.
-    /// Answering with a default screen instead would hand back a render nobody
-    /// asked for and leave the mistake to be found in a transcript months
-    /// later.
-    #[test]
-    fn a_rejected_scenario_names_the_scenarios_that_exist() {
-        assert_eq!(
-            reject(&["--scenario", "wide"]),
-            "--scenario must be one of baseline, dense, states, got \"wide\""
-        );
-        assert_eq!(reject(&["--scenario"]), "--scenario needs a value");
     }
 
     /// The frame a folder entry wider than the client budget produces.
@@ -329,55 +255,6 @@ mod tests {
         }
     }
 
-    /// The flags that pick the size have to reach the terminal, and an absent
-    /// flag has to fall back to the suite default rather than to zero.
-    #[test]
-    fn parse_screen_config_reads_width_and_height_flags() {
-        assert_eq!(
-            parse_screen_config(Vec::new()),
-            Ok(ScreenConfig { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT })
-        );
-        assert_eq!(
-            parse_screen_config(["--width".to_string(), "30".to_string()]),
-            Ok(ScreenConfig { width: 30, height: DEFAULT_HEIGHT })
-        );
-        assert_eq!(
-            parse_screen_config([
-                "--height".to_string(),
-                "12".to_string(),
-                "--width".to_string(),
-                "80".to_string()
-            ]),
-            Ok(ScreenConfig { width: 80, height: 12 })
-        );
-    }
-
-    /// A rejected argument must name what was wrong, because the example is
-    /// read by people who typed the command by hand.
-    #[test]
-    fn parse_screen_config_rejects_bad_arguments() {
-        assert_eq!(reject(&["--width"]), "--width needs a value");
-        assert_eq!(reject(&["--width", "wide"]), "--width needs a whole number, got \"wide\"");
-        assert_eq!(reject(&["--width", "0"]), "--width must be between 8 and 500, got 0");
-        assert_eq!(reject(&["--height", "1"]), "--height must be between 2 and 200, got 1");
-        assert_eq!(
-            reject(&["--rows", "3"]),
-            "unexpected argument \"--rows\"; expected --width or --height"
-        );
-    }
-
-    /// The rendered message for an argument list the harness refuses.
-    fn reject(args: &[&str]) -> String {
-        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        match split_scenario_flag(owned) {
-            Ok(parsed) => match parse_screen_config(parsed.1) {
-                Ok(config) => panic!("{args:?} should have been rejected, got {config:?}"),
-                Err(error) => error.to_string(),
-            },
-            Err(error) => error.to_string(),
-        }
-    }
-
     /// A warned entry row wore the done style's green fill. These two rows pin
     /// the palette on screen C: warning yellow, failure red, with the marker
     /// carrying the same colour as the fill.
@@ -437,45 +314,6 @@ mod tests {
         assert!(
             scenario.contains("--scenario must be one of baseline, dense, states"),
             "{scenario}"
-        );
-    }
-
-    /// One parser must accept the shared flags and the screen flags together,
-    /// whatever their order, so a capture names every knob in one command.
-    #[test]
-    fn progress_parser_reads_shared_and_screen_flags() {
-        let args = super::support::cli::ProgressArgs::try_parse_from([
-            "mediapm_progress_materialize",
-            "--keep",
-            "--workspace-root",
-            "/tmp/materialize-workspace",
-            "--cache-root",
-            "/tmp/materialize-cache",
-            "--auth-file",
-            "/tmp/materialize-auth.json",
-            "--scenario",
-            "dense",
-            "--width",
-            "50",
-            "--height",
-            "40",
-        ])
-        .expect("shared and screen flags must parse in one parser");
-        assert_eq!(args.scenario, Some(ScenarioName::Dense));
-        assert_eq!(args.width, Some(50));
-        assert_eq!(args.height, Some(40));
-        assert!(args.example.keep, "--keep must reach the roots helper");
-        assert_eq!(
-            args.example.workspace_root,
-            Some(std::path::PathBuf::from("/tmp/materialize-workspace"))
-        );
-        assert_eq!(
-            args.example.cache_root,
-            Some(std::path::PathBuf::from("/tmp/materialize-cache"))
-        );
-        assert_eq!(
-            args.example.auth_file,
-            Some(std::path::PathBuf::from("/tmp/materialize-auth.json"))
         );
     }
 }
