@@ -1844,9 +1844,8 @@ mod tests {
     /// A stale row is data, not a fallback: even when the cache holds a
     /// previously fetched payload, a failed fetch must surface the failure
     /// so the step cannot quietly write outdated cover-art links while the
-    /// archive is down. The row ages past its one-second budget in real
-    /// time (whole unix seconds, hence the 2.5 s sleep), then the endpoint
-    /// — a local wiremock — answers 500.
+    /// archive is down. The seeded row is aged past its one-second budget
+    /// directly, then the endpoint — a local wiremock — answers 500.
     #[tokio::test]
     async fn a_stale_row_is_not_served_when_the_fetch_fails() {
         let server = wiremock::MockServer::start().await;
@@ -1869,7 +1868,12 @@ mod tests {
         )
         .expect("stale raw response");
         cache.write_cover_art_entries(&endpoint, &stale_response).await.expect("seed stale row");
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        {
+            let mut index = cache.index.lock().expect("cache index lock");
+            for entry in index.entries.values_mut() {
+                entry.fetched_unix_seconds = 0;
+            }
+        }
 
         let allowed = WriteImages::parse("all").expect("all types");
         let result = fetch_cover_art_entries(
