@@ -7,4 +7,4 @@
 ·                 [W] sd █ 1/1 0s
 ·                 [F] sd ░ 0/1 0s
 ·          pruning [prn] █ 1/2 0s
-·              syncing t █ 4/5 9s
+·              syncing t ░ 4/5 9s

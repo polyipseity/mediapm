@@ -7,4 +7,4 @@
 ·           [links] ███████ 0s video.url
 ⠧           [links] ███████ 5s video.webloc
 ·               [F] ███████ 1s rickroll.m3u8
-·     materializing ███████ 3/9 21s
+·     materializing ██░░░░░ 3/9 21s

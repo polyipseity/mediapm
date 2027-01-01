@@ -7,4 +7,4 @@
 ·           [links] █ 0s o.url
 ⠧           [links] █ 5s ebloc
 ·               [F] █ 1s .m3u8
-·     materializing █ 3/9 21s
+·     materializing ░ 3/9 21s
