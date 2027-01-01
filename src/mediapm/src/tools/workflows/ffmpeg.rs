@@ -546,36 +546,54 @@ fn build_ffmpeg_inputs(
     let mut inputs = BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Explicit(ToolInputKind::StringList),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Explicit(ToolInputKind::StringList),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         ),
     ]);
 
     for option_input in FFMPEG_OPTION_INPUTS {
         inputs.insert(
             (*option_input).to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         );
     }
 
     for index in 0..max_input_slots {
         inputs.insert(
             ffmpeg_input_content_name(index),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         );
     }
     for index in 0..max_output_slots {
         inputs.insert(
             ffmpeg_output_path_input_name(index),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         );
     }
     inputs.insert(
         INPUT_FFMETADATA_CONTENT.to_string(),
-        ToolInputSpec { kind: ToolInputKind::String, required: false },
+        ToolInputSpec {
+            kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+            required: mediapm_utils::Value::Resolved::Default(false),
+        },
     );
 
     inputs

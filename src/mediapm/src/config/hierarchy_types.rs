@@ -245,8 +245,8 @@ pub enum PlaylistItemRef {
         /// Target hierarchy node id.
         id: String,
         /// Optional path output mode override.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<PlaylistOutputMode>,
+        #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+        path: mediapm_utils::Value::Raw<PlaylistOutputMode>,
     },
 }
 
@@ -1638,6 +1638,35 @@ mod tests {
             runtime: mediapm_utils::Value::Raw::Stated(MediaRuntimeStorageLatest::default()),
             state: None,
         }
+    }
+
+    #[test]
+    fn playlist_item_ref_object_path_omission_and_explicit_are_preserved() {
+        let omitted = PlaylistItemRef::Object {
+            id: "a".to_string(),
+            path: mediapm_utils::Value::Raw::Missing,
+        };
+        let json = serde_json::to_value(&omitted).expect("serialize omitted");
+        let obj = json.as_object().expect("object");
+        assert_eq!(obj.get("id").and_then(|v| v.as_str()), Some("a"));
+        assert!(!obj.contains_key("path"), "omitted path must not be serialized: {json}");
+        let reloaded: PlaylistItemRef = serde_json::from_value(json).expect("deserialize omitted");
+        let PlaylistItemRef::Object { path, .. } = reloaded else {
+            panic!("expected object form");
+        };
+        assert!(path.is_missing(), "omitted path must remain missing");
+
+        let explicit = PlaylistItemRef::Object {
+            id: "a".to_string(),
+            path: mediapm_utils::Value::Raw::Stated(PlaylistOutputMode::Absolute),
+        };
+        let json = serde_json::to_value(&explicit).expect("serialize explicit");
+        assert_eq!(json.get("path").and_then(|v| v.as_str()), Some("absolute"));
+        let reloaded: PlaylistItemRef = serde_json::from_value(json).expect("deserialize explicit");
+        let PlaylistItemRef::Object { path, .. } = reloaded else {
+            panic!("expected object form");
+        };
+        assert_eq!(path.as_stated().copied(), Some(PlaylistOutputMode::Absolute));
     }
 
     /// The index unions what every entry of a media materializes: an explicit

@@ -603,7 +603,7 @@ fn apply_v6_to_v7_migration_pass(
                     let declared_kind = input_specs
                         .as_stated()
                         .and_then(|m| m.get(input_name))
-                        .map(|spec| spec.kind);
+                        .and_then(|spec| spec.kind.as_stated().copied());
                     let context = format!("tool '{tool_name}' default_inputs");
                     migrate_binding(&context, input_name, binding, declared_kind)?;
                 }
@@ -624,7 +624,7 @@ fn apply_v6_to_v7_migration_pass(
                             let declared_kind = tool_spec
                                 .and_then(|tool| tool.inputs.as_stated())
                                 .and_then(|inputs| inputs.get(input_name))
-                                .map(|spec| spec.kind);
+                                .and_then(|spec| spec.kind.as_stated().copied());
                             let context = format!("workflow '{workflow_name}' step '{}'", step.id);
                             migrate_binding(&context, input_name, binding, declared_kind)?;
                         }
@@ -2332,8 +2332,15 @@ mod tests {
             crate::config::PayloadStaging::HardLink
         );
         assert_eq!(
-            doc.runtime.value().conductor.environment.platform_inherited_env_vars.value().macos,
-            vec!["PATH".to_string()],
+            doc.runtime
+                .value()
+                .conductor
+                .environment
+                .platform_inherited_env_vars
+                .value()
+                .macos
+                .value(),
+            &vec!["PATH".to_string()],
             "the flat env-var alias moves under conductor.environment"
         );
         assert!(
@@ -2344,10 +2351,14 @@ mod tests {
         assert_eq!(
             *doc.runtime.value().cas.verify_on_read.value(),
             crate::config::VerifyOnReadConfig {
-                always: true,
-                modified: false,
-                sample: Some(crate::config::SampleVerifyConfig { denominator: 7 }),
-                stale: Some(crate::config::StaleVerifyConfig { timeout_seconds: 42 }),
+                always: mediapm_utils::value::Resolved::Explicit(true),
+                modified: mediapm_utils::value::Resolved::Explicit(false),
+                sample: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::SampleVerifyConfig { denominator: 7 },
+                )),
+                stale: mediapm_utils::value::Resolved::Explicit(Some(
+                    crate::config::StaleVerifyConfig { timeout_seconds: 42 },
+                )),
             },
             "the strategy list and its knobs become the strategy object"
         );
@@ -3327,25 +3338,27 @@ mod tests {
     /// A default document whose step-output path is resolved and spelled.
     fn explicit_default_document(step_outputs: &str) -> NickelDocument {
         let p = |s: &str| mediapm_utils::Value::Resolved::Explicit(std::path::PathBuf::from(s));
+        let mut runtime = crate::config::ConductorRuntimeConfig {
+            paths: crate::config::RuntimePathsConfig {
+                cas_store_dir: p("store"),
+                conductor_cache_dir: p("cache"),
+                conductor_config_file: p("conductor.ncl"),
+                conductor_dir: p("."),
+                conductor_env_example_file: p(".env.example"),
+                conductor_env_file: p(".env"),
+                conductor_gitignore_file: p(".gitignore"),
+                conductor_provisioned_tools_dir: p("tools"),
+                conductor_schemas_dir: p("schemas"),
+                conductor_state_config_file: p("state.json"),
+                conductor_step_outputs_dir: p(step_outputs),
+            },
+            ..crate::config::ConductorRuntimeConfig::default()
+        };
+        runtime.cas.verify_on_read = mediapm_utils::Value::Resolved::Explicit(
+            crate::config::VerifyOnReadConfig::explicit_default(),
+        );
         NickelDocument {
-            runtime: mediapm_utils::value::Resolved::Explicit(
-                crate::config::ConductorRuntimeConfig {
-                    paths: crate::config::RuntimePathsConfig {
-                        cas_store_dir: p("store"),
-                        conductor_cache_dir: p("cache"),
-                        conductor_config_file: p("conductor.ncl"),
-                        conductor_dir: p("."),
-                        conductor_env_example_file: p(".env.example"),
-                        conductor_env_file: p(".env"),
-                        conductor_gitignore_file: p(".gitignore"),
-                        conductor_provisioned_tools_dir: p("tools"),
-                        conductor_schemas_dir: p("schemas"),
-                        conductor_state_config_file: p("state.json"),
-                        conductor_step_outputs_dir: p(step_outputs),
-                    },
-                    ..crate::config::ConductorRuntimeConfig::default()
-                },
-            ),
+            runtime: mediapm_utils::value::Resolved::Explicit(runtime),
             ..NickelDocument::default()
         }
     }

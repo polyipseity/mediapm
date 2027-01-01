@@ -201,10 +201,10 @@ mod tests {
         assert!(mediapm_ncl.exists(), "mediapm config should exist");
 
         let document = load_mediapm_document(&mediapm_ncl).expect("load mediapm.ncl");
-        assert_eq!(document.hierarchy.len(), 2, "example should add two hierarchy nodes");
+        assert_eq!(document.hierarchy_list().len(), 2, "example should add two hierarchy nodes");
         assert_eq!(
             manifest.hierarchy_node_count,
-            document.hierarchy.len(),
+            document.hierarchy_list().len(),
             "manifest records the hierarchy node count observed in this run"
         );
 
@@ -214,24 +214,24 @@ mod tests {
             "example should register exactly two media sources"
         );
         let (local_media_id, local_source) = document
-            .media
+            .media_map()
             .iter()
             .find(|(_, source)| {
-                source.steps.value().first().is_some_and(|step| {
+                source.steps_list().first().is_some_and(|step| {
                     step.tool == mediapm::MediaStepTool::Import
-                        && step.options.get("kind")
+                        && step.options.as_stated().and_then(|m| m.get("kind"))
                             == Some(&mediapm::TransformInputValue::String("cas_hash".to_string()))
                 })
             })
             .expect("local add should register an imported source with cas_hash kind");
         let (remote_media_id, remote_source) = document
-            .media
+            .media_map()
             .iter()
             .find(|(_, source)| {
-                source.steps.value().is_empty()
-                    && source.metadata.is_empty()
-                    && source.title.is_empty()
-                    && source.description.is_empty()
+                source.steps_list().is_empty()
+                    && source.metadata_map().is_empty()
+                    && source.title.as_stated().is_none_or(|s| s.is_empty())
+                    && source.description.as_stated().is_none_or(|s| s.is_empty())
             })
             .expect("remote add should register a bare source spec");
         assert_ne!(
@@ -240,42 +240,46 @@ mod tests {
         );
 
         let local_root = document
-            .hierarchy
+            .hierarchy_list()
             .iter()
-            .find(|node| node.id.as_deref() == Some("media_root"))
+            .find(|node| node.id.as_stated().is_some_and(|s| s == "media_root"))
             .expect("local preset root should carry the media_root template id");
         let remote_root = document
-            .hierarchy
+            .hierarchy_list()
             .iter()
-            .find(|node| node.id.as_deref() == Some("media_root_ytdlp"))
+            .find(|node| node.id.as_stated().is_some_and(|s| s == "media_root_ytdlp"))
             .expect("yt-dlp preset root should carry the media_root_ytdlp template id");
 
         for root in [local_root, remote_root] {
-            assert_eq!(root.kind, HierarchyNodeKind::Folder, "preset root should be a folder");
-            assert!(root.media_id.is_none(), "preset root folder should not carry media_id");
-            let artist_or_playlist =
-                root.children.first().expect("preset root should include a child");
             assert_eq!(
-                artist_or_playlist.kind,
+                root.kind_value(),
+                HierarchyNodeKind::Folder,
+                "preset root should be a folder"
+            );
+            assert!(root.media_id.is_missing(), "preset root folder should not carry media_id");
+            let artist_or_playlist =
+                root.children_list().first().expect("preset root should include a child");
+            assert_eq!(
+                artist_or_playlist.kind_value(),
                 HierarchyNodeKind::Folder,
                 "preset template folder should be a folder"
             );
             assert!(
-                artist_or_playlist.media_id.is_none(),
+                artist_or_playlist.media_id.is_missing(),
                 "preset template folder should not carry media_id"
             );
         }
 
         assert!(
-            !local_source.title.trim().is_empty(),
+            !local_source.title.as_stated().is_none_or(|s| s.trim().is_empty()),
             "local add should auto-populate a non-empty title from ffprobe"
         );
         assert!(
-            remote_source.steps.value().is_empty(),
+            remote_source.steps_list().is_empty(),
             "remote hierarchy example registers a bare source spec with no steps"
         );
         assert!(
-            remote_source.metadata.is_empty(),
+            remote_source.metadata_map().is_empty(),
             "remote hierarchy example registers a bare source spec with no metadata"
         );
 

@@ -158,15 +158,15 @@ pub(crate) enum ToolInputKindLatest {
 }
 
 /// Latest persisted tool input spec.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolInputSpecLatest {
     /// Declared value kind.
-    #[serde(default)]
-    pub(crate) kind: ToolInputKindLatest,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) kind: mediapm_utils::Value::Raw<ToolInputKindLatest>,
     /// Whether this input is required.
-    #[serde(default)]
-    pub(crate) required: bool,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub(crate) required: mediapm_utils::Value::Raw<bool>,
 }
 
 /// Latest persisted input binding (string or array of strings).
@@ -320,6 +320,128 @@ pub(crate) struct ToolRuntimeLatest {
     pub(crate) payload_staging: mediapm_utils::Value::Raw<ConfigPayloadStagingLatest>,
 }
 
+/// Latest persisted platform-grouped inherited environment-variable names.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct PlatformInheritedEnvVarsLatest {
+    /// Variable names inherited on Windows.
+    pub(crate) windows: mediapm_utils::Value::Raw<Vec<String>>,
+    /// Variable names inherited on Linux.
+    pub(crate) linux: mediapm_utils::Value::Raw<Vec<String>>,
+    /// Variable names inherited on macOS.
+    pub(crate) macos: mediapm_utils::Value::Raw<Vec<String>>,
+}
+
+impl serde::Serialize for PlatformInheritedEnvVarsLatest {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(value) = self.windows.as_stated() {
+            map.serialize_entry("windows", value)?;
+        }
+        if let Some(value) = self.linux.as_stated() {
+            map.serialize_entry("linux", value)?;
+        }
+        if let Some(value) = self.macos.as_stated() {
+            map.serialize_entry("macos", value)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PlatformInheritedEnvVarsLatest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Repr {
+            #[serde(default)]
+            windows: mediapm_utils::Value::Raw<Vec<String>>,
+            #[serde(default)]
+            linux: mediapm_utils::Value::Raw<Vec<String>>,
+            #[serde(default)]
+            macos: mediapm_utils::Value::Raw<Vec<String>>,
+        }
+
+        let repr = Repr::deserialize(deserializer)?;
+        for (name, value) in [
+            ("windows", &repr.windows),
+            ("linux", &repr.linux),
+            ("macos", &repr.macos),
+        ] {
+            if let Some(names) = value.as_stated() {
+                if let Some(empty) = names.iter().find(|n| n.is_empty()) {
+                    return Err(serde::de::Error::custom(format!(
+                        "environment variable names must be non-empty (found empty name {empty:?} in {name})"
+                    )));
+                }
+            }
+        }
+        Ok(Self { windows: repr.windows, linux: repr.linux, macos: repr.macos })
+    }
+}
+
+fn resolve_platform_env_names(
+    field: &'static str,
+    raw: mediapm_utils::Value::Raw<Vec<String>>,
+    default: impl FnOnce() -> Vec<String>,
+) -> Result<mediapm_utils::Value::Resolved<Vec<String>>, ConductorError> {
+    let validated = raw.try_map_stated(|names| {
+        if let Some(empty) = names.iter().find(|name| name.is_empty()) {
+            return Err(ConductorError::Workflow(format!(
+                "environment variable names must be non-empty (found empty name {empty:?}) (field: {field})"
+            )));
+        }
+        Ok(names)
+    })?;
+    Ok(validated.resolve(default))
+}
+
+impl PlatformInheritedEnvVarsLatest {
+    fn resolve(self) -> Result<crate::config::PlatformInheritedEnvVars, ConductorError> {
+        Ok(crate::config::PlatformInheritedEnvVars {
+            windows: resolve_platform_env_names(
+                "runtime.conductor.environment.platform_inherited_env_vars.windows",
+                self.windows,
+                crate::config::default_windows_platform_inherited_env_var_names,
+            )?,
+            linux: resolve_platform_env_names(
+                "runtime.conductor.environment.platform_inherited_env_vars.linux",
+                self.linux,
+                crate::config::default_linux_platform_inherited_env_var_names,
+            )?,
+            macos: resolve_platform_env_names(
+                "runtime.conductor.environment.platform_inherited_env_vars.macos",
+                self.macos,
+                crate::config::default_macos_platform_inherited_env_var_names,
+            )?,
+        })
+    }
+
+    fn from_explicit(value: crate::config::PlatformInheritedEnvVars) -> Self {
+        Self {
+            windows: mediapm_utils::Value::Raw::Stated(value.windows.into_value()),
+            linux: mediapm_utils::Value::Raw::Stated(value.linux.into_value()),
+            macos: mediapm_utils::Value::Raw::Stated(value.macos.into_value()),
+        }
+    }
+}
+
+impl From<crate::config::PlatformInheritedEnvVars> for PlatformInheritedEnvVarsLatest {
+    fn from(value: crate::config::PlatformInheritedEnvVars) -> Self {
+        Self {
+            windows: mediapm_utils::Value::Raw::from(value.windows),
+            linux: mediapm_utils::Value::Raw::from(value.linux),
+            macos: mediapm_utils::Value::Raw::from(value.macos),
+        }
+    }
+}
+
 /// Platform environment configuration for the conductor runtime (boundary).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -334,7 +456,7 @@ pub(crate) struct RuntimePlatformEnvConfigLatest {
     /// their platform defaults).
     #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
     pub(crate) platform_inherited_env_vars:
-        mediapm_utils::Value::Raw<super::super::PlatformInheritedEnvVars>,
+        mediapm_utils::Value::Raw<PlatformInheritedEnvVarsLatest>,
 }
 
 /// Latest persisted conductor-owned secret policy (no secret material).
@@ -1174,11 +1296,20 @@ impl TryFrom<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeCon
             },
             conductor: RuntimeConductorConfig {
                 environment: super::super::RuntimePlatformEnvConfig {
-                    platform_inherited_env_vars: rt
+                    platform_inherited_env_vars: match rt
                         .conductor
                         .environment
                         .platform_inherited_env_vars
-                        .resolve(super::super::PlatformInheritedEnvVars::default),
+                    {
+                        mediapm_utils::Value::Raw::Missing => {
+                            mediapm_utils::Value::Resolved::Default(
+                                super::super::PlatformInheritedEnvVars::default(),
+                            )
+                        }
+                        mediapm_utils::Value::Raw::Stated(v) => {
+                            mediapm_utils::Value::Resolved::Explicit(v.resolve()?)
+                        }
+                    },
                 },
                 instance_key_secret: match rt.conductor.instance_key_secret {
                     mediapm_utils::Value::Raw::Missing => InstanceKeySecretConfig::default(),
@@ -1331,9 +1462,12 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
             },
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
-                    platform_inherited_env_vars: mediapm_utils::Value::Raw::from(
-                        rt.conductor.environment.platform_inherited_env_vars,
-                    ),
+                    platform_inherited_env_vars: rt
+                        .conductor
+                        .environment
+                        .platform_inherited_env_vars
+                        .map(PlatformInheritedEnvVarsLatest::from)
+                        .into_raw(),
                 },
                 instance_key_secret: secret_to_raw(&rt.conductor.instance_key_secret),
                 instance_ttl_seconds: mediapm_utils::Value::Raw::from(
@@ -1420,7 +1554,7 @@ impl ConductorRuntimeConfigLatest {
         Ok(Self {
             cas: RuntimeCasConfigLatest {
                 verify_on_read: mediapm_utils::Value::Raw::Stated(
-                    rt.cas.verify_on_read.into_value(),
+                    rt.cas.verify_on_read.into_value().explicitized(),
                 ),
                 maintenance_interval_seconds: mediapm_utils::Value::Raw::Stated(
                     rt.cas.maintenance_interval_seconds.into_value(),
@@ -1432,7 +1566,9 @@ impl ConductorRuntimeConfigLatest {
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
                     platform_inherited_env_vars: mediapm_utils::Value::Raw::Stated(
-                        rt.conductor.environment.platform_inherited_env_vars.into_value(),
+                        PlatformInheritedEnvVarsLatest::from_explicit(
+                            rt.conductor.environment.platform_inherited_env_vars.into_value(),
+                        ),
                     ),
                 },
                 instance_key_secret: secret_to_raw_explicit(&rt.conductor.instance_key_secret),
@@ -1531,13 +1667,16 @@ fn tool_spec_from_latest(spec: ToolSpecLatest) -> Result<ToolSpec, ConductorErro
                 (
                     name,
                     ToolInputSpec {
-                        kind: match input.kind {
-                            ToolInputKindLatest::String => ToolInputKind::String,
-                            ToolInputKindLatest::Content => ToolInputKind::Content,
-                            ToolInputKindLatest::Env => ToolInputKind::Env,
-                            ToolInputKindLatest::StringList => ToolInputKind::StringList,
-                        },
-                        required: input.required,
+                        kind: input
+                            .kind
+                            .map_stated(|k| match k {
+                                ToolInputKindLatest::String => ToolInputKind::String,
+                                ToolInputKindLatest::Content => ToolInputKind::Content,
+                                ToolInputKindLatest::Env => ToolInputKind::Env,
+                                ToolInputKindLatest::StringList => ToolInputKind::StringList,
+                            })
+                            .resolve(ToolInputKind::default),
+                        required: input.required.resolve(|| false),
                     },
                 )
             })
@@ -1611,13 +1750,16 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
                         (
                             name,
                             ToolInputSpecLatest {
-                                kind: match input.kind {
-                                    ToolInputKind::String => ToolInputKindLatest::String,
-                                    ToolInputKind::Content => ToolInputKindLatest::Content,
-                                    ToolInputKind::Env => ToolInputKindLatest::Env,
-                                    ToolInputKind::StringList => ToolInputKindLatest::StringList,
-                                },
-                                required: input.required,
+                                kind: input
+                                    .kind
+                                    .map(|k| match k {
+                                        ToolInputKind::String => ToolInputKindLatest::String,
+                                        ToolInputKind::Content => ToolInputKindLatest::Content,
+                                        ToolInputKind::Env => ToolInputKindLatest::Env,
+                                        ToolInputKind::StringList => ToolInputKindLatest::StringList,
+                                    })
+                                    .into_raw(),
+                                required: input.required.into_raw(),
                             },
                         )
                     })
@@ -2099,7 +2241,7 @@ mod tests {
         let decoded = super::super::decode_document(text.as_bytes()).expect("decode");
         assert_eq!(
             decoded.external_data.value()[&hash].save_mode,
-            mediapm_utils::value::Resolved::Explicit(crate::state::OutputSaveMode::Saved)
+            mediapm_utils::value::Resolved::Default(crate::state::OutputSaveMode::Saved)
         );
     }
 
@@ -2157,7 +2299,10 @@ mod tests {
                         spec.contains("capture = \"stdout\""),
                         "the slice is the output capture spec: {spec}"
                     );
-                    assert!(!spec.contains("save"), "the default save is elided: {spec}");
+                    assert!(
+                        spec.contains("save = true"),
+                        "explicit save is preserved even when equal to default: {spec}"
+                    );
                 }
                 SaveMode::Full => {
                     assert!(text.contains("save = \"full\""), "full stays a string: {text}");
@@ -2266,7 +2411,12 @@ mod tests {
                         name: "ffmpeg".to_string(),
                         inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
                             "input_file".to_string(),
-                            ToolInputSpec { kind: ToolInputKind::Content, required: true },
+                            ToolInputSpec {
+                                kind: mediapm_utils::Value::Resolved::Explicit(
+                                    ToolInputKind::Content,
+                                ),
+                                required: mediapm_utils::Value::Resolved::Explicit(true),
+                            },
                         )])),
                         default_inputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::new()),
                         outputs: mediapm_utils::value::Resolved::Explicit(BTreeMap::from([(
@@ -2514,19 +2664,168 @@ mod tests {
         );
         let platform = cfg.conductor.environment.platform_inherited_env_vars.value();
         assert_eq!(
-            platform.windows.len(),
+            platform.windows.value().len(),
             46,
             "absent platform_inherited_env_vars resolves to the Windows defaults"
         );
         assert_eq!(
-            platform.linux.len(),
+            platform.linux.value().len(),
             51,
             "absent platform_inherited_env_vars resolves to the Linux defaults"
         );
         assert_eq!(
-            platform.macos.len(),
+            platform.macos.value().len(),
             40,
             "absent platform_inherited_env_vars resolves to the macOS defaults"
+        );
+    }
+
+    /// A stated `platform_inherited_env_vars` object preserves per-platform
+    /// omission: only the named platform is explicit, others remain defaulted.
+    #[test]
+    fn platform_inherited_env_vars_preserves_per_platform_omission() {
+        let latest: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
+            "conductor": {
+                "environment": {
+                    "platform_inherited_env_vars": {
+                        "macos": ["PATH"]
+                    }
+                }
+            }
+        }))
+        .expect("partial platform env map decodes");
+
+        let platform = latest
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .as_stated()
+            .expect("stated platform env map");
+        assert!(platform.windows.is_missing());
+        assert!(platform.linux.is_missing());
+        assert_eq!(platform.macos.as_stated(), Some(&vec!["PATH".to_string()]));
+
+        let resolved: crate::config::ConductorRuntimeConfig =
+            latest.try_into().expect("runtime resolves");
+        let resolved_platform =
+            resolved.conductor.environment.platform_inherited_env_vars.value();
+        assert!(resolved_platform.windows.is_default());
+        assert!(resolved_platform.linux.is_default());
+        assert_eq!(resolved_platform.macos.value(), &vec!["PATH".to_string()]);
+        assert!(resolved_platform.macos.is_explicit());
+
+        // Round-trip back to wire: omitted platforms stay omitted.
+        let wire = ConductorRuntimeConfigLatest::from(resolved);
+        let wire_platform = wire
+            .conductor
+            .environment
+            .platform_inherited_env_vars
+            .as_stated()
+            .expect("stated platform env map survives");
+        assert!(wire_platform.windows.is_missing());
+        assert!(wire_platform.linux.is_missing());
+        assert_eq!(wire_platform.macos.as_stated(), Some(&vec!["PATH".to_string()]));
+    }
+
+    /// Save/encode preserves stated-empty vs missing container presence.
+    #[test]
+    fn into_boundary_preserves_stated_empty_vs_missing_containers() {
+        let mut doc = NickelDocument::default();
+        let env = crate::config::versions::into_boundary(doc.clone());
+        assert!(env.tools.is_missing());
+        assert!(env.workflows.is_missing());
+        assert!(env.external_data.is_missing());
+        assert!(env.runtime.is_missing());
+
+        doc.tools = mediapm_utils::value::Resolved::Explicit(BTreeMap::new());
+        doc.workflows = mediapm_utils::value::Resolved::Explicit(Vec::new());
+        doc.external_data = mediapm_utils::value::Resolved::Explicit(BTreeMap::new());
+        doc.runtime = mediapm_utils::value::Resolved::Explicit(
+            crate::config::ConductorRuntimeConfig::default(),
+        );
+        let env = crate::config::versions::into_boundary(doc);
+        assert_eq!(env.tools.as_stated().map(BTreeMap::is_empty), Some(true));
+        assert_eq!(env.workflows.as_stated().map(Vec::is_empty), Some(true));
+        assert_eq!(env.external_data.as_stated().map(BTreeMap::is_empty), Some(true));
+        assert!(env.runtime.is_stated());
+    }
+
+    /// Verify-on-read round-trips presence: absent object, explicit true/false,
+    /// partial object, and explicit-default-equals cases.
+    #[test]
+    fn verify_on_read_presence_round_trips() {
+        use crate::config::{SampleVerifyConfig, VerifyOnReadConfig};
+
+        // absent object
+        let latest: ConductorRuntimeConfigLatest =
+            serde_json::from_value(serde_json::json!({ "cas": {} })).expect("decode");
+        assert!(latest.cas.verify_on_read.is_missing());
+
+        // explicit true (shorthand parses; encoding is the expanded explicit form)
+        let v: VerifyOnReadConfig = serde_json::from_value(serde_json::json!(true)).expect("true");
+        assert!(v.always.is_explicit());
+        assert!(v.modified.is_explicit());
+        assert!(v.sample.is_explicit());
+        assert!(v.stale.is_explicit());
+        assert_eq!(v, VerifyOnReadConfig::default());
+        let encoded = serde_json::to_value(v).unwrap();
+        let round_trip: VerifyOnReadConfig = serde_json::from_value(encoded.clone()).expect("round trip");
+        assert_eq!(round_trip, v);
+        for key in ["always", "modified", "sample", "stale"] {
+            assert!(encoded.get(key).is_some(), "explicit true must emit {key}: {encoded}");
+        }
+
+        // explicit false (shorthand parses; encoding is the expanded explicit form)
+        let v: VerifyOnReadConfig = serde_json::from_value(serde_json::json!(false)).expect("false");
+        assert!(v.always.is_explicit());
+        assert!(!*v.always.value());
+        assert!(!*v.modified.value());
+        assert!(v.sample.value().is_none());
+        assert!(v.stale.value().is_none());
+        let encoded = serde_json::to_value(v).unwrap();
+        let round_trip: VerifyOnReadConfig = serde_json::from_value(encoded.clone()).expect("round trip");
+        assert_eq!(round_trip, v);
+        assert_eq!(encoded.get("always"), Some(&serde_json::json!(false)));
+        assert_eq!(encoded.get("modified"), Some(&serde_json::json!(false)));
+        assert_eq!(encoded.get("sample"), Some(&serde_json::json!(false)));
+        assert_eq!(encoded.get("stale"), Some(&serde_json::json!(false)));
+
+        // partial object: only always stated
+        let v: VerifyOnReadConfig =
+            serde_json::from_value(serde_json::json!({ "always": true })).expect("partial");
+        assert!(v.always.is_explicit());
+        assert!(*v.always.value());
+        assert!(v.modified.is_default());
+        assert!(v.sample.is_default());
+        assert!(v.stale.is_default());
+        assert_eq!(
+            serde_json::to_value(v).unwrap(),
+            serde_json::json!({ "always": true })
+        );
+
+        // explicit-default-equals: modified stated as default ({})
+        let v: VerifyOnReadConfig =
+            serde_json::from_value(serde_json::json!({ "modified": {} })).expect("explicit default");
+        assert!(v.modified.is_explicit());
+        assert!(*v.modified.value());
+        assert!(v.always.is_default());
+        assert!(v.sample.is_default());
+        assert!(v.stale.is_default());
+        assert_eq!(
+            serde_json::to_value(v).unwrap(),
+            serde_json::json!({ "modified": {} })
+        );
+
+        // explicit-default-equals: sample stated with default denominator
+        let v: VerifyOnReadConfig =
+            serde_json::from_value(serde_json::json!({ "sample": { "denominator": 1024 } }))
+                .expect("explicit default sample");
+        assert!(v.sample.is_explicit());
+        assert_eq!(*v.sample.value(), Some(SampleVerifyConfig { denominator: 1024 }));
+        assert!(v.always.is_default());
+        assert_eq!(
+            serde_json::to_value(v).unwrap(),
+            serde_json::json!({ "sample": { "denominator": 1024 } })
         );
     }
 

@@ -45,7 +45,7 @@ fn document_with_nfc_metadata(variant_hash: &str) -> MediaPmDocument {
         media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
                 metadata: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
                     "artist".to_string(),
                     MediaMetadataValue::Literal(NFC_ARTIST.to_string()),

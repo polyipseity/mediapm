@@ -197,15 +197,20 @@ mod tests {
         );
 
         let (remote_media_id, remote_source) = document
-            .media
-            .iter()
-            .find(|(_, source)| source.steps.value().is_empty() && source.metadata.is_empty())
-            .expect("remote add registers a bare source spec");
-        let (local_media_id, local_source) = document
-            .media
+            .media_map()
             .iter()
             .find(|(_, source)| {
-                source.steps.value().first().is_some_and(|step| step.tool == MediaStepTool::Import)
+                source.steps_list().is_empty() && source.metadata_map().is_empty()
+            })
+            .expect("remote add registers a bare source spec");
+        let (local_media_id, local_source) = document
+            .media_map()
+            .iter()
+            .find(|(_, source)| {
+                source
+                    .steps_list()
+                    .first()
+                    .is_some_and(|step| step.tool == MediaStepTool::Import)
             })
             .expect("local add registers an imported source spec");
         assert_ne!(
@@ -214,28 +219,33 @@ mod tests {
         );
 
         assert!(
-            !local_source.title.trim().is_empty(),
+            !local_source.title.as_stated().is_none_or(|s| s.trim().is_empty()),
             "local add should auto-populate a non-empty title from ffprobe"
         );
         assert!(
-            !local_source.description.trim().is_empty(),
+            !local_source.description.as_stated().is_none_or(|s| s.trim().is_empty()),
             "local add should auto-populate a non-empty description from ffprobe"
         );
 
-        assert_eq!(local_source.steps[0].tool, MediaStepTool::Import);
+        assert_eq!(local_source.steps_list()[0].tool, MediaStepTool::Import);
         assert_eq!(
-            local_source.steps[0].options.get("kind"),
+            local_source.steps_list()[0].options.as_stated().and_then(|m| m.get("kind")),
             Some(&TransformInputValue::String("cas_hash".to_string())),
             "local add should synthesize import cas-hash kind"
         );
 
-        assert_eq!(remote_source.steps.value().len(), 0, "remote add registers a bare source spec");
+        assert_eq!(
+            remote_source.steps_list().len(),
+            0,
+            "remote add registers a bare source spec"
+        );
         assert!(
-            remote_source.metadata.is_empty(),
+            remote_source.metadata_map().is_empty(),
             "remote add registers a bare source spec with no metadata"
         );
         assert!(
-            remote_source.title.is_empty() && remote_source.description.is_empty(),
+            remote_source.title.as_stated().is_none_or(|s| s.is_empty())
+                && remote_source.description.as_stated().is_none_or(|s| s.is_empty()),
             "remote add registers a bare source spec with no title/description"
         );
 

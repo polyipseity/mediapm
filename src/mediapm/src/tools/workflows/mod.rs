@@ -1265,7 +1265,7 @@ fn synthesize_media_steps(
                     variant_producers,
                     media_tagger_cache_dir,
                     context,
-                    &source.identifiers,
+                    source.identifiers_value(),
                 )?;
             }
             MediaStepTool::Rsgain => {
@@ -4867,7 +4867,7 @@ mod tests {
                 vec![],
             )],
         );
-        source.identifiers = crate::config::MediaIdentifiers {
+        source.identifiers = mediapm_utils::Value::Raw::Stated(crate::config::MediaIdentifiers {
             musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
             musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
             musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
@@ -4883,7 +4883,7 @@ mod tests {
             iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Iswc::parse("T-345.246.800-1").expect("iswc"),
             )),
-        };
+        });
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
@@ -4938,11 +4938,12 @@ mod tests {
                 vec![("musicbrainz_recording_id", "none"), ("isrc", "GBAYE0000351")],
             )],
         );
-        source.identifiers.musicbrainz_recording_id =
+        let identifiers = source.identifiers_mut();
+        identifiers.musicbrainz_recording_id =
             mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
             ));
-        source.identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required);
+        identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required);
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
@@ -4987,13 +4988,14 @@ mod tests {
                 vec![("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555")],
             )],
         );
-        source.identifiers.musicbrainz_recording_id =
+        let identifiers = source.identifiers_mut();
+        identifiers.musicbrainz_recording_id =
             mediapm_utils::Value::Raw::Stated(IdentifierIntent::Infer);
-        source.identifiers.musicbrainz_release_id =
+        identifiers.musicbrainz_release_id =
             mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
             ));
-        source.identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+        identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
             Isrc::parse("USRC17607839").expect("isrc"),
         ));
         let document = media_document("song-a", source);
@@ -5052,7 +5054,7 @@ mod tests {
                 vec![],
             )],
         );
-        source.identifiers = crate::config::MediaIdentifiers {
+        source.identifiers = mediapm_utils::Value::Raw::Stated(crate::config::MediaIdentifiers {
             musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
             musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
             musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
@@ -5062,7 +5064,7 @@ mod tests {
             isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
             discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
             iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
-        };
+        });
         let document = media_document("song-a", source);
 
         let plan = build_plan(&document, &generated_doc).expect("plan");
@@ -5107,7 +5109,7 @@ mod tests {
                 vec![],
             )],
         );
-        source.identifiers = crate::config::MediaIdentifiers {
+        source.identifiers = mediapm_utils::Value::Raw::Stated(crate::config::MediaIdentifiers {
             musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
                 IdentifierIntent::Explicit(
                     Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
@@ -5133,7 +5135,7 @@ mod tests {
             iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
                 Iswc::parse("T-345.246.800-1").expect("iswc"),
             )),
-        };
+        });
         let document = media_document("song-b", source);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-b")).expect("workflow");

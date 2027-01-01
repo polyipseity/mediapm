@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::source::ConfigSource;
-use crate::config::{NickelDocument, PlatformInheritedEnvVars};
+use crate::config::NickelDocument;
 use crate::error::ConductorError;
 
 use super::v_latest::{
@@ -334,7 +334,7 @@ struct MergeState {
         BTreeMap<mediapm_cas::Hash, Ranked<mediapm_utils::Value::Raw<SaveModeLatest>>>,
 
     /// Winning declaration of the platform env-var map.
-    runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
+    runtime_platform: Option<Ranked<super::v_latest::PlatformInheritedEnvVarsLatest>>,
     /// Winning declaration of the provisioned-tool payload staging default.
     runtime_provisioned_tool_payload_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
     /// Winning declaration of provisioned-tool TTL.
@@ -946,15 +946,14 @@ mod tests {
     use super::*;
     use crate::config::InstanceKeySecretConfig;
     use crate::config::PayloadStaging;
-    use crate::config::PlatformInheritedEnvVars;
     use crate::config::ToolKindSpec;
     use crate::config::VerifyOnReadConfig;
     use crate::config::versions::v_latest::{
         ConductorRuntimeConfigLatest, ExternalDataEntryLatest, InstanceKeySecretConfigLatest,
         NICKEL_VERSION_LATEST, NickelEnvelopeLatest, PayloadStagingLatest,
-        RuntimeConductorConfigLatest, RuntimePlatformEnvConfigLatest, SaveModeLatest,
-        ToolKindLatest, ToolRuntimeLatest, ToolSpecLatest, WorkflowSpecLatest,
-        WorkflowStepSpecLatest,
+        PlatformInheritedEnvVarsLatest, RuntimeConductorConfigLatest,
+        RuntimePlatformEnvConfigLatest, SaveModeLatest, ToolKindLatest, ToolRuntimeLatest,
+        ToolSpecLatest, WorkflowSpecLatest, WorkflowStepSpecLatest,
     };
 
     /// Verifies `merge_documents` with an empty list returns a default document.
@@ -994,9 +993,10 @@ mod tests {
             conductor: RuntimeConductorConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest {
                     platform_inherited_env_vars: mediapm_utils::Value::Raw::Stated(
-                        PlatformInheritedEnvVars {
-                            macos: vec!["PATH".to_string()],
-                            ..Default::default()
+                        PlatformInheritedEnvVarsLatest {
+                            windows: mediapm_utils::Value::Raw::Missing,
+                            linux: mediapm_utils::Value::Raw::Missing,
+                            macos: mediapm_utils::Value::Raw::Stated(vec!["PATH".to_string()]),
                         },
                     ),
                 },
@@ -1020,6 +1020,7 @@ mod tests {
                 .platform_inherited_env_vars
                 .value()
                 .macos
+                .value()
                 .contains(&"PATH".to_string()),
             "platform env vars must survive merge"
         );
@@ -1566,10 +1567,10 @@ mod tests {
         let env1 = envelope();
         let mut env2 = envelope();
         env2.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
-            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
-                windows: Vec::new(),
-                linux: vec!["PATH".into()],
-                macos: Vec::new(),
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVarsLatest {
+                windows: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                linux: mediapm_utils::Value::Raw::Stated(vec!["PATH".into()]),
+                macos: mediapm_utils::Value::Raw::Stated(Vec::new()),
             });
         let result =
             merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)]).unwrap();
@@ -1592,17 +1593,17 @@ mod tests {
     fn merge_documents_runtime_conflicting_platform_rejected() {
         let mut env1 = envelope();
         env1.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
-            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
-                windows: Vec::new(),
-                linux: vec!["PATH".into()],
-                macos: Vec::new(),
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVarsLatest {
+                windows: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                linux: mediapm_utils::Value::Raw::Stated(vec!["PATH".into()]),
+                macos: mediapm_utils::Value::Raw::Stated(Vec::new()),
             });
         let mut env2 = envelope();
         env2.runtime.as_stated_mut().unwrap().conductor.environment.platform_inherited_env_vars =
-            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVars {
-                windows: Vec::new(),
-                linux: Vec::new(),
-                macos: vec!["HOME".into()],
+            mediapm_utils::Value::Raw::Stated(PlatformInheritedEnvVarsLatest {
+                windows: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                linux: mediapm_utils::Value::Raw::Stated(Vec::new()),
+                macos: mediapm_utils::Value::Raw::Stated(vec!["HOME".into()]),
             });
         let err = merge_documents(&[source("/dummy/a.ncl", env1), source("/dummy/b.ncl", env2)])
             .unwrap_err();
@@ -1949,5 +1950,78 @@ mod tests {
             outgoing.external_data.value()[&hash].description.value().as_deref(),
             Some("explicit description")
         );
+    }
+
+    /// A stated-empty runtime object is preserved as stated, but its absent
+    /// child fields remain defaults (no leaked explicit child defaults).
+    #[test]
+    fn merge_runtime_stated_empty_does_not_leak_child_defaults() {
+        let mut doc = envelope();
+        doc.runtime = mediapm_utils::Value::Raw::Stated(ConductorRuntimeConfigLatest::default());
+        let merged = merge_documents(&[source("/dummy/a.ncl", doc)]).unwrap();
+        assert!(merged.runtime.is_explicit());
+        let rt = merged.runtime.value();
+        assert!(rt.conductor.instance_ttl_seconds.is_default());
+        assert!(rt.conductor.maintenance_interval_seconds.is_default());
+        assert!(rt.cas.maintenance_interval_seconds.is_default());
+        assert!(rt.cas.reconstructed_cache_ttl_seconds.is_default());
+        assert!(rt.cas.verify_on_read.is_default());
+        assert!(rt.conductor.provisioned_tools.ttl_seconds.is_default());
+        assert!(
+            rt.conductor.provisioned_tools.payload_staging_strategy.is_default(),
+            "stated-empty runtime must not materialize payload_staging_strategy"
+        );
+        assert!(rt.conductor.step_outputs.enabled.is_default());
+        assert!(rt.conductor.step_outputs.retention_seconds.is_default());
+        assert!(rt.conductor.instance_key_secret.use_secret.is_default());
+        assert!(rt.conductor.instance_key_secret.require_generated_format.is_default());
+    }
+
+    /// Stated-empty containers/groups are preserved as explicit empty; missing
+    /// containers remain missing/defaulted.
+    #[test]
+    fn merge_preserves_stated_empty_vs_missing_containers() {
+        let mut stated = envelope();
+        stated.tools = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+        stated.workflows = mediapm_utils::Value::Raw::Stated(Vec::new());
+        stated.external_data = mediapm_utils::Value::Raw::Stated(BTreeMap::new());
+        stated.runtime = mediapm_utils::Value::Raw::Stated(ConductorRuntimeConfigLatest::default());
+        let merged = merge_documents(&[source("/dummy/stated.ncl", stated)]).unwrap();
+        assert!(merged.tools.is_explicit());
+        assert!(merged.workflows.is_explicit());
+        assert!(merged.external_data.is_explicit());
+        assert!(merged.runtime.is_explicit());
+        assert!(merged.tools.value().is_empty());
+        assert!(merged.workflows.value().is_empty());
+        assert!(merged.external_data.value().is_empty());
+
+        let mut missing = envelope();
+        missing.tools = mediapm_utils::Value::Raw::Missing;
+        missing.workflows = mediapm_utils::Value::Raw::Missing;
+        missing.external_data = mediapm_utils::Value::Raw::Missing;
+        missing.runtime = mediapm_utils::Value::Raw::Missing;
+        let merged_missing = merge_documents(&[source("/dummy/missing.ncl", missing)]).unwrap();
+        assert!(merged_missing.tools.is_default());
+        assert!(merged_missing.workflows.is_default());
+        assert!(merged_missing.external_data.is_default());
+        assert!(merged_missing.runtime.is_default());
+    }
+
+    /// A stated `step_outputs` group preserves field omission inside it.
+    #[test]
+    fn merge_runtime_stated_step_outputs_preserves_field_omission() {
+        let mut doc = envelope();
+        let mut runtime = ConductorRuntimeConfigLatest::default();
+        runtime.conductor.step_outputs =
+            mediapm_utils::Value::Raw::Stated(crate::config::versions::v_latest::StepOutputPolicyLatest {
+                enabled: mediapm_utils::Value::Raw::Stated(false),
+                retention_seconds: mediapm_utils::Value::Raw::Missing,
+            });
+        doc.runtime = mediapm_utils::Value::Raw::Stated(runtime);
+        let merged = merge_documents(&[source("/dummy/a.ncl", doc)]).unwrap();
+        let step_outputs = &merged.runtime.value().conductor.step_outputs;
+        assert!(step_outputs.enabled.is_explicit());
+        assert_eq!(*step_outputs.enabled.value(), false);
+        assert!(step_outputs.retention_seconds.is_default());
     }
 }

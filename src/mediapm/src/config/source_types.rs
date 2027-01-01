@@ -83,8 +83,8 @@ pub struct MediaMetadataVariantBinding {
     /// Metadata key to extract from that variant file.
     pub metadata_key: String,
     /// Optional regex transform applied to the extracted metadata string.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transform: Option<MediaMetadataRegexTransform>,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub transform: mediapm_utils::Value::Raw<MediaMetadataRegexTransform>,
 }
 
 /// Regex-based metadata string transform for variant metadata bindings.
@@ -623,18 +623,6 @@ impl MediaIdentifiers {
             && !self.effective_iswc().is_explicit()
     }
 
-    /// Returns true when every field is omitted (wire default).
-    #[must_use]
-    pub fn is_missing(&self) -> bool {
-        self.musicbrainz_recording_id.is_missing()
-            && self.musicbrainz_release_id.is_missing()
-            && self.musicbrainz_release_group_id.is_missing()
-            && self.musicbrainz_track_id.is_missing()
-            && self.isrc.is_missing()
-            && self.discid.is_missing()
-            && self.iswc.is_missing()
-    }
-
     /// Returns the names of identifier fields that carry explicit values.
     #[must_use]
     pub fn set_field_names(&self) -> Vec<&'static str> {
@@ -781,8 +769,8 @@ pub struct MediaSourceSpec {
     #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
     pub artist: mediapm_utils::Value::Raw<String>,
     /// Explicit identifiers / identifier intents for this media source.
-    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_missing")]
-    pub identifiers: MediaIdentifiers,
+    #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
+    pub identifiers: mediapm_utils::Value::Raw<MediaIdentifiers>,
     /// Metadata keyed by attribute name.
     #[serde(default, skip_serializing_if = "mediapm_utils::Value::Raw::is_missing")]
     pub metadata: mediapm_utils::Value::Raw<BTreeMap<String, MediaMetadataValue>>,
@@ -804,7 +792,7 @@ struct MediaSourceSpecWire {
     #[serde(default)]
     artist: mediapm_utils::Value::Raw<String>,
     #[serde(default)]
-    identifiers: MediaIdentifiers,
+    identifiers: mediapm_utils::Value::Raw<MediaIdentifiers>,
     #[serde(default)]
     metadata: mediapm_utils::Value::Raw<BTreeMap<String, MediaMetadataValue>>,
     #[serde(default)]
@@ -840,7 +828,10 @@ impl MediaSourceSpec {
     ///
     /// Returns a description naming the invalid intent.
     pub fn validate_identifier_intents(&self) -> Result<(), String> {
-        self.identifiers.validate_required_producible()
+        match &self.identifiers {
+            mediapm_utils::Value::Raw::Missing => Ok(()),
+            mediapm_utils::Value::Raw::Stated(ids) => ids.validate_required_producible(),
+        }
     }
 
     /// Trims stated text fields and validates identifier intents.
@@ -875,6 +866,19 @@ impl MediaSourceSpec {
     #[must_use]
     pub fn artist_text(&self) -> &str {
         self.artist.as_stated().map_or("", String::as_str)
+    }
+    /// Returns identifiers (default when omitted).
+    #[must_use]
+    pub fn identifiers_value(&self) -> &MediaIdentifiers {
+        static EMPTY: std::sync::OnceLock<MediaIdentifiers> = std::sync::OnceLock::new();
+        self.identifiers.as_stated().unwrap_or_else(|| EMPTY.get_or_init(MediaIdentifiers::default))
+    }
+    /// Mutable identifiers, creating an explicit empty object when omitted.
+    pub fn identifiers_mut(&mut self) -> &mut MediaIdentifiers {
+        if self.identifiers.is_missing() {
+            self.identifiers = mediapm_utils::Value::Raw::Stated(MediaIdentifiers::default());
+        }
+        self.identifiers.as_stated_mut().expect("identifiers stated")
     }
     /// Returns metadata map (empty when omitted).
     #[must_use]
@@ -1162,10 +1166,10 @@ mod tests {
     #[test]
     fn non_explicit_identifier_intents_survive_save_and_reload() {
         let spec = MediaSourceSpec {
-            identifiers: MediaIdentifiers {
+            identifiers: mediapm_utils::Value::Raw::Stated(MediaIdentifiers {
                 isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
                 ..MediaIdentifiers::default()
-            },
+            }),
             ..MediaSourceSpec::default()
         };
         let json = serde_json::to_string(&spec).expect("serialize");
@@ -1176,7 +1180,7 @@ mod tests {
         let reloaded: MediaSourceSpec = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(reloaded.identifiers, spec.identifiers);
         assert!(
-            reloaded.identifiers.isrc_effective().is_none(),
+            reloaded.identifiers_value().isrc_effective().is_none(),
             "`none` must survive the round trip"
         );
 
@@ -1184,6 +1188,41 @@ mod tests {
         assert!(
             !default_json.contains("identifiers"),
             "the default record stays omitted: {default_json}"
+        );
+    }
+
+    #[test]
+    fn identifiers_omission_and_explicit_empty_are_preserved() {
+        let omitted = MediaSourceSpec::default();
+        let omitted_json = serde_json::to_value(&omitted).expect("serialize omitted");
+        assert!(
+            omitted_json.get("identifiers").is_none(),
+            "omitted identifiers must not be serialized: {omitted_json}"
+        );
+        let reloaded: MediaSourceSpec =
+            serde_json::from_value(omitted_json.clone()).expect("deserialize omitted");
+        assert!(reloaded.identifiers.is_missing(), "omitted identifiers must remain missing");
+
+        let explicit_empty = MediaSourceSpec {
+            identifiers: mediapm_utils::Value::Raw::Stated(MediaIdentifiers::default()),
+            ..MediaSourceSpec::default()
+        };
+        let explicit_json =
+            serde_json::to_value(&explicit_empty).expect("serialize explicit empty");
+        assert_eq!(
+            explicit_json.get("identifiers"),
+            Some(&serde_json::json!({})),
+            "explicit-empty identifiers must serialize as an empty object: {explicit_json}"
+        );
+        let reloaded: MediaSourceSpec =
+            serde_json::from_value(explicit_json.clone()).expect("deserialize explicit empty");
+        assert!(
+            reloaded.identifiers.as_stated().is_some(),
+            "explicit-empty identifiers must remain stated"
+        );
+        assert!(
+            reloaded.identifiers_value().is_empty(),
+            "explicit-empty identifiers keep default/effective-empty meaning"
         );
     }
 
@@ -1272,5 +1311,38 @@ mod tests {
         };
         let json = serde_json::to_value(&explicit_default).expect("serialize");
         assert_eq!(json.get("musicbrainz_recording_id").and_then(|v| v.as_str()), Some("required"));
+    }
+
+    #[test]
+    fn media_metadata_variant_binding_transform_omission_is_preserved() {
+        let omitted = MediaMetadataVariantBinding {
+            variant: "v".to_string(),
+            metadata_key: "title".to_string(),
+            transform: mediapm_utils::Value::Raw::Missing,
+        };
+        let json = serde_json::to_value(&omitted).expect("serialize omitted");
+        assert!(
+            json.get("transform").is_none(),
+            "omitted transform must not be serialized: {json}"
+        );
+        let reloaded: MediaMetadataVariantBinding =
+            serde_json::from_value(json).expect("deserialize omitted");
+        assert!(reloaded.transform.is_missing(), "omitted transform must remain missing");
+
+        let explicit = MediaMetadataVariantBinding {
+            variant: "v".to_string(),
+            metadata_key: "title".to_string(),
+            transform: mediapm_utils::Value::Raw::Stated(MediaMetadataRegexTransform {
+                pattern: "^.+$".to_string(),
+                replacement: "$0".to_string(),
+            }),
+        };
+        let json = serde_json::to_value(&explicit).expect("serialize explicit");
+        assert!(json.get("transform").is_some(), "explicit transform must be serialized: {json}");
+        let reloaded: MediaMetadataVariantBinding =
+            serde_json::from_value(json).expect("deserialize explicit");
+        let transform = reloaded.transform.as_stated().expect("transform stated");
+        assert_eq!(transform.pattern, "^.+$");
+        assert_eq!(transform.replacement, "$0");
     }
 }

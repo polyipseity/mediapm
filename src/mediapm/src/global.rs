@@ -675,7 +675,7 @@ mod tests {
             cas: mediapm_conductor::config::RuntimeCasConfig {
                 verify_on_read: mediapm_utils::Value::Resolved::Explicit(
                     mediapm_conductor::config::VerifyOnReadConfig {
-                        always: true,
+                        always: mediapm_utils::Value::Resolved::Explicit(true),
                         ..mediapm_conductor::config::VerifyOnReadConfig::default()
                     },
                 ),

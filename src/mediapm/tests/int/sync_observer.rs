@@ -623,7 +623,7 @@ mod tests {
         let uri = Url::parse("local:failed-step-diagnostics").expect("a local media uri");
         let media_id = media_id_from_uri(&uri);
         let source = MediaSourceSpec {
-            identifiers: mediapm::config::MediaIdentifiers::default(),
+            identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
             steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
                 tool: MediaStepTool::Import,
                 input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),

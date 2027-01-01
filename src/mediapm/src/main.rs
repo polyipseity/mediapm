@@ -676,7 +676,7 @@ async fn main_cli() -> anyhow::Result<()> {
                                     artist: mediapm_utils::Value::Raw::Stated(
                                         args.artist.clone().unwrap_or_default(),
                                     ),
-                                    identifiers,
+                                    identifiers: mediapm_utils::Value::Raw::Stated(identifiers),
                                     metadata: mediapm_utils::Value::Raw::Stated(
                                         args.album.as_deref().map_or_else(
                                             std::collections::BTreeMap::new,
@@ -2455,7 +2455,8 @@ mod tests {
         let paths = super::resolve_effective_paths_for_root(
             dir.path(),
             &super::MediaRuntimeStorage::default(),
-        );
+        )
+        .expect("resolve effective paths");
         let default_path = paths.schema_export_dir.as_ref().map(|schema_dir| {
             schema_dir.join("cache-media-tagger-network-index").join("v1.schema.json")
         });

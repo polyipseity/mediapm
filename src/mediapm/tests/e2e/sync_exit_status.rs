@@ -119,7 +119,7 @@ fn document_naming(
         media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
                 variant_hashes: mediapm_utils::Value::Raw::Stated(variant_hashes),
                 ..MediaSourceSpec::default()
             },
@@ -290,7 +290,7 @@ async fn workspace_with_failed_import_step() -> mediapm_utils::temp::ManagedTemp
     let uri = Url::parse("local:failed-import-step").expect("a local media uri");
     let media_id = media_id_from_uri(&uri);
     let source = MediaSourceSpec {
-        identifiers: mediapm::config::MediaIdentifiers::default(),
+        identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
         steps: mediapm_utils::Value::Raw::Stated(vec![MediaStep {
             tool: MediaStepTool::Import,
             input_variants: mediapm_utils::Value::Raw::Stated(Vec::new()),

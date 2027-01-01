@@ -48,7 +48,7 @@ fn document_with_one_media_entry(variant_hash: &str) -> MediaPmDocument {
         media: mediapm_utils::Value::Raw::Stated(std::collections::BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm::config::MediaIdentifiers::default(),
+                identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
                 variant_hashes: mediapm_utils::Value::Raw::Stated(
                     std::collections::BTreeMap::from([(
                         VARIANT.to_string(),

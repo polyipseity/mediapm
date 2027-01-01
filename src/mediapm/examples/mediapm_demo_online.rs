@@ -1316,9 +1316,9 @@ fn all_platform_inherited_env_vars(
         names
     };
     mediapm_conductor::config::PlatformInheritedEnvVars {
-        windows: names_for("windows"),
-        linux: names_for("linux"),
-        macos: names_for("macos"),
+        windows: mediapm_utils::Value::Resolved::Explicit(names_for("windows")),
+        linux: mediapm_utils::Value::Resolved::Explicit(names_for("linux")),
+        macos: mediapm_utils::Value::Resolved::Explicit(names_for("macos")),
     }
 }
 
@@ -1638,7 +1638,7 @@ fn configure_document_for_online_demo(
             description: mediapm_utils::value::Raw::Stated(DEMO_WORKFLOW_DESCRIPTION.to_string()),
             title: mediapm_utils::value::Raw::Stated(DEMO_EXPECTED_TITLE.to_string()),
             artist: mediapm_utils::value::Raw::Stated(String::new()),
-            identifiers: mediapm::config::MediaIdentifiers {
+            identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers {
                 musicbrainz_recording_id: mediapm_utils::value::Raw::Stated(
                     mediapm::config::IdentifierIntent::Explicit(
                         mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
@@ -1652,7 +1652,7 @@ fn configure_document_for_online_demo(
                     ),
                 ),
                 ..mediapm::config::MediaIdentifiers::default()
-            },
+            }),
             metadata: mediapm_utils::value::Raw::Stated(BTreeMap::from([
                 (
                     "title".to_string(),
@@ -1665,7 +1665,7 @@ fn configure_document_for_online_demo(
                         MediaMetadataValueCandidate::Variant(MediaMetadataVariantBinding {
                             variant: "video".to_string(),
                             metadata_key: DEMO_METADATA_TITLE_KEY.to_string(),
-                            transform: None,
+                            transform: mediapm_utils::value::Raw::Missing,
                         }),
                         // A run that never reached the tagging steps resolves the upstream download
                         // instead, whose title embeds the artist again and appends its own suffixes.
@@ -1674,7 +1674,7 @@ fn configure_document_for_online_demo(
                         MediaMetadataValueCandidate::Variant(MediaMetadataVariantBinding {
                             variant: "infojson".to_string(),
                             metadata_key: DEMO_METADATA_TITLE_KEY.to_string(),
-                            transform: None,
+                            transform: mediapm_utils::value::Raw::Missing,
                         }),
                         MediaMetadataValueCandidate::Literal(DEMO_EXPECTED_TITLE.to_string()),
                     ]),
@@ -1685,17 +1685,17 @@ fn configure_document_for_online_demo(
                         MediaMetadataValueCandidate::Variant(MediaMetadataVariantBinding {
                             variant: "video".to_string(),
                             metadata_key: DEMO_METADATA_ARTIST_KEY.to_string(),
-                            transform: None,
+                            transform: mediapm_utils::value::Raw::Missing,
                         }),
                         MediaMetadataValueCandidate::Variant(MediaMetadataVariantBinding {
                             variant: "infojson".to_string(),
                             metadata_key: DEMO_METADATA_ARTIST_KEY.to_string(),
-                            transform: None,
+                            transform: mediapm_utils::value::Raw::Missing,
                         }),
                         MediaMetadataValueCandidate::Variant(MediaMetadataVariantBinding {
                             variant: "infojson".to_string(),
                             metadata_key: "channel".to_string(),
-                            transform: None,
+                            transform: mediapm_utils::value::Raw::Missing,
                         }),
                         MediaMetadataValueCandidate::Literal(DEMO_METADATA_ARTIST.to_string()),
                     ]),
@@ -1705,7 +1705,7 @@ fn configure_document_for_online_demo(
                     MediaMetadataValue::Variant(MediaMetadataVariantBinding {
                         variant: "infojson".to_string(),
                         metadata_key: DEMO_METADATA_VIDEO_ID_KEY.to_string(),
-                        transform: None,
+                        transform: mediapm_utils::value::Raw::Missing,
                     }),
                 ),
                 (
@@ -1937,11 +1937,11 @@ fn configure_document_for_online_demo(
                 ids: mediapm_utils::value::Raw::Stated(vec![
                     PlaylistItemRef::Object {
                         id: DEMO_TAGGED_HIERARCHY_ID.to_string(),
-                        path: Some(PlaylistOutputMode::Relative),
+                        path: mediapm_utils::value::Raw::Stated(PlaylistOutputMode::Relative),
                     },
                     PlaylistItemRef::Object {
                         id: DEMO_TAGGED_HIERARCHY_ID.to_string(),
-                        path: Some(PlaylistOutputMode::Absolute),
+                        path: mediapm_utils::value::Raw::Stated(PlaylistOutputMode::Absolute),
                     },
                 ]),
                 sanitize_names: mediapm_utils::value::Raw::Stated(SanitizeNamesConfig::Default),

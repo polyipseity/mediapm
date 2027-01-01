@@ -642,7 +642,7 @@ impl NickelDocument {
                     })
                 }
                 super::ToolKindSpec::Executable { .. } => {
-                    spec.inputs.value().get(input_name).map(|i| i.kind)
+                    spec.inputs.value().get(input_name).map(|i| *i.kind.value())
                 }
             }
         }
@@ -2106,13 +2106,14 @@ mod tests {
         let mut stated = defaults.clone();
         match platform {
             "windows" => {
-                stated.windows = vec!["PATH".to_string()];
+                stated.windows =
+                    mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);
             }
             "linux" => {
-                stated.linux = vec!["PATH".to_string()];
+                stated.linux = mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);
             }
             "macos" => {
-                stated.macos = vec!["PATH".to_string()];
+                stated.macos = mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);
             }
             _ => unreachable!("known platform"),
         }
@@ -2131,10 +2132,14 @@ mod tests {
             doc.runtime.value().conductor.environment.platform_inherited_env_vars.value().clone();
         match platform {
             "windows" => {
-                empty.windows.clear();
+                empty.windows = mediapm_utils::Value::Resolved::Explicit(Vec::new());
             }
-            "linux" => empty.linux.clear(),
-            "macos" => empty.macos.clear(),
+            "linux" => {
+                empty.linux = mediapm_utils::Value::Resolved::Explicit(Vec::new());
+            }
+            "macos" => {
+                empty.macos = mediapm_utils::Value::Resolved::Explicit(Vec::new());
+            }
             _ => unreachable!("known platform"),
         }
         doc.runtime.value_mut().conductor.environment.platform_inherited_env_vars =

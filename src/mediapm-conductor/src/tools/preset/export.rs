@@ -24,7 +24,10 @@ pub fn apply(os_exec_paths: &BTreeMap<String, String>) -> (ToolSpec, ToolRuntime
         },
         inputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([(
             "args".into(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec {
+                kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
+                required: mediapm_utils::Value::Resolved::Default(false),
+            },
         )])),
         default_inputs: mediapm_utils::Value::Resolved::Default(BTreeMap::new()),
         outputs: mediapm_utils::Value::Resolved::Explicit(BTreeMap::from([
