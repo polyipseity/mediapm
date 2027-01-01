@@ -421,7 +421,6 @@ fn archive() -> Vec<u8> {
     format!("youtube {VIDEO_ID}\n").into_bytes()
 }
 
-/// The tag the mocked yt-dlp release reports.
 /// The tag the mocked rsgain release reports.
 const RSGAIN_TAG: &str = "v3.7.0";
 
@@ -430,15 +429,48 @@ const SD_TAG: &str = "v1.1.0";
 
 /// The architecture label the provider resolves for this host.
 fn provider_host_arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" }
+    match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        _ => "x86_64",
+    }
 }
 
-/// Whether `os` names this host's operating system.
+/// Whether `os` is the OS label this host runs.
 fn is_host_os(os: &str) -> bool {
-    matches!(
-        (os, std::env::consts::OS),
-        ("macos", "macos") | ("linux", "linux") | ("windows", "windows")
-    )
+    os == crate::stub_payload::host_os()
+}
+
+/// Returns the file name the provider's `find_os_executable` resolves in a slot.
+fn slot_executable_name(tool: &str, slot: &str) -> String {
+    if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() }
+}
+
+/// The wrapper directory an upstream archive is rooted at, if it has one.
+fn archive_root(tool: &str, slot: &str) -> Option<String> {
+    let rsgain_version = RSGAIN_TAG.strip_prefix('v').unwrap_or(RSGAIN_TAG);
+    match (tool, slot) {
+        ("ffmpeg", "windows" | "linux") => Some("ffmpeg-8.0".to_string()),
+        ("rsgain", "windows") => Some(format!("rsgain-{rsgain_version}-win64")),
+        ("rsgain", "macos") => Some(format!("rsgain-{rsgain_version}-macOS-x86_64")),
+        ("rsgain", "linux") => Some(format!("rsgain-{rsgain_version}-Linux")),
+        ("sd", "windows") => Some(format!("sd-{SD_TAG}-x86_64-pc-windows-msvc")),
+        ("sd", "macos") => Some(format!("sd-{SD_TAG}-{}-apple-darwin", provider_host_arch())),
+        ("sd", "linux") => Some(format!("sd-{SD_TAG}-x86_64-unknown-linux-gnu")),
+        _ => None,
+    }
+}
+
+/// Packs one OS slot's entries.
+fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
+    let body = match stub {
+        Some(stub) => stub.to_vec(),
+        None => format!("{tool} stub for {slot}\n").into_bytes(),
+    };
+    let name = match archive_root(tool, slot) {
+        Some(root) => format!("{root}/{}", slot_executable_name(tool, slot)),
+        None => slot_executable_name(tool, slot),
+    };
+    vec![StubEntry::executable(name, body)]
 }
 
 /// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
