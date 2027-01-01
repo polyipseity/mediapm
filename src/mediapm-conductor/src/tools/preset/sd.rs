@@ -25,26 +25,41 @@ pub fn apply(
     ];
 
     let inputs = BTreeMap::from([
-        ("leading_args".into(), ToolInputSpec {
+        (
+            "leading_args".into(),
+            ToolInputSpec {
                 kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
                 required: mediapm_utils::Value::Resolved::Default(false),
-            }),
-        ("trailing_args".into(), ToolInputSpec {
+            },
+        ),
+        (
+            "trailing_args".into(),
+            ToolInputSpec {
                 kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
                 required: mediapm_utils::Value::Resolved::Default(false),
-            }),
-        ("content".into(), ToolInputSpec {
+            },
+        ),
+        (
+            "content".into(),
+            ToolInputSpec {
                 kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
                 required: mediapm_utils::Value::Resolved::Default(false),
-            }),
-        ("pattern".into(), ToolInputSpec {
+            },
+        ),
+        (
+            "pattern".into(),
+            ToolInputSpec {
                 kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
                 required: mediapm_utils::Value::Resolved::Default(false),
-            }),
-        ("replacement".into(), ToolInputSpec {
+            },
+        ),
+        (
+            "replacement".into(),
+            ToolInputSpec {
                 kind: mediapm_utils::Value::Resolved::Default(ToolInputKind::String),
                 required: mediapm_utils::Value::Resolved::Default(false),
-            }),
+            },
+        ),
     ]);
 
     let outputs = BTreeMap::from([

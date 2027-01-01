@@ -594,7 +594,9 @@ fn configure_document_for_local_tool_chain(
     document.media = mediapm_utils::value::Raw::Stated(BTreeMap::from([(
         DEMO_MEDIA_ID.to_string(),
         MediaSourceSpec {
-            identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
+            identifiers: mediapm_utils::value::Raw::Stated(
+                mediapm::config::MediaIdentifiers::default(),
+            ),
             description: mediapm_utils::value::Raw::Stated(
                 "Local demo pipeline exercising import".to_string(),
             ),

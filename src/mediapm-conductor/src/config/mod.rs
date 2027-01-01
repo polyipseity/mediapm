@@ -769,11 +769,9 @@ impl<'de> Deserialize<'de> for PlatformInheritedEnvVars {
         }
 
         let repr = Repr::deserialize(deserializer)?;
-        for (name, value) in [
-            ("windows", &repr.windows),
-            ("linux", &repr.linux),
-            ("macos", &repr.macos),
-        ] {
+        for (name, value) in
+            [("windows", &repr.windows), ("linux", &repr.linux), ("macos", &repr.macos)]
+        {
             if let Some(empty) = value.value().iter().find(|n| n.is_empty()) {
                 return Err(serde::de::Error::custom(format!(
                     "environment variable names must be non-empty (found empty name {empty:?} in {name})"
@@ -799,9 +797,7 @@ fn default_macos_platform_inherited_env_vars_resolved()
     mediapm_utils::Value::Resolved::Default(default_macos_platform_inherited_env_var_names())
 }
 
-fn is_platform_env_list_default_resolved(
-    v: &mediapm_utils::Value::Resolved<Vec<String>>,
-) -> bool {
+fn is_platform_env_list_default_resolved(v: &mediapm_utils::Value::Resolved<Vec<String>>) -> bool {
     matches!(v, mediapm_utils::Value::Resolved::Default(_))
 }
 

@@ -2106,8 +2106,7 @@ mod tests {
         let mut stated = defaults.clone();
         match platform {
             "windows" => {
-                stated.windows =
-                    mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);
+                stated.windows = mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);
             }
             "linux" => {
                 stated.linux = mediapm_utils::Value::Resolved::Explicit(vec!["PATH".to_string()]);

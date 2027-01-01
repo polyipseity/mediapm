@@ -199,18 +199,13 @@ mod tests {
         let (remote_media_id, remote_source) = document
             .media_map()
             .iter()
-            .find(|(_, source)| {
-                source.steps_list().is_empty() && source.metadata_map().is_empty()
-            })
+            .find(|(_, source)| source.steps_list().is_empty() && source.metadata_map().is_empty())
             .expect("remote add registers a bare source spec");
         let (local_media_id, local_source) = document
             .media_map()
             .iter()
             .find(|(_, source)| {
-                source
-                    .steps_list()
-                    .first()
-                    .is_some_and(|step| step.tool == MediaStepTool::Import)
+                source.steps_list().first().is_some_and(|step| step.tool == MediaStepTool::Import)
             })
             .expect("local add registers an imported source spec");
         assert_ne!(
@@ -234,11 +229,7 @@ mod tests {
             "local add should synthesize import cas-hash kind"
         );
 
-        assert_eq!(
-            remote_source.steps_list().len(),
-            0,
-            "remote add registers a bare source spec"
-        );
+        assert_eq!(remote_source.steps_list().len(), 0, "remote add registers a bare source spec");
         assert!(
             remote_source.metadata_map().is_empty(),
             "remote add registers a bare source spec with no metadata"

@@ -369,11 +369,9 @@ impl<'de> serde::Deserialize<'de> for PlatformInheritedEnvVarsLatest {
         }
 
         let repr = Repr::deserialize(deserializer)?;
-        for (name, value) in [
-            ("windows", &repr.windows),
-            ("linux", &repr.linux),
-            ("macos", &repr.macos),
-        ] {
+        for (name, value) in
+            [("windows", &repr.windows), ("linux", &repr.linux), ("macos", &repr.macos)]
+        {
             if let Some(names) = value.as_stated() {
                 if let Some(empty) = names.iter().find(|n| n.is_empty()) {
                     return Err(serde::de::Error::custom(format!(
@@ -1756,7 +1754,9 @@ fn tool_spec_to_latest(spec: ToolSpec, document_default: PayloadStaging) -> Tool
                                         ToolInputKind::String => ToolInputKindLatest::String,
                                         ToolInputKind::Content => ToolInputKindLatest::Content,
                                         ToolInputKind::Env => ToolInputKindLatest::Env,
-                                        ToolInputKind::StringList => ToolInputKindLatest::StringList,
+                                        ToolInputKind::StringList => {
+                                            ToolInputKindLatest::StringList
+                                        }
                                     })
                                     .into_raw(),
                                 required: input.required.into_raw(),
@@ -2707,8 +2707,7 @@ mod tests {
 
         let resolved: crate::config::ConductorRuntimeConfig =
             latest.try_into().expect("runtime resolves");
-        let resolved_platform =
-            resolved.conductor.environment.platform_inherited_env_vars.value();
+        let resolved_platform = resolved.conductor.environment.platform_inherited_env_vars.value();
         assert!(resolved_platform.windows.is_default());
         assert!(resolved_platform.linux.is_default());
         assert_eq!(resolved_platform.macos.value(), &vec!["PATH".to_string()]);
@@ -2769,21 +2768,24 @@ mod tests {
         assert!(v.stale.is_explicit());
         assert_eq!(v, VerifyOnReadConfig::default());
         let encoded = serde_json::to_value(v).unwrap();
-        let round_trip: VerifyOnReadConfig = serde_json::from_value(encoded.clone()).expect("round trip");
+        let round_trip: VerifyOnReadConfig =
+            serde_json::from_value(encoded.clone()).expect("round trip");
         assert_eq!(round_trip, v);
         for key in ["always", "modified", "sample", "stale"] {
             assert!(encoded.get(key).is_some(), "explicit true must emit {key}: {encoded}");
         }
 
         // explicit false (shorthand parses; encoding is the expanded explicit form)
-        let v: VerifyOnReadConfig = serde_json::from_value(serde_json::json!(false)).expect("false");
+        let v: VerifyOnReadConfig =
+            serde_json::from_value(serde_json::json!(false)).expect("false");
         assert!(v.always.is_explicit());
         assert!(!*v.always.value());
         assert!(!*v.modified.value());
         assert!(v.sample.value().is_none());
         assert!(v.stale.value().is_none());
         let encoded = serde_json::to_value(v).unwrap();
-        let round_trip: VerifyOnReadConfig = serde_json::from_value(encoded.clone()).expect("round trip");
+        let round_trip: VerifyOnReadConfig =
+            serde_json::from_value(encoded.clone()).expect("round trip");
         assert_eq!(round_trip, v);
         assert_eq!(encoded.get("always"), Some(&serde_json::json!(false)));
         assert_eq!(encoded.get("modified"), Some(&serde_json::json!(false)));
@@ -2798,23 +2800,17 @@ mod tests {
         assert!(v.modified.is_default());
         assert!(v.sample.is_default());
         assert!(v.stale.is_default());
-        assert_eq!(
-            serde_json::to_value(v).unwrap(),
-            serde_json::json!({ "always": true })
-        );
+        assert_eq!(serde_json::to_value(v).unwrap(), serde_json::json!({ "always": true }));
 
         // explicit-default-equals: modified stated as default ({})
-        let v: VerifyOnReadConfig =
-            serde_json::from_value(serde_json::json!({ "modified": {} })).expect("explicit default");
+        let v: VerifyOnReadConfig = serde_json::from_value(serde_json::json!({ "modified": {} }))
+            .expect("explicit default");
         assert!(v.modified.is_explicit());
         assert!(*v.modified.value());
         assert!(v.always.is_default());
         assert!(v.sample.is_default());
         assert!(v.stale.is_default());
-        assert_eq!(
-            serde_json::to_value(v).unwrap(),
-            serde_json::json!({ "modified": {} })
-        );
+        assert_eq!(serde_json::to_value(v).unwrap(), serde_json::json!({ "modified": {} }));
 
         // explicit-default-equals: sample stated with default denominator
         let v: VerifyOnReadConfig =

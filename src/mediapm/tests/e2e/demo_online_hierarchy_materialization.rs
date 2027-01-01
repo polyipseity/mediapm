@@ -534,7 +534,9 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
                 description: mediapm_utils::Value::Raw::Stated(String::new()),
                 title: mediapm_utils::Value::Raw::Stated(DEMO_METADATA_TITLE.to_string()),
                 artist: mediapm_utils::Value::Raw::Stated(DEMO_METADATA_ARTIST.to_string()),
-                identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
+                identifiers: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::MediaIdentifiers::default(),
+                ),
                 metadata: mediapm_utils::Value::Raw::Stated(demo_metadata_literals()),
                 variant_hashes: mediapm_utils::Value::Raw::Stated(BTreeMap::from([
                     ("video_untagged".to_string(), video_hash.to_string()),

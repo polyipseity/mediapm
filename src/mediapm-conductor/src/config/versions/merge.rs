@@ -33,8 +33,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::source::ConfigSource;
 use crate::config::NickelDocument;
+use crate::config::source::ConfigSource;
 use crate::error::ConductorError;
 
 use super::v_latest::{
@@ -2012,11 +2012,12 @@ mod tests {
     fn merge_runtime_stated_step_outputs_preserves_field_omission() {
         let mut doc = envelope();
         let mut runtime = ConductorRuntimeConfigLatest::default();
-        runtime.conductor.step_outputs =
-            mediapm_utils::Value::Raw::Stated(crate::config::versions::v_latest::StepOutputPolicyLatest {
+        runtime.conductor.step_outputs = mediapm_utils::Value::Raw::Stated(
+            crate::config::versions::v_latest::StepOutputPolicyLatest {
                 enabled: mediapm_utils::Value::Raw::Stated(false),
                 retention_seconds: mediapm_utils::Value::Raw::Missing,
-            });
+            },
+        );
         doc.runtime = mediapm_utils::Value::Raw::Stated(runtime);
         let merged = merge_documents(&[source("/dummy/a.ncl", doc)]).unwrap();
         let step_outputs = &merged.runtime.value().conductor.step_outputs;

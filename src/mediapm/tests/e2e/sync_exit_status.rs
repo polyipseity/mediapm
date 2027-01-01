@@ -119,7 +119,9 @@ fn document_naming(
         media: mediapm_utils::Value::Raw::Stated(BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                identifiers: mediapm_utils::value::Raw::Stated(mediapm::config::MediaIdentifiers::default()),
+                identifiers: mediapm_utils::value::Raw::Stated(
+                    mediapm::config::MediaIdentifiers::default(),
+                ),
                 variant_hashes: mediapm_utils::Value::Raw::Stated(variant_hashes),
                 ..MediaSourceSpec::default()
             },

@@ -471,9 +471,8 @@ pub fn explicit_document(
     let paths = explicit_runtime_paths(&resolved, config_dir)?;
 
     let mut cas = resolved.cas.clone();
-    cas.verify_on_read = mediapm_utils::Value::Resolved::Explicit(
-        cas.verify_on_read.into_value().explicitized(),
-    );
+    cas.verify_on_read =
+        mediapm_utils::Value::Resolved::Explicit(cas.verify_on_read.into_value().explicitized());
     let mut conductor = resolved.conductor.clone();
     let vars = conductor.environment.platform_inherited_env_vars.clone().into_value();
     conductor.environment.platform_inherited_env_vars = mediapm_utils::Value::Resolved::Explicit(

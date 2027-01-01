@@ -860,7 +860,10 @@ where
         summary.warnings.extend(outcome.warnings);
         summary.warnings.extend(allocation_warning);
         summary.elapsed = run_started.elapsed();
-        finish_overall(summary.failed_steps + summary.blocked_steps > 0, !summary.warnings.is_empty());
+        finish_overall(
+            summary.failed_steps + summary.blocked_steps > 0,
+            !summary.warnings.is_empty(),
+        );
         for warning in &summary.warnings {
             crate::diagnostics::emit_warning(diagnostic_sink.as_ref(), warning);
         }

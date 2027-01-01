@@ -520,12 +520,8 @@ mod tests {
             windows: mediapm_utils::Value::Resolved::Explicit(vec![
                 "GENERATED_WINDOWS".to_string(),
             ]),
-            linux: mediapm_utils::Value::Resolved::Explicit(vec![
-                "GENERATED_LINUX".to_string(),
-            ]),
-            macos: mediapm_utils::Value::Resolved::Explicit(vec![
-                "GENERATED_MACOS".to_string(),
-            ]),
+            linux: mediapm_utils::Value::Resolved::Explicit(vec!["GENERATED_LINUX".to_string()]),
+            macos: mediapm_utils::Value::Resolved::Explicit(vec!["GENERATED_MACOS".to_string()]),
         };
         let mut generated = NickelDocument {
             runtime: mediapm_utils::Value::Resolved::Explicit(ConductorRuntimeConfig {

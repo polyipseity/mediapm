@@ -180,17 +180,16 @@ impl FramePlan {
     /// `Warning` and `Failed` keep their actual fraction so the bar shows the
     /// work that completed before the warning or failure.
     fn render_fill(&self, row: &PlanRow) -> String {
-        let done_columns =
-            if matches!(row.fill, RenderStyle::Done) || row.total == 0 {
-                self.fill_w
-            } else {
-                // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
-                // the multiply from overflowing for a huge position.
-                let capped = row.position.min(row.total);
-                let scaled = u128::from(capped) * self.fill_w as u128 / u128::from(row.total);
-                // `scaled <= fill_w` by the cap above, so this never truncates.
-                usize::try_from(scaled).unwrap_or(self.fill_w)
-            };
+        let done_columns = if matches!(row.fill, RenderStyle::Done) || row.total == 0 {
+            self.fill_w
+        } else {
+            // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
+            // the multiply from overflowing for a huge position.
+            let capped = row.position.min(row.total);
+            let scaled = u128::from(capped) * self.fill_w as u128 / u128::from(row.total);
+            // `scaled <= fill_w` by the cap above, so this never truncates.
+            usize::try_from(scaled).unwrap_or(self.fill_w)
+        };
         let done_str = "█".repeat(done_columns);
         let rest_str = "░".repeat(self.fill_w - done_columns);
         let mut out = String::new();
