@@ -141,7 +141,7 @@ pub fn assert_demo_saves_what_the_hierarchy_materializes(
     Ok(counts)
 }
 
-/// Returns the Jellyfin-style media folder name a `"${artist} - ${title} [${id}]"` template renders.
+/// Returns the media-id media folder name a `"${artist} - ${title} [${id}]"` template renders.
 ///
 /// Both demos declare that template, so both folder names carry the artist explicitly. The online
 /// demo reaches the same shape through [`online_demo_media_folder_name`].
