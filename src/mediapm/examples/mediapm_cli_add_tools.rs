@@ -325,7 +325,11 @@ mod tests {
 
         for logical_tool_name in super::TOOL_NAMES {
             let tool_id = super::tool_id_for(logical_tool_name);
-            let tool = machine.tools.get(&tool_id).expect("expected tool '{tool_id}'");
+            let tool = machine
+                .tools
+                .value()
+                .get(&tool_id)
+                .unwrap_or_else(|| panic!("expected tool '{tool_id}'"));
             assert!(
                 !tool.runtime.value().content_map.value().is_empty(),
                 "expected content map entries for dummy tool '{tool_id}'"
