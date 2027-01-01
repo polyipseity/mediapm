@@ -422,6 +422,25 @@ fn archive() -> Vec<u8> {
 }
 
 /// The tag the mocked yt-dlp release reports.
+/// The tag the mocked rsgain release reports.
+const RSGAIN_TAG: &str = "v3.7.0";
+
+/// The tag the mocked sd release reports.
+const SD_TAG: &str = "v1.1.0";
+
+/// The architecture label the provider resolves for this host.
+fn provider_host_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" }
+}
+
+/// Whether `os` names this host's operating system.
+fn is_host_os(os: &str) -> bool {
+    matches!(
+        (os, std::env::consts::OS),
+        ("macos", "macos") | ("linux", "linux") | ("windows", "windows")
+    )
+}
+
 /// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
 ///
 /// The bytes match the container/entry shape the mock upstream serves for that
