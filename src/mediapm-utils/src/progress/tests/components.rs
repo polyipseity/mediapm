@@ -241,9 +241,9 @@ fn regression_bar_color_code_status_codes() {
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Failed, false), "31");
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Warning, false), "33");
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Success, false), "32");
-    // Finalizing is cyan on both row shapes: the overall row included.
+    // Finalizing is cyan for child rows; overall rows keep magenta while finalizing.
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Finalizing, false), "36");
-    assert_eq!(super::super::inner::bar_color_code(TrackStatus::Finalizing, true), "36");
+    assert_eq!(super::super::inner::bar_color_code(TrackStatus::Finalizing, true), "35");
 }
 
 #[test]

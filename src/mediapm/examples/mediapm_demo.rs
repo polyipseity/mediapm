@@ -1538,7 +1538,13 @@ mod tests {
             .expect("configure demo outputs");
         let doc = mediapm::load_mediapm_document(&run.output_root.join("mediapm.ncl"))
             .expect("load mediapm.ncl");
-        let envs = &doc.runtime.conductor.environment.platform_inherited_env_vars;
+        let envs = &doc
+            .runtime
+            .as_stated()
+            .expect("runtime")
+            .conductor
+            .environment
+            .platform_inherited_env_vars;
         for platform in ["windows", "linux", "macos"] {
             let names = envs
                 .value()

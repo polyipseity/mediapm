@@ -9,4 +9,4 @@
 ⠙       █ 47s import
 ⠙       █ 38s archiv
 ⠙       █ 28s ffmpeg
-·       █ 7/26 1m24s
+·       ░ 7/26 1m24s

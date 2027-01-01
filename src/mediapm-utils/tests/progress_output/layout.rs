@@ -1016,12 +1016,11 @@ fn client_suffix_tally_and_fill_share_one_color() {
     );
 }
 
-/// A finalizing overall row is cyan on its spinner, fill, tally and `…`
-/// marker, and green nowhere. `contents` strips the SGR bytes, so this reads the
-/// encoded frame through `contents_formatted`; a plain-text assertion could
-/// not tell cyan from green.
+/// A finalizing overall row keeps the aggregate magenta on its fill and tally,
+/// keeps the cyan `…` marker, and uses the same green spinner as an active
+/// overall row. A finalizing child row stays cyan.
 #[test]
-fn finalizing_overall_row_is_cyan_never_green() {
+fn finalizing_overall_row_stays_magenta_and_child_stays_cyan() {
     let was_enabled = console::colors_enabled();
     console::set_colors_enabled(true);
     let (terminal, term) = mk_with_capacity(3, 60, 2);
@@ -1039,23 +1038,26 @@ fn finalizing_overall_row_is_cyan_never_green() {
 
     let overall_line = line_with(&grid, "overall");
     assert!(
-        !overall_line.contains("\x1b[32m"),
-        "a finalizing overall row must never be green: {overall_line:?}"
+        overall_line.contains("\x1b[35m5/10"),
+        "the overall tally stays magenta while finalizing: {overall_line:?}"
     );
-    assert!(overall_line.contains("\x1b[36m5/10"), "the overall tally is cyan: {overall_line:?}");
+    assert!(
+        overall_line.contains("\x1b[35m█"),
+        "the overall fill stays magenta while finalizing: {overall_line:?}"
+    );
+    assert!(
+        !overall_line.contains("\x1b[36m█"),
+        "a finalizing overall fill must not be cyan: {overall_line:?}"
+    );
     assert!(
         overall_line.contains("\x1b[36m…"),
-        "the overall row carries the cyan marker: {overall_line:?}"
-    );
-    assert!(
-        overall_line.matches("\x1b[36m").count() >= 4,
-        "spinner, fill, tally and marker are all cyan: {overall_line:?}"
+        "the overall row carries the cyan finalizing marker: {overall_line:?}"
     );
 
     let child_line = line_with(&grid, "child");
     assert!(
         child_line.contains("\x1b[36m4/10"),
-        "a finalizing child's tally is cyan too: {child_line:?}"
+        "a finalizing child's tally is cyan: {child_line:?}"
     );
     assert!(!child_line.contains("\x1b[32m"), "child is never green: {child_line:?}");
 }

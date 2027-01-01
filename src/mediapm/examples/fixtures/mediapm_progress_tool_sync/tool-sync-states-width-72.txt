@@ -7,4 +7,4 @@
 ·                 [W] sd v1.10.0 [res] 1/1 █████ 1/1 0s
 ·                 [F] sd v1.10.0 [fch] 0/1 ░░░░░ 0/1 0s
 ·                            pruning [prn] █████ 1/2 0s
-·                        [W] syncing tools █████ 4/5 9s
+·                        [W] syncing tools ████░ 4/5 9s

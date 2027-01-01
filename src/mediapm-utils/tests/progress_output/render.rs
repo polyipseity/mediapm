@@ -575,9 +575,10 @@ fn one_space_separates_every_field_around_the_bar() {
 }
 
 /// A finalizing row keeps its dedicated `…` status marker and drops rate and
-/// eta at every sampled width, with the marker cyan and green nowhere. The
-/// plain-text frame cannot tell cyan from green, so the colour assertions read
-/// the encoded frame through `contents_formatted`.
+/// eta at every sampled width. The marker stays cyan; a finalizing child row
+/// stays cyan (never green), while a finalizing overall row keeps the aggregate
+/// magenta fill/tally. The plain-text frame cannot tell cyan from green, so the
+/// colour assertions read the encoded frame through `contents_formatted`.
 #[test]
 fn finalizing_rows_keep_the_marker_and_drop_rate_and_eta_at_every_width() {
     assert_eq!(
@@ -619,10 +620,22 @@ fn finalizing_rows_keep_the_marker_and_drop_rate_and_eta_at_every_width() {
                 line.contains("\x1b[36m…"),
                 "the finalizing marker is cyan at width {width}: {line:?}"
             );
-            assert!(
-                !line.contains("\x1b[32m"),
-                "a finalizing row is never green at width {width}: {line:?}"
-            );
+            let is_overall = mediapm_utils::progress::strip_ansi(line).contains("5/10");
+            if is_overall {
+                assert!(
+                    line.contains("\x1b[35m"),
+                    "a finalizing overall row keeps magenta fill/tally at width {width}: {line:?}"
+                );
+                assert!(
+                    !line.contains("\x1b[32m█"),
+                    "a finalizing overall row must not have green fill at width {width}: {line:?}"
+                );
+            } else {
+                assert!(
+                    !line.contains("\x1b[32m"),
+                    "a finalizing child row is never green at width {width}: {line:?}"
+                );
+            }
             assert!(
                 !line.contains("/s") && !line.contains("/d"),
                 "a finalizing row draws no rate at width {width}: {line:?}"
@@ -679,4 +692,161 @@ fn a_finalizing_row_keeps_its_spinner_moving() {
     screen.tick();
     let second = spinner(term.contents());
     assert_ne!(first, second, "a finalizing row is in flight and its spinner must advance");
+}
+
+/// Warning children keep their actual fraction in yellow; failed children keep
+/// their actual fraction in red.
+#[test]
+fn warning_and_failed_children_render_fractional_colored_fills() {
+    use mediapm_utils::progress::strip_ansi;
+
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, term) = mk_with_capacity_and_ts(4, 80, 3, &ts);
+    let (screen, overall) = terminal.screen().with_overall("overall", 4).build();
+    let warning = screen.add_bar(4, "warned");
+    let failed = screen.add_bar(4, "failed");
+    overall.set_animating(true);
+
+    warning.set_position(1);
+    warning.finish_warning();
+    failed.set_position(2);
+    failed.finish_error();
+    overall.set_position(3);
+    ts.advance(Duration::from_secs(1));
+
+    let was_enabled = console::colors_enabled();
+    console::set_colors_enabled(true);
+    screen.tick();
+    let out = String::from_utf8(term.contents_formatted()).expect("utf8");
+    console::set_colors_enabled(was_enabled);
+
+    let warning_line = out
+        .lines()
+        .find(|l| strip_ansi(l).contains("warned"))
+        .expect("warning row");
+    let failed_line = out
+        .lines()
+        .find(|l| strip_ansi(l).contains("failed"))
+        .expect("failed row");
+
+    // Warning: 1/4 is fractional, yellow, not full, and keeps [W].
+    assert!(strip_ansi(warning_line).contains("[W]"), "warning marker must stay: {warning_line:?}");
+    assert!(warning_line.contains("\x1b[33m█"), "warning fill must be yellow: {warning_line:?}");
+    assert!(
+        warning_line.contains('░'),
+        "warning row must keep a fractional bar: {warning_line:?}"
+    );
+
+    // Failed: 2/4 is fractional, red, and keeps [F].
+    assert!(strip_ansi(failed_line).contains("[F]"), "failure marker must stay: {failed_line:?}");
+    assert!(failed_line.contains("\x1b[31m█"), "failed fill must be red: {failed_line:?}");
+    assert!(failed_line.contains('░'), "failed row must keep a fractional bar: {failed_line:?}");
+}
+
+/// Overall bar stays magenta while active or finalizing.
+#[test]
+fn overall_bar_stays_magenta_while_active_or_finalizing() {
+    use mediapm_utils::progress::strip_ansi;
+
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+    let (screen, overall) = terminal.screen().with_overall("overall", 4).build();
+    overall.set_animating(true);
+    overall.set_position(1);
+    ts.advance(Duration::from_secs(1));
+
+    let was_enabled = console::colors_enabled();
+    console::set_colors_enabled(true);
+
+    screen.tick();
+    let active = String::from_utf8(term.contents_formatted()).expect("utf8");
+    let active_line = active
+        .lines()
+        .find(|line| strip_ansi(line).contains("overall"))
+        .expect("overall row");
+    assert!(
+        active_line.contains("\x1b[35m█"),
+        "active overall fill must be magenta: {active_line:?}"
+    );
+
+    overall.begin_finalizing();
+    screen.tick();
+    let fin = String::from_utf8(term.contents_formatted()).expect("utf8");
+    let fin_line =
+        fin.lines().find(|line| strip_ansi(line).contains("overall")).expect("overall row");
+    assert!(
+        fin_line.contains("\x1b[35m█"),
+        "finalizing overall fill must stay magenta: {fin_line:?}"
+    );
+    assert!(
+        !fin_line.contains("\x1b[36m█"),
+        "finalizing overall fill must not be cyan: {fin_line:?}"
+    );
+
+    console::set_colors_enabled(was_enabled);
+}
+
+/// Terminal overall rows recolor to the outcome (green/yellow/red).
+#[test]
+fn overall_bar_recolors_on_terminal_outcome() {
+    use mediapm_utils::progress::strip_ansi;
+
+    let was_enabled = console::colors_enabled();
+    console::set_colors_enabled(true);
+
+    // Success => green fill.
+    {
+        let ts = Arc::new(TestTimeSource::new());
+        let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+        let (screen, overall) = terminal.screen().with_overall("overall", 2).build();
+        overall.set_position(2);
+        overall.finish_success();
+        ts.advance(Duration::from_secs(1));
+        screen.tick();
+        let out = String::from_utf8(term.contents_formatted()).expect("utf8");
+        let line =
+            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        assert!(line.contains("\x1b[32m█"), "success overall fill must be green: {line:?}");
+        assert!(
+            !line.contains("\x1b[35m█"),
+            "success overall must not be magenta: {line:?}"
+        );
+    }
+
+    // Warning => yellow fill.
+    {
+        let ts = Arc::new(TestTimeSource::new());
+        let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+        let (screen, overall) = terminal.screen().with_overall("overall", 2).build();
+        overall.set_position(2);
+        overall.finish_warning();
+        ts.advance(Duration::from_secs(1));
+        screen.tick();
+        let out = String::from_utf8(term.contents_formatted()).expect("utf8");
+        let line =
+            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        assert!(line.contains("\x1b[33m█"), "warning overall fill must be yellow: {line:?}");
+        assert!(
+            !line.contains("\x1b[35m█"),
+            "warning overall must not be magenta: {line:?}"
+        );
+    }
+
+    // Failure => red fill.
+    {
+        let ts = Arc::new(TestTimeSource::new());
+        let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+        let (screen, overall) = terminal.screen().with_overall("overall", 2).build();
+        overall.set_position(1);
+        overall.finish_error();
+        ts.advance(Duration::from_secs(1));
+        screen.tick();
+        let out = String::from_utf8(term.contents_formatted()).expect("utf8");
+        let line =
+            out.lines().find(|l| strip_ansi(l).contains("overall")).expect("overall row");
+        assert!(line.contains("\x1b[31m█"), "failed overall fill must be red: {line:?}");
+        assert!(!line.contains("\x1b[35m█"), "failed overall must not be magenta: {line:?}");
+    }
+
+    console::set_colors_enabled(was_enabled);
 }

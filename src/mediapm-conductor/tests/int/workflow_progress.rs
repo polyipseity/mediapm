@@ -588,6 +588,7 @@ async fn single_step_success_progress_ops() {
             // Step completes — worker-0 reaches 1 terminal outcome on 1
             // assignment, advance, finish success.
             idle_pc_count(1, 1),
+            worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
@@ -661,12 +662,14 @@ async fn two_step_same_level_success_progress_ops() {
             ProgressOp::SetAnimating { animating: true },
             // Step 1 completes.
             idle_pc_count(1, 1),
+            worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
             // Step 2 completes.
             idle_pc_count(1, 1),
+            worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
@@ -916,6 +919,7 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::SetAnimating { animating: true },
             // Step 1 completes and frees worker-0 (succeeded 1 / assigned 1).
             idle_pc_count(1, 1),
+            worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
@@ -930,6 +934,7 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::SetAnimating { animating: true },
             // Step 2 completes (worker-1: succeeded 1 / assigned 1).
             idle_pc_count(1, 1),
+            worker_status_op(""),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
@@ -1041,13 +1046,18 @@ async fn regression_worker_invariant_holds() {
         0,
         "the overall row does not carry the failure marker"
     );
-    assert_eq!(count_advances(&ops), 4, "3 step-bar advances + 1 overall advance");
+    assert_eq!(
+        count_advances(&ops),
+        3,
+        "3 step-bar advances; overall bar does not advance on terminal failure"
+    );
     tc.shutdown().await;
 }
 
-/// Regression: a step that retries then succeeds emits a pending-retry marker
-/// on the failed attempt but never a final-failure marker, and the overall bar
-/// advances exactly once (on the terminal success).
+/// Regression: a step that retries then succeeds emits a pending-retry red
+/// `[F]` marker on the failed attempt (cleared on dispatch) but never a
+/// terminal-failure marker, and the overall bar advances exactly once (on the
+/// terminal success).
 #[tokio::test]
 async fn regression_overall_advances_only_on_final_terminal() {
     fix_worker_pool_size();
@@ -1071,27 +1081,37 @@ async fn regression_overall_advances_only_on_final_terminal() {
     let (tracker, summary) = run_with_progress(&tc, "default").await;
     assert_eq!(summary.total_steps, 1);
     assert_eq!(summary.executed_steps, 1);
+    assert_eq!(summary.retried_steps, 1);
     assert_eq!(summary.failed_steps, 0);
 
     let ops = tracker.ops();
     let recorded = tracker.recorded();
     assert_eq!(
         count_markers_w(&ops_on_worker_slots(&recorded)),
+        0,
+        "pending retry uses red [F], not [W]"
+    );
+    assert_eq!(
+        count_markers_f(&ops_on_worker_slots(&recorded)),
         1,
-        "one pending-retry marker on the worker slot"
+        "one transient pending-retry [F] marker on the worker slot"
     );
     assert_eq!(
         count_markers_w(&ops_on_overall(&recorded)),
         0,
         "the run succeeds, so the overall row ends clean"
     );
-    assert_eq!(count_markers_f(&ops), 0, "no final-failure marker on success");
+    assert_eq!(
+        count_markers_f(&ops_on_overall(&recorded)),
+        0,
+        "recovered retry is informational only; no terminal failure marker on overall"
+    );
     assert_eq!(count_advances(&ops), 3, "2 step-bar advances + 1 overall advance");
     tc.shutdown().await;
 }
 
-/// Regression: after a retry succeeds, no pending-retry marker lingers — the
-/// step terminates cleanly (success, no final-failure marker).
+/// Regression: after a retry succeeds, no pending-retry state lingers — the
+/// transient `[F]` is cleared on dispatch and the step terminates cleanly.
 #[tokio::test]
 async fn regression_pending_retry_trends_to_zero() {
     fix_worker_pool_size();
@@ -1115,21 +1135,50 @@ async fn regression_pending_retry_trends_to_zero() {
     let (tracker, summary) = run_with_progress(&tc, "default").await;
     assert_eq!(summary.total_steps, 1);
     assert_eq!(summary.executed_steps, 1);
+    assert_eq!(summary.retried_steps, 1);
     assert_eq!(summary.failed_steps, 0);
 
-    let ops = tracker.ops();
     let recorded = tracker.recorded();
+    let worker_ops = ops_on_worker_slots(&recorded);
     assert_eq!(
-        count_markers_w(&ops_on_worker_slots(&recorded)),
+        count_markers_w(&worker_ops),
+        0,
+        "pending retry uses red [F], not [W]"
+    );
+    assert_eq!(
+        count_markers_f(&worker_ops),
         1,
-        "one pending-retry marker on the worker slot"
+        "one transient pending-retry [F] marker, cleared before the successful retry settles"
+    );
+    assert!(
+        worker_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetSuffixComponents { components } if components.custom == "1 to retry"
+        )),
+        "the retry was visible as 'to retry' while pending: {worker_ops:?}"
+    );
+    assert!(
+        worker_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetSuffixComponents { components } if components.custom.is_empty()
+        )),
+        "the pending-retry count is cleared once the retry is dispatched: {worker_ops:?}"
     );
     assert_eq!(
         count_markers_w(&ops_on_overall(&recorded)),
         0,
         "the overall row ends clean once the retry succeeds"
     );
-    assert_eq!(count_markers_f(&ops), 0, "no final-failure marker after success");
+    assert_eq!(
+        count_markers_f(&ops_on_overall(&recorded)),
+        0,
+        "recovered retry is informational only; no terminal failure marker on overall"
+    );
+    assert_eq!(
+        ops_on_overall(&recorded).last(),
+        Some(&ProgressOp::FinishSuccess),
+        "overall row stays green on recovered retry"
+    );
     tc.shutdown().await;
 }
 
@@ -1154,21 +1203,31 @@ async fn retry_then_succeed_progress_ops() {
     let (tracker, summary) = run_with_progress(&tc, "default").await;
     assert_eq!(summary.total_steps, 1);
     assert_eq!(summary.executed_steps, 1);
+    assert_eq!(summary.retried_steps, 1);
     assert_eq!(summary.failed_steps, 0);
 
     let ops = tracker.ops();
     let recorded = tracker.recorded();
     assert_eq!(
         count_markers_w(&ops_on_worker_slots(&recorded)),
+        0,
+        "pending retry uses red [F], not [W]"
+    );
+    assert_eq!(
+        count_markers_f(&ops_on_worker_slots(&recorded)),
         1,
-        "one pending-retry marker on the worker slot"
+        "one transient pending-retry [F] marker on the worker slot"
     );
     assert_eq!(
         count_markers_w(&ops_on_overall(&recorded)),
         0,
         "the run succeeds, so the overall row ends clean"
     );
-    assert_eq!(count_markers_f(&ops), 0, "no final-failure marker on success");
+    assert_eq!(
+        count_markers_f(&ops_on_overall(&recorded)),
+        0,
+        "recovered retry is informational only; no terminal failure marker on overall"
+    );
     assert_eq!(count_dispatches(&ops), 2, "dispatched initial + one retry");
     tc.shutdown().await;
 }
@@ -1639,16 +1698,16 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
     );
     assert!(
         worker_ops.contains(&ProgressOp::SetTruncation {
-            prefix: "\x1b[0m[idle]".to_string(),
-            suffix: "".to_string(),
+            prefix: "[idle]".to_string(),
+            suffix: "0s".to_string(),
         }),
-        "origin slot must be cleared after the retry is reassigned: {worker_ops:?}"
+        "origin slot must be cleared after the retry is reassigned (empty tally): {worker_ops:?}"
     );
     assert!(
         worker_ops.iter().any(|op| matches!(
             op,
             ProgressOp::SetTruncation { prefix, suffix }
-                if prefix == "\x1b[0m[idle]" && suffix == "1/1"
+                if prefix == "[idle]" && suffix == "1/1 0s"
         )),
         "receiving worker must close the successful retry at 1/1: {worker_ops:?}"
     );
@@ -1819,8 +1878,9 @@ async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
     assert_eq!(summary.retried_steps, 1, "summary: {summary:?}");
     assert_eq!(
         worker_status_suffixes(&tracker),
-        vec!["1 to retry".to_string(), String::new()],
-        "the retry is counted until a worker takes it, then cleared on the slot that queued it"
+        vec!["1 to retry".to_string(), String::new(), String::new()],
+        "the retry is counted until a worker takes it, then cleared on the slot that queued it; \
+         the receiving worker's successful completion leaves the status list empty"
     );
     tc.shutdown().await;
 }
@@ -1894,7 +1954,6 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishError,
-            ProgressOp::Advance { delta: 1 },
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },

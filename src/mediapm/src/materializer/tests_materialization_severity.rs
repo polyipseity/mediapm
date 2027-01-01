@@ -278,8 +278,8 @@ async fn folder_with_no_variants_stays_a_notice() {
     );
     assert_eq!(
         overall_finish(&recording, &overall),
-        Some(ProgressOp::FinishSuccess),
-        "a notice must not finish the overall row as an error; got {:?}",
+        Some(ProgressOp::FinishWarning),
+        "a notice must finish the overall row as a warning; got {:?}",
         recording.recorded()
     );
 }
@@ -307,8 +307,8 @@ async fn zip_variant_with_no_extractable_member_stays_a_notice() {
     );
     assert_eq!(
         overall_finish(&recording, &overall),
-        Some(ProgressOp::FinishSuccess),
-        "a notice must not finish the overall row as an error; got {:?}",
+        Some(ProgressOp::FinishWarning),
+        "a notice must finish the overall row as a warning; got {:?}",
         recording.recorded()
     );
 }

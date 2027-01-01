@@ -9,4 +9,4 @@
 ⠙      default s9 █ 47s import
 ⠙     default s10 █ 38s archiv
 ⠙     default s11 █ 28s ffmpeg
-·              ru █ 7/26 1m24s
+·              ru ░ 7/26 1m24s

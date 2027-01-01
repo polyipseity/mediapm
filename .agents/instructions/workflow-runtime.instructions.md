@@ -11,6 +11,9 @@ Detailed layout, truncation, rendering, and provider budget contracts: `.agents/
 - Status reflects completion, never fill: Active/Overall in progress; Finalizing = measured work done but cleanup/save/persist remains (cyan, may animate, never green, still timing); Success = all work including finalization (green); Warning = done with notices (yellow); Failed (red).
 - A producer with post-progress work calls `begin_finalizing()` before it and `finish_*` after. `finish_*` is the only terminal transition.
 - One writer/frame; no row wraps or empties; labels and timing yield before the bar.
+- Worker slot tally: `completed + ongoing + to_retry + failed = total` (successes only in `completed`; `ongoing` is the active attempt; `to_retry` is queued for redispatch; failed terminal only in `failed`). Retries retract from the origin slot on dispatch; `to_retry` reaches zero by run end.
+- Workflow overall counts the whole workflow: completed successes, ongoing scheduled/parked/in-flight, `to_retry` queued, failed terminal (blocked may fold into failed for the bar but remain separate in `RunSummary.blocked_steps`/diagnostics). Numerator is successful completions only.
+- A recovered retry is informational only (`RunSummary.retried_steps`); it does not create a warning, `[W]`, or warning exit.
 
 ## Failure semantics
 
