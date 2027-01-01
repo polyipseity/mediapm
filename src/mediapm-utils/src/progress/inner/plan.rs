@@ -167,18 +167,21 @@ impl FramePlan {
     /// Two cases render a full run instead of a ratio, both inherited from
     /// the `{wide_bar}` template this replaces:
     ///
-    /// - `Done` and `Warning` draw a full bar regardless of position — both
-    ///   are terminal states whose bar reports the outcome, not an unfinished
-    ///   ratio (`finished_child_stays_visible` pins the `0/5` full bar).
+    /// - `Done` draws a full bar regardless of position — a terminal success
+    ///   reports the outcome, not an unfinished ratio
+    ///   (`finished_child_stays_visible` pins the `0/5` full bar).
     /// - `total == 0` draws full rather than empty: indicatif rendered a
     ///   zero/zero bar as complete (pinned by
     ///   `zero_total_fill_depends_on_the_bar_style`, whose default-style
     ///   row expects `█` at `0/0`). A `WorkerSpinner` idle row never reaches
     ///   this arm — `layout.rs`'s guard pins its total to `1` — so it keeps
     ///   its all-`░` empty bar.
+    ///
+    /// `Warning` and `Failed` keep their actual fraction so the bar shows the
+    /// work that completed before the warning or failure.
     fn render_fill(&self, row: &PlanRow) -> String {
         let done_columns =
-            if matches!(row.fill, RenderStyle::Done | RenderStyle::Warning) || row.total == 0 {
+            if matches!(row.fill, RenderStyle::Done) || row.total == 0 {
                 self.fill_w
             } else {
                 // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
@@ -311,16 +314,16 @@ mod tests {
         let first = super::TICK_CHARS.chars().next().expect("tick chars");
         assert!(line.starts_with(&format!("{} ", style(first).green())), "got {line:?}");
 
-        // A warned row used to wear Done's green. It now takes yellow for both
-        // the glyph and the fill, and no part of the line may still be green.
+        // A warned row is yellow but keeps its actual fraction; no part of the
+        // line may still be green.
         let warning_plan = FramePlan {
             rows: vec![row(RenderStyle::Warning, RowAnimation::Animate)],
             ..plan.clone()
         };
         let warning_line = &warning_plan.render()[0];
         assert!(
-            warning_line.contains(&style("██████").yellow().to_string()),
-            "warning fill must be full and yellow; got {warning_line:?}"
+            warning_line.contains(&format!("{}{}", style("███").yellow(), style("░░░").dim())),
+            "warning fill must be fractional and yellow; got {warning_line:?}"
         );
         assert!(
             warning_line.starts_with(&format!("{} ", style(first).yellow())),
@@ -332,10 +335,9 @@ mod tests {
         );
     }
 
-    /// A warning keeps the finished row's full bar, so only its colour moves
-    /// when the status stops mapping to `Done`.
+    /// A warning row keeps its actual fraction in yellow.
     #[test]
-    fn warning_row_draws_a_full_bar_in_yellow() {
+    fn warning_row_draws_fractional_bar_in_yellow() {
         use console::style;
         console::set_colors_enabled(true);
 
@@ -354,7 +356,39 @@ mod tests {
             fill_w: 6,
             spinner_index: 0,
         };
-        assert_eq!(plan.render()[0], format!("· warn {} 1/4", style("██████").yellow()));
+        // 1/4 of 6 cells = 1 cell.
+        assert_eq!(
+            plan.render()[0],
+            format!("· warn {}{} 1/4", style("█").yellow(), style("░░░░░").dim())
+        );
+    }
+
+    /// A failed row keeps its actual fraction in red.
+    #[test]
+    fn failed_row_draws_fractional_bar_in_red() {
+        use console::style;
+        console::set_colors_enabled(true);
+
+        let plan = FramePlan {
+            rows: vec![PlanRow {
+                prefix: "fail".to_string(),
+                message: "2/5".to_string(),
+                position: 2,
+                total: 5,
+                style: RenderStyle::Failed,
+                fill: RenderStyle::Failed,
+                animation: RowAnimation::Static("terminal"),
+            }],
+            prefix_w: 4,
+            suffix_w: 3,
+            fill_w: 6,
+            spinner_index: 0,
+        };
+        // 2/5 of 6 cells = 2 cells.
+        assert_eq!(
+            plan.render()[0],
+            format!("· fail {}{} 2/5", style("██").red(), style("░░░░").dim())
+        );
     }
 
     /// A parked row renders a fixed dot and never the cycle (spec R3/D4).

@@ -621,12 +621,11 @@ impl ProgressRenderer {
                 timing.eta_str.as_deref(),
             );
             let (style, fill, animation) = if is_overall {
-                // The pinned aggregate row wears `Overall` while it is live,
-                // but a finalizing aggregate is not done either: it takes the
-                // finalizing cyan like any other row, so the overall row can
-                // never read as finished (magenta) before its outcome. Only a
-                // live one cycles, and only while its owner declared the run
-                // active through `set_animating(true)` (Task 6).
+                // The pinned aggregate row keeps the aggregate magenta while it
+                // is active or finalizing. On a terminal outcome it recolors to
+                // the outcome (green/yellow/red) so the bar reports the phase
+                // result. Only a live row cycles, and only while its owner
+                // declared the run active through `set_animating(true)`.
                 let animation =
                     if matches!(snap.status, TrackStatus::Active | TrackStatus::Finalizing)
                         && snap.animating
@@ -637,11 +636,14 @@ impl ProgressRenderer {
                     } else {
                         RowAnimation::Static("terminal")
                     };
-                if snap.status == TrackStatus::Finalizing {
-                    (RenderStyle::Finalizing, RenderStyle::Finalizing, animation)
-                } else {
-                    (RenderStyle::Overall, RenderStyle::Overall, animation)
-                }
+                let (style, fill) =
+                    if matches!(snap.status, TrackStatus::Active | TrackStatus::Finalizing) {
+                        (RenderStyle::Overall, RenderStyle::Overall)
+                    } else {
+                        let styles = row_style(snap.status);
+                        (styles.glyph, styles.fill)
+                    };
+                (style, fill, animation)
             } else {
                 // The table owns the status-to-style choice. The renderer only
                 // decides whether a live row cycles: `Active` or `Finalizing`
@@ -678,18 +680,19 @@ impl ProgressRenderer {
     /// status code and overall flag), so a retained row keeps the colour it
     /// was drawn with while its geometry is re-derived here — it cannot carry
     /// an older frame's widths. The overall row's lookup mirrors the live one:
-    /// it wears `Overall` except while finalizing, when the recorded code
-    /// makes it cyan like any other finalizing row.
+    /// it keeps the aggregate magenta while active or finalizing and otherwise
+    /// uses the status outcome colour.
     fn retained_row(&self, i: usize) -> PlanRow {
         let slot = &self.slots[i];
         let key = slot.cache.style_key.get();
         let status = TrackStatus::from_code(key.status_code);
-        let (style, fill) = if key.is_overall && status != TrackStatus::Finalizing {
-            (RenderStyle::Overall, RenderStyle::Overall)
-        } else {
-            let styles = row_style(status);
-            (styles.glyph, styles.fill)
-        };
+        let (style, fill) =
+            if key.is_overall && matches!(status, TrackStatus::Active | TrackStatus::Finalizing) {
+                (RenderStyle::Overall, RenderStyle::Overall)
+            } else {
+                let styles = row_style(status);
+                (styles.glyph, styles.fill)
+            };
         PlanRow {
             prefix: slot.cache.prefix.borrow().clone(),
             message: slot.cache.suffix.borrow().clone(),

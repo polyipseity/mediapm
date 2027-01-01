@@ -223,6 +223,7 @@ pub(crate) const MAX_SLOTS: usize = 256;
 pub(crate) fn bar_color_code(status: TrackStatus, is_overall: bool) -> &'static str {
     match status {
         TrackStatus::Failed => "31",
+        TrackStatus::Finalizing if is_overall => "35",
         TrackStatus::Finalizing => "36",
         TrackStatus::Active if is_overall => "35",
         // Active (non-overall) and Warning share yellow (33).
