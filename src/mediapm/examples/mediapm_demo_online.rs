@@ -4757,14 +4757,12 @@ struct DemoArgs {
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
-    /// `--no-cross-build`: stage no shims for the other platforms.
-    no_cross_build: bool,
     /// `--timeout-secs <N>`: per-sync phase budget cap in seconds; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
 /// The demo's entire route grammar: the shared example flags plus `--online`,
-/// `--skip-auth-preflight`, `--no-cross-build`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
+/// `--skip-auth-preflight`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
@@ -4788,7 +4786,6 @@ where
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
             "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
-            "--no-cross-build" => parsed.no_cross_build = true,
             "--keep" => parsed.example.keep = true,
             "--workspace-root" => {
                 let value = flag_value(&mut iter, "--workspace-root", "<dir>")?;
@@ -4817,7 +4814,7 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--no-cross-build`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
@@ -6557,10 +6554,6 @@ mod tests {
             .expect("`--skip-auth-preflight` must parse");
         assert!(args.skip_auth_preflight, "the flag must reach the preflight decision");
         assert!(!args.online, "the opt-out says nothing about the route");
-
-        let args = super::parse_demo_args([std::ffi::OsString::from("--no-cross-build")])
-            .expect("`--no-cross-build` must parse");
-        assert!(args.no_cross_build, "the flag must reach the preflight options");
 
         let args = super::parse_demo_args(
             ["--auth-file", "/fixtures/auth.json"].map(std::ffi::OsString::from),

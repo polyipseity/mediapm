@@ -183,9 +183,6 @@ struct DemoCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
-    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
-    #[arg(long)]
-    no_cross_build: bool,
 }
 
 /// Runtime storage for demo runs, using the resolved user-level cache root.
@@ -2170,11 +2167,9 @@ mod tests {
             "/tmp/demo-cache",
             "--auth-file",
             "/tmp/demo-auth.json",
-            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
-        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(
             args.example.workspace_root,
             Some(std::path::PathBuf::from("/tmp/demo-workspace"))

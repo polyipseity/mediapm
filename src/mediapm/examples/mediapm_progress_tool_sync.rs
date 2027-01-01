@@ -227,13 +227,11 @@ mod tests {
             "50",
             "--height",
             "40",
-            "--no-cross-build",
         ])
         .expect("shared and screen flags must parse in one parser");
         assert_eq!(args.scenario, Some(ScenarioName::Dense));
         assert_eq!(args.width, Some(50));
         assert_eq!(args.height, Some(40));
-        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert!(args.example.keep, "--keep must reach the roots helper");
         assert_eq!(
             args.example.workspace_root,

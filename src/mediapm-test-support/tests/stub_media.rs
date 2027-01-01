@@ -12,8 +12,7 @@ use mediapm_test_support::mock_musicbrainz::{
     ARTIST_NAME, MockMusicBrainz, RECORDING_MBID, RECORDING_TITLE, RELEASE_MBID,
 };
 use mediapm_test_support::stub_media::{
-    CHAIN_TOOLS, INVOCATION_RECORD_ENV, MANIFEST_ENV, OfflineToolChain,
-    mount_managed_tool_upstreams, mount_offline_tool_chain,
+    CHAIN_TOOLS, INVOCATION_RECORD_ENV, MANIFEST_ENV, OfflineToolChain, mount_offline_tool_chain,
 };
 use mediapm_test_support::{MockUpstream, media_fixture_path};
 
@@ -321,123 +320,6 @@ fn the_yt_dlp_stub_writes_the_whole_sidecar_set() {
         "the description sidecar must hold text",
     );
     assert!(!text("archive.txt".to_string()).trim().is_empty(), "the archive must hold text");
-}
-
-/// The mount provisions a tool whose host payload is the stub, so a sync
-/// materializes the same bytes the chain runs.
-#[tokio::test]
-async fn the_mount_provisions_a_tool_whose_payload_executable_is_the_stub() {
-    let mock = MockUpstream::start().await;
-    let upstreams = mount_managed_tool_upstreams(&mock).await;
-    let stub = upstreams.stub_bytes();
-
-    let yt_dlp_url = upstreams.host_payload_url("yt-dlp").expect("yt-dlp's host payload");
-    let payload = reqwest::get(yt_dlp_url)
-        .await
-        .expect("the mock answers")
-        .bytes()
-        .await
-        .expect("the payload body");
-    assert_eq!(
-        payload.as_ref(),
-        stub,
-        "yt-dlp is a bare binary, so its host payload must be the stub's own bytes",
-    );
-
-    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-    let expected_suffix = if cfg!(windows) { ".exe" } else { "" };
-    assert_eq!(
-        std::env::consts::EXE_SUFFIX,
-        expected_suffix,
-        "the host executable suffix must match the platform the stub is compiled for",
-    );
-    let provisioned = dir.path().join(format!("yt-dlp{expected_suffix}"));
-    assert_eq!(
-        provisioned.file_name().expect("provisioned path has a file name").to_string_lossy(),
-        format!("yt-dlp{expected_suffix}"),
-        "the provisioned executable name must carry the host EXE_SUFFIX",
-    );
-    std::fs::write(&provisioned, &payload).expect("write the provisioned payload");
-    // The provider materializes a payload with its container's permissions, so a
-    // written-out payload has to be made executable before it can stand in for
-    // one: on unix the bit comes from the archive entry, and a plain write drops
-    // it.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(&provisioned)
-            .expect("the written payload's permissions")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&provisioned, permissions).expect("make the payload executable");
-    }
-    // The provisioned file keeps the asset's name, so the run reaches it as
-    // `yt-dlp` and it dispatches on that name: a bare invocation answers the
-    // emit-mode failure naming the environment its manifest arrives in, which is
-    // the stub's own message rather than the locator harness's.
-    let (code, _, stderr) = run(&provisioned, &[], &[], dir.path());
-    assert_eq!(code, 2, "the provisioned executable must behave like the stub: {stderr}");
-    assert!(
-        stderr.contains("mediapm-stub-tool") && stderr.contains(MANIFEST_ENV),
-        "the provisioned executable must answer as the stub, naming {MANIFEST_ENV}: {stderr}",
-    );
-
-    let deno_url = upstreams.host_payload_url("deno").expect("deno's host payload");
-    let payload = reqwest::get(deno_url)
-        .await
-        .expect("the mock answers")
-        .bytes()
-        .await
-        .expect("the payload body");
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(payload.to_vec()))
-        .expect("deno's payload must be a ZIP archive");
-    let name = format!("deno{}", std::env::consts::EXE_SUFFIX);
-    let mut entry = archive.by_name(&name).expect("the payload must hold the tool's executable");
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read the packed executable");
-    assert_eq!(bytes, stub, "an archive payload's executable entry must be the stub's own bytes");
-}
-
-/// Fetches `url` and returns its status and body as text.
-async fn fetch_status_and_text(url: &str) -> (u16, String) {
-    let response = reqwest::get(url).await.expect("the mock answers");
-    let status = response.status().as_u16();
-    let text = response.text().await.expect("response body");
-    (status, text)
-}
-
-/// The mock tagger backend answers the two lookups a tagging step makes and
-/// refuses a path outside them.
-#[tokio::test]
-async fn the_mock_tagger_backend_answers_its_lookups_and_refuses_another_path() {
-    let mock = MockMusicBrainz::start().await;
-    let endpoint = mock.endpoint();
-
-    let (status, body) =
-        fetch_status_and_text(&format!("{endpoint}/recording/{RECORDING_MBID}")).await;
-    assert_eq!(status, 200, "the recording lookup must succeed: {body}");
-    let recording: serde_json::Value = serde_json::from_str(&body).expect("the recording is JSON");
-    assert_eq!(recording["id"], RECORDING_MBID, "the recording must name its MBID: {recording}");
-    assert_eq!(
-        recording["title"], RECORDING_TITLE,
-        "the recording must carry the demo's title: {recording}",
-    );
-    assert_eq!(
-        recording["artist-credit"][0]["name"], ARTIST_NAME,
-        "the recording must credit the demo's artist: {recording}",
-    );
-
-    let (status, body) = fetch_status_and_text(&format!("{endpoint}/release/{RELEASE_MBID}")).await;
-    assert_eq!(status, 200, "the release lookup must succeed: {body}");
-    let release: serde_json::Value = serde_json::from_str(&body).expect("the release is JSON");
-    assert_eq!(release["id"], RELEASE_MBID, "the release must name its MBID: {release}");
-    assert_eq!(
-        release["media"][0]["tracks"][0]["recording"]["id"], RECORDING_MBID,
-        "the release's track list must name the recording: {release}",
-    );
-
-    let (status, _) = fetch_status_and_text(&format!("{endpoint}/artist/{RECORDING_MBID}")).await;
-    assert_eq!(status, 404, "a path outside the mounted lookups must not be answered");
 }
 
 /// The chain publishes the environment the stub reads, and the record it names

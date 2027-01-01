@@ -13,12 +13,9 @@
 //! documentation for the dispatch and for the two environment variables that
 //! carry the manifest path and the invocation record.
 //!
-//! [`mount_managed_tool_upstreams`] answers the four provider seams with
-//! payloads whose host-OS executable is the same stub bytes, so a sync
-//! provisions these tools without a network. Every other OS slot keeps a text
-//! body: the provider downloads and packs each slot, but only the host's
-//! payload is ever materialized into a sandbox, so a stub in the other slots
-//! would only cost time.
+//! [`stub_payload_bytes_for`] builds deterministic stub payload bytes for a
+//! managed tool slot so tests can provision through the generic fallback chain
+//! without network downloads.
 //!
 //! # Known limitation
 //!

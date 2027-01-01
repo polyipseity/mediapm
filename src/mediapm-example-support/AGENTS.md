@@ -8,7 +8,6 @@
 - `Drop` removes only roots this struct created. `--keep` prints only created roots and leaves them.
 - `resolve_without_auth(...)` ignores auth inputs and sets `auth_file` to `<workspace_root>/.mediapm/auth.json`.
 - `auth::AuthArgs` parses `mediapm auth <action> <service>`; `into_parts()` yields `(offline, AuthCommand)`.
-- `ensure_self_binaries(root, opts)` sets `MEDIAPM_SELF_BINARY_DIR`; host is real `mediapm`, others `mediapm-shim v1` text files that refuse execution.
 
 ## Boundaries
 

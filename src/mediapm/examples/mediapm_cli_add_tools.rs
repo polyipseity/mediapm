@@ -40,9 +40,6 @@ struct AddToolsCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
-    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
-    #[arg(long)]
-    no_cross_build: bool,
 }
 
 /// Runtime storage for example runs, using the resolved user-level cache root.
@@ -340,11 +337,9 @@ mod tests {
             "/tmp/tools-cache",
             "--auth-file",
             "/tmp/tools-auth.json",
-            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
-        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/tools-workspace")));
         assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/tools-cache")));
         assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/tools-auth.json")));
