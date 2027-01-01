@@ -1729,6 +1729,10 @@ where
                         },
                     ],
                 ));
+                bar.begin_finalizing();
+            }
+            #[cfg(feature = "progress")]
+            {
                 debug_assert_eq!(
                     overall_to_retry, 0,
                     "workflow to_retry reaches zero at run end"
@@ -1738,7 +1742,6 @@ where
                     total_steps,
                     "workflow overall bucket invariant at run end"
                 );
-                bar.begin_finalizing();
             }
 
             // A run stopped only by its deadline reports that, not the step
