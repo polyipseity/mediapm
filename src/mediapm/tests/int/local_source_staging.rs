@@ -71,7 +71,7 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
     let document = read_doc(&service.paths().mediapm_ncl);
     let source = document.media_map().get(LOCAL_MEDIA_ID).expect("source is in the document");
     assert!(
-        source.identifiers.as_stated().is_none_or(|ids| ids.is_empty()),
+        source.identifiers.as_stated().is_none_or(mediapm::MediaIdentifiers::is_empty),
         "default local add has no identifiers"
     );
     for (idx, step) in source.steps_list().iter().enumerate() {

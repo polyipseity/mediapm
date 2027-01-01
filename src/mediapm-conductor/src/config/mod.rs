@@ -1033,6 +1033,7 @@ impl VerifyOnReadConfig {
 
     /// Marks every strategy as explicitly stated, preserving each value.
     #[doc(hidden)]
+    #[must_use]
     pub fn explicitized(self) -> Self {
         Self {
             always: mediapm_utils::Value::Resolved::Explicit(*self.always.value()),

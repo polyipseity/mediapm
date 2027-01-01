@@ -874,6 +874,10 @@ impl MediaSourceSpec {
         self.identifiers.as_stated().unwrap_or_else(|| EMPTY.get_or_init(MediaIdentifiers::default))
     }
     /// Mutable identifiers, creating an explicit empty object when omitted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the identifiers slot is still missing after being initialized.
     pub fn identifiers_mut(&mut self) -> &mut MediaIdentifiers {
         if self.identifiers.is_missing() {
             self.identifiers = mediapm_utils::Value::Raw::Stated(MediaIdentifiers::default());

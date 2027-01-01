@@ -8,23 +8,8 @@ use crate::{
     ToolRuntime, ToolSpec,
 };
 
-/// Builds the [`ToolSpec`] and [`ToolRuntime`] for `sd`.
-#[must_use]
-pub fn apply(
-    content_map: BTreeMap<String, String>,
-    os_exec_paths: &BTreeMap<String, String>,
-) -> (ToolSpec, ToolRuntime) {
-    let command_path = build_os_conditional_selector(os_exec_paths);
-    let command = vec![
-        command_path,
-        "${*inputs.leading_args}".to_string(),
-        "${*inputs.pattern}".to_string(),
-        "${*inputs.replacement}".to_string(),
-        "${inputs.content:file(inputs/input.ffmeta)}".to_string(),
-        "${*inputs.trailing_args}".to_string(),
-    ];
-
-    let inputs = BTreeMap::from([
+fn sd_inputs() -> BTreeMap<String, ToolInputSpec> {
+    BTreeMap::from([
         (
             "leading_args".into(),
             ToolInputSpec {
@@ -60,9 +45,11 @@ pub fn apply(
                 required: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
-    ]);
+    ])
+}
 
-    let outputs = BTreeMap::from([
+fn sd_outputs() -> BTreeMap<String, OutputCaptureSpec> {
+    BTreeMap::from([
         (
             "content".into(),
             OutputCaptureSpec {
@@ -101,7 +88,24 @@ pub fn apply(
                 allow_empty: mediapm_utils::Value::Resolved::Default(false),
             },
         ),
-    ]);
+    ])
+}
+
+/// Builds the [`ToolSpec`] and [`ToolRuntime`] for `sd`.
+#[must_use]
+pub fn apply(
+    content_map: BTreeMap<String, String>,
+    os_exec_paths: &BTreeMap<String, String>,
+) -> (ToolSpec, ToolRuntime) {
+    let command_path = build_os_conditional_selector(os_exec_paths);
+    let command = vec![
+        command_path,
+        "${*inputs.leading_args}".to_string(),
+        "${*inputs.pattern}".to_string(),
+        "${*inputs.replacement}".to_string(),
+        "${inputs.content:file(inputs/input.ffmeta)}".to_string(),
+        "${*inputs.trailing_args}".to_string(),
+    ];
 
     let default_inputs = BTreeMap::from([
         ("leading_args".into(), InputBinding::Vec(vec![])),
@@ -118,9 +122,9 @@ pub fn apply(
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        inputs: mediapm_utils::Value::Resolved::Explicit(inputs),
+        inputs: mediapm_utils::Value::Resolved::Explicit(sd_inputs()),
         default_inputs: mediapm_utils::Value::Resolved::Explicit(default_inputs),
-        outputs: mediapm_utils::Value::Resolved::Explicit(outputs),
+        outputs: mediapm_utils::Value::Resolved::Explicit(sd_outputs()),
         runtime: mediapm_utils::Value::Resolved::Explicit(ToolRuntime {
             pure: mediapm_utils::Value::Resolved::Explicit(Some(true)),
             content_map: mediapm_utils::Value::Resolved::Explicit(content_map.clone()),
