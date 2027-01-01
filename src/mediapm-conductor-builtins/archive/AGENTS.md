@@ -1,15 +1,7 @@
-# Archive Builtin Crate
+# Archive builtin
 
 Crate: `mediapm-conductor-builtin-archive`
 
-## Parameters
-
-- `action: String` (required): `pack`, `unpack`, `repack`, `transform`.
-- `path: String`: source/target path. `filter: String`: glob for transform entries. `mode: String`: `text` or `binary` transform.
-- `find_N`/`replace_N`: numbered key pairs for regex transform.
-
-## Contract
-
+- `action` (required): `pack`, `unpack`, `repack`, `transform`. `path`: source/target. `filter`: glob for transform entries. `mode`: `text` or `binary`. `find_N`/`replace_N`: numbered regex pairs.
 - Pure: deterministic output for same input. Streaming extraction (not fully buffered).
-- `max_decompressed_size` default 1 GB enforced (zip bomb protection).
-- Transform sequential in numbered key order, each on previous output.
+- `max_decompressed_size` default 1 GB enforced (zip-bomb protection). Transform applies sequentially in numbered key order.

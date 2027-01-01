@@ -2,7 +2,7 @@
 
 Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materialization.
 
-## Module architecture
+## Modules
 
 | Module | Role |
 | --- | --- |
@@ -14,56 +14,17 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `tools/` | Preset/provider dispatch, workflows |
 | `builtins/media_tagger/` | AcoustID, cover art, ffmetadata, MusicBrainz |
 | `materializer/` | CAS->filesystem, playlists, ZIP, progress |
-| `paths.rs`, `global.rs` | Paths, user cache/config dirs (`user_cache_dir`, `user_config_dir`) |
+| `paths.rs`, `global.rs` | Paths, user cache/config dirs |
 | `sync_report.rs`, `output/` | Reports, CLI formatting/progress |
 | `metadata_cache.rs`, `source_metadata.rs` | Metadata cache, ffprobe |
 | `error.rs` | `MediaPmError` taxonomy |
 
-## Key types
+## Invariants
 
-`MediaPmService<Cas>` (`service.rs`) sync/add-remove/tool lifecycle; `MediaPmPaths` (`paths.rs`); `SyncRequest`/`SyncReport` (`sync_report.rs`); `MaterializeReport` (`materializer/mod.rs`).
-
-## Config documents
-
-| Document | Owner | Purpose |
-| --- | --- | --- |
-| `mediapm.ncl` | User | Media/hierarchy/tools/runtime (mediapm-owned v21) |
-| `mediapm.conductor.ncl` | User | Intent; no reconcile save |
-| `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
-| `state.json` | Machine | Files/tool deployments |
-
-Top-level `version` on all; mediapm v21 via Nickel migrations. Document-config fields use `Value::Raw<T>` on the wire and `Value::Resolved<T>` after default resolution (`mediapm_utils::Value`); omission and explicit values stay distinct. Runtime splits `mediapm`/`cas`/`conductor`; no `runtime.tools`. Auth: `runtime.mediapm.auth` (`refresh_expired_login`, `cache_ttl_seconds`), file at `paths.mediapm_auth_file`. Paths `mediapm_*` + shared `conductor_cache_dir`; reject `conductor_dir`. `save` default `"auto"`.
-
-Only workspace-scope settings enter workspace documents. User-scope settings use `dirs::config_dir()/mediapm/config.json` (generated when missing, integer `version`), `MEDIAPM_USER_*`, or `--user-*`; names carry `user_`, precedence CLI > env > JSON (`config/user_config.rs`).
-
-## CLI overview
-
-`mediapm [global flags] <subcommand>`: `sync`, `tool`, `media`, `hierarchy`, `cas`, `conductor`, `global`, `auth`, `completions`. Flags: CLI arg > `MEDIAPM_*` env > config (`mediapm.ncl`, user `config.json`) > default; defs `mediapm-cli`, dispatch `main.rs`.
-
-## Conductor integration
-
-- Composes CAS+Conductor (root `AGENTS.md`); bridge owns generated doc/state writes under `<mediapm_dir>`; exports Nickel contracts and JSON schemas.
-- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (`<N.M>/<tool>/<sorted variants>/<description>` via `StepIdAllocator`), shared instances affect same-work media.
-
-## Output retention and rerun
-
-Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step identity; invalidate explicitly.
-
-## Managed tool provisioning
-
-- Tool set/identity: `tool-provisioning.instructions.md`. Conductor id, not tool id, keys the cache.
-- Companion deps carry OS: `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
-
-## Mediapm builtin: media-tagger
-
-`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and run as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Network/cache bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). Tagger resolves track/disc positions from release payload alone, never from file's existing tags; `media-tag-edit` canonicalizes tag names per container.
-
-## Cache, materialization, CAS integrity
-
-- Local caches: ffprobe `mediapm/metadata.json` (`mediapm_metadata_cache_ttl_seconds`, 1-day default), tagger `media-tagger/index.json`; `mediapm global tool-cache status|prune`.
-- User cache timings (`config/user_config.rs`): entry 604800 fallback for every domain, tool content 604800, tool metadata 86400, prune interval 86400 (background only); new cache type takes fallback unless dedicated field justified.
-- Materialization: CAS -> target directly, no staging; remove read-only targets first; skip by recorded bytes and `zip_member` hash/length; fallback order is a notice (`mediapm-architecture.instructions.md`). CAS verify triggers/corruption fallback: `mediapm-cas/AGENTS.md`; hash mismatch has no fallback.
-
-## Testing and validation
-
-Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual. Features `cli,media-tagger` default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
+- `mediapm.ncl` (user, v21), `mediapm.conductor.ncl` (user intent), `mediapm.conductor.generated.ncl` (machine), `state.json` (machine). Top-level `version` on all.
+- Document-config fields use `Value::Raw<T>`/`Value::Resolved<T>` (`mediapm_utils::Value`); omission and explicit values stay distinct. Runtime splits `mediapm`/`cas`/`conductor`; no `runtime.tools`. `save` default `"auto"`.
+- User-scope settings: user config dir (`config/user_config.rs`), `MEDIAPM_USER_*`, or `--user-*`; precedence CLI > env > JSON.
+- Bridge owns generated doc/state writes under `<mediapm_dir>`. Tool identity/provisioning: `.agents/skills/mediapm-tool-provisioning/SKILL.md`.
+- `media-tagger` and `media-tag-edit` are mediapm builtins (payload = mediapm self-binary), run as `mediapm tool ... --sandbox .`.
+- Materialization: CAS -> target directly, no staging; skip by recorded bytes and `zip_member` hash/length; fallback is a notice.
+- Tests: fast loop `cargo test-pkg mediapm`; full gates CI-owned. Demos: `mediapm_demo`/`mediapm_demo_online`.

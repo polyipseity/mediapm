@@ -6,13 +6,11 @@ applyTo: ".github/workflows/**/*.yml, .github/workflows/**/*.yaml, prek.toml, .c
 
 # Validation timing baselines
 
-Durable timing/CI evidence; history predates `91776606`. Keep the template and newest baselines; older records and local timings live in git history.
+Durable timing/CI evidence. Keep this template and the newest baselines; older records/local timings live in git history.
 
-## R1/R4 metadata template
+## Record fields
 
-Every field: `unknown`/`not captured` if missing, never guess; an absent field was not captured. Record ID/date, commit (full SHA, ref), exact commands and scope, environment (local/CI, runner, OS, arch, sandbox), toolchains (`rustc`/`cargo`, `cc`/`cxx`/`ar`/`ld`, SDK, target), `RUSTC_WRAPPER` (set/unset and value), target/cache state, disk headroom, timing (real/user/sys), exit and pass/fail/skip/slow counts, anomalies, and evidence (log path, run ID/URL, artifact).
-
-For first-sync/no-op speed evidence, record baseline and post-change on same command/machine/profile; use 3-run median when stable and keep raw values. Break timing into phase totals plus untimed remainder. Prove concurrency with barriers/channels (no sleeps). Report measured delta and gate-bound cause even when bounded.
+Every field is `unknown`/`not captured` if missing, never guessed. Record: ID/date, commit (full SHA, ref), exact commands/scope, environment, toolchains, `RUSTC_WRAPPER`, target/cache state, disk headroom, timing, exit/pass/fail/skip/slow counts, anomalies, evidence (log path, run ID/URL, artifact). For speed evidence: baseline+post-change on same machine/profile, 3-run median when stable, keep raw values, break into phase totals + untimed remainder.
 
 ## Newest CI baseline
 
