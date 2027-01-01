@@ -3,7 +3,7 @@ description: "Use when debugging progress bar state in mediapm by enabling JSONL
 name: "progress-bar-debug"
 ---
 
-# Progress bar debug with JSONL tick dumps
+# Progress bar debug (JSONL)
 
 Emit one JSONL line per drawn frame with the full state of every bar slot.
 
@@ -11,87 +11,30 @@ Emit one JSONL line per drawn frame with the full state of every bar slot.
 
 ```bash
 MEDIAPM_PROGRESS_DEBUG=auto cargo run ...
+tail -f progress-debug-*.jsonl | jq 'select(.bars[0].bound) | {tick, elapsed_secs, bar: .bars[0]}'
 ```
 
-Creates `progress-debug-<PID>.jsonl` in CWD. Monitor live:
+Creates `progress-debug-<PID>.jsonl` in CWD.
 
-```bash
-tail -f progress-debug-*.jsonl | jq .
-```
+## Env values
 
-## Env var values
+| Value | Behavior |
+| --- | --- |
+| `auto` or empty | Write to `progress-debug-<PID>.jsonl` in CWD |
+| `/path/to/file.jsonl` | Write to that path (create/append) |
+| unset | No debug output |
 
-| Value                 | Behavior                                       |
-| --------------------- | ---------------------------------------------- |
-| `auto` or empty       | Writes to `progress-debug-<PID>.jsonl` in CWD  |
-| `/path/to/file.jsonl` | Writes to the specified path (creates/appends) |
-| unset                 | No debug output (default)                      |
+## JSONL schema (compact)
 
-## JSONL schema
+Top-level: `type` (`"tick"`), `tick` (monotonic int), `elapsed_secs` (float), `bars` (array of all slots, including unbound).
 
-Each line is a JSON object with these fields:
-
-### Top-level
-
-| Field          | Type   | Description                              |
-| -------------- | ------ | ---------------------------------------- |
-| `type`         | string | `"tick"`                                 |
-| `tick`         | int    | Monotonic tick counter (starts at 0)     |
-| `elapsed_secs` | float  | Seconds since sink creation              |
-| `bars`         | array  | Per-slot bar states, including unbound slots |
-
-### Bar slot (`bars[]`)
-
-| Field                | Type          | Description                                       |
-| -------------------- | ------------- | ------------------------------------------------- |
-| `slot`               | int           | Slot index in renderer grid                       |
-| `bound`              | bool          | Whether a bar is attached to this slot            |
-| `label`              | string        | Bar label (always present)                        |
-| `prefix`             | string        | Bar prefix (always present)                       |
-| `position`           | int           | Work completed                                    |
-| `total`              | int           | Total work (0 = indeterminate)                    |
-| `status`             | string        | e.g. `"Active"`, `"Finished"`, `"Abandoned"`      |
-| `elapsed_secs`       | float         | Seconds since handle creation                     |
-| `rate_bytes_per_sec` | float         | EMA-smoothed rate (0.0 when inactive)             |
-| `eta_secs`           | float or null | Estimated seconds remaining (`null` when unknown) |
-| `suffix`             | string        | Rendered suffix (empty when none)                 |
-
-## Usage patterns
-
-**Filter by bar slot:**
-
-```bash
-tail -f debug.jsonl | jq 'select(.bars[0].bound) | .bars[0]'
-```
-
-**Watch position progression:**
-
-```bash
-tail -f debug.jsonl | jq -r '[.tick, .bars[] | select(.bound) | "\(.slot): \(.position)/\(.total)"] | @tsv'
-```
-
-**Detect stuck bars (position unchanged for N ticks):**
-
-```bash
-tail -f debug.jsonl | jq -r '[.tick, .bars[] | select(.bound) | .position] | @tsv'
-```
-
-**Filter by status:**
-
-```bash
-jq -c 'select(.bars[] | .status != "Active")' progress-debug-*.jsonl
-```
+Each `bars[]`: `slot`, `bound`, `label`, `prefix`, `position`, `total` (`0` = indeterminate), `status` (`Active`/`Finished`/`Abandoned`/...), `elapsed_secs`, `rate_bytes_per_sec`, `eta_secs` (`null` when unknown), `suffix`.
 
 ## Notes
 
-- Debug output goes to a **file**, not stderr — it never competes with terminal rendering.
-- The ticker thread races with manual `group.tick()` calls, so lines may arrive out of phase with wall-clock ticks.
-- Stderr output is intentionally unsupported to avoid interfering with the progress bar renderer.
+- Debug output goes to a file, never stderr (no terminal-render interference).
+- Ticker thread may race with manual `group.tick()` calls.
 
-## Stuck at hint denominator with `Finalizing`
+## Stuck at hint with `Finalizing`
 
-When a row shows `actual/hint` then `Finalizing` but the displayed total never drops to the measured total:
-
-- Inspect `bars[].position` and `bars[].total` snapshots and the final `Finalizing` status in the JSONL. The provider reports the measured total at completion; the relay/display decides what denominator to show.
-- Distinguish the opening hint (seed, not truth) from the provider-reported measured served/cache total.
-- A denominator that stays at the hint means the UI relay clamped upward (e.g. `max` with the hint). A denominator that drops before completion means the provider total changed mid-flight. Fix the provider/relay boundary that owns the wrong value; do not patch the symptom in the renderer.
+When a row shows `actual/hint` then `Finalizing` but displayed total never drops to measured total: inspect `bars[].position`/`total` and final status. The opening hint is a seed; provider reports measured total at completion. Denominator stuck at hint means the relay clamped upward (e.g. `max` with hint); dropping before completion means provider total changed mid-flight. Fix the provider/relay boundary, not the renderer.

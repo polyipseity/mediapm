@@ -12,9 +12,7 @@
 //! `support/mod.rs` compiles into all three example binaries, and each of those
 //! builds under `deny(warnings)`, which makes an item only one of them calls read
 //! as dead code in the other two. An example opts into the scenario axis by
-//! declaring this module, so a screen that has not moved yet keeps compiling
-//! against the width-only matcher in `support/mod.rs` and nothing sits there
-//! unused.
+//! declaring this module, so only screens that use it compile it.
 //!
 //! # Height
 //!
@@ -267,25 +265,18 @@ where
 ///
 /// The name is `<stem>-<scenario>-width-<N>.txt`, where `<scenario>` is one of
 /// [`ScenarioName::ALL`] and `N` is the `--width` the example was run at.
-///
-/// A name with no scenario segment, `<stem>-width-<N>.txt`, is the shape these
-/// files carried before the axis existed and reads as [`ScenarioName::Baseline`].
-/// That is not a fallback for a mistyped name: a segment that names no scenario
-/// is an error, because a typo there would quietly drop a whole scenario's
-/// coverage without anything going red for the right reason.
-///
-/// Anything else is an error naming the file, so a stray `README.txt` or a `.bak`
-/// left in the directory fails the test instead of sitting there unread. A width
-/// above [`u16::MAX`] is the same kind of error: the harness takes a `u16` and
-/// the number in the name has to be one it could have been run at.
+/// Anything else is an error naming the file, so a stray `README.txt` or a
+/// `.bak` left in the directory fails the test instead of sitting there unread.
+/// A width above [`u16::MAX`] is the same kind of error: the harness takes a
+/// `u16` and the number in the name has to be one it could have been run at.
 #[cfg(test)]
 fn fixture_transcript(path: &Path, stem: &str) -> (ScenarioName, u16) {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let parse_failure = || -> ! {
         panic!(
             "{name} is not a transcript filename: expected \
-             {stem}-<scenario>-width-<N>.txt or {stem}-width-<N>.txt, where <scenario> is one \
-             of {} and N is a terminal width the example accepts",
+             {stem}-<scenario>-width-<N>.txt, where <scenario> is one of {} and N is a \
+             terminal width the example accepts",
             scenario_list()
         )
     };
@@ -293,33 +284,12 @@ fn fixture_transcript(path: &Path, stem: &str) -> (ScenarioName, u16) {
         .strip_prefix(&format!("{stem}-"))
         .and_then(|rest| rest.strip_suffix(".txt"))
         .unwrap_or_else(|| parse_failure());
-    let (scenario_name, digits) = match rest.split_once("-width-") {
-        Some((scenario, digits)) => (scenario, digits),
-        None => (
-            ScenarioName::Baseline.as_str(),
-            rest.strip_prefix("width-").unwrap_or_else(|| parse_failure()),
-        ),
-    };
+    let (scenario_name, digits) = rest.split_once("-width-").unwrap_or_else(|| parse_failure());
     let scenario = ScenarioName::parse(scenario_name).unwrap_or_else(|| {
         panic!("{name} names scenario {scenario_name:?}, which is not one of {}", scenario_list())
     });
     let width = digits.parse::<u16>().unwrap_or_else(|_| parse_failure());
     (scenario, width)
-}
-
-/// Whether a transcript filename names a scenario.
-///
-/// `<stem>-<scenario>-width-<N>.txt` is the axis's shape and `<stem>-width-<N>.txt`
-/// is the width-only matcher's in `support/mod.rs`. A directory holds both once a
-/// screen has adopted the axis and its baseline transcripts keep the names they
-/// were captured with, so each matcher claims the names it can read and steps over
-/// the ones it cannot.
-#[cfg(test)]
-fn names_the_scenario_shape(path: &Path, stem: &str) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    name.starts_with(&format!("{stem}-"))
-        && name.contains("-width-")
-        && !name.starts_with(&format!("{stem}-width-"))
 }
 
 /// Compare one rendered grid against one committed transcript.
@@ -355,10 +325,9 @@ fn assert_transcript_matches(path: &Path, grid: &str, drawn_at: &str) {
 /// Render every scenario and width a screen's transcripts name and compare.
 ///
 /// The directory listing decides which transcripts are checked, so a new one is
-/// covered the moment it lands and no source file has to learn about it. Names
-/// that carry no scenario segment belong to the width-only matcher in
-/// `support/mod.rs` and are stepped over here; a name that fits neither shape
-/// fails in both, so nothing in the directory can go unread.
+/// covered the moment it lands and no source file has to learn about it. Every
+/// `.txt` file in the directory must be a transcript named
+/// `<stem>-<scenario>-width-<N>.txt`.
 #[cfg(test)]
 pub fn assert_every_scenario_transcript_matches(
     example: &str,
@@ -368,12 +337,11 @@ pub fn assert_every_scenario_transcript_matches(
     let directory = crate::support::fixture_directory(example);
     let transcripts: Vec<PathBuf> = crate::support::read_dir_sorted(&directory)
         .into_iter()
-        .filter(|path| names_the_scenario_shape(path, stem))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
         .collect();
     assert!(
         !transcripts.is_empty(),
-        "{} holds no transcripts naming a scenario, so {example} would be covered at no \
-         scenario and no width at all",
+        "{} holds no transcripts, so {example} would be covered at no scenario and no width at all",
         directory.display()
     );
     for path in transcripts {
@@ -390,17 +358,13 @@ pub fn assert_every_scenario_transcript_matches(
 #[cfg(test)]
 mod tests {
     use super::{
-        Scenario, ScenarioError, ScenarioName, fixture_transcript, names_the_scenario_shape,
-        scenario_list, split_scenario_flag,
+        Scenario, ScenarioError, ScenarioName, fixture_transcript, scenario_list,
+        split_scenario_flag,
     };
     use crate::support::{ScreenConfig, parse_screen_config};
     use std::path::Path;
 
     /// A scenario name round-trips through the text a filename carries.
-    ///
-    /// The transcript test cannot work if a name `--scenario` accepts is a name
-    /// the filename parser rejects, so the two are checked against each other
-    /// rather than each against its own table.
     #[test]
     fn scenario_names_round_trip_through_their_text() {
         for scenario in ScenarioName::ALL {
@@ -416,33 +380,6 @@ mod tests {
             fixture_transcript(Path::new("tool-sync-dense-width-72.txt"), "tool-sync"),
             (ScenarioName::Dense, 72)
         );
-    }
-
-    /// A name with no scenario segment is the shape that predates the axis, so it
-    /// reads as the baseline rather than going unread.
-    ///
-    /// A missing segment is the baseline; a segment that names something else is
-    /// an error, because a typo there would quietly drop a whole scenario's
-    /// coverage.
-    #[test]
-    fn a_transcript_name_without_a_scenario_reads_as_the_baseline() {
-        assert_eq!(
-            fixture_transcript(Path::new("tool-sync-width-40.txt"), "tool-sync"),
-            (ScenarioName::Baseline, 40)
-        );
-    }
-
-    /// The two matchers between them claim every name in a directory.
-    ///
-    /// Each steps over the shape the other reads, so a file both of them step
-    /// over is a file neither checked. This pins that the two shapes partition
-    /// the names rather than overlap.
-    #[test]
-    fn each_matcher_claims_exactly_one_name_shape() {
-        let named = Path::new("tool-sync-dense-width-20.txt");
-        let width_only = Path::new("tool-sync-width-20.txt");
-        assert!(names_the_scenario_shape(named, "tool-sync"));
-        assert!(!names_the_scenario_shape(width_only, "tool-sync"));
     }
 
     /// Splitting the scenario off leaves the size flags for the size parser.
@@ -478,73 +415,33 @@ mod tests {
         assert_eq!(reject(&["--scenario"]), "--scenario needs a value");
     }
 
-    /// A scenario's height follows from the bars it draws, not from a number
-    /// written beside it.
-    ///
-    /// The row the commit advances past is the whole of the `+1`, so a seven-bar
-    /// scenario needs eight rows.
-    #[test]
-    fn a_scenario_draws_one_row_more_than_its_bar_count() {
-        let scenario = Scenario::new(ScenarioName::Baseline, 7, |_| String::new());
-        assert_eq!(scenario.bars(), 7);
-        assert_eq!(scenario.height(), 8);
-    }
-
     /// A renderer whose frame carries the terminal height into its text.
-    ///
-    /// Two rows either way, so the bar-count check passes and the height
-    /// comparison is the one left to catch it.
     fn height_dependent_render(config: ScreenConfig) -> String {
         format!("row one at {}\nrow two at {}", config.height, config.height)
     }
 
-    /// `render_at` refuses a frame that moves with the terminal height.
-    ///
-    /// Nothing else in the suite draws a scenario at two heights, so a renderer
-    /// that grew a height-dependent row would pass every transcript and fail
-    /// only on the terminal somebody happened to run it on. The check is the
-    /// second draw, and this is what says so: drop it and the panic goes with
-    /// it, which is the point of pinning it here.
+    /// `render_at` hands back a frame that holds still across heights, and
+    /// refuses one whose row count or height-dependence disagrees with the
+    /// declared bars.
     #[test]
-    fn render_at_refuses_a_frame_that_moves_with_the_terminal_height() {
-        let scenario = Scenario::new(ScenarioName::Baseline, 2, height_dependent_render);
-        let refusal = panic_message(|| {
-            scenario.render_at(72);
-        });
-        assert!(
-            refusal.contains("draws a different frame at 3 rows than it does at 6"),
-            "{refusal}"
-        );
-    }
+    fn render_at_checks_the_frame_against_the_declared_bar_count() {
+        let stable = Scenario::new(ScenarioName::Baseline, 2, |_| "one\ntwo".to_string());
+        assert_eq!(stable.render_at(72), "one\ntwo");
 
-    /// `render_at` refuses a frame with fewer rows than the scenario declares.
-    ///
-    /// The other direction of the same bar count, and the one that reads as a
-    /// missing row rather than as an extra one.
-    #[test]
-    fn render_at_refuses_a_frame_shorter_than_its_declared_bars() {
-        let scenario = Scenario::new(ScenarioName::Baseline, 3, height_dependent_render);
-        let refusal = panic_message(|| {
-            scenario.render_at(72);
+        let moving = Scenario::new(ScenarioName::Baseline, 2, height_dependent_render);
+        let moved = panic_message(|| {
+            moving.render_at(72);
         });
-        assert!(refusal.contains("declares 3 bars and draws 2 lines at 4 rows"), "{refusal}");
-    }
+        assert!(moved.contains("draws a different frame at 3 rows than it does at 6"), "{moved}");
 
-    /// A frame that holds still across heights is handed back as it was drawn.
-    ///
-    /// The counterpart to the two refusals, so the checks cannot pass by
-    /// refusing everything.
-    #[test]
-    fn render_at_hands_back_a_frame_that_does_not_move_with_the_height() {
-        let scenario = Scenario::new(ScenarioName::Baseline, 2, |_| "one\ntwo".to_string());
-        assert_eq!(scenario.render_at(72), "one\ntwo");
+        let short = Scenario::new(ScenarioName::Baseline, 3, height_dependent_render);
+        let too_short = panic_message(|| {
+            short.render_at(72);
+        });
+        assert!(too_short.contains("declares 3 bars and draws 2 lines at 4 rows"), "{too_short}");
     }
 
     /// The message a refusal carries, so a test can read what it was told.
-    ///
-    /// The comparison fails by panicking, which is what a caller sees. Reading
-    /// the panic back rather than marking each test `#[should_panic]` lets a
-    /// test check that the right check fired rather than any check at all.
     fn panic_message(body: impl FnOnce()) -> String {
         let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
             .err()

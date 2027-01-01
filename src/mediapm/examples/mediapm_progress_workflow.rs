@@ -116,9 +116,8 @@ mod tests {
     use super::scenarios::split_scenario_flag;
     use super::support::ScreenConfig;
     use super::support::{
-        DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
-        assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
-        assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
+        DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_WIDTH, assert_one_space_around_every_bar,
+        parse_screen_config, says_anything,
     };
     use super::workflow::{SCENARIOS, render_states_formatted, scenario};
 
@@ -142,28 +141,6 @@ mod tests {
             "mediapm_progress_workflow",
             "workflow",
             |name, width| scenario(name).render_at(width),
-        );
-    }
-
-    /// The baseline transcripts keep the names they were captured with.
-    ///
-    /// They were written before the axis existed, and the width-only matcher reads
-    /// a name with no scenario segment as the baseline, so they stay where they
-    /// are. Between the two matchers every file in the directory is claimed once:
-    /// this one takes the names without a scenario segment, and the one above
-    /// takes the rest.
-    ///
-    /// Every column is compared exactly except the spinner column, which is compared
-    /// against the set of configured glyphs: which glyph a row shows at the end of a run
-    /// follows the wall-clock spacing between its draws, so pinning it would record the
-    /// machine that captured the transcript rather than the layout it shows.
-    #[test]
-    fn the_baseline_transcripts_still_match_the_width_only_matcher() {
-        assert_every_transcript_matches(
-            "mediapm_progress_workflow",
-            "workflow",
-            scenario(ScenarioName::Baseline).height(),
-            |config| scenario(ScenarioName::Baseline).render(config),
         );
     }
 
@@ -195,47 +172,47 @@ mod tests {
         }
     }
 
-    /// No width wraps a row, in any of the three scenarios.
+    /// No width wraps a row and every row keeps its content, in any scenario.
     ///
     /// The prefix is what gives way first: workflow and step names are cut from
     /// opposite ends, the workflow keeping its tail and the step its head, and
     /// a step row's version keeps its head too. The tool in the suffix yields
-    /// next, before the status text. The `states`
-    /// scenario is where that has the most work, because its names and versions
-    /// are wider than any committed transcript.
+    /// next, before the status text. The `states` scenario is where that has the
+    /// most work, because its names and versions are wider than any committed
+    /// transcript.
     ///
-    /// It asserts nothing about the bar: every live row keeps one cell, so a bar
-    /// cell is the invariant rather than an answer. The sweep below asks a
-    /// different question: whether a row still carries a label or a count.
+    /// Once a width is readable, every wider width stays readable too: a row
+    /// going empty again after a readable width would be losing information it
+    /// had.
     #[test]
-    fn workflow_screen_never_wraps_a_row() {
+    fn workflow_screen_stays_readable_across_widths() {
         for scenario in SCENARIOS {
             let height = scenario.height();
             let name = format!("workflow {}", scenario.name());
-            let render = |config: ScreenConfig| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            };
-            assert_no_row_wraps_over_sweep_widths(&name, &render);
-            assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
-        }
-    }
-
-    /// Once a width is readable on a scenario, every wider width is too.
-    ///
-    /// The sweep beside this one only asks that a row fits. This asks that it has
-    /// something on it, which is the property a fit can be satisfied by breaking.
-    /// The bar keeps its one-cell minimum, so the row is carried by its label
-    /// and its tally, and by its timing when it has neither;
-    /// a scenario whose rows go empty again after a readable width is losing
-    /// information it had.
-    #[test]
-    fn workflow_screen_rows_never_go_empty() {
-        for scenario in SCENARIOS {
-            let height = scenario.height();
-            let name = format!("workflow {}", scenario.name());
-            assert_narrow_rows_carry_a_label_or_a_count(&name, |config| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            });
+            let mut seen_readable_width = false;
+            for width in MIN_WIDTH..=120 {
+                let grid = strip_ansi(&scenario.render(ScreenConfig { width, height }));
+                for row in grid.lines() {
+                    assert!(
+                        row.chars().count() <= usize::from(width),
+                        "{name} at width {width} draws a row of {} columns, which wraps: {row:?}",
+                        row.chars().count()
+                    );
+                }
+                for row in grid.lines() {
+                    assert_one_space_around_every_bar(row, &format!("{name} at width {width}"));
+                }
+                let empty: Vec<&str> = grid.lines().filter(|row| !says_anything(row)).collect();
+                if empty.is_empty() {
+                    seen_readable_width = true;
+                } else {
+                    assert!(
+                        !seen_readable_width,
+                        "{name} at width {width} draws {empty:?}, but every row of this screen \
+                         already read at a narrower width"
+                    );
+                }
+            }
         }
     }
 

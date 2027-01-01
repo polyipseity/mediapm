@@ -4,72 +4,54 @@ description: Produce a commit message for the currently staged changes and commi
 argument-hint: Optional extras (e.g., ticket=ABC-123). To skip committing, pass `commitNow=no`.
 ---
 
-# Commit Staged Change
+# Commit staged change
 
-**Never ask for confirmation or clarification. Always proceed automatically using best-effort defaults and available context.**
+**Never ask for confirmation or clarification. Always proceed automatically using best-effort defaults.**
 
 ## Workflow
 
-1. **Read staged changes**
-   - Run a single compound command to print the staged file list and full staged patch:
+1. **Read staged changes** (single compound command):
 
-     ```shell
-     git diff --cached --name-status --no-color && git --no-pager diff --cached --staged --patch --no-color
-     ```
+   ```shell
+   git diff --cached --name-status --no-color && git --no-pager diff --cached --staged --patch --no-color
+   ```
 
-   - Present the exact command to be run. If not executed, produce a best-effort commit message from available context and stop.
+   If not executed, produce a best-effort commit message from available context and stop.
 
 2. **Compose commit message**
-   - Inspect Command 1 output and repository conventions (CONTRIBUTING.md, `.agents/`, commitlint, `.husky`, `CHANGELOG.md`, etc.).
-   - Enforce repository commit policy:
-     - header must be `type(scope): subject` (scope is required),
-     - never use crate/tool-prefixed headers like `mediapm: ...`, `conductor: ...`, `cas: ...`, or similar `<name>:` forms.
-   - Produce a commit message with:
-     - Short subject (~50 chars)
-     - Optional body (each line **must be wrapped to 72 characters or fewer**; bullets allowed)
-     - Footer (BREAKING CHANGE / Refs / Ticket), including `${input:extra}` if provided
-   - **If the commit is rejected by commitlint due to line length or other formatting, rewrap and retry until the commit passes.**
-   - Prefer tooling-enforced rules. If unsure, default to Conventional Commits. **Strictly enforce commit header and body line length (72 chars max) as required by commitlint.**
+   - Inspect output and repository conventions (`.commitlintrc.mjs`, `.agents/`, changelog).
+   - Header must be `type(scope): subject` (scope required); never use crate/tool-prefixed headers like `mediapm: ...`, `conductor: ...`, `cas: ...`.
+   - Subject ~50 chars. Optional body (each line <= 72 chars). Footer (BREAKING CHANGE / Refs / Ticket) including `${input:extra}` if provided.
+   - If commitlint rejects formatting/length, rewrap and retry until it passes.
 
-3. **Create the commit**
-   - If `${input:commitNow}` is `no`, skip this step and only present the message.
-   - Otherwise, present the exact command to create the commit from stdin and print the new SHA. **Both commands must be run in the same shell command block to ensure correct context.** Use the correct heredoc/here-string syntax for the detected shell:
-   - **PowerShell (Windows):**
+3. **Create the commit** (skip if `${input:commitNow}` is `no`; run in one shell block)
 
-     ```powershell
-     (@'
-     <full commit message>
-     '@ | git commit --file=-) ; git rev-parse HEAD
-     ```
+   **PowerShell:**
 
-   **Note on special characters and quoting:** Prefer PowerShell single-quoted here-strings (`@'...'@`) to prevent variable expansion and avoid backtick (\`) escaping. If a double-quoted here-string (`@"..."@`) is used, be careful to escape backticks and `$` or switch to the single-quoted form.
-   - **Bash/zsh (Linux/macOS):**
+   ```powershell
+   (@'
+   <full commit message>
+   '@ | git commit --file=-) ; git rev-parse HEAD
+   ```
 
-     ```bash
-     (git commit --file - <<'MSG'
-     <full commit message>
-     MSG
-     ) && git rev-parse HEAD
-     ```
+   **Bash/zsh:**
 
-   **Note on special characters and quoting:** Use a single-quoted heredoc delimiter (`<<'MSG'`) to prevent shell expansion (backticks and `$` are preserved). If the delimiter (e.g., `MSG`) appears verbatim in the message, choose a different delimiter to avoid conflicts.
+   ```bash
+   (git commit --file - <<'MSG'
+   <full commit message>
+   MSG
+   ) && git rev-parse HEAD
+   ```
 
-- If Command 2 fails due to quoting/heredoc syntax, retry up to 3 corrected forms. For other failures, report the error and do not modify the index.
+   If quoting/heredoc syntax fails, retry up to 3 corrected forms. For other failures, report error and do not touch the index.
 
-4. **Output**
-   - 1–2 line summary: staged files and detected convention
-   - Commit message block labelled `Commit message` (header/body/footer)
-   - If Command 2 ran: `Commit result` with exit status and new commit SHA
-   - 1–3 line justification why this message fits the change
+4. **Output**: 1-2 line summary, `Commit message` block, `Commit result` (exit status + SHA) if run, and 1-3 line justification.
 
 ## Rules
 
-- Only run the two approved shell commands. Do not run `git add`, `git reset`, or otherwise change the index.
-- If Command 1 is denied, still propose a best-effort commit message using available context.
+- Only run the two approved shell commands. Never run `git add`, `git reset`, or change the index.
 
 ## Inputs
 
-- `${input:extra}` — optional extra text for footer
+- `${input:extra}` — optional footer text
 - `${input:commitNow}` — `no` to skip committing; default is to commit
-
-End of prompt.

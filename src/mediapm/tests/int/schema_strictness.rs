@@ -526,54 +526,6 @@ fn strict_v2_rejects_unknown_top_level_field() {
 // V3: payload staging surface
 // ---------------------------------------------------------------------------
 
-/// The v3 module exports the version-locked validator and envelope contract,
-/// plus the edge INTO v3.
-#[test]
-fn parity_v3_ncl_exports_validator_and_envelope() {
-    let schema = ncl(include_str!("../../src/config/versions/v3.ncl"));
-    assert!(
-        schema.contains("validate_document_v3 = fun document => document | _media_pm_document_v3"),
-        "v3.ncl must export validate_document_v3"
-    );
-    assert!(
-        schema.contains("envelope_contract_v3 = _media_pm_document_v3"),
-        "v3.ncl must export envelope_contract_v3"
-    );
-    assert!(
-        schema.contains("migrate_v2_to_v3 = migrate_v2_to_v3_fn"),
-        "v3.ncl must export the migration INTO v3 from v2"
-    );
-    assert!(
-        schema.contains("migrate_v4_to_v3 = migrate_v4_to_v3_fn"),
-        "v3.ncl must export the migration INTO v3 from v4"
-    );
-}
-
-/// STRICT VERSION SEPARATION: the v3 module defines no `*V1`/`*V2` contract
-/// name, and a contract that only the older modules export does not resolve
-/// through the v3 module.
-#[test]
-fn strict_v3_no_v1_or_v2_names() {
-    let schema = ncl(include_str!("../../src/config/versions/v3.ncl"));
-    for older_name in [
-        "MediaPmDocumentV1",
-        "MediaRuntimeStorageV1",
-        "ToolRequirementV1",
-        "MediaPmDocumentV2",
-        "MediaRuntimeStorageV2",
-        "RuntimeMaterializationConfigV2",
-        "MediaPmDocumentV4",
-        "MediaRuntimeStorageV4",
-        "ToolRequirementV4",
-    ] {
-        assert!(
-            !schema.contains(older_name),
-            "v3.ncl must not define or reference {older_name} (strict version separation)"
-        );
-    }
-    expect_rejected_v3("MediaRuntimeStorageV2", r"{ instance_ttl_seconds = 3600 }");
-}
-
 /// The library-wide default must be one of the three concrete strategies:
 /// `"inherit"` names "whatever the library chose", so it has nothing to
 /// resolve to when the library itself is choosing.
@@ -1673,23 +1625,36 @@ fn strict_output_save_accepts_auto_and_rejects_anything_else() {
 // V4: active document version and media-tagger option key migration
 // ---------------------------------------------------------------------------
 
-/// The v4 module exports the version-locked validator, envelope contract, and
-/// the edge INTO v4.
+/// The v3/v4 modules export version-locked validator/envelope contracts and migration edges.
 #[test]
-fn parity_v4_ncl_exports_validator_and_envelope() {
-    let schema = ncl(include_str!("../../src/config/versions/v4.ncl"));
-    assert!(
-        schema.contains("validate_document_v4 = fun document => document | _media_pm_document_v4"),
-        "v4.ncl must export validate_document_v4"
-    );
-    assert!(
-        schema.contains("envelope_contract_v4 = _media_pm_document_v4"),
-        "v4.ncl must export envelope_contract_v4"
-    );
-    assert!(
-        schema.contains("migrate_v3_to_v4 = migrate_v3_to_v4_fn"),
-        "v4.ncl must export the migration INTO v4"
-    );
+fn parity_v3_v4_ncl_exports_validator_and_envelope() {
+    for (version, schema, extra) in [
+        (
+            3u32,
+            include_str!("../../src/config/versions/v3.ncl"),
+            &["migrate_v2_to_v3 = migrate_v2_to_v3_fn", "migrate_v4_to_v3 = migrate_v4_to_v3_fn"][..],
+        ),
+        (
+            4,
+            include_str!("../../src/config/versions/v4.ncl"),
+            &["migrate_v3_to_v4 = migrate_v3_to_v4_fn"][..],
+        ),
+    ] {
+        assert!(
+            schema.contains(&format!(
+                "validate_document_v{version} = fun document => document | _media_pm_document_v{version}"
+            )),
+            "v{version}.ncl must export validate_document_v{version}"
+        );
+        assert!(
+            schema
+                .contains(&format!("envelope_contract_v{version} = _media_pm_document_v{version}")),
+            "v{version}.ncl must export envelope_contract_v{version}"
+        );
+        for needle in extra {
+            assert!(schema.contains(needle), "v{version}.ncl must export {needle}");
+        }
+    }
 }
 
 /// The v6 module exports the version-locked validator, envelope contract,
@@ -1748,27 +1713,49 @@ fn strict_v6_no_older_contract_names() {
     }
 }
 
-/// STRICT VERSION SEPARATION: the v4 module defines no `*V1`/`*V2`/`*V3`
-/// contract names.
+/// STRICT VERSION SEPARATION: v3/v4 modules define no older-version contract names.
 #[test]
-fn strict_v4_no_v1_v2_or_v3_names() {
-    let schema = ncl(include_str!("../../src/config/versions/v4.ncl"));
-    for older_name in [
-        "MediaPmDocumentV1",
-        "MediaRuntimeStorageV1",
-        "ToolRequirementV1",
-        "MediaPmDocumentV2",
-        "MediaRuntimeStorageV2",
-        "RuntimeMaterializationConfigV2",
-        "MediaPmDocumentV3",
-        "MediaRuntimeStorageV3",
-        "ToolRequirementV3",
-    ] {
-        assert!(
-            !schema.contains(older_name),
-            "v4.ncl must not define or reference {older_name} (strict version separation)"
-        );
+fn strict_v3_v4_no_older_contract_names() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            include_str!("../../src/config/versions/v3.ncl"),
+            &[
+                "MediaPmDocumentV1",
+                "MediaRuntimeStorageV1",
+                "ToolRequirementV1",
+                "MediaPmDocumentV2",
+                "MediaRuntimeStorageV2",
+                "RuntimeMaterializationConfigV2",
+                "MediaPmDocumentV4",
+                "MediaRuntimeStorageV4",
+                "ToolRequirementV4",
+            ],
+        ),
+        (
+            include_str!("../../src/config/versions/v4.ncl"),
+            &[
+                "MediaPmDocumentV1",
+                "MediaRuntimeStorageV1",
+                "ToolRequirementV1",
+                "MediaPmDocumentV2",
+                "MediaRuntimeStorageV2",
+                "RuntimeMaterializationConfigV2",
+                "MediaPmDocumentV3",
+                "MediaRuntimeStorageV3",
+                "ToolRequirementV3",
+            ],
+        ),
+    ];
+    for (schema, older_names) in cases {
+        for older_name in *older_names {
+            assert!(
+                !schema.contains(older_name),
+                "schema must not define or reference {older_name} (strict version separation)"
+            );
+        }
     }
+    // A contract name that only exists in v2 must not resolve in the v3 module.
+    expect_rejected_v3("MediaRuntimeStorageV2", r"{ instance_ttl_seconds = 3600 }");
 }
 
 /// The closed v4 envelope rejects unknown top-level fields.
@@ -2144,82 +2131,49 @@ fn strict_playlist_path_mode_rejects_unknown_words() {
 // V17 sanitize ownership (E7 / R1-R6)
 // ---------------------------------------------------------------------------
 
-/// R1: v17 rejects a global `sanitize_paths = true` (legacy bool).
+/// R1: v17 rejects legacy/bad sanitize values for both global and per-node fields.
 #[test]
-fn strict_v17_sanitize_paths_rejects_true() {
-    let err = decode_error_bounded(
-        r"{ version = 17, runtime = { materialization = { sanitize_paths = true } } }",
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_paths")
-            || err.to_ascii_lowercase().contains("default"),
-        "v17 must reject sanitize_paths = true: {err}"
-    );
-}
-
-/// R1: v17 rejects a global `sanitize_paths = null`.
-#[test]
-fn strict_v17_sanitize_paths_rejects_null() {
-    let err = decode_error_bounded(
-        r"{ version = 17, runtime = { materialization = { sanitize_paths = null } } }",
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_paths")
-            || err.to_ascii_lowercase().contains("default"),
-        "v17 must reject sanitize_paths = null: {err}"
-    );
-}
-
-/// R1: v17 rejects an unknown string for global `sanitize_paths`.
-#[test]
-fn strict_v17_sanitize_paths_rejects_bad_string() {
-    let err = decode_error_bounded(
-        r#"{ version = 17, runtime = { materialization = { sanitize_paths = "inherit" } } }"#,
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_paths")
-            || err.to_ascii_lowercase().contains("inherit"),
-        "v17 must reject sanitize_paths = \"inherit\": {err}"
-    );
-}
-
-/// R1: v17 rejects a per-node `sanitize_names = true`.
-#[test]
-fn strict_v17_sanitize_names_rejects_true() {
-    let err = decode_error_bounded(
-        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = true }] }"#,
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_names")
-            || err.to_ascii_lowercase().contains("inherit"),
-        "v17 must reject sanitize_names = true: {err}"
-    );
-}
-
-/// R1: v17 rejects a per-node `sanitize_names = null`.
-#[test]
-fn strict_v17_sanitize_names_rejects_null() {
-    let err = decode_error_bounded(
-        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = null }] }"#,
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_names")
-            || err.to_ascii_lowercase().contains("inherit"),
-        "v17 must reject sanitize_names = null: {err}"
-    );
-}
-
-/// R1: v17 rejects an unknown string for per-node `sanitize_names`.
-#[test]
-fn strict_v17_sanitize_names_rejects_bad_string() {
-    let err = decode_error_bounded(
-        r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = "bogus" }] }"#,
-    );
-    assert!(
-        err.to_ascii_lowercase().contains("sanitize_names")
-            || err.to_ascii_lowercase().contains("bogus"),
-        "v17 must reject sanitize_names = \"bogus\": {err}"
-    );
+fn strict_v17_sanitize_rejects_legacy_and_bad_values() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "global true",
+            r"{ version = 17, runtime = { materialization = { sanitize_paths = true } } }",
+            &["sanitize_paths", "default"],
+        ),
+        (
+            "global null",
+            r"{ version = 17, runtime = { materialization = { sanitize_paths = null } } }",
+            &["sanitize_paths", "default"],
+        ),
+        (
+            "global bad string",
+            r#"{ version = 17, runtime = { materialization = { sanitize_paths = "inherit" } } }"#,
+            &["sanitize_paths", "inherit"],
+        ),
+        (
+            "node true",
+            r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = true }] }"#,
+            &["sanitize_names", "inherit"],
+        ),
+        (
+            "node null",
+            r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = null }] }"#,
+            &["sanitize_names", "inherit"],
+        ),
+        (
+            "node bad string",
+            r#"{ version = 17, hierarchy = [{ kind = "folder", path = "A", sanitize_names = "bogus" }] }"#,
+            &["sanitize_names", "bogus"],
+        ),
+    ];
+    for (label, source, expected_tokens) in cases {
+        let err = decode_error_bounded(source);
+        let lower = err.to_ascii_lowercase();
+        assert!(
+            expected_tokens.iter().any(|token| lower.contains(token)),
+            "v17 must reject {label}: {err}"
+        );
+    }
 }
 
 /// R1: v17 rejects a fractional version marker.

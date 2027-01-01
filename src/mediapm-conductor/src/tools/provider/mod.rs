@@ -9314,67 +9314,45 @@ mod tests {
     // ── estimate_uncompressed_size ─────────────────────────────────
 
     #[test]
-    fn estimate_uncompressed_size_zip_sums_decompressed_sizes() {
-        let entries: [(&str, &[u8]); 3] =
-            [("a.bin", &[0u8; 100]), ("b.bin", &[1u8; 200]), ("c.bin", &[2u8; 300])];
-        let zip = synthetic_zip(&entries);
-        // Total uncompressed: 100 + 200 + 300 = 600
-        let estimate = estimate_uncompressed_size(&zip, Some("zip"));
-        assert_eq!(estimate, 600, "ZIP estimate should sum uncompressed sizes");
-    }
-
-    #[test]
-    fn estimate_uncompressed_size_tar_gz_uses_isize() {
-        let entries: [(&str, &[u8]); 1] = [("x.bin", &[0u8; 1000])];
-        let tgz = synthetic_tar_gz(&entries);
-        let estimate = estimate_uncompressed_size(&tgz, Some("tar.gz"));
-        // ISIZE = total tar stream size (header + padded data + end-of-archive)
-        let expected_uncompressed: u64 =
-            entries.iter().map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512).sum::<u64>()
-                + 1024; // end-of-archive markers
-        assert!(
-            estimate > tgz.len() as u64,
-            "ISIZE estimate ({estimate}) should exceed compressed size ({})",
-            tgz.len()
-        );
+    fn estimate_uncompressed_size_reports_expected_bytes() {
+        let zip = synthetic_zip(&[
+            ("a.bin", &[0u8; 100]),
+            ("b.bin", &[1u8; 200]),
+            ("c.bin", &[2u8; 300]),
+        ]);
         assert_eq!(
-            estimate, expected_uncompressed,
-            "ISIZE should match expected tar stream size ({expected_uncompressed})"
+            estimate_uncompressed_size(&zip, Some("zip")),
+            600,
+            "ZIP sums uncompressed sizes"
         );
-    }
 
-    #[test]
-    fn estimate_uncompressed_size_tar_xz_uses_index() {
-        let entries: [(&str, &[u8]); 1] = [("y.bin", &[0u8; 500])];
-        let txz = synthetic_tar_xz(&entries);
-        let estimate = estimate_uncompressed_size(&txz, Some("tar.xz"));
-        // XZ Index should contain the total uncompressed tar stream size
-        let expected_uncompressed: u64 =
-            entries.iter().map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512).sum::<u64>()
-                + 1024; // end-of-archive markers
-        assert!(
-            estimate > txz.len() as u64,
-            "Index estimate ({estimate}) should exceed compressed size ({})",
-            txz.len()
-        );
+        let tgz_entries: [(&str, &[u8]); 1] = [("x.bin", &[0u8; 1000])];
+        let tgz = synthetic_tar_gz(&tgz_entries);
+        let expected_tar: u64 = tgz_entries
+            .iter()
+            .map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512)
+            .sum::<u64>()
+            + 1024;
+        let tgz_estimate = estimate_uncompressed_size(&tgz, Some("tar.gz"));
+        assert!(tgz_estimate > tgz.len() as u64, "tar.gz ISIZE exceeds compressed size");
+        assert_eq!(tgz_estimate, expected_tar, "tar.gz ISIZE matches tar stream size");
+
+        let xz_entries: [(&str, &[u8]); 1] = [("y.bin", &[0u8; 500])];
+        let xz_archive = synthetic_tar_xz(&xz_entries);
+        let xz_expected: u64 =
+            xz_entries.iter().map(|(_, c)| 512 + (c.len() as u64).div_ceil(512) * 512).sum::<u64>()
+                + 1024;
+        let xz_estimate = estimate_uncompressed_size(&xz_archive, Some("tar.xz"));
+        assert!(xz_estimate > xz_archive.len() as u64, "tar.xz index exceeds compressed size");
+        assert_eq!(xz_estimate, xz_expected, "tar.xz index matches tar stream size");
+
+        let bytes = [0u8; 100];
+        assert_eq!(estimate_uncompressed_size(&bytes, None), 0, "None format returns 0");
         assert_eq!(
-            estimate, expected_uncompressed,
-            "Index should match expected tar stream size ({expected_uncompressed})"
+            estimate_uncompressed_size(&bytes, Some("exe")),
+            100,
+            "unknown format returns compressed len"
         );
-    }
-
-    #[test]
-    fn estimate_uncompressed_size_none_format_returns_zero() {
-        let bytes = [0u8; 100];
-        let estimate = estimate_uncompressed_size(&bytes, None);
-        assert_eq!(estimate, 0, "None format should return 0");
-    }
-
-    #[test]
-    fn estimate_uncompressed_size_unknown_format_returns_compressed_size() {
-        let bytes = [0u8; 100];
-        let estimate = estimate_uncompressed_size(&bytes, Some("exe"));
-        assert_eq!(estimate, 100, "unknown format should return compressed len");
     }
 
     // ── Property-based tests (proptest) ───────────────────────────────
@@ -9486,110 +9464,62 @@ mod tests {
     // Nickel schema).
 
     #[test]
-    fn config_version_spec_serde_latest() {
+    fn config_version_spec_serde_round_trips_valid_specs() {
+        use super::{ConfigVersionSpec, VersionSpecFields};
+
+        for (json, expected) in [
+            (serde_json::json!("latest"), ConfigVersionSpec::Latest),
+            (serde_json::json!("inherit"), ConfigVersionSpec::Inherit),
+            (
+                serde_json::json!({"vcs_hash": "abc123"}),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: Some("abc123".into()),
+                    version: None,
+                    tag: None,
+                }),
+            ),
+            (
+                serde_json::json!({"version": "1.0"}),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: None,
+                    version: Some("1.0".into()),
+                    tag: None,
+                }),
+            ),
+            (
+                serde_json::json!({"tag": "v1.2.3"}),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: None,
+                    version: None,
+                    tag: Some("v1.2.3".into()),
+                }),
+            ),
+            (
+                serde_json::json!({"vcs_hash": "abc", "version": "1.0", "tag": "v1.0"}),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: Some("abc".into()),
+                    version: Some("1.0".into()),
+                    tag: Some("v1.0".into()),
+                }),
+            ),
+        ] {
+            let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).expect("valid spec");
+            assert_eq!(spec, expected, "decoded {json}");
+            assert_eq!(serde_json::to_value(&spec).expect("serialize"), json, "round-trip {json}");
+        }
+    }
+
+    #[test]
+    fn config_version_spec_serde_rejects_invalid_specs() {
         use super::ConfigVersionSpec;
-        let json = serde_json::json!("latest");
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(spec, ConfigVersionSpec::Latest);
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
 
-    #[test]
-    fn config_version_spec_serde_inherit() {
-        use super::ConfigVersionSpec;
-        let json = serde_json::json!("inherit");
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(spec, ConfigVersionSpec::Inherit);
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
-
-    #[test]
-    fn config_version_spec_serde_exact_vcs_hash() {
-        use super::{ConfigVersionSpec, VersionSpecFields};
-        let json = serde_json::json!({"vcs_hash": "abc123"});
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(
-            spec,
-            ConfigVersionSpec::Exact(VersionSpecFields {
-                vcs_hash: Some("abc123".into()),
-                version: None,
-                tag: None,
-            })
-        );
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
-
-    #[test]
-    fn config_version_spec_serde_exact_version() {
-        use super::{ConfigVersionSpec, VersionSpecFields};
-        let json = serde_json::json!({"version": "1.0"});
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(
-            spec,
-            ConfigVersionSpec::Exact(VersionSpecFields {
-                vcs_hash: None,
-                version: Some("1.0".into()),
-                tag: None,
-            })
-        );
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
-
-    #[test]
-    fn config_version_spec_serde_exact_tag() {
-        use super::{ConfigVersionSpec, VersionSpecFields};
-        let json = serde_json::json!({"tag": "v1.2.3"});
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(
-            spec,
-            ConfigVersionSpec::Exact(VersionSpecFields {
-                vcs_hash: None,
-                version: None,
-                tag: Some("v1.2.3".into()),
-            })
-        );
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
-
-    #[test]
-    fn config_version_spec_serde_exact_multi_field() {
-        use super::{ConfigVersionSpec, VersionSpecFields};
-        let json = serde_json::json!({"vcs_hash": "abc", "version": "1.0", "tag": "v1.0"});
-        let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(
-            spec,
-            ConfigVersionSpec::Exact(VersionSpecFields {
-                vcs_hash: Some("abc".into()),
-                version: Some("1.0".into()),
-                tag: Some("v1.0".into()),
-            })
-        );
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back, json);
-    }
-
-    #[test]
-    fn config_version_spec_serde_empty_object_error() {
-        use super::ConfigVersionSpec;
-        let json = serde_json::json!({});
-        let result: Result<ConfigVersionSpec, _> = serde_json::from_value(json);
-        assert!(result.is_err(), "empty object should fail deserialization");
-        let err = result.unwrap_err().to_string();
+        let empty: Result<ConfigVersionSpec, _> = serde_json::from_value(serde_json::json!({}));
+        let err = empty.expect_err("empty object should fail deserialization").to_string();
         assert!(err.contains("at least one"), "error should mention at least one field: {err}");
-    }
 
-    #[test]
-    fn config_version_spec_serde_deny_unknown_fields() {
-        use super::ConfigVersionSpec;
-        // Unknown field in object causes VersionSpecFields to reject it.
-        let json = serde_json::json!({"vcs_hash": "abc", "unknown": "x"});
-        let result: Result<ConfigVersionSpec, _> = serde_json::from_value(json);
-        assert!(result.is_err(), "unknown fields should be rejected");
+        let unknown: Result<ConfigVersionSpec, _> =
+            serde_json::from_value(serde_json::json!({"vcs_hash": "abc", "unknown": "x"}));
+        assert!(unknown.is_err(), "unknown fields should be rejected");
     }
 
     // ── dual-arch slots, checksum chains, exhaustion ───────────────────
@@ -10312,20 +10242,36 @@ mod tests {
 
     #[tokio::test]
     async fn archive_strip_one_drops_the_single_root_directory() {
-        let zip = synthetic_zip(&[
-            ("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES),
-            ("ffmpeg-8.0/README.txt", b"readme"),
-        ]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, cas) =
-            process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
-        let result = result.expect("one rooted archive strips cleanly");
-        assert_eq!(result.exec_path, "bin/ffmpeg");
-        assert_eq!(
-            payload_names(&result, &cas).await,
-            vec!["README.txt", "bin/ffmpeg"],
-            "the wrapper directory is gone and the inner layout is kept"
-        );
+        for (format, archive, tool, expected_exec, expected_names) in [
+            (
+                ARCHIVE_ZIP,
+                synthetic_zip(&[
+                    ("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES),
+                    ("ffmpeg-8.0/README.txt", b"readme"),
+                ]),
+                "ffmpeg",
+                "bin/ffmpeg",
+                vec!["README.txt", "bin/ffmpeg"],
+            ),
+            (
+                ARCHIVE_TAR_GZ,
+                synthetic_tar_gz(&[("sd-1.0/bin/sd", EXEC_BYTES), ("sd-1.0/README", b"readme")]),
+                "sd",
+                "bin/sd",
+                vec!["README", "bin/sd"],
+            ),
+        ] {
+            let layout =
+                ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+            let (result, cas) = process_with_layout(&archive, Some(format), tool, "", layout).await;
+            let result = result.unwrap_or_else(|e| panic!("{format} strip should succeed: {e}"));
+            assert_eq!(result.exec_path, expected_exec, "{format} exec path");
+            assert_eq!(
+                payload_names(&result, &cas).await,
+                expected_names.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "{format} stripped layout"
+            );
+        }
     }
 
     #[tokio::test]
@@ -10338,45 +10284,81 @@ mod tests {
 
     #[tokio::test]
     async fn archive_strip_rejects_two_top_level_entries() {
-        let zip = synthetic_zip(&[("a/bin/ffmpeg", EXEC_BYTES), ("b/lib/libx.so", b"lib")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
-        let error = result.expect_err("two roots cannot be stripped").to_string();
-        assert!(error.contains("ffmpeg"), "names the tool: {error}");
-        assert!(error.contains("top-level"), "names the guard: {error}");
+        for (format, archive, tool) in [
+            (
+                ARCHIVE_ZIP,
+                synthetic_zip(&[("a/bin/ffmpeg", EXEC_BYTES), ("b/lib/libx.so", b"lib")]),
+                "ffmpeg",
+            ),
+            (
+                ARCHIVE_TAR_GZ,
+                synthetic_tar_gz(&[("a/bin/sd", EXEC_BYTES), ("b/lib/libx", b"lib")]),
+                "sd",
+            ),
+        ] {
+            let layout =
+                ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+            let (result, _cas) =
+                process_with_layout(&archive, Some(format), tool, "", layout).await;
+            let error =
+                result.expect_err(&format!("{format} two roots cannot be stripped")).to_string();
+            assert!(error.contains(tool), "{format}: names the tool: {error}");
+            assert!(error.contains("top-level"), "{format}: names the guard: {error}");
+        }
     }
 
     #[tokio::test]
     async fn archive_strip_rejects_a_member_shorter_than_the_strip() {
-        let zip = synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES), ("LICENSE", b"license")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
-        let error = result.expect_err("a root member has nothing to strip").to_string();
-        assert!(error.contains("ffmpeg"), "names the tool: {error}");
-        assert!(error.contains("LICENSE"), "names the member: {error}");
+        for (format, archive, tool, member) in [
+            (
+                ARCHIVE_ZIP,
+                synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES), ("LICENSE", b"license")]),
+                "ffmpeg",
+                "LICENSE",
+            ),
+            (
+                ARCHIVE_TAR_GZ,
+                synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("LICENSE", b"license")]),
+                "sd",
+                "LICENSE",
+            ),
+        ] {
+            let layout =
+                ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+            let (result, _cas) =
+                process_with_layout(&archive, Some(format), tool, "", layout).await;
+            let error = result
+                .expect_err(&format!("{format} root member has nothing to strip"))
+                .to_string();
+            assert!(error.contains(tool), "{format}: names the tool: {error}");
+            assert!(error.contains(member), "{format}: names the member: {error}");
+        }
     }
 
     #[tokio::test]
     async fn archive_strip_rejects_members_that_collide() {
-        let zip = synthetic_zip(&[("root/bin/ffmpeg", EXEC_BYTES), ("root//bin/ffmpeg", b"dup")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
-        let error = result.expect_err("two members cannot collapse onto one path").to_string();
-        assert!(error.contains("ffmpeg"), "names the tool: {error}");
-        assert!(error.contains("collapse"), "names the guard: {error}");
-    }
-
-    #[tokio::test]
-    async fn archive_strip_one_applies_to_tar_archives_too() {
-        let tgz = synthetic_tar_gz(&[("sd-1.0/bin/sd", EXEC_BYTES), ("sd-1.0/README", b"readme")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, cas) = process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        let result = result.expect("tar strips cleanly");
-        assert_eq!(result.exec_path, "bin/sd");
-        assert_eq!(payload_names(&result, &cas).await, vec!["README", "bin/sd"]);
+        for (format, archive, tool) in [
+            (
+                ARCHIVE_ZIP,
+                synthetic_zip(&[("root/bin/ffmpeg", EXEC_BYTES), ("root//bin/ffmpeg", b"dup")]),
+                "ffmpeg",
+            ),
+            (
+                ARCHIVE_TAR_GZ,
+                synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("root//bin/sd", b"dup")]),
+                "sd",
+            ),
+        ] {
+            let layout =
+                ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+            let (result, _cas) =
+                process_with_layout(&archive, Some(format), tool, "", layout).await;
+            let error = result
+                .expect_err(&format!("{format} should reject collapsing members"))
+                .to_string();
+            assert!(error.contains(tool), "{format}: names the tool: {error}");
+            assert!(error.contains("collapse"), "{format}: names the guard: {error}");
+        }
     }
 
     /// A stripped tar archive keeps only plain files and directories: a link
@@ -10682,39 +10664,6 @@ mod tests {
         assert!(result.content_map.contains_key("linux/yt-dlp_macos"));
     }
 
-    #[tokio::test]
-    async fn archive_strip_rejects_a_tar_member_shorter_than_the_strip() {
-        let tgz = synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("LICENSE", b"license")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        let error = result.expect_err("a root member has nothing to strip").to_string();
-        assert!(error.contains("sd"), "names the tool: {error}");
-        assert!(error.contains("LICENSE"), "names the member: {error}");
-    }
-
-    #[tokio::test]
-    async fn archive_strip_rejects_tar_members_that_collide() {
-        let tgz = synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("root//bin/sd", b"dup")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        let error = result.expect_err("two members cannot collapse onto one path").to_string();
-        assert!(error.contains("sd"), "names the tool: {error}");
-        assert!(error.contains("collapse"), "names the guard: {error}");
-    }
-
-    #[tokio::test]
-    async fn archive_strip_rejects_tar_with_two_top_level_entries() {
-        let tgz = synthetic_tar_gz(&[("a/bin/sd", EXEC_BYTES), ("b/lib/libx", b"lib")]);
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _cas) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        let error = result.expect_err("two roots cannot be stripped").to_string();
-        assert!(error.contains("sd"), "names the tool: {error}");
-        assert!(error.contains("top-level"), "names the guard: {error}");
-    }
-
     /// A directory entry and a file entry at the same stripped path are not a
     /// collision: the directory adds no path of its own.
     #[test]
@@ -10889,27 +10838,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn payload_readme_is_byte_identical_across_two_runs() {
-        let cas = InMemoryCas::default();
-        let downloaded = readme_fixture();
-        let first = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
-            .await
-            .expect("first process succeeds");
-        let second = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
-            .await
-            .expect("second process succeeds");
-
-        assert_eq!(
-            readme_text(&first, &cas).await,
-            readme_text(&second, &cas).await,
-            "the README bytes are a pure function of the payload"
-        );
-        assert_eq!(first.content_map, second.content_map, "the content map does not churn");
-        assert_eq!(first.os_exec_paths, second.os_exec_paths, "no executable path churns");
-    }
-
-    #[tokio::test]
-    async fn payload_readme_carries_no_absolute_path_or_date_like_text() {
+    async fn payload_readme_is_deterministic_and_sanitized() {
         let cas = InMemoryCas::default();
         let downloaded = readme_fixture();
         let first = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
@@ -10919,7 +10848,13 @@ mod tests {
             .await
             .expect("second process succeeds");
         let text = readme_text(&first, &cas).await;
-        assert_eq!(text, readme_text(&second, &cas).await, "two runs stay byte-identical");
+        assert_eq!(
+            text,
+            readme_text(&second, &cas).await,
+            "the README bytes are a pure function of the payload"
+        );
+        assert_eq!(first.content_map, second.content_map, "the content map does not churn");
+        assert_eq!(first.os_exec_paths, second.os_exec_paths, "no executable path churns");
 
         let absolute_path = regex::Regex::new(r"(^|[\s|(])(/[A-Za-z]|[A-Za-z]:\\)").unwrap();
         for line in text.lines() {

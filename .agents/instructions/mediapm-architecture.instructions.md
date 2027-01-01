@@ -4,39 +4,29 @@ name: "mediapm Architecture and Invariants"
 applyTo: "src/**/*.rs"
 ---
 
-# mediapm architecture and invariants
+# mediapm architecture
 
-## Cross-crate principles
+## Cross-crate
 
-- Deterministic, auditable state transitions; planning separate from side effects (root `AGENTS.md`).
-- Explicit content-addressed keys; `Option` resolved at config boundaries via serde defaults (not domain code); defaults in `config/defaults.rs`. Deterministic `serde`/`serde_json` for content-addressed data.
+- Deterministic, auditable state transitions; planning separate from side effects.
+- Explicit content-addressed keys; `Option` resolved at config boundaries via serde defaults (not domain code); defaults in `config/defaults.rs`.
 
 ## Identity and storage
 
 - Identity = URI (`canonical_uri`); CAS layout in `mediapm-cas/AGENTS.md`.
-- CAS objects immutable/read-only: `FileSystemBlobStore` sets mode on commit (`atomic_write`/`write_from_reader`/`write_stream`), restores missing mode on skip, clears read-only before Windows delete; hardlinks inherit mode.
-- No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor outputs; library sidecars tool-written (yt-dlp).
-- `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize; `is_rejected_char`). Load + Nickel schema judge no `media` key.
+- CAS objects immutable/read-only: `FileSystemBlobStore` sets mode on commit, restores missing mode on skip, clears read-only before Windows delete.
+- No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor outputs.
+- `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize).
 - Explicit integer versions, sequential migrations; `MEDIAPM_DOCUMENT_VERSION`/`MEDIAPM_STATE_VERSION` in `config/defaults.rs`.
 
-## Link materialization
+## Materialization and output
 
-- `materialization_preference_order` (default hardlink,symlink,reflink,copy) from `SyncSharedState`.
-- Fallback = notice (`MaterializeReport.notices`, path+method, sync warnings/CLI `Δ`, exit `3`), never error/silence; no method succeeding is error. Direct CAS->target (validate, clear read-only, write; no staging/rename). Skip by content: hash/length for store and `zip_member`.
-- NFD: reject non-NFD user components (`check_nfd_source`/`validate_hierarchy_path_component`); normalize resolved components after interpolation before workers; reject `.`/`..`/unrewritten separators; sanitize `rename_files` replacements. Playlist paths use `/` (XSPF/WPL/ASX URI refs).
-- One row and counter per managed file; draws first, total best-effort, never pre-enumerated.
+- `materialization_preference_order` default hardlink,symlink,reflink,copy. Fallback = notice (`MaterializeReport.notices`, sync warnings/CLI `Δ`, exit `3`), never error/silence. Direct CAS->target (no staging/rename). Skip by content (hash/length).
+- NFD: reject non-NFD user components; normalize resolved components after interpolation before workers; reject `.`/`..`/unrewritten separators. Playlist paths use `/`.
+- `save` = `"auto"`(default)|bool|`"full"`. `auto` -> `"full"` hierarchy-materialized, `true` final/impure step, else `false`. Materialized `false` refused at plan build as `MPM-E010`. Missing bytes fatal exit-1.
 
-## Output save policy
+## Caches and tool identity
 
-- `save` = `"auto"`(default)|bool|`"full"`; `resolve_variant_save` -> conductor `SaveMode`.
-- `auto` -> `"full"` hierarchy-materialized, `true` final/impure step, else `false`; materialized wins. `AutoSaveContext` from `hierarchy_consumed_variants`; materialized `false` refused at plan build as `MPM-E010`.
-- Mode = retention, not production. `"full"` may record empty object as only permitted CAS base; missing bytes fatal exit-1, unproduced variants counted misses.
-
-## Cache policy and downloads
-
-No entry-count cap. Tool caches clock-expire; materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, with current-run confirmations only. User cache entries use their domain TTL (7d generic/content, 1d tool metadata); workspace tools on `lifecycle.provisioned_tool_ttl_seconds`. Download and CAS-import on all OSes; never host-filter.
-
-## Tag/image and tool identity contracts
-
-- **Tag/image:** one `TagKey` per emitted global tag, one `ImageType` per embeddable type; exhaustive enum match + `ALL`-subset test. `write_tags`(global)/`write_images`(embedded+`coverart_*`): `all`|`all,-name`|`name,name`, unknown/empty reject, default `all`; `delete_tags`(global)/`delete_stream_tags`(per-track): names|`all` (no `-name`), default empty, delete before write. Scopes never overlap. Defaults: code constants only; tool-spec `default_inputs` derived.
-- **Tool identity:** detail in `.agents/skills/mediapm-tool-provisioning/SKILL.md`. Mediapm builtins take the external path (self-binary payload, declared deps/inputs, CAS payload, hashed key); `import` configures `import@v1`. Deployments keep active `content_map` and empty superseded maps; reuse is the conductor predicate; `--repin-tools` repins all.
+- No entry-count cap. Tool caches clock-expire; materializer records expire on change. User cache TTLs: 7d generic/content, 1d tool metadata; workspace tools on `lifecycle.provisioned_tool_ttl_seconds`.
+- Tag/image: one `TagKey` per emitted global tag, one `ImageType` per embeddable type; exhaustive match + `ALL`-subset test. Scopes never overlap.
+- Tool identity: `.agents/skills/mediapm-tool-provisioning/SKILL.md`. Mediapm builtins take the external path (self-binary payload, declared deps/inputs, CAS payload, hashed key); `import` configures `import@v1`.

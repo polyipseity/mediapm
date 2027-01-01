@@ -6548,62 +6548,37 @@ mod tests {
         Ok(())
     }
 
-    /// The demo's default invocation parses to the offline route with the default budget.
+    /// The demo invocation parser accepts the documented flag combinations.
     #[test]
-    fn parse_demo_args_accepts_no_arguments() {
+    fn parse_demo_args_accepts_supported_flags() {
         let args = super::parse_demo_args(std::iter::empty::<std::ffi::OsString>())
             .expect("the documented bare invocation must parse");
         assert!(!args.online, "bare means offline");
         assert!(!args.skip_auth_preflight, "bare means the preflight stays on");
         assert_eq!(args.timeout_secs, None, "bare means the default timeout");
         assert_eq!(args.example.auth_file, None, "bare means no explicit credentials");
-    }
 
-    /// `--online` is the one token that selects the real upstream.
-    #[test]
-    fn parse_demo_args_maps_the_online_flag() {
         let args = super::parse_demo_args([std::ffi::OsString::from("--online")])
             .expect("`--online` must parse");
         assert!(args.online, "the flag must select the real-upstream route");
         assert_eq!(args.timeout_secs, None, "the flag says nothing about the budget");
-    }
 
-    /// The owner can opt out of the online login preflight explicitly.
-    #[test]
-    fn parse_demo_args_accepts_the_auth_preflight_opt_out() {
         let args = super::parse_demo_args([std::ffi::OsString::from("--skip-auth-preflight")])
             .expect("`--skip-auth-preflight` must parse");
         assert!(args.skip_auth_preflight, "the flag must reach the preflight decision");
         assert!(!args.online, "the opt-out says nothing about the route");
-    }
 
-    /// The owner can opt out of staging cross-platform shims explicitly.
-    #[test]
-    fn parse_demo_args_accepts_the_cross_build_opt_out() {
         let args = super::parse_demo_args([std::ffi::OsString::from("--no-cross-build")])
             .expect("`--no-cross-build` must parse");
         assert!(args.no_cross_build, "the flag must reach the preflight options");
-    }
 
-    /// `--auth-file` carries its value as the next token and reaches resolution.
-    #[test]
-    fn parse_demo_args_reads_the_auth_file_flag() {
         let args = super::parse_demo_args(
             ["--auth-file", "/fixtures/auth.json"].map(std::ffi::OsString::from),
         )
         .expect("a credentials path must parse");
-        assert_eq!(
-            args.example.auth_file,
-            Some(PathBuf::from("/fixtures/auth.json")),
-            "the parsed path must reach the online resolver"
-        );
+        assert_eq!(args.example.auth_file, Some(PathBuf::from("/fixtures/auth.json")));
         assert!(!args.online, "the flag says nothing about the route");
-    }
 
-    /// The shared invocation flags must reach the same parsed structure as
-    /// the existing demo flags, whatever their order.
-    #[test]
-    fn parse_demo_args_reads_the_shared_example_flags() {
         let args = super::parse_demo_args(
             [
                 "--keep",
@@ -6621,81 +6596,41 @@ mod tests {
         assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/online-workspace")));
         assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/online-cache")));
         assert_eq!(args.example.auth_file, Some(PathBuf::from("/fixtures/auth.json")));
-    }
 
-    /// A path-taking flag with no value is a usage error, not a default repo file.
-    #[test]
-    fn parse_demo_args_rejects_an_auth_file_without_a_value() {
-        let text = super::parse_demo_args([std::ffi::OsString::from("--auth-file")])
-            .expect_err("`--auth-file` without a value must fail")
-            .to_string();
-        assert!(
-            text.contains("`--auth-file` needs a value"),
-            "the error must show the form: {text}"
-        );
-    }
-
-    /// `--timeout-secs` carries its value as the next token.
-    #[test]
-    fn parse_demo_args_reads_the_timeout_flag() {
         let args = super::parse_demo_args(["--timeout-secs", "600"].map(std::ffi::OsString::from))
             .expect("a positive value must parse");
         assert_eq!(args.timeout_secs, Some(600), "the value must reach the resolver");
         assert!(!args.online, "the budget flag says nothing about the route");
     }
 
-    /// A value-taking flag with no value is a usage error, not a default.
+    /// The demo invocation parser rejects malformed or dispatch-shaped input.
     #[test]
-    fn parse_demo_args_rejects_a_timeout_without_a_value() {
-        let text = super::parse_demo_args([std::ffi::OsString::from("--timeout-secs")])
-            .expect_err("`--timeout-secs` without a value must fail")
-            .to_string();
-        assert!(
-            text.contains("`--timeout-secs` needs a value"),
-            "the error must show the form: {text}"
-        );
-    }
-
-    /// A non-integer budget is rejected with the flag named, not coerced.
-    #[test]
-    fn parse_demo_args_rejects_a_non_integer_timeout() {
-        let text = super::parse_demo_args(["--timeout-secs", "abc"].map(std::ffi::OsString::from))
-            .expect_err("a non-integer budget must fail")
-            .to_string();
-        assert!(text.contains("positive integer"), "the error must state the form: {text}");
-        assert!(text.contains("abc"), "the error must echo what was passed: {text}");
-    }
-
-    /// Zero budget is rejected: it would leave no time for any phase.
-    #[test]
-    fn parse_demo_args_rejects_a_zero_timeout() {
-        let text = super::parse_demo_args(["--timeout-secs", "0"].map(std::ffi::OsString::from))
-            .expect_err("a zero budget must fail")
-            .to_string();
-        assert!(text.contains("greater than 0"), "the error must state the bound: {text}");
-    }
-
-    /// A dispatch into the demo is still refused, and the message lists the flags
-    /// so a human can tell a typo from a wrong executable.
-    #[test]
-    fn parse_demo_args_refuses_a_dispatch_and_lists_the_flags() {
-        let text = super::parse_demo_args(
-            ["builtin", "media-tagger", "--input", "x"].map(std::ffi::OsString::from),
-        )
-        .expect_err("a dispatch into the demo must be refused")
-        .to_string();
-        assert!(text.contains("builtin"), "the message must name the first argument: {text}");
-        assert!(text.contains("`--online`"), "the message must list the valid flags: {text}");
-        assert!(text.contains("`--timeout-secs`"), "the message must list the valid flags: {text}");
-        assert!(
-            text.contains("`--skip-auth-preflight`"),
-            "the message must list the opt-out flag: {text}"
-        );
-        assert!(
-            text.contains("`--auth-file`"),
-            "the message must list the credentials flag: {text}"
-        );
-        assert!(text.contains("dispatch"), "the message must still explain what happened: {text}");
+    fn parse_demo_args_rejects_invalid_input() {
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["--auth-file"], &["`--auth-file` needs a value"]),
+            (&["--timeout-secs"], &["`--timeout-secs` needs a value"]),
+            (&["--timeout-secs", "abc"], &["positive integer", "abc"]),
+            (&["--timeout-secs", "0"], &["greater than 0"]),
+            (
+                &["builtin", "media-tagger", "--input", "x"],
+                &[
+                    "builtin",
+                    "`--online`",
+                    "`--timeout-secs`",
+                    "`--skip-auth-preflight`",
+                    "`--auth-file`",
+                    "dispatch",
+                ],
+            ),
+        ];
+        for (args, needles) in cases {
+            let text = super::parse_demo_args(args.iter().map(std::ffi::OsString::from))
+                .expect_err(&format!("args {args:?} must fail"))
+                .to_string();
+            for needle in *needles {
+                assert!(text.contains(needle), "args {args:?}: expected {needle:?} in {text}");
+            }
+        }
     }
 
     /// The shared auth parser must select the same service and action the

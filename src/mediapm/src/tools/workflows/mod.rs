@@ -2167,134 +2167,55 @@ mod tests {
         assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
     }
 
-    /// An explicit file override forces a file capture for a folder-shaped kind.
+    /// Explicit capture overrides win over the kind default for every kind.
     #[test]
-    fn generic_explicit_file_override_on_folder_shaped_kind() {
+    fn generic_explicit_capture_overrides_kinds() {
         let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "subs",
-            "subs",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "subtitles".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::File),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic file override capture");
-        assert_eq!(spec.capture.to_token(), "file:subtitles");
-        assert!(!*spec.allow_empty.value(), "a file capture does not tolerate an empty match");
-    }
-
-    /// An explicit folder override forces a folder capture for a file-shaped kind.
-    #[test]
-    fn generic_explicit_folder_override_on_file_shaped_kind() {
-        let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "primary",
-            "primary",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "output_content".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic folder override capture");
-        assert_eq!(spec.capture.to_token(), "folder:output_content");
-        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
-    }
-
-    /// An explicit folder override on a folder-shaped subtitles kind keeps the
-    /// folder capture.
-    #[test]
-    fn generic_explicit_folder_override_on_subtitles_kind() {
-        let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "subs",
-            "subs",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "subtitles".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic folder override subtitles capture");
-        assert_eq!(spec.capture.to_token(), "folder:subtitles");
-        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
-    }
-
-    /// An explicit folder override on a folder-shaped thumbnails kind keeps the
-    /// folder capture.
-    #[test]
-    fn generic_explicit_folder_override_on_thumbnails_kind() {
-        let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "thumbs",
-            "thumbs",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "thumbnails".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic folder override thumbnails capture");
-        assert_eq!(spec.capture.to_token(), "folder:thumbnails");
-        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
-    }
-
-    /// An explicit folder override on a folder-shaped chapters kind keeps the
-    /// folder capture.
-    #[test]
-    fn generic_explicit_folder_override_on_chapters_kind() {
-        let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "chapters",
-            "chapters",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "chapters".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic folder override chapters capture");
-        assert_eq!(spec.capture.to_token(), "folder:chapters");
-        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
-    }
-
-    /// An explicit folder override on a folder-shaped links kind keeps the
-    /// folder capture.
-    #[test]
-    fn generic_explicit_folder_override_on_links_kind() {
-        let context = AutoSaveContext::new(std::collections::BTreeSet::new(), None);
-        let spec = variant_to_output_capture_spec(
-            "links",
-            "links",
-            &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
-                kind: "links".to_string(),
-                capture_kind: mediapm_utils::Value::Raw::Stated(OutputCaptureKind::Folder),
-                ..crate::config::GenericOutputVariantConfig::default()
-            }),
-            0,
-            &context,
-            false,
-        )
-        .expect("generic folder override links capture");
-        assert_eq!(spec.capture.to_token(), "folder:links");
-        assert!(*spec.allow_empty.value(), "a folder capture tolerates nothing being captured");
+        for (step, variant, kind, capture, expected, allow_empty) in [
+            ("subs", "subs", "subtitles", OutputCaptureKind::File, "file:subtitles", false),
+            (
+                "primary",
+                "primary",
+                "output_content",
+                OutputCaptureKind::Folder,
+                "folder:output_content",
+                true,
+            ),
+            ("subs", "subs", "subtitles", OutputCaptureKind::Folder, "folder:subtitles", true),
+            (
+                "thumbs",
+                "thumbs",
+                "thumbnails",
+                OutputCaptureKind::Folder,
+                "folder:thumbnails",
+                true,
+            ),
+            (
+                "chapters",
+                "chapters",
+                "chapters",
+                OutputCaptureKind::Folder,
+                "folder:chapters",
+                true,
+            ),
+            ("links", "links", "links", OutputCaptureKind::Folder, "folder:links", true),
+        ] {
+            let spec = variant_to_output_capture_spec(
+                step,
+                variant,
+                &OutputVariantValue::Generic(crate::config::GenericOutputVariantConfig {
+                    kind: kind.to_string(),
+                    capture_kind: mediapm_utils::Value::Raw::Stated(capture),
+                    ..crate::config::GenericOutputVariantConfig::default()
+                }),
+                0,
+                &context,
+                false,
+            )
+            .unwrap_or_else(|e| panic!("{kind} capture override: {e}"));
+            assert_eq!(spec.capture.to_token(), expected, "{kind} capture token");
+            assert_eq!(*spec.allow_empty.value(), allow_empty, "{kind} allow_empty");
+        }
     }
 
     /// One index resolves to every id a fan-out wrote for it.
@@ -4805,9 +4726,12 @@ mod tests {
         );
     }
 
-    /// Source identifier defaults must not add noise to generated media-tagger inputs.
+    /// Source identifier defaults are omitted; non-default intents and all seven keys are inherited.
     #[test]
-    fn media_tagger_workflow_omits_default_source_identifiers() {
+    #[expect(clippy::too_many_lines, reason = "table-driven consolidation test")]
+    fn media_tagger_workflow_inherits_source_identifier_intents() {
+        use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
+
         let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
         let source = media_source(
             "",
@@ -4820,7 +4744,6 @@ mod tests {
             )],
         );
         let document = media_document("song-a", source);
-
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
         let metadata_step = workflow
@@ -4834,7 +4757,6 @@ mod tests {
                     workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
                 )
             });
-
         for key in [
             "musicbrainz_recording_id",
             "musicbrainz_release_id",
@@ -4849,14 +4771,7 @@ mod tests {
                 "default source identifier '{key}' must not be emitted into the workflow"
             );
         }
-    }
 
-    /// Non-default source identifier intents are inherited into generated metadata inputs.
-    #[test]
-    fn media_tagger_workflow_inherits_non_default_source_identifier_intents() {
-        use crate::config::{IdentifierIntent, Isrc, Iswc, Mbid};
-
-        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
         let mut source = media_source(
             "",
             vec![("default", ZERO_HASH)],
@@ -4885,28 +4800,16 @@ mod tests {
             )),
         });
         let document = media_document("song-a", source);
-
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step = workflow
-            .steps
-            .value()
-            .iter()
-            .find(|step| step.id.ends_with("/metadata"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "metadata step not found; step ids: {:?}",
-                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                )
-            });
-
+        let metadata_step =
+            workflow.steps.value().iter().find(|step| step.id.ends_with("/metadata")).unwrap();
         let string_input = |key: &str| -> Option<String> {
             metadata_step.inputs.value().get(key).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.clone()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             })
         };
-
         assert_eq!(string_input("musicbrainz_recording_id"), Some("none".to_string()));
         assert_eq!(string_input("musicbrainz_release_id"), Some("required".to_string()));
         assert_eq!(
@@ -4920,14 +4823,114 @@ mod tests {
         assert_eq!(string_input("isrc"), Some("USRC17607839".to_string()));
         assert_eq!(string_input("discid"), Some("none".to_string()));
         assert_eq!(string_input("iswc"), Some("T-345.246.800-1".to_string()));
+
+        // All seven keys inherited when each differs from tagger default, and explicit forms round-trip.
+        for (identifiers, expected) in [
+            (
+                crate::config::MediaIdentifiers {
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::None,
+                    ),
+                    musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::None,
+                    ),
+                    musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Required,
+                    ),
+                    musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Required,
+                    ),
+                    isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+                    discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
+                    iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
+                },
+                vec![
+                    ("musicbrainz_recording_id", "none"),
+                    ("musicbrainz_release_id", "none"),
+                    ("musicbrainz_release_group_id", "required"),
+                    ("musicbrainz_track_id", "required"),
+                    ("isrc", "none"),
+                    ("discid", "required"),
+                    ("iswc", "none"),
+                ],
+            ),
+            (
+                crate::config::MediaIdentifiers {
+                    musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(
+                            Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
+                        ),
+                    ),
+                    musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(
+                            Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
+                        ),
+                    ),
+                    musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(
+                            Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
+                        ),
+                    ),
+                    musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(
+                        IdentifierIntent::Explicit(
+                            Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
+                        ),
+                    ),
+                    isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                        Isrc::parse("USRC17607839").expect("isrc"),
+                    )),
+                    discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                        DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
+                    )),
+                    iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
+                        Iswc::parse("T-345.246.800-1").expect("iswc"),
+                    )),
+                },
+                vec![
+                    ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
+                    ("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555"),
+                    ("musicbrainz_release_group_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+                    ("musicbrainz_track_id", "12345678-1234-1234-1234-1234567890ab"),
+                    ("isrc", "USRC17607839"),
+                    ("discid", "XzPS7vW.HPHsYemQh0HBUGr8vuU-"),
+                    ("iswc", "T-345.246.800-1"),
+                ],
+            ),
+        ] {
+            let mut source = media_source(
+                "",
+                vec![("default", ZERO_HASH)],
+                vec![media_step(
+                    MediaStepTool::MediaTagger,
+                    vec!["default"],
+                    vec![("tagged", generic_output_variant("output_content"))],
+                    vec![],
+                )],
+            );
+            source.identifiers = mediapm_utils::Value::Raw::Stated(identifiers);
+            let document = media_document("song-b", source);
+            let plan = build_plan(&document, &generated_doc).expect("plan");
+            let workflow = plan.workflows.get(&managed_workflow_name("song-b")).expect("workflow");
+            let metadata_step =
+                workflow.steps.value().iter().find(|step| step.id.ends_with("/metadata")).unwrap();
+            for (key, value) in expected {
+                assert_eq!(
+                    metadata_step.inputs.value().get(key),
+                    Some(&mediapm_conductor::InputBinding::String(value.to_string())),
+                    "source identifier '{key}' must be inherited"
+                );
+            }
+        }
     }
 
-    /// Step identifier options override source identifiers per key.
+    /// Step identifier options override source identifiers per key and merge independently.
     #[test]
     fn media_tagger_workflow_step_identifier_overrides_source_identifier() {
-        use crate::config::{IdentifierIntent, Mbid};
+        use crate::config::{IdentifierIntent, Isrc, Mbid};
 
         let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+
+        // Override case.
         let mut source = media_source(
             "",
             vec![("default", ZERO_HASH)],
@@ -4945,21 +4948,10 @@ mod tests {
             ));
         identifiers.isrc = mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required);
         let document = media_document("song-a", source);
-
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step = workflow
-            .steps
-            .value()
-            .iter()
-            .find(|step| step.id.ends_with("/metadata"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "metadata step not found; step ids: {:?}",
-                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                )
-            });
-
+        let metadata_step =
+            workflow.steps.value().iter().find(|step| step.id.ends_with("/metadata")).unwrap();
         assert_eq!(
             metadata_step.inputs.value().get("musicbrainz_recording_id"),
             Some(&mediapm_conductor::InputBinding::String("none".to_string())),
@@ -4970,14 +4962,8 @@ mod tests {
             Some(&mediapm_conductor::InputBinding::String("GBAYE0000351".to_string())),
             "step option must override source non-default intent"
         );
-    }
 
-    /// Mixed step and source identifier keys are merged independently per key.
-    #[test]
-    fn media_tagger_workflow_mixes_step_and_source_identifier_keys() {
-        use crate::config::{IdentifierIntent, Isrc, Mbid};
-
-        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
+        // Mixed case.
         let mut source = media_source(
             "",
             vec![("default", ZERO_HASH)],
@@ -4999,21 +4985,10 @@ mod tests {
             Isrc::parse("USRC17607839").expect("isrc"),
         ));
         let document = media_document("song-a", source);
-
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step = workflow
-            .steps
-            .value()
-            .iter()
-            .find(|step| step.id.ends_with("/metadata"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "metadata step not found; step ids: {:?}",
-                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                )
-            });
-
+        let metadata_step =
+            workflow.steps.value().iter().find(|step| step.id.ends_with("/metadata")).unwrap();
         assert_eq!(
             metadata_step.inputs.value().get("musicbrainz_recording_id"),
             Some(&mediapm_conductor::InputBinding::String("infer".to_string())),
@@ -5035,136 +5010,5 @@ mod tests {
             !metadata_step.inputs.value().contains_key("musicbrainz_release_group_id"),
             "default source identifier must remain omitted"
         );
-    }
-
-    /// All seven identifier keys are inherited when each source intent differs from the tagger default.
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn media_tagger_workflow_inherits_all_seven_source_identifier_keys() {
-        use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
-
-        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
-        let mut source = media_source(
-            "",
-            vec![("default", ZERO_HASH)],
-            vec![media_step(
-                MediaStepTool::MediaTagger,
-                vec!["default"],
-                vec![("tagged", generic_output_variant("output_content"))],
-                vec![],
-            )],
-        );
-        source.identifiers = mediapm_utils::Value::Raw::Stated(crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
-            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
-            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
-                IdentifierIntent::Required,
-            ),
-            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
-            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
-            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Required),
-            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::None),
-        });
-        let document = media_document("song-a", source);
-
-        let plan = build_plan(&document, &generated_doc).expect("plan");
-        let workflow = plan.workflows.get(&managed_workflow_name("song-a")).expect("workflow");
-        let metadata_step = workflow
-            .steps
-            .value()
-            .iter()
-            .find(|step| step.id.ends_with("/metadata"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "metadata step not found; step ids: {:?}",
-                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                )
-            });
-
-        let expected = [
-            ("musicbrainz_recording_id", "none"),
-            ("musicbrainz_release_id", "none"),
-            ("musicbrainz_release_group_id", "required"),
-            ("musicbrainz_track_id", "required"),
-            ("isrc", "none"),
-            ("discid", "required"),
-            ("iswc", "none"),
-        ];
-        for (key, value) in expected {
-            assert_eq!(
-                metadata_step.inputs.value().get(key),
-                Some(&mediapm_conductor::InputBinding::String(value.to_string())),
-                "source identifier '{key}' must be inherited"
-            );
-        }
-
-        // Also prove explicit forms work in a generated workflow for each typed slot.
-        let mut source = media_source(
-            "",
-            vec![("default", ZERO_HASH)],
-            vec![media_step(
-                MediaStepTool::MediaTagger,
-                vec!["default"],
-                vec![("tagged", generic_output_variant("output_content"))],
-                vec![],
-            )],
-        );
-        source.identifiers = mediapm_utils::Value::Raw::Stated(crate::config::MediaIdentifiers {
-            musicbrainz_recording_id: mediapm_utils::Value::Raw::Stated(
-                IdentifierIntent::Explicit(
-                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid"),
-                ),
-            ),
-            musicbrainz_release_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
-                Mbid::parse("11111111-2222-3333-4444-555555555555").expect("mbid"),
-            )),
-            musicbrainz_release_group_id: mediapm_utils::Value::Raw::Stated(
-                IdentifierIntent::Explicit(
-                    Mbid::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").expect("mbid"),
-                ),
-            ),
-            musicbrainz_track_id: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
-                Mbid::parse("12345678-1234-1234-1234-1234567890ab").expect("mbid"),
-            )),
-            isrc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
-                Isrc::parse("USRC17607839").expect("isrc"),
-            )),
-            discid: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
-                DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid"),
-            )),
-            iswc: mediapm_utils::Value::Raw::Stated(IdentifierIntent::Explicit(
-                Iswc::parse("T-345.246.800-1").expect("iswc"),
-            )),
-        });
-        let document = media_document("song-b", source);
-        let plan = build_plan(&document, &generated_doc).expect("plan");
-        let workflow = plan.workflows.get(&managed_workflow_name("song-b")).expect("workflow");
-        let metadata_step = workflow
-            .steps
-            .value()
-            .iter()
-            .find(|step| step.id.ends_with("/metadata"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "metadata step not found; step ids: {:?}",
-                    workflow.steps.value().iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
-                )
-            });
-        let explicit_expected = [
-            ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
-            ("musicbrainz_release_id", "11111111-2222-3333-4444-555555555555"),
-            ("musicbrainz_release_group_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
-            ("musicbrainz_track_id", "12345678-1234-1234-1234-1234567890ab"),
-            ("isrc", "USRC17607839"),
-            ("discid", "XzPS7vW.HPHsYemQh0HBUGr8vuU-"),
-            ("iswc", "T-345.246.800-1"),
-        ];
-        for (key, value) in explicit_expected {
-            assert_eq!(
-                metadata_step.inputs.value().get(key),
-                Some(&mediapm_conductor::InputBinding::String(value.to_string())),
-                "explicit source identifier '{key}' must be inherited"
-            );
-        }
     }
 }

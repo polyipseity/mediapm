@@ -1480,34 +1480,48 @@ mod tests {
     }
 
     #[test]
-    fn v6_to_v7_migration_rejects_option_args() {
-        let source = r#"{
-            version = 6,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    inputs = { "option_args" = { kind = "string", required = false } },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [
-                        {
-                            id = "s1",
-                            tool = "t",
-                            inputs = { "option_args" = "--foo" },
-                        },
-                    ],
-                },
-            ],
-        }"#;
-        let err = decode_document(source.as_bytes()).expect_err("option_args must be rejected");
-        let msg = err.to_string();
-        assert!(msg.contains("option_args"), "error must name option_args: {msg}");
-        assert!(msg.contains("trailing_args"), "error must name trailing_args: {msg}");
+    fn v6_to_v7_migration_rejects_removed_or_malformed_list_bindings() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                r#"{
+                    version = 6,
+                    tools = { "t" = { kind = "executable", name = "t", command = ["true"],
+                        inputs = { "option_args" = { kind = "string", required = false } } } },
+                    workflows = [{ name = "default", steps = [
+                        { id = "s1", tool = "t", inputs = { "option_args" = "--foo" } },
+                    ] }],
+                }"#,
+                &["option_args", "trailing_args"],
+            ),
+            (
+                r#"{
+                    version = 6,
+                    tools = { "t" = { kind = "executable", name = "t", command = ["true"],
+                        inputs = { "option_args" = { kind = "string", required = false } },
+                        default_inputs = { "option_args" = "--foo" } } },
+                    workflows = [{ name = "default", steps = [ { id = "s1", tool = "t" } ] }],
+                }"#,
+                &["option_args", "trailing_args", "default_inputs"],
+            ),
+            (
+                r#"{
+                    version = 6,
+                    tools = { "t" = { kind = "executable", name = "t", command = ["true"],
+                        inputs = { "args" = { kind = "string_list", required = true } } } },
+                    workflows = [{ name = "default", steps = [
+                        { id = "s1", tool = "t", inputs = { "args" = "not-json" } },
+                    ] }],
+                }"#,
+                &["default", "s1", "args", "not-json", "string_list"],
+            ),
+        ];
+        for (source, needles) in cases {
+            let err = decode_document(source.as_bytes()).expect_err("case must be rejected");
+            let msg = err.to_string();
+            for needle in *needles {
+                assert!(msg.contains(needle), "error must contain {needle:?}: {msg}");
+            }
+        }
     }
 
     #[test]
@@ -1591,72 +1605,6 @@ mod tests {
             ])),
             "list-kind default_input string must become an array"
         );
-    }
-
-    /// P1/R73: `option_args` in tool `default_inputs` is refused with guidance.
-    #[test]
-    fn v6_to_v7_migration_rejects_option_args_in_default_inputs() {
-        let source = r#"{
-            version = 6,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    inputs = { "option_args" = { kind = "string", required = false } },
-                    default_inputs = { "option_args" = "--foo" },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [ { id = "s1", tool = "t" } ],
-                },
-            ],
-        }"#;
-        let err = decode_document(source.as_bytes())
-            .expect_err("option_args default_input must be rejected");
-        let msg = err.to_string();
-        assert!(msg.contains("option_args"), "error must name option_args: {msg}");
-        assert!(msg.contains("trailing_args"), "error must name trailing_args: {msg}");
-        assert!(msg.contains("default_inputs"), "error must name default_inputs: {msg}");
-    }
-
-    /// P2/R71: a malformed JSON string for a list-kind binding is a migration
-    /// error naming workflow/step/input and the offending text.
-    #[test]
-    fn v6_to_v7_migration_rejects_malformed_list_kind_binding() {
-        let source = r#"{
-            version = 6,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    inputs = { "args" = { kind = "string_list", required = true } },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [
-                        {
-                            id = "s1",
-                            tool = "t",
-                            inputs = { "args" = "not-json" },
-                        },
-                    ],
-                },
-            ],
-        }"#;
-        let err = decode_document(source.as_bytes())
-            .expect_err("malformed list-kind binding must fail migration");
-        let msg = err.to_string();
-        assert!(msg.contains("default"), "error must name workflow: {msg}");
-        assert!(msg.contains("s1"), "error must name step: {msg}");
-        assert!(msg.contains("args"), "error must name input: {msg}");
-        assert!(msg.contains("not-json"), "error must include offending text: {msg}");
-        assert!(msg.contains("string_list"), "error must name declared kind: {msg}");
     }
 
     /// v9 carries the step-output policy: stated fields win, an absent group
@@ -2779,17 +2727,12 @@ mod tests {
     }
 
     #[test]
-    fn v14_tool_runtime_impure_true_migrates_to_pure_false() {
+    fn v14_tool_runtime_impure_migration_cases_and_v15_rejections() {
         let doc = decode_document(
             br#"{
             version = 14,
             tools = {
-                "imp" = {
-                    kind = "builtin",
-                    name = "fs",
-                    builtin_id = "fs@v1",
-                    runtime = { impure = true },
-                },
+                "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = true } },
             },
             workflows = [],
         }"#,
@@ -2798,20 +2741,12 @@ mod tests {
         let tool = doc.tools.value().get("imp").expect("tool");
         assert_eq!(*tool.runtime.value().pure.value(), Some(false));
         assert!(tool.effective_impure());
-    }
 
-    #[test]
-    fn v14_tool_runtime_impure_false_migrates_to_pure_true() {
         let doc = decode_document(
             br#"{
             version = 14,
             tools = {
-                "imp" = {
-                    kind = "builtin",
-                    name = "fs",
-                    builtin_id = "fs@v1",
-                    runtime = { impure = false },
-                },
+                "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = false } },
             },
             workflows = [],
         }"#,
@@ -2820,16 +2755,11 @@ mod tests {
         let tool = doc.tools.value().get("imp").expect("tool");
         assert_eq!(*tool.runtime.value().pure.value(), Some(true));
         assert!(!tool.effective_impure());
-    }
 
-    #[test]
-    fn v14_tool_runtime_absent_impure_stays_absent() {
         let doc = decode_document(
             br#"{
             version = 14,
-            tools = {
-                "t" = { kind = "executable", name = "t", command = ["true"] },
-            },
+            tools = { "t" = { kind = "executable", name = "t", command = ["true"] } },
             workflows = [],
         }"#,
         )
@@ -2837,41 +2767,23 @@ mod tests {
         let tool = doc.tools.value().get("t").expect("tool");
         assert_eq!(*tool.runtime.value().pure.value(), None);
         assert!(!tool.effective_impure());
-    }
 
-    #[test]
-    fn v14_workflow_impure_is_dropped_on_migration() {
         let doc = decode_document(
             br#"{
             version = 14,
             tools = {},
-            workflows = [
-                {
-                    name = "w",
-                    impure = true,
-                    steps = [],
-                },
-            ],
+            workflows = [{ name = "w", impure = true, steps = [] }],
         }"#,
         )
         .expect("v14 workflow impure should migrate by dropping");
         assert_eq!(doc.workflows.value().len(), 1);
         assert_eq!(doc.workflows.value()[0].name, "w");
-    }
 
-    #[test]
-    fn v15_rejects_workflow_impure_field() {
         let err = decode_document(
             br#"{
             version = 15,
             tools = {},
-            workflows = [
-                {
-                    name = "w",
-                    impure = true,
-                    steps = [],
-                },
-            ],
+            workflows = [{ name = "w", impure = true, steps = [] }],
         }"#,
         )
         .expect_err("v15 must reject workflow impure");
@@ -2880,20 +2792,12 @@ mod tests {
             msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
             "error should mention rejected field: {msg}"
         );
-    }
 
-    #[test]
-    fn v15_rejects_tool_runtime_impure_field() {
         let err = decode_document(
             br#"{
             version = 15,
             tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    runtime = { impure = true },
-                },
+                "t" = { kind = "executable", name = "t", command = ["true"], runtime = { impure = true } },
             },
             workflows = [],
         }"#,
@@ -2904,39 +2808,19 @@ mod tests {
             msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
             "error should mention rejected field: {msg}"
         );
-    }
 
-    #[test]
-    fn v14_to_latest_to_latest_roundtrip_preserves_runtime_pure() {
         let v14 = decode_document(
             br#"{
             version = 14,
             tools = {
-                "impure_tool" = {
-                    kind = "builtin",
-                    name = "fs",
-                    builtin_id = "fs@v1",
-                    runtime = { impure = true },
-                },
-                "pure_tool" = {
-                    kind = "builtin",
-                    name = "fs",
-                    builtin_id = "fs@v1",
-                    runtime = { impure = false },
-                },
-                "inherited" = {
-                    kind = "builtin",
-                    name = "fs",
-                    builtin_id = "fs@v1",
-                },
+                "impure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = true } },
+                "pure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = false } },
+                "inherited" = { kind = "builtin", name = "fs", builtin_id = "fs@v1" },
             },
-            workflows = [
-                { name = "w", impure = true, steps = [] },
-            ],
+            workflows = [{ name = "w", impure = true, steps = [] }],
         }"#,
         )
         .expect("v14 doc should decode");
-
         let bytes = encode_document(v14).expect("encode");
         let decoded = decode_document(&bytes).expect("decode re-encoded");
         let impure_tool = decoded.tools.value().get("impure_tool").expect("impure_tool");

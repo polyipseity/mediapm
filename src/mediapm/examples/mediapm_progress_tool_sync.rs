@@ -113,13 +113,8 @@ mod tests {
     use super::main;
     use super::scenarios::ScenarioName;
     use super::scenarios::assert_every_scenario_transcript_matches;
-    use super::scenarios::split_scenario_flag;
     use super::support::ScreenConfig;
-    use super::support::{
-        DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
-        assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
-        assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
-    };
+    use super::support::{MIN_WIDTH, assert_one_space_around_every_bar, says_anything};
     use super::tool_sync::{SCENARIOS, render_states_formatted, scenario};
 
     /// The tool-sync screen at every scenario and width a transcript names.
@@ -144,164 +139,45 @@ mod tests {
         );
     }
 
-    /// The baseline transcripts keep the names they were captured with.
-    ///
-    /// They were written before the axis existed, and the width-only matcher reads
-    /// a name with no scenario segment as the baseline, so they stay where they
-    /// are. Between the two matchers every file in the directory is claimed once:
-    /// this one takes the names without a scenario segment, and the one above
-    /// takes the rest.
-    ///
-    /// Every column is compared exactly except the spinner column, which is compared
-    /// against the set of configured glyphs: which glyph a row shows at the end of a run
-    /// follows the wall-clock spacing between its draws, so pinning it would record the
-    /// machine that captured the transcript rather than the layout it shows.
-    #[test]
-    fn the_baseline_transcripts_still_match_the_width_only_matcher() {
-        assert_every_transcript_matches(
-            "mediapm_progress_tool_sync",
-            "tool-sync",
-            scenario(ScenarioName::Baseline).height(),
-            |config| scenario(ScenarioName::Baseline).render(config),
-        );
-    }
-
-    /// No width wraps a row, in any of the three scenarios.
+    /// No width wraps a row and every row keeps its content, in any scenario.
     ///
     /// The prefix is the field that gives way: the version shortens, then the
     /// tally, then the phase tag, then the label. The `states` scenario is where
     /// that has the most work, because its versions are wider than any committed
     /// transcript, so every width shaves them.
     ///
-    /// It asserts nothing about the bar beyond the one-cell minimum it always
-    /// keeps. The sweep below asks what survives a narrow width: that a row
-    /// still says something.
+    /// Once a width is readable, every wider width stays readable too: a row
+    /// going empty again after a readable width would be losing information it
+    /// had.
     #[test]
-    fn tool_sync_screen_never_wraps_a_row() {
+    fn tool_sync_screen_stays_readable_across_widths() {
         for scenario in SCENARIOS {
             let height = scenario.height();
             let name = format!("tool sync {}", scenario.name());
-            let render = |config: ScreenConfig| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            };
-            assert_no_row_wraps_over_sweep_widths(&name, &render);
-            assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
-        }
-    }
-
-    /// Once a width is readable on a scenario, every wider width is too.
-    ///
-    /// The sweep beside this one only asks that a row fits. This asks that it has
-    /// something on it, which is the property a fit can be satisfied by breaking.
-    /// The bar keeps its one-cell minimum, so the row is carried by its label
-    /// and its tally, and by its timing when it has neither;
-    /// a scenario whose rows go empty again after a readable width is losing
-    /// information it had.
-    #[test]
-    fn tool_sync_screen_rows_never_go_empty() {
-        for scenario in SCENARIOS {
-            let height = scenario.height();
-            let name = format!("tool sync {}", scenario.name());
-            assert_narrow_rows_carry_a_label_or_a_count(&name, |config| {
-                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
-            });
-        }
-    }
-
-    /// An absent `--height` means the scenario's own height, and an explicit one
-    /// is the caller's to choose.
-    ///
-    /// The shared parser derives the height from the selected scenario rather
-    /// than pinning every screen to the suite default.
-    #[test]
-    fn only_an_explicit_height_overrides_the_derived_one() {
-        let dense = scenario(ScenarioName::Dense);
-        let without = super::support::cli::ProgressArgs::try_parse_from([
-            "mediapm_progress_tool_sync",
-            "--scenario",
-            "dense",
-            "--width",
-            "50",
-        ])
-        .expect("screen flags must parse");
-        let sized = super::support::cli::screen_config(&without, &dense);
-        assert_eq!(sized.height, dense.height());
-        assert_eq!(sized.width, 50);
-        assert!(!super::support::cli::height_was_asked_for(&without));
-
-        let with = super::support::cli::ProgressArgs::try_parse_from([
-            "mediapm_progress_tool_sync",
-            "--height",
-            "40",
-        ])
-        .expect("an explicit height must parse");
-        let sized = super::support::cli::screen_config(&with, &dense);
-        assert_eq!(sized.height, 40);
-        assert!(super::support::cli::height_was_asked_for(&with));
-    }
-
-    /// The flags that pick the size have to reach the terminal, and an absent
-    /// flag has to fall back to the suite default rather than to zero.
-    #[test]
-    fn parse_screen_config_reads_width_and_height_flags() {
-        assert_eq!(
-            parse_screen_config(Vec::new()),
-            Ok(ScreenConfig { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT })
-        );
-        assert_eq!(
-            parse_screen_config(["--width".to_string(), "30".to_string()]),
-            Ok(ScreenConfig { width: 30, height: DEFAULT_HEIGHT })
-        );
-        assert_eq!(
-            parse_screen_config([
-                "--height".to_string(),
-                "12".to_string(),
-                "--width".to_string(),
-                "80".to_string()
-            ]),
-            Ok(ScreenConfig { width: 80, height: 12 })
-        );
-    }
-
-    /// A rejected argument must name what was wrong, because the example is read
-    /// by people who typed the command by hand.
-    #[test]
-    fn a_rejected_argument_names_what_was_wrong() {
-        assert_eq!(reject(&["--width"]), "--width needs a value");
-        assert_eq!(reject(&["--width", "wide"]), "--width needs a whole number, got \"wide\"");
-        assert_eq!(reject(&["--width", "0"]), "--width must be between 8 and 500, got 0");
-        assert_eq!(reject(&["--width", "100000"]), "--width must be between 8 and 500, got 100000");
-        assert_eq!(reject(&["--height", "1"]), "--height must be between 2 and 200, got 1");
-        assert_eq!(
-            reject(&["--rows", "3"]),
-            "unexpected argument \"--rows\"; expected --width or --height"
-        );
-    }
-
-    /// A rejected scenario names the ones that exist, and does not fall back.
-    ///
-    /// The person who typed `--scenario wide` has to pick the right one, so the
-    /// message lists all three rather than saying the value is unknown. Answering
-    /// with a default screen instead would hand back a render nobody asked for and
-    /// leave the mistake to be found in a transcript months later.
-    #[test]
-    fn a_rejected_scenario_names_the_scenarios_that_exist() {
-        assert_eq!(
-            reject(&["--scenario", "wide"]),
-            "--scenario must be one of baseline, dense, states, got \"wide\""
-        );
-        assert_eq!(reject(&["--scenario"]), "--scenario needs a value");
-    }
-
-    /// The rendered message for an argument list the harness refuses.
-    fn reject(args: &[&str]) -> String {
-        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        match split_scenario_flag(owned) {
-            Ok(parsed) => match parse_screen_config(parsed.1) {
-                Ok(config) => panic!("{args:?} should have been rejected, got {config:?}"),
-                Err(error) => error.to_string(),
-            },
-            Err(error) => error.to_string(),
+            let mut seen_readable_width = false;
+            for width in MIN_WIDTH..=120 {
+                let grid = strip_ansi(&scenario.render(ScreenConfig { width, height }));
+                for row in grid.lines() {
+                    assert!(
+                        row.chars().count() <= usize::from(width),
+                        "{name} at width {width} draws a row of {} columns, which wraps: {row:?}",
+                        row.chars().count()
+                    );
+                }
+                for row in grid.lines() {
+                    assert_one_space_around_every_bar(row, &format!("{name} at width {width}"));
+                }
+                let empty: Vec<&str> = grid.lines().filter(|row| !says_anything(row)).collect();
+                if empty.is_empty() {
+                    seen_readable_width = true;
+                } else {
+                    assert!(
+                        !seen_readable_width,
+                        "{name} at width {width} draws {empty:?}, but every row of this screen \
+                         already read at a narrower width"
+                    );
+                }
+            }
         }
     }
 

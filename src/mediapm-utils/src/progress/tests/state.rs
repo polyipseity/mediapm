@@ -5,127 +5,61 @@ use crate::progress::ProgressTerminal;
 // ---- RecordingTrackedHandle elapsed ----------------------------------
 
 #[test]
-fn recording_handle_elapsed_starts_near_zero() {
+fn recording_handle_elapsed_starts_near_zero_and_freezes_on_finish() {
     let h = RecordingTrackedHandle::new(100);
-    let elapsed = h.snapshot_elapsed();
-    assert!(elapsed.as_millis() < 100, "elapsed should start near zero, got {elapsed:?}");
+    assert!(
+        h.snapshot_elapsed().as_millis() < 100,
+        "elapsed should start near zero, got {:?}",
+        h.snapshot_elapsed()
+    );
+
+    for (name, finish) in [
+        (
+            "finish_success",
+            Box::new(|h: &RecordingTrackedHandle| h.finish_success())
+                as Box<dyn Fn(&RecordingTrackedHandle)>,
+        ),
+        ("finish_error", Box::new(|h: &RecordingTrackedHandle| h.finish_error())),
+        ("finish_warning", Box::new(|h: &RecordingTrackedHandle| h.finish_warning())),
+    ] {
+        let h = RecordingTrackedHandle::new(100);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        finish(&h);
+        let frozen = h.snapshot_elapsed();
+        assert_eq!(frozen, h.snapshot_elapsed(), "elapsed should be frozen after {name}");
+    }
+}
+
+// ---- format_elapsed / format_rate (pure formatting) -----------------
+
+#[test]
+fn format_elapsed_formats_zero_seconds_minutes_and_hours() {
+    for (duration, expected) in [
+        (std::time::Duration::ZERO, "0s"),
+        (std::time::Duration::from_secs(42), "42s"),
+        (std::time::Duration::from_secs(5 * 60 + 3), "5m3s"),
+        (std::time::Duration::from_secs(2 * 3600 + 15 * 60 + 30), "2h15m"),
+        (std::time::Duration::from_hours(100), "4d4h"),
+    ] {
+        assert_eq!(format_elapsed(duration), expected, "elapsed for {duration:?}");
+    }
 }
 
 #[test]
-fn recording_handle_elapsed_frozen_after_finish() {
-    let h = RecordingTrackedHandle::new(100);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    h.finish_success();
-    let frozen = h.snapshot_elapsed();
-    // Verify the value stays frozen on subsequent reads.
-    let frozen2 = h.snapshot_elapsed();
-    assert_eq!(frozen, frozen2, "elapsed should be frozen after finish_success");
-}
-
-#[test]
-fn recording_handle_elapsed_frozen_after_finish_success() {
-    let h = RecordingTrackedHandle::new(100);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    h.finish_success();
-    let frozen = h.snapshot_elapsed();
-    let frozen2 = h.snapshot_elapsed();
-    assert_eq!(frozen, frozen2, "elapsed should be frozen after finish_success");
-}
-
-#[test]
-fn recording_handle_elapsed_frozen_after_finish_error() {
-    let h = RecordingTrackedHandle::new(100);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    h.finish_error();
-    let frozen = h.snapshot_elapsed();
-    let frozen2 = h.snapshot_elapsed();
-    assert_eq!(frozen, frozen2, "elapsed should be frozen after finish_error");
-}
-
-#[test]
-fn recording_handle_elapsed_frozen_after_finish_warning() {
-    let h = RecordingTrackedHandle::new(100);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    h.finish_warning();
-    let frozen = h.snapshot_elapsed();
-    let frozen2 = h.snapshot_elapsed();
-    assert_eq!(frozen, frozen2, "elapsed should be frozen after finish_warning");
-}
-
-// ---- format_elapsed (pure formatting) --------------------------------
-
-#[test]
-fn format_elapsed_zero() {
-    assert_eq!(format_elapsed(std::time::Duration::ZERO), "0s");
-}
-
-#[test]
-fn format_elapsed_seconds_only() {
-    assert_eq!(format_elapsed(std::time::Duration::from_secs(42)), "42s");
-}
-
-#[test]
-fn format_elapsed_minutes_and_seconds() {
-    assert_eq!(format_elapsed(std::time::Duration::from_secs(5 * 60 + 3)), "5m3s");
-}
-
-#[test]
-fn format_elapsed_hours() {
-    assert_eq!(format_elapsed(std::time::Duration::from_secs(2 * 3600 + 15 * 60 + 30)), "2h15m");
-}
-
-#[test]
-fn format_elapsed_large_hours() {
-    assert_eq!(format_elapsed(std::time::Duration::from_hours(100)), "4d4h");
-}
-
-// ---- format_rate (pure formatting) -----------------------------------
-
-#[test]
-fn format_rate_zero() {
-    assert_eq!(format_rate(0.0), "0/d");
-}
-
-#[test]
-fn format_rate_slow() {
-    assert_eq!(format_rate(0.000_1), "9/d");
-}
-
-#[test]
-fn format_rate_per_minute() {
-    // 0.02/s = 1.2/m
-    assert_eq!(format_rate(0.02), "1/m");
-}
-
-#[test]
-fn format_rate_per_hour() {
-    // 0.000_5/s = 1.8/h
-    assert_eq!(format_rate(0.000_5), "2/h");
-}
-
-#[test]
-fn format_rate_single_digit() {
-    assert_eq!(format_rate(3.5), "3.5/s");
-}
-
-#[test]
-fn format_rate_double_digit() {
-    assert_eq!(format_rate(42.0), "42/s");
-}
-
-#[test]
-fn format_rate_thousands_single() {
-    assert_eq!(format_rate(1_200.0), "1.2k/s");
-}
-
-#[test]
-fn format_rate_thousands_double() {
-    assert_eq!(format_rate(123_000.0), "123k/s");
-}
-
-#[test]
-fn format_rate_millions() {
-    assert_eq!(format_rate(3_500_000.0), "3.5M/s");
+fn format_rate_formats_day_minute_hour_second_and_si_units() {
+    for (per_second, expected) in [
+        (0.0, "0/d"),
+        (0.000_1, "9/d"),
+        (0.02, "1/m"),
+        (0.000_5, "2/h"),
+        (3.5, "3.5/s"),
+        (42.0, "42/s"),
+        (1_200.0, "1.2k/s"),
+        (123_000.0, "123k/s"),
+        (3_500_000.0, "3.5M/s"),
+    ] {
+        assert_eq!(format_rate(per_second), expected, "rate for {per_second}/s");
+    }
 }
 
 // ---- SharedState elapsed --------------------------------------------
@@ -841,35 +775,23 @@ fn recycled_bar_spinner_animates() {
 // ── Color helpers (ANSI escape code generation) ─────────────────────
 
 #[test]
-fn bar_color_code_active_child() {
-    assert_eq!(super::super::inner::bar_color_code(super::super::TrackStatus::Active, false), "33");
-}
+fn bar_color_code_maps_status_and_overall_to_palette() {
+    use super::super::TrackStatus;
 
-#[test]
-fn bar_color_code_active_overall() {
-    assert_eq!(super::super::inner::bar_color_code(super::super::TrackStatus::Active, true), "35");
-}
-
-#[test]
-fn bar_color_code_failed() {
-    assert_eq!(super::super::inner::bar_color_code(super::super::TrackStatus::Failed, false), "31");
-    assert_eq!(super::super::inner::bar_color_code(super::super::TrackStatus::Failed, true), "31");
-}
-
-#[test]
-fn bar_color_code_warning() {
-    assert_eq!(
-        super::super::inner::bar_color_code(super::super::TrackStatus::Warning, false),
-        "33"
-    );
-}
-
-#[test]
-fn bar_color_code_success() {
-    assert_eq!(
-        super::super::inner::bar_color_code(super::super::TrackStatus::Success, false),
-        "32"
-    );
+    for (status, is_overall, expected) in [
+        (TrackStatus::Active, false, "33"),
+        (TrackStatus::Active, true, "35"),
+        (TrackStatus::Failed, false, "31"),
+        (TrackStatus::Failed, true, "31"),
+        (TrackStatus::Warning, false, "33"),
+        (TrackStatus::Success, false, "32"),
+    ] {
+        assert_eq!(
+            super::super::inner::bar_color_code(status, is_overall),
+            expected,
+            "{status:?} overall={is_overall}"
+        );
+    }
 }
 
 /// The shared row table and the older built-in colour helper must agree for
@@ -930,85 +852,13 @@ fn row_style_marks_only_failure_and_warning() {
 // ---- restart tests ---------------------------------------------------
 
 #[test]
-fn restart_clears_finished_status() {
-    let ts = std::sync::Arc::new(super::super::TestTimeSource::new());
-    let term = indicatif::InMemoryTerm::new(10, 80);
-    let terminal = ProgressTerminal::builder()
-        .with_time_source(ts as std::sync::Arc<dyn super::super::TimeSource>)
-        .with_term_like(Box::new(term.clone()))
-        .with_pre_roll_capture(super::pre_roll_capture())
-        .capacity(4)
-        .build();
-    let g = terminal.screen().build();
-    let h = g.add_bar(100, "restart-bar");
-    h.finish_success();
-    assert!(h.is_finished(), "bar should be finished after finish_success");
-    h.restart();
-    let snap = h.snapshot();
-    assert!(
-        matches!(snap.status, TrackStatus::Active),
-        "after restart, status must be Active, got {:?}",
-        snap.status
-    );
-    assert!(!h.is_finished(), "bar must not be finished after restart");
-    g.join_and_clear();
-}
-
-#[test]
-fn restart_clears_frozen_elapsed() {
-    let ts = std::sync::Arc::new(super::super::TestTimeSource::new());
-    let s = SharedState::with_time_source(
-        100,
-        "test",
-        std::sync::Arc::clone(&ts) as std::sync::Arc<dyn super::super::TimeSource>,
-    );
-    // Advance some time, then finish to freeze elapsed.
-    ts.advance(std::time::Duration::from_secs(5));
-    s.mark_finished();
-    let frozen = s.elapsed();
-    assert!(frozen.as_secs() >= 5, "frozen elapsed should be >= 5s, got {frozen:?}");
-    // Advance more time — elapsed stays frozen until restart.
-    ts.advance(std::time::Duration::from_secs(100));
-    assert_eq!(s.elapsed(), frozen, "elapsed must stay frozen before restart");
-    // Restart clears the frozen marker and resets start_time.
-    s.restart();
-    // Elapsed is now live again from the restart point.  Since we just
-    // restarted, it should be very small (near zero relative to 105s).
-    let after = s.elapsed();
-    assert!(after.as_millis() < 1000, "elapsed after restart should be near zero, got {after:?}");
-}
-
-#[test]
-fn restart_resets_start_time() {
-    let ts = std::sync::Arc::new(super::super::TestTimeSource::new());
-    let s = SharedState::with_time_source(
-        100,
-        "test",
-        std::sync::Arc::clone(&ts) as std::sync::Arc<dyn super::super::TimeSource>,
-    );
-    // Run some work, then finish.
-    ts.advance(std::time::Duration::from_secs(10));
-    s.mark_finished();
-    // Restart — elapsed should start tracking from ~0 again.
-    s.restart();
-    // Advance a small amount and verify elapsed tracks the new window.
-    ts.advance(std::time::Duration::from_millis(200));
-    let elapsed = s.elapsed();
-    assert!(
-        elapsed.as_millis() >= 150 && elapsed.as_millis() < 1000,
-        "elapsed after restart + 200ms advance should be ~200ms, got {elapsed:?}"
-    );
-}
-
-#[test]
-fn sync_slot_resets_finished_bar_on_restart() {
+fn restart_clears_finished_status_and_reactivates_a_bound_bar() {
     use super::super::inner::DimensionSource;
     use std::sync::Arc;
 
     let term = indicatif::InMemoryTerm::new(10, 80);
     let dims = Arc::new(super::super::inner::TestDimensionSource::new((10, 80)));
     let ts = Arc::new(super::super::TestTimeSource::new());
-
     let terminal = ProgressTerminal::builder()
         .with_term_like(Box::new(term.clone()))
         .with_pre_roll_capture(super::pre_roll_capture())
@@ -1028,44 +878,51 @@ fn sync_slot_resets_finished_bar_on_restart() {
     );
     h.advance(50);
     group.tick();
-
-    // Finish the bar — indicatif marks it DoneVisible.
     h.finish_success();
     ts.advance(std::time::Duration::from_millis(50));
     group.tick();
+    assert!(matches!(h.snapshot().status, TrackStatus::Success), "finished bar is terminal");
 
-    // After tick, the indicatif bar is finished.  Verify via snapshot.
-    let snap = h.snapshot();
-    assert!(
-        matches!(snap.status, TrackStatus::Success),
-        "bar should be Success after finish_success"
-    );
-
-    // Restart the bar — it goes back to Active.
     h.restart();
     ts.advance(std::time::Duration::from_millis(50));
     group.tick();
-
-    // The bar must now be active again and tick without issue.
     let snap = h.snapshot();
-    assert!(
-        matches!(snap.status, TrackStatus::Active),
-        "bar must be Active after restart, got {:?}",
-        snap.status
-    );
+    assert!(matches!(snap.status, TrackStatus::Active), "restart clears terminal status: {snap:?}");
+    assert!(!h.is_finished(), "bar must not be finished after restart");
 
-    // Advance the restarted bar — verify it tracks correctly.
     h.advance(30);
     group.tick();
     let snap = h.snapshot();
-    assert_eq!(snap.position, 80, "position must track after restart (cumulative 50 + 30)");
-    assert!(
-        snap.elapsed.as_millis() < 2000,
-        "elapsed should be small after restart, got {:?}",
-        snap.elapsed
-    );
-
+    assert_eq!(snap.position, 80, "position must track after restart");
+    assert!(snap.elapsed.as_millis() < 2000, "elapsed should be small after restart: {snap:?}");
     group.join_and_clear();
+}
+
+#[test]
+fn restart_clears_frozen_elapsed_and_resets_the_start_time() {
+    let ts = std::sync::Arc::new(super::super::TestTimeSource::new());
+    let s = SharedState::with_time_source(
+        100,
+        "test",
+        std::sync::Arc::clone(&ts) as std::sync::Arc<dyn super::super::TimeSource>,
+    );
+    ts.advance(std::time::Duration::from_secs(5));
+    s.mark_finished();
+    let frozen = s.elapsed();
+    assert!(frozen.as_secs() >= 5, "frozen elapsed should be >= 5s, got {frozen:?}");
+    ts.advance(std::time::Duration::from_secs(100));
+    assert_eq!(s.elapsed(), frozen, "elapsed must stay frozen before restart");
+
+    s.restart();
+    let after = s.elapsed();
+    assert!(after.as_millis() < 1000, "elapsed after restart should be near zero, got {after:?}");
+
+    ts.advance(std::time::Duration::from_millis(200));
+    let elapsed = s.elapsed();
+    assert!(
+        elapsed.as_millis() >= 150 && elapsed.as_millis() < 1000,
+        "elapsed after restart + 200ms advance should be ~200ms, got {elapsed:?}"
+    );
 }
 
 // ---- finalizing status ----------------------------------------------
