@@ -141,16 +141,9 @@ impl WorkerSlot {
                 completed: String::new(),
                 total: String::new(),
             },
-            Self::PendingRetry => WorkerBarLabel {
-                status_marker: "F".to_string(),
-                workflow_id: String::new(),
-                step_id: String::new(),
-                tool: String::new(),
-                activity: "idle".to_string(),
-                completed: String::new(),
-                total: String::new(),
-            },
-            Self::Failed => WorkerBarLabel {
+            // Both states render as a failed idle slot: pending retry shows
+            // red `[F]` until dispatch; a terminal failure keeps it.
+            Self::PendingRetry | Self::Failed => WorkerBarLabel {
                 status_marker: "F".to_string(),
                 workflow_id: String::new(),
                 step_id: String::new(),
