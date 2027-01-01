@@ -1076,7 +1076,7 @@ async fn generate_demo_outputs(
 
     // Verification reads persisted outputs after the independent runs.
     let effective_paths =
-        mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage);
+        mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage)?;
     let cas_root = effective_paths.runtime_root.join("store");
     let cas = FileSystemCas::open(&cas_root).await?;
     let store_size_stats = summarize_store_sizes(&cas, &cas_root).await?;

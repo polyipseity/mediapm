@@ -625,6 +625,15 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
     );
 
     let hierarchy_root = paths.hierarchy_root_dir;
+    assert_eq!(
+        hierarchy_root,
+        root.path().join("media"),
+        "the e2e must exercise the demo-online `media/` hierarchy root"
+    );
+    assert!(
+        !root.path().join(DEMO_LIBRARY_ROOT).exists(),
+        "materialization must not land at the workspace root when the hierarchy root is media/"
+    );
     let golden = load_demo_hierarchy_golden_document();
     let verification_url = "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
     if let Err(error) = assert_tree_under(&hierarchy_root, &golden.online) {

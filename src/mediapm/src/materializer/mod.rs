@@ -529,6 +529,7 @@ pub(crate) async fn sync_hierarchy_until(
         pb.as_ref(),
         remove_stale_paths(hierarchy_root, &validated, &desired_managed_paths),
         report.missing_paths,
+        !report.notices.is_empty(),
     )?;
     report.removed_paths = removed_paths;
     report.removed_empty_dirs = removed_empty_dirs;
@@ -555,10 +556,11 @@ fn finish_overall_after_sweep(
     bar: &dyn ProgressBarApi,
     sweep: Result<(usize, usize), MediaPmError>,
     missing_paths: usize,
+    has_warnings: bool,
 ) -> Result<(usize, usize), MediaPmError> {
     match sweep {
         Ok(result) => {
-            finish_overall_after_cleanup(bar, missing_paths);
+            finish_overall_after_cleanup(bar, missing_paths, has_warnings);
             Ok(result)
         }
         Err(error) => {
@@ -570,14 +572,17 @@ fn finish_overall_after_sweep(
 
 /// Ends the overall bar after the flush and the stale sweep.
 ///
-/// A run that left a path unwritten is red even though it has a report to
-/// return: the library is not the shape the document asked for. Only a run
-/// with nothing missing is green. `missing_paths` is reserved and currently
-/// zero, so this split exists to keep an unwritten path from ever reading as a
-/// clean run.
-fn finish_overall_after_cleanup(bar: &dyn ProgressBarApi, missing_paths: usize) {
+/// A run that left a path unwritten is red. A run that completed with
+/// warnings/notices is yellow. Only a clean run is green.
+fn finish_overall_after_cleanup(
+    bar: &dyn ProgressBarApi,
+    missing_paths: usize,
+    has_warnings: bool,
+) {
     if missing_paths > 0 {
         bar.finish_error();
+    } else if has_warnings {
+        bar.finish_warning();
     } else {
         bar.finish_success();
     }

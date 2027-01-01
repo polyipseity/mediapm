@@ -544,7 +544,7 @@ fn a_missing_path_finishes_the_finalized_overall_row_red() {
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
 
     overall.begin_finalizing();
-    finish_overall_after_cleanup(&overall, 1);
+    finish_overall_after_cleanup(&overall, 1, false);
 
     let ops = recording.ops();
     assert_eq!(
@@ -571,7 +571,7 @@ fn a_failed_stale_sweep_finishes_the_overall_row_red() {
     let error = MediaPmError::Workflow("stale sweep failed".to_string());
 
     overall.begin_finalizing();
-    let returned = finish_overall_after_sweep(&overall, Err(error), 0)
+    let returned = finish_overall_after_sweep(&overall, Err(error), 0, false)
         .expect_err("a failed sweep is returned to the caller");
 
     assert!(

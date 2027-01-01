@@ -208,15 +208,14 @@ fn dispatch_pc(
     label_pc(&worker_label("", workflow_id, step_id, tool, "active", completed, total), "0s")
 }
 
-/// Pending-retry worker-slot label: the failed attempt counts toward `total`
-/// (it consumed an assignment) but not toward `completed` — a retryable
-/// failure is not a terminal outcome.
+/// Pending-retry worker-slot label: a failed attempt waiting for retry shows
+/// a red `[F]` marker until dispatch. The attempt is not a successful completion.
 fn pending_retry_pc(completed: usize, total: usize) -> ProgressOp {
-    label_pc(&worker_label("W", "", "", "", "idle", completed, total), "0s")
+    label_pc(&worker_label("F", "", "", "", "idle", completed, total), "0s")
 }
 
-/// Final-failure worker-slot label: the step reached its terminal outcome,
-/// so it counts toward both `completed` and `total`.
+/// Terminal-failure worker-slot label. The numerator counts successful
+/// completions only.
 fn final_failure_pc(completed: usize, total: usize) -> ProgressOp {
     label_pc(&worker_label("F", "", "", "", "idle", completed, total), "0s")
 }
@@ -827,10 +826,9 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
         idle,
         BTreeSet::from([
             "[idle]".to_string(),
-            "\x1b[33m[W]\x1b[0m [idle]".to_string(),
             "\x1b[31m[F]\x1b[0m [idle]".to_string(),
         ]),
-        "a slot with no step running names no tool"
+        "a slot with no step running names no tool; retry pending uses red [F]"
     );
     assert_eq!(
         active,
@@ -1025,8 +1023,8 @@ async fn regression_worker_invariant_holds() {
     assert_eq!(count_dispatches(&ops), 3, "step dispatched once per attempt (max_retries + 1)");
     assert_eq!(
         count_markers_w(&ops_on_worker_slots(&recorded)),
-        2,
-        "one pending-retry marker per non-final attempt on the worker slot"
+        0,
+        "pending retry uses red [F], not [W]"
     );
     assert_eq!(
         count_markers_w(&ops_on_overall(&recorded)),
@@ -1035,8 +1033,8 @@ async fn regression_worker_invariant_holds() {
     );
     assert_eq!(
         count_markers_f(&ops_on_worker_slots(&recorded)),
-        1,
-        "final-failure marker on the last attempt"
+        3,
+        "two pending-retry markers plus one terminal-failure marker on the worker slot"
     );
     assert_eq!(
         count_markers_f(&ops_on_overall(&recorded)),
@@ -1208,8 +1206,8 @@ async fn retry_exhausted_progress_ops() {
     assert_eq!(count_dispatches(&ops), 3, "dispatched initial + two retries");
     assert_eq!(
         count_markers_w(&ops_on_worker_slots(&recorded)),
-        2,
-        "one pending-retry marker per non-final attempt on the worker slot"
+        0,
+        "pending retry uses red [F], not [W]"
     );
     assert_eq!(
         count_markers_w(&ops_on_overall(&recorded)),
@@ -1218,8 +1216,8 @@ async fn retry_exhausted_progress_ops() {
     );
     assert_eq!(
         count_markers_f(&ops_on_worker_slots(&recorded)),
-        1,
-        "final-failure marker on the last attempt"
+        3,
+        "two pending-retry markers plus one terminal-failure marker on the worker slot"
     );
     assert_eq!(
         count_markers_f(&ops_on_overall(&recorded)),
@@ -1592,16 +1590,11 @@ async fn overall_bar_finishes_error_when_a_step_failed() {
     tc.shutdown().await;
 }
 
-/// Regression: the worker-bar tally counts a retryable failed attempt in
-/// `total` only, never in `completed` — a step that fails once and then
-/// succeeds shows `0/1` through the pending-retry settlement, `0/1` on the
-/// re-dispatch, and only the terminal success moves the tally to `1/1`.
-///
-/// The re-dispatch takes the other free worker (the FIFO hands worker-1 the
-/// retry), so the step's two assignments land on different slots: worker-0
-/// ends at `0/1` with its `[W]` marker because its one assignment never
-/// terminated there, and worker-1 closes at `1/1`. Both fractions stay at
-/// or below 1 at every recorded frame.
+/// Regression: a retryable failed attempt shows red `[F]` until dispatch, is
+/// not counted as a successful completion, and is retracted from the origin
+/// slot when another worker takes the retry. The receiving worker closes the
+/// retry at 1/1 on success. A recovered retry is informational only, so the
+/// overall row still finishes success.
 #[tokio::test]
 async fn retry_tally_counts_the_attempt_in_total_only() {
     fix_worker_pool_size();
@@ -1628,56 +1621,50 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
     assert_eq!(summary.retried_steps, 1);
     assert_eq!(summary.failed_steps, 0);
 
+    let worker_ops = ops_on_worker_slots(&tracker.recorded());
+    assert!(
+        worker_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, .. }
+                if prefix == "\x1b[31m[F]\x1b[0m [idle]"
+        )),
+        "pending retry must show a red [F] marker until dispatch: {worker_ops:?}"
+    );
+    assert!(
+        worker_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetSuffixComponents { components } if components.custom == "1 to retry"
+        )),
+        "pending retry must be reported as a retry, not a warning: {worker_ops:?}"
+    );
+    assert!(
+        worker_ops.contains(&ProgressOp::SetTruncation {
+            prefix: "\x1b[0m[idle]".to_string(),
+            suffix: "".to_string(),
+        }),
+        "origin slot must be cleared after the retry is reassigned: {worker_ops:?}"
+    );
+    assert!(
+        worker_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, suffix }
+                if prefix == "\x1b[0m[idle]" && suffix == "1/1"
+        )),
+        "receiving worker must close the successful retry at 1/1: {worker_ops:?}"
+    );
+
+    let overall_ops = ops_on_overall(&tracker.recorded());
     assert_eq!(
-        tracker.ops(),
-        vec![
-            ProgressOp::AddBar { total: 1, label: "workflow".into() },
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::SetAnimating { animating: true },
-            ProgressOp::AddBar { total: 0, label: "idle".into() },
-            ProgressOp::SetSuppressRateEta { suppress: true },
-            idle_pc(),
-            ProgressOp::FinishSuccess,
-            ProgressOp::AddBar { total: 0, label: "idle".into() },
-            ProgressOp::SetSuppressRateEta { suppress: true },
-            idle_pc(),
-            ProgressOp::FinishSuccess,
-            // Attempt 1 dispatches to worker-0: the assignment counts toward
-            // total immediately, before any outcome exists.
-            ProgressOp::Restart,
-            dispatch_pc("default", "s1", "flaky@v1", 0, 1),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::SetAnimating { animating: true },
-            // Attempt 1 fails retryably: the assignment stays in total, and
-            // completed does not move — a retryable failure is not terminal.
-            pending_retry_pc(0, 1),
-            worker_status_op("1 to retry"),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishWarning,
-            // The retry stops being queued when worker-1 takes it, so
-            // worker-0's status list is cleared.
-            worker_status_op(""),
-            // Attempt 2 re-dispatches to worker-1 (FIFO): 0/1 there.
-            ProgressOp::Restart,
-            dispatch_pc("default", "s1", "flaky@v1", 0, 1),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::SetAnimating { animating: true },
-            // Attempt 2 succeeds: the terminal outcome closes worker-1's
-            // tally at 1/1.
-            idle_pc_count(1, 1),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
-            // The retry has been dispatched, so no status word remains.
-            ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: String::new(), ..Default::default() },
-            },
-            // The coordinator only finalizes: the facade finishes after save.
-            ProgressOp::BeginFinalizing,
-            ProgressOp::FinishSuccess,
-        ],
+        overall_ops.last(),
+        Some(&ProgressOp::FinishSuccess),
+        "a recovered retry is informational and must not turn the overall row into a warning: {overall_ops:?}"
+    );
+    assert!(
+        !overall_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetSuffixComponents { components } if components.custom.contains("retried")
+        )),
+        "a recovered retry must not be reported as a warning: {overall_ops:?}"
     );
     tc.shutdown().await;
 }
@@ -1715,10 +1702,11 @@ async fn terminal_failure_finishes_error_with_a_red_marker() {
     tc.shutdown().await;
 }
 
-/// A retryable failure keeps the yellow warning style and a yellow `[W]`
-/// marker until the retry is dispatched.
+/// A retryable failed attempt shows a red `[F]` marker until the retry is
+/// dispatched. A later successful retry is informational and does not make the
+/// worker row a warning.
 #[tokio::test]
-async fn pending_retry_finishes_warning_with_a_yellow_marker() {
+async fn pending_retry_finishes_error_with_a_red_marker_until_dispatch() {
     fix_worker_pool_size();
     let tc = TestConductor::new();
     tc.write_config(doc_with_workflows(
@@ -1732,7 +1720,7 @@ async fn pending_retry_finishes_warning_with_a_yellow_marker() {
                 "flaky@v1",
                 1,
                 1,
-                "yellow_retry",
+                "red_retry",
             )]),
         }],
     ));
@@ -1740,14 +1728,17 @@ async fn pending_retry_finishes_warning_with_a_yellow_marker() {
     let (tracker, summary) = run_with_progress(&tc, "default").await;
     assert_eq!(summary.retried_steps, 1);
     let ops = ops_on_worker_slots(&tracker.recorded());
-    assert!(ops.contains(&ProgressOp::FinishWarning), "worker ops: {ops:?}");
     assert!(
         ops.iter().any(|op| matches!(
             op,
             ProgressOp::SetTruncation { prefix, .. }
-                if prefix == "\x1b[33m[W]\x1b[0m [idle]"
+                if prefix == "\x1b[31m[F]\x1b[0m [idle]"
         )),
-        "the pending-retry worker marker must be yellow: {ops:?}"
+        "the pending-retry worker marker must be red until dispatch: {ops:?}"
+    );
+    assert!(
+        ops.contains(&ProgressOp::FinishError),
+        "the pending-retry worker row must use the red failure finish: {ops:?}"
     );
     tc.shutdown().await;
 }
@@ -1834,9 +1825,9 @@ async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
     tc.shutdown().await;
 }
 
-/// Regression: a final failure is a terminal outcome, so the worker-bar
-/// tally counts it in `completed` as well as `total` — the exhausted-retry
-/// slot ends at `1/1` behind its `[F]` marker, not at `0/1`.
+/// Regression: a terminal failure is not a successful completion. A failed
+/// attempt awaiting retry shows red `[F]` with 0/N and is retracted from the
+/// origin on dispatch; the terminal failure stays red `[F]` with 0/1.
 #[tokio::test]
 async fn final_failure_tally_counts_the_terminal_outcome() {
     fix_worker_pool_size();
@@ -1877,8 +1868,7 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetSuppressRateEta { suppress: true },
             idle_pc(),
             ProgressOp::FinishSuccess,
-            // Attempt 1 dispatches to worker-0 (0/1) and fails retryably:
-            // total counts the assignment, completed does not move.
+            // Attempt 1 dispatches to worker-0 (0/1) and fails retryably.
             ProgressOp::Restart,
             dispatch_pc("default", "s1", "broken", 0, 1),
             ProgressOp::SetTotal { total: 1 },
@@ -1887,21 +1877,24 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             worker_status_op("1 to retry"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishWarning,
+            ProgressOp::FinishError,
+            // Retry dispatched to worker-1: origin slot is retracted/cleared.
+            ProgressOp::SetTruncation { prefix: "[idle]".to_string(), suffix: "0s".to_string() },
             worker_status_op(""),
-            // Attempt 2 re-dispatches to worker-1 and fails for good: the
-            // terminal failure moves completed, closing the tally at 1/1.
+            ProgressOp::SetTotal { total: 0 },
+            ProgressOp::SetPosition { pos: 0 },
+            ProgressOp::FinishSuccess,
+            // Attempt 2 on worker-1 fails terminally: 0 successes / 1 assigned.
             ProgressOp::Restart,
             dispatch_pc("default", "s1", "broken", 0, 1),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetAnimating { animating: true },
-            final_failure_pc(1, 1),
+            final_failure_pc(0, 1),
             worker_status_op("1 failed"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishError,
             ProgressOp::Advance { delta: 1 },
-            // The terminal failure is the only status word left.
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },

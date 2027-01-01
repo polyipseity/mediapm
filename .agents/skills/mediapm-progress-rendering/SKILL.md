@@ -1,0 +1,40 @@
+---
+name: mediapm-progress-rendering
+description: Use when changing progress layout, truncation/labels, rendering, status/finalizing behavior, MultiItemBudget, or provider byte budgets in mediapm.
+---
+
+# Progress rendering
+
+## Source of truth
+
+- `src/mediapm-utils/src/progress/inner/` (`plan.rs` plan/styles, `frame.rs` `run_frame`, `writer.rs` `write_frame` sole writer, `gate.rs` `WriteGate`/`commit_frame`, `renderer.rs` retention/finalize, `layout.rs` `settle_layout`, `components.rs` truncation/colors) and `progress/truncation.rs`.
+- Tests `src/mediapm-utils/tests/progress_output/*.rs` assert exact rendered contents; examples `src/mediapm/examples/mediapm_progress_*.rs`.
+
+## Layout
+
+- Constants `MIN/MAX_PREFIX_WIDTH=0/40`, `MIN/MAX_SUFFIX_WIDTH=0/65`, `FRAME_OVERHEAD_COLUMNS=4`, `MIN_BAR_WIDTH=1`.
+- `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, whole suffix by default), then suffix, no wrap. Every live row draws a bar; labels and timing yield before it. Five columns is the minimum width.
+- Row template `{spinner} {prefix} {fill} {message}` adds the separators: `render_suffix_components` joins fields with single spaces (no leading one), `render_prefix_components` adds none except the marker's trailing space before a label (`[W] [idle]`), and one space otherwise sits on each side of the bar.
+- No row wraps or empties: label, count/timing, or timing-only fallback. With client truncation, measure slot from rendered output (`settle_layout` at ceiling for client labels, markers for built-ins).
+
+## Truncation and labels
+
+- Client rows implement `BarLabelTruncation`, `truncate_prefix`/`truncate_suffix`; renderer prepends `\x1b[0m` to client prefixes. Suffix uses merged `SuffixComponents`; fixed suffix fields are reserved before the prefix grows; timing yields last. Built-ins use `PrefixComponents`/`semantic_truncate_prefix`/`render_prefix_components`; marker overhead 13 for `Failed`/`Warning`, else 4.
+- `fit_segments`: shortens elastic segments by `Segment::yield_priority` (highest first, tail-first among ties), each from the end its `Shrink` mode names; then drops whole tail segments; brackets only when all members whole; no cut marker.
+- `StepBarLabel` (`progress_labels.rs`): example only, not production. `WorkerBarLabel` (`progress_labels.rs`): worker slots, prefix marker/workflow/step/activity (workflow tail, step head, halves), suffix tally/timing, bare tool, status text; `[idle]` rows by design (fixed pool). Tool yields first (before status), head-kept, max 40 cols; rate/eta suppressed on Screen B; `suffix_reserved_width` reserves all but tool. `MaterializationBarLabel` (`materializer/progress_labels.rs`): status/media_id/variant/name (variant head, name/id tail); overall tally/elapsed/rate/ETA, child elapsed+name.
+
+## Rendering
+
+One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, render, `write_frame` (row diff, skip equal, resize repaint). Pre-roll fires once per `ProgressTerminal` before first bar. Slots sync each frame; `StyleKey` = retention/restart; transitions once, blank one-shot. `RenderStyle`/`RowAnimation` drive spinner/fill; animate only Active/Finalizing via `set_animating(true)`, else `PARKED_GLYPH`; `StatusCount`/`format_status_list` use `{n} word`.
+
+`MEDIAPM_PROGRESS_DEBUG` writes one JSONL snapshot per drawn frame to a file (env/schema in `.agents/skills/progress-bar-debug/SKILL.md`). It does not emit to stderr and does not drop unbound slots.
+
+Status reflects completion, never fill: Active/Overall in progress; Finalizing = measured work done but cleanup/save/persist remains (cyan, may animate, never green, still timing); Success = all work including finalization (green); Warning = done with notices (yellow); Failed (red). A producer with post-progress work calls `begin_finalizing()` before it and `finish_*` after. Owners: coordinator finalizes only workflow overall, conductor facade finishes it after state save; materializer finalizes before flush/stale sweep, finishing after; a phase joins its screen only after its bar finishes, and an empty hierarchy returns before the phase's bar exists yet still finishes the caller's overall row. Suffix truncation drops `custom`, eta/rate, elapsed, count/total in that order; the `…` marker survives until the fallback.
+
+## MultiItemBudget and provider progress
+
+- `MultiItemBudget` (`multi_item_budget.rs`): `Vec<ItemBudget>` of `(pos: AtomicU64, total: AtomicU64)`; `pos <= total` hard `assert!`. `advance` = `compare_exchange_weak` loop; `set_pos` monotonic; `total == 0` indeterminate; `aggregate()` sums.
+- Extraction helpers take only `local_cb: Option<&dyn Fn(u64)>`; outer loop owns budget, maps via `set_pos`/`advance`.
+- Fetch fires per stream chunk; ticker consolidates. Resolve/Fetch/Process/CAS use `ProviderPhase`, `ProviderProgressSnapshot { phase, state, items: (completed,total), bytes: (completed,total) }`. `state` one-way `Active` -> `Finalizing`: no measured byte/item progress before return, only finalization (cache store, README, collection). Process item counts at pack end (binary: hash end), fetch at stream end, CAS at landing.
+- Provision turns a row green at Finalizing: `[pro]` as packing ends (even while `[cas]` imports), `[cas]` at last landing. `[fch]` relays Finalizing to `begin_finalizing` (idempotent); tool sync finalizes overall after provisioning pool and `[prn]` before sweep. `finish_*` is the only terminal transition; success/warning use `finish_overall_bar`, error uses `finish_error`.
+- Process: 2 items for archives (decompress+compress), 1 binary; CAS: 1 per source, streamed bytes; `CountingReader` atomics shared by concurrent sources, `SUB_ENTRY_CHUNK=65536` for all archive formats. ZIP proportional, tar.gz/xz compressed bytes; `ByteBudget` legacy outside provider pipeline.

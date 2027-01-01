@@ -4537,7 +4537,7 @@ async fn run_online_demo(
         .await?;
 
         let effective_paths =
-            mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage);
+            mediapm::resolve_effective_paths_for_root(&workspace_root, &runtime_storage)?;
         let hierarchy_root = effective_paths.hierarchy_root_dir.clone();
         let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
         let first_state = load_mediapm_state_document(&effective_paths.mediapm_state_json)?;

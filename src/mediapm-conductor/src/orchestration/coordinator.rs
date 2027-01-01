@@ -423,31 +423,28 @@ where
 /// | --- | --- | --- | --- |
 /// | idle (no step assigned / between steps) | `Active` | empty | empty |
 /// | active (executing) | `Active` | empty | `"{wf}/{step}"` |
-/// | pending-retry | `Warning` | `"W"` | empty |
-/// | failed (final) | `Failed` | `"F"` | empty |
-/// | finalize (all available steps consumed) | `Success` | empty | empty |
+/// | pending-retry (failed attempt, retry queued) | `Failed` | `"F"` | empty |
+/// | failed (terminal) | `Failed` | `"F"` | empty |
 ///
 /// The workflow/step label is empty in every state but `Active`, so a slot
 /// with no step on it renders as `[idle]` rather than naming a tool it is not
 /// running.
 ///
 /// Invariant: a worker is NEVER done (Success) while available steps remain.
-/// Failed and pending-retry states already surface their own `TrackStatus`
-/// (Failed/Warning) at the moment they occur, so finalize needs no separate
-/// warning variant — by the time a worker finalizes, any failure/retry has
-/// already been represented by those states. After each successfully consumed
-/// step the worker returns to idle (Active), not Success.
+/// A retryable failed attempt is a transient failure marker: it shows red
+/// `[F]` only until the retry is dispatched, then the origin slot is cleared.
+/// A terminal failure keeps `[F]`.
 ///
-/// Suffix `completed/total` is emitted whenever the slot has been assigned
-/// at least one step: `total` counts every assignment (including in-flight
-/// attempts and retry re-dispatches) and `completed` counts the assignments
-/// that reached a terminal outcome, so the fraction never exceeds 1. A slot
-/// nothing has been assigned to yet (`total == 0`) leaves both fields empty
-/// and renders timing only; truncation never special-cases by bar kind.
-/// Cached hits, terminal failures and queued retries ride in the bar's
-/// `custom` suffix as a status list, which is not the last field: the suffix
-/// order is tally, elapsed, rate, eta, status list, then the bare tool
-/// identity, so the tool is last and yields first.
+/// Tally invariant per slot: `completed + ongoing + to_retry + failed == total`.
+/// `completed` counts successful terminal outcomes only (executed and cached
+/// hits). `ongoing` is 1 while an attempt is active on the slot, else 0.
+/// `to_retry` is 1 while a failed attempt is queued for redispatch, else 0.
+/// `failed` counts terminal failures. `total` is the number of assignments
+/// currently retained by the slot. When a queued retry is dispatched to
+/// another worker, the origin retracts that attempt (`total -= 1`,
+/// `to_retry -= 1`) and the receiving worker records it (`total += 1`,
+/// `ongoing = 1`). A slot with no retained assignments renders an empty tally.
+/// `to_retry` reaches zero by the end of the run.
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerSlotState {
@@ -455,11 +452,6 @@ enum WorkerSlotState {
     Active,
     PendingRetry,
     Failed,
-    #[expect(
-        dead_code,
-        reason = "finalize/Success state is documented for the worker-slot contract; the per-step success path returns to Idle in this phase"
-    )]
-    Succeeded,
 }
 
 /// Builds the [`WorkerBarLabel`] for a worker-slot bar in the given state.
@@ -472,9 +464,9 @@ enum WorkerSlotState {
 /// `[idle]`. A worker bar carries no workflow phase.
 ///
 /// `completed`/`total` fill the slot's live tally (see [`WorkerSlotState`]):
-/// the caller passes the slot's terminal-outcome count and assignment count,
-/// and a `total` of zero — a slot nothing has been assigned to yet — leaves
-/// both fields empty so the row renders timing only.
+/// `completed` counts successful terminal outcomes only and `total` counts
+/// assignments currently retained by the slot. A `total` of zero leaves both
+/// fields empty so the row renders timing only.
 #[cfg(feature = "progress")]
 fn worker_slot_label(
     state: WorkerSlotState,
@@ -499,16 +491,7 @@ fn worker_slot_label(
             completed: completed_str,
             total: total_str,
         },
-        WorkerSlotState::PendingRetry => WorkerBarLabel {
-            status_marker: "W".to_string(),
-            workflow_id: String::new(),
-            step_id: String::new(),
-            tool: String::new(),
-            activity: "idle".to_string(),
-            completed: completed_str,
-            total: total_str,
-        },
-        WorkerSlotState::Failed => WorkerBarLabel {
+        WorkerSlotState::PendingRetry | WorkerSlotState::Failed => WorkerBarLabel {
             status_marker: "F".to_string(),
             workflow_id: String::new(),
             step_id: String::new(),
@@ -517,7 +500,7 @@ fn worker_slot_label(
             completed: completed_str,
             total: total_str,
         },
-        WorkerSlotState::Idle | WorkerSlotState::Succeeded => WorkerBarLabel {
+        WorkerSlotState::Idle => WorkerBarLabel {
             status_marker: String::new(),
             workflow_id: String::new(),
             step_id: String::new(),
@@ -853,6 +836,8 @@ where
             let mut worker_terminal_failed: Vec<usize> = vec![0; pool_size];
             #[cfg(feature = "progress")]
             let mut worker_pending_retry: Vec<usize> = vec![0; pool_size];
+            #[cfg(feature = "progress")]
+            let mut worker_ongoing: Vec<usize> = vec![0; pool_size];
             // Settled attempt time per worker slot. The bar's own clock is
             // restarted for each attempt; this total survives the restart and
             // leaves the gap between two dispatches out of the elapsed column.
@@ -1061,20 +1046,60 @@ where
                     };
 
                     // The retry is no longer queued on the slot that
-                    // produced it. Its next attempt may run on another
-                    // worker, so clear the origin's count here.
+                    // produced it. Retract the attempt from the origin so the
+                    // same logical attempt is not double-counted across slots.
                     #[cfg(feature = "progress")]
                     if let Some(origin) = retry_origin
                         && options.progress_group.is_some()
                     {
-                        worker_pending_retry[origin] =
-                            worker_pending_retry[origin].saturating_sub(1);
-                        set_worker_status_suffix(
-                            &worker_bars[origin],
-                            worker_cached[origin],
-                            worker_terminal_failed[origin],
-                            worker_pending_retry[origin],
-                        );
+                        if origin == worker_idx {
+                            // Same worker reclaimed the retry: keep the retained
+                            // assignment, only clear the pending-retry bucket.
+                            if worker_pending_retry[origin] > 0 {
+                                worker_pending_retry[origin] -= 1;
+                            }
+                        } else {
+                            if worker_pending_retry[origin] > 0 {
+                                worker_pending_retry[origin] -= 1;
+                                worker_steps_assigned[origin] =
+                                    worker_steps_assigned[origin].saturating_sub(1);
+                            }
+                            debug_assert_eq!(
+                                worker_steps_succeeded[origin]
+                                    + worker_ongoing[origin]
+                                    + worker_pending_retry[origin]
+                                    + worker_terminal_failed[origin],
+                                worker_steps_assigned[origin],
+                                "worker slot tally invariant after retry reassignment (origin)"
+                            );
+                            let origin_bar = &worker_bars[origin];
+                            set_worker_elapsed_label(
+                                origin_bar,
+                                worker_slot_label(
+                                    WorkerSlotState::Idle,
+                                    "",
+                                    "",
+                                    "",
+                                    worker_steps_succeeded[origin],
+                                    worker_steps_assigned[origin],
+                                ),
+                                worker_active_elapsed[origin],
+                                false,
+                            );
+                            set_worker_status_suffix(
+                                origin_bar,
+                                worker_cached[origin],
+                                worker_terminal_failed[origin],
+                                worker_pending_retry[origin],
+                            );
+                            if worker_steps_assigned[origin] == 0 {
+                                origin_bar.set_total(0);
+                                origin_bar.set_position(0);
+                            } else {
+                                origin_bar.set_total(worker_steps_assigned[origin] as u64);
+                            }
+                            origin_bar.finish_success();
+                        }
                     }
 
                     let worker = self.workers[worker_idx].clone();
@@ -1091,7 +1116,19 @@ where
                     // recreated), so the bar count stays fixed at `pool_size`.
                     #[cfg(feature = "progress")]
                     if options.progress_group.is_some() {
-                        worker_steps_assigned[worker_idx] += 1;
+                        let same_worker_retry = retry_origin == Some(worker_idx);
+                        if !same_worker_retry {
+                            worker_steps_assigned[worker_idx] += 1;
+                        }
+                        worker_ongoing[worker_idx] = 1;
+                        debug_assert_eq!(
+                            worker_steps_succeeded[worker_idx]
+                                + worker_ongoing[worker_idx]
+                                + worker_pending_retry[worker_idx]
+                                + worker_terminal_failed[worker_idx],
+                            worker_steps_assigned[worker_idx],
+                            "worker slot tally invariant at dispatch"
+                        );
                         let bar = worker_bars[worker_idx].clone();
                         // Re-activate the worker bar from finished-idle
                         // to active. restart() clears the terminal marker and
@@ -1106,11 +1143,9 @@ where
                                 workflow_name,
                                 &step_id,
                                 &step.tool,
-                                // Terminal outcomes so far; the step just
-                                // dispatched is in flight, so it counts toward
-                                // the total only.
-                                worker_steps_succeeded[worker_idx]
-                                    + worker_terminal_failed[worker_idx],
+                                // Completed successes only; the dispatched
+                                // attempt is ongoing, not completed.
+                                worker_steps_succeeded[worker_idx],
                                 assigned,
                             ),
                             worker_active_elapsed[worker_idx],
@@ -1378,9 +1413,18 @@ where
                             .insert(step_id.clone(), instance_key);
                         #[cfg(feature = "progress")]
                         if options.progress_group.is_some() {
+                            worker_ongoing[worker_idx] = 0;
                             worker_steps_succeeded[worker_idx] += 1;
                             let bar = &worker_bars[worker_idx];
                             let assigned = worker_steps_assigned[worker_idx];
+                            debug_assert_eq!(
+                                worker_steps_succeeded[worker_idx]
+                                    + worker_ongoing[worker_idx]
+                                    + worker_pending_retry[worker_idx]
+                                    + worker_terminal_failed[worker_idx],
+                                assigned,
+                                "worker slot tally invariant on success"
+                            );
                             set_worker_elapsed_label(
                                 bar,
                                 worker_slot_label(
@@ -1388,10 +1432,7 @@ where
                                     "",
                                     "",
                                     "",
-                                    // This settlement is terminal, so it moves
-                                    // the completed count.
-                                    worker_steps_succeeded[worker_idx]
-                                        + worker_terminal_failed[worker_idx],
+                                    worker_steps_succeeded[worker_idx],
                                     assigned,
                                 ),
                                 worker_active_elapsed[worker_idx],
@@ -1399,13 +1440,13 @@ where
                             );
                             if cache_hit {
                                 worker_cached[worker_idx] += 1;
-                                set_worker_status_suffix(
-                                    bar,
-                                    worker_cached[worker_idx],
-                                    worker_terminal_failed[worker_idx],
-                                    worker_pending_retry[worker_idx],
-                                );
                             }
+                            set_worker_status_suffix(
+                                bar,
+                                worker_cached[worker_idx],
+                                worker_terminal_failed[worker_idx],
+                                worker_pending_retry[worker_idx],
+                            );
                             bar.set_total(assigned as u64);
                             bar.advance(1);
                             bar.finish_success();
@@ -1447,9 +1488,18 @@ where
                             );
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
+                                worker_ongoing[worker_idx] = 0;
                                 worker_pending_retry[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
+                                debug_assert_eq!(
+                                    worker_steps_succeeded[worker_idx]
+                                        + worker_ongoing[worker_idx]
+                                        + worker_pending_retry[worker_idx]
+                                        + worker_terminal_failed[worker_idx],
+                                    assigned,
+                                    "worker slot tally invariant on pending retry"
+                                );
                                 set_worker_elapsed_label(
                                     bar,
                                     worker_slot_label(
@@ -1457,11 +1507,9 @@ where
                                         "",
                                         "",
                                         "",
-                                        // A retryable failure is not terminal:
-                                        // the assignment stays in the total but
-                                        // the completed count does not move.
-                                        worker_steps_succeeded[worker_idx]
-                                            + worker_terminal_failed[worker_idx],
+                                        // Pending retry is not a successful
+                                        // completion.
+                                        worker_steps_succeeded[worker_idx],
                                         assigned,
                                     ),
                                     worker_active_elapsed[worker_idx],
@@ -1475,7 +1523,8 @@ where
                                 );
                                 bar.set_total(assigned as u64);
                                 bar.advance(1);
-                                bar.finish_warning();
+                                // Transient red failure marker until dispatch.
+                                bar.finish_error();
                             }
                             // The step re-enters the queue; the worker it just
                             // used is freed below like any other settlement.
@@ -1491,9 +1540,18 @@ where
                             tracing::error!("{kind_label}: {detail}");
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
+                                worker_ongoing[worker_idx] = 0;
                                 worker_terminal_failed[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
+                                debug_assert_eq!(
+                                    worker_steps_succeeded[worker_idx]
+                                        + worker_ongoing[worker_idx]
+                                        + worker_pending_retry[worker_idx]
+                                        + worker_terminal_failed[worker_idx],
+                                    assigned,
+                                    "worker slot tally invariant on terminal failure"
+                                );
                                 set_worker_elapsed_label(
                                     bar,
                                     worker_slot_label(
@@ -1501,10 +1559,8 @@ where
                                         "",
                                         "",
                                         "",
-                                        // A final failure is terminal, so it
-                                        // moves the completed count.
-                                        worker_steps_succeeded[worker_idx]
-                                            + worker_terminal_failed[worker_idx],
+                                        // Successful completions only.
+                                        worker_steps_succeeded[worker_idx],
                                         assigned,
                                     ),
                                     worker_active_elapsed[worker_idx],

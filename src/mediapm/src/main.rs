@@ -493,7 +493,7 @@ async fn main_cli() -> anyhow::Result<()> {
 
     // The CLI's env overrides are now resolved against the same paths the
     // service will use, so the generated values are in effect before boot.
-    let pre_service_paths = resolve_effective_paths_for_root(&cli.root, &rt);
+    let pre_service_paths = resolve_effective_paths_for_root(&cli.root, &rt)?;
     load_runtime_dotenv(&pre_service_paths.env_file, &pre_service_paths.env_generated_file);
 
     match cli.command {
@@ -509,7 +509,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 )?,
             );
             let root = &cli.root;
-            let paths = resolve_effective_paths_for_root(root, &rt);
+            let paths = resolve_effective_paths_for_root(root, &rt)?;
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
@@ -552,7 +552,7 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             ToolCommand::Add { name } => {
                 let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
+                let paths = resolve_effective_paths_for_root(root, &rt)?;
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 with_cli_service!(root, rt, &secret_policy, mut service, {
                     service.add_tool_requirement(&name, None)?;
@@ -568,7 +568,7 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             ToolCommand::Sync(args) => {
                 let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
+                let paths = resolve_effective_paths_for_root(root, &rt)?;
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                     mediapm::output::print_auth_in_use(
@@ -606,7 +606,7 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             ToolCommand::Remove { name } => {
                 let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
+                let paths = resolve_effective_paths_for_root(root, &rt)?;
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 with_cli_service!(root, rt, &secret_policy, mut service, {
                     service.remove_tool_requirement(&name)?;
@@ -630,7 +630,7 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             ToolCommand::RefreshRuntime => {
                 let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
+                let paths = resolve_effective_paths_for_root(root, &rt)?;
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 with_cli_service!(root, rt, &secret_policy, service, {
                     service.refresh_runtime_configuration()?;
@@ -641,7 +641,7 @@ async fn main_cli() -> anyhow::Result<()> {
             #[cfg(feature = "media-tagger")]
             ToolCommand::MediaTagger(args) => {
                 let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
+                let paths = resolve_effective_paths_for_root(root, &rt)?;
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 run_media_tool_media_tagger(*args, &paths).await
             }
@@ -650,7 +650,7 @@ async fn main_cli() -> anyhow::Result<()> {
         },
         Command::Media { command } => {
             let root = &cli.root;
-            let paths = resolve_effective_paths_for_root(root, &rt);
+            let paths = resolve_effective_paths_for_root(root, &rt)?;
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
@@ -790,7 +790,7 @@ async fn main_cli() -> anyhow::Result<()> {
         }
         Command::Hierarchy { command } => {
             let root = &cli.root;
-            let paths = resolve_effective_paths_for_root(root, &rt);
+            let paths = resolve_effective_paths_for_root(root, &rt)?;
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
@@ -971,7 +971,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 cli.user_config_dir.as_deref(),
             )?;
             let root = &cli.root;
-            let paths = resolve_effective_paths_for_root(root, &rt);
+            let paths = resolve_effective_paths_for_root(root, &rt)?;
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             let (auth_refresh_expired_login, auth_cache_ttl_seconds) =
                 mediapm::config::load_mediapm_document(&paths.mediapm_ncl).ok().map_or_else(
@@ -2388,7 +2388,8 @@ mod tests {
             },
             ..Default::default()
         };
-        let paths = super::resolve_effective_paths_for_root(dir.path(), &runtime_root_rt);
+        let paths = super::resolve_effective_paths_for_root(dir.path(), &runtime_root_rt)
+            .expect("resolve paths");
         let options = super::media_tool_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &paths,
@@ -2410,7 +2411,8 @@ mod tests {
             },
             ..Default::default()
         };
-        let explicit_paths = super::resolve_effective_paths_for_root(dir.path(), &explicit_rt);
+        let explicit_paths = super::resolve_effective_paths_for_root(dir.path(), &explicit_rt)
+            .expect("resolve paths");
         let explicit_options = super::media_tool_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &explicit_paths,
