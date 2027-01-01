@@ -836,8 +836,8 @@ fn load_resolved_demo_metadata(interpolated_root: &Path) -> ExampleResult<DemoRe
             )
         })?;
 
-    let (artist, folder_title, media_id) = parse_media_root_folder_name(folder_name)
-        .ok_or_else(|| {
+    let (artist, folder_title, media_id) =
+        parse_media_root_folder_name(folder_name).ok_or_else(|| {
             format!(
                 "expected interpolated media root '{}' to match '<artist> - <title> [<media-id>]'",
                 interpolated_root.display()
@@ -2622,8 +2622,7 @@ fn assert_flat_media_root_sidecar_families(
 ) -> ExampleResult<()> {
     // Root projections carry the media-id suffix (` [{media.id}].`) from the hierarchy
     // rename templates; the title text before it is live metadata and is NOT asserted.
-    let Some((_, _, expected_media_id)) = parse_media_root_folder_name(expected_output_base)
-    else {
+    let Some((_, _, expected_media_id)) = parse_media_root_folder_name(expected_output_base) else {
         return Err(format!(
             "expected media output base '{expected_output_base}' to match '<artist> - <title> [<media-id>]'"
         )
