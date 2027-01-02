@@ -291,16 +291,16 @@ fn decode_tool_requirements_aborts_naming_a_malformed_requirement() {
 
 #[cfg(all(feature = "media-tag-edit", feature = "media-tagger"))]
 #[test]
-fn media_self_binary_tools_use_self_binary_payload_source() {
+fn media_self_binary_tools_use_fetch_payload_source() {
     use crate::tools::preset::PayloadSource;
 
     assert_eq!(
         crate::tools::preset::payload_source_for_tool_id("media-tag-edit"),
-        PayloadSource::SelfBinary
+        PayloadSource::Fetch
     );
     assert_eq!(
         crate::tools::preset::payload_source_for_tool_id("media-tagger"),
-        PayloadSource::SelfBinary
+        PayloadSource::Fetch
     );
     assert_eq!(crate::tools::preset::payload_source_for_tool_id("ffmpeg"), PayloadSource::Fetch);
 

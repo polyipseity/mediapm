@@ -311,9 +311,9 @@ pub struct MediaRuntimeStorage {
     /// Explicit provisioned-tool TTL override (CLI/env).
     #[doc(hidden)]
     pub provisioned_tool_ttl_override: Option<u64>,
-    /// Directory containing per-platform self-binary siblings (test/host fact).
+    /// Runtime generator for mediapm builtin payloads (runtime-only, not serialized).
     #[doc(hidden)]
-    pub self_binary_dir_override: Option<PathBuf>,
+    pub tool_payload_generator: Option<crate::tools::provider::fallback::ToolPayloadGenerator>,
 }
 
 impl MediaRuntimeStorage {

@@ -143,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             resolve_step_outputs_root(
-                decoded.runtime.paths.conductor_step_outputs_dir.value().as_path(),
+                decoded.runtime.value().paths.conductor_step_outputs_dir.value().as_path(),
                 &roots.workspace_root,
                 step_outputs_root.clone(),
             ),
@@ -153,7 +153,7 @@ mod tests {
 
         let mut expected_runtime = NickelDocument::default().runtime;
         expected_runtime.paths.conductor_step_outputs_dir =
-            decoded.runtime.paths.conductor_step_outputs_dir.clone();
+            decoded.runtime.value().paths.conductor_step_outputs_dir.clone();
         // Generated documents explicitize every effective value, so decoded origins
         // are Explicit while the default is Default; compare the effective values.
         assert_eq!(

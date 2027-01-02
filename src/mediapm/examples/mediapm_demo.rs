@@ -183,9 +183,6 @@ struct DemoCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
-    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
-    #[arg(long)]
-    no_cross_build: bool,
 }
 
 /// Runtime storage for demo runs, using the resolved user-level cache root.
@@ -193,6 +190,9 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
         user_cache_dir_override: Some(roots.cache_root.clone()),
         user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
+        tool_payload_generator: Some(mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+            mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+        })),
         ..MediaRuntimeStorage::default()
     }
 }
@@ -1239,19 +1239,9 @@ async fn async_main() -> ExampleResult<()> {
 
     print_lines(&start_framing_lines(&roots.workspace_root));
 
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked shims under the cache
-    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
-    // provisioner's own hard error instead. The env lock serializes the write
-    // against other examples.
-    {
-        let _env_lock = mediapm::example_isolation::lock_process_env();
-        platform_binaries::ensure_self_binaries(
-            &roots.cache_root,
-            PreflightOptions::from_flag(cli.no_cross_build),
-        )?;
-    }
+    // Payload provisioning uses the generic fallback chain. Examples install a
+    // stub payload generator via runtime storage.
+
     let paths = Box::pin(generate_demo_outputs(true, &roots)).await?;
     print_lines(&result_framing_lines(&paths.output_root, started.elapsed()));
     Ok(())
@@ -2177,11 +2167,9 @@ mod tests {
             "/tmp/demo-cache",
             "--auth-file",
             "/tmp/demo-auth.json",
-            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
-        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(
             args.example.workspace_root,
             Some(std::path::PathBuf::from("/tmp/demo-workspace"))

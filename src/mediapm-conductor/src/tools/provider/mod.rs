@@ -262,14 +262,204 @@ impl<'de> serde::Deserialize<'de> for VersionSpecFields {
 
 /// How phase 2 produces bytes for one source.
 ///
-/// Every producer generates bytes by fetching them from URL candidates. A
-/// builtin tool has no producer at all: it resolves with an empty source list,
-/// because its implementation is code the host runs rather than bytes to place
-/// in a sandbox.
+/// A plain [`Fetch`](Self::Fetch) tries URL candidates in order. A
+/// [`Chain`](Self::Chain) tries heterogeneous candidates in order and may mix
+/// local files, URL fetches, and external resolver stages. [`NoPayload`](Self::NoPayload)
+/// means the tool intentionally has no payload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceProducer {
     /// Fetch bytes from URL candidates (tried in order).
     Fetch { urls: Vec<String> },
+    /// No payload bytes are needed.
+    NoPayload,
+    /// Try payload candidates in order until one succeeds.
+    Chain { candidates: Vec<PayloadCandidate> },
+}
+
+/// One candidate in a [`SourceProducer::Chain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayloadCandidate {
+    /// Read bytes from a local file path.
+    LocalFile { path: std::path::PathBuf },
+    /// Fetch bytes from URL candidates (tried in order).
+    Fetch { urls: Vec<String> },
+    /// Resolve bytes through an injected external stage resolver.
+    External { stage: ExternalPayloadStage },
+}
+
+/// An external payload stage resolved by a [`PayloadStageResolver`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalPayloadStage {
+    /// Download a named member from a GitHub Actions workflow artifact.
+    GithubActionsArtifact {
+        /// Repository owner.
+        owner: String,
+        /// Repository name.
+        repo: String,
+        /// Workflow file name or id.
+        workflow: String,
+        /// Artifact name.
+        artifact: String,
+        /// Member path inside the artifact archive.
+        member: String,
+    },
+    /// Generate payload bytes for a tool/platform target.
+    Generated {
+        /// Logical tool id.
+        tool_id: String,
+        /// OS label.
+        os: String,
+        /// Architecture label.
+        arch: String,
+    },
+}
+
+/// Bytes resolved by an external payload stage.
+#[derive(Debug, Clone)]
+pub struct ExternalPayloadResult {
+    /// Resolved payload bytes.
+    pub bytes: Vec<u8>,
+    /// Actual source URL or identifier, when known.
+    pub actual_url: Option<String>,
+    /// Whether the resolver served bytes from its own cache.
+    pub cached: bool,
+}
+
+/// Resolves external [`PayloadCandidate::External`] stages.
+pub trait PayloadStageResolver: Send + Sync {
+    /// Resolves one external stage.
+    ///
+    /// Returns `Ok(None)` when the stage is unavailable and the next candidate
+    /// should be tried. Returns `Ok(Some(_))` when bytes were resolved.
+    /// Returns `Err` when the stage failed and the next candidate should be
+    /// tried.
+    fn resolve<'a>(
+        &'a self,
+        stage: &'a ExternalPayloadStage,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
+impl PayloadCandidate {
+    /// Human-readable description for error/warning messages.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::LocalFile { path } => format!("local file {}", path.display()),
+            Self::Fetch { urls } => {
+                if urls.len() == 1 {
+                    format!("fetch {}", urls[0])
+                } else {
+                    format!("fetch [{}]", urls.join(", "))
+                }
+            }
+            Self::External { stage } => format!("external stage {}", stage.describe()),
+        }
+    }
+}
+
+impl ExternalPayloadStage {
+    /// Human-readable description for error/warning messages.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::GithubActionsArtifact { owner, repo, workflow, artifact, member } => format!(
+                "github-actions-artifact {owner}/{repo} workflow={workflow} artifact={artifact} member={member}"
+            ),
+            Self::Generated { tool_id, os, arch } => {
+                format!("generated tool={tool_id} os={os} arch={arch}")
+            }
+        }
+    }
+}
+
+impl SourceProducer {
+    /// Returns the mutable fetch URL list for a plain [`Fetch`](Self::Fetch) producer.
+    ///
+    /// Returns `None` for [`NoPayload`](Self::NoPayload) and [`Chain`](Self::Chain);
+    /// use [`Self::rewrite_fetch_urls`] to rewrite fetch URLs across variants.
+    #[must_use]
+    pub fn as_fetch_urls_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            Self::Fetch { urls } => Some(urls),
+            Self::NoPayload | Self::Chain { .. } => None,
+        }
+    }
+
+    /// Returns the fetch URL list for a plain [`Fetch`](Self::Fetch) producer.
+    #[must_use]
+    pub fn as_fetch_urls(&self) -> Option<&[String]> {
+        match self {
+            Self::Fetch { urls } => Some(urls.as_slice()),
+            Self::NoPayload | Self::Chain { .. } => None,
+        }
+    }
+
+    /// Returns the first declared fetch URL, if any.
+    ///
+    /// For a chain, this is the first URL of the first [`PayloadCandidate::Fetch`].
+    #[must_use]
+    pub fn first_declared_fetch_url(&self) -> Option<&str> {
+        self.declared_fetch_urls().first().map(String::as_str)
+    }
+
+    /// Returns declared fetch URLs for URL/format inspection.
+    ///
+    /// For a plain [`Fetch`](Self::Fetch), returns its URLs. For a
+    /// [`Chain`](Self::Chain), returns the URLs of the first
+    /// [`PayloadCandidate::Fetch`]. For [`NoPayload`](Self::NoPayload) or a
+    /// chain with no fetch candidate, returns an empty slice.
+    #[must_use]
+    pub fn declared_fetch_urls(&self) -> &[String] {
+        match self {
+            Self::Fetch { urls } => urls.as_slice(),
+            Self::NoPayload => &[],
+            Self::Chain { candidates } => candidates
+                .iter()
+                .find_map(|candidate| match candidate {
+                    PayloadCandidate::Fetch { urls } => Some(urls.as_slice()),
+                    PayloadCandidate::LocalFile { .. } | PayloadCandidate::External { .. } => None,
+                })
+                .unwrap_or(&[]),
+        }
+    }
+
+    /// Rewrites every fetch URL in place.
+    ///
+    /// For a plain [`Fetch`](Self::Fetch), rewrites its URLs. For a
+    /// [`Chain`](Self::Chain), rewrites URLs in every
+    /// [`PayloadCandidate::Fetch`]. [`NoPayload`](Self::NoPayload) and
+    /// non-fetch candidates are unchanged.
+    pub fn rewrite_fetch_urls(&mut self, mut rewrite: impl FnMut(&mut String)) {
+        match self {
+            Self::Fetch { urls } => {
+                for url in urls {
+                    rewrite(url);
+                }
+            }
+            Self::NoPayload => {}
+            Self::Chain { candidates } => {
+                for candidate in candidates {
+                    if let PayloadCandidate::Fetch { urls } = candidate {
+                        for url in urls {
+                            rewrite(url);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reports whether this producer intentionally carries no payload.
+    #[must_use]
+    pub fn is_no_payload(&self) -> bool {
+        matches!(self, Self::NoPayload)
+    }
 }
 
 /// How a source's primary executable is named in the sandbox payload.
@@ -537,10 +727,6 @@ pub async fn resolve_tool_fetch(
 /// Returns [`ConductorError`](crate::error::ConductorError) when all URL
 /// candidates fail or I/O fails.
 #[cfg(feature = "tool-presets")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the parallel futures' MultiItemBudget accounting must stay with the progress snapshots that read it"
-)]
 pub async fn fetch_tool_sources(
     fetch: &ResolvedToolFetch,
     cache: &crate::cache_user_level::UserLevelCache,
@@ -548,14 +734,35 @@ pub async fn fetch_tool_sources(
     progress_cb: Option<ProviderProgressCallback>,
     pool: &TaskPool,
 ) -> Result<DownloadedSources, crate::error::ConductorError> {
-    type FetchResult = Result<FetchedBytes, crate::error::ConductorError>;
+    fetch_tool_sources_with_resolver(fetch, cache, domain, progress_cb, pool, None).await
+}
 
+/// Fetches bytes for every source in `fetch`, resolving external chain
+/// candidates through `resolver` when present.
+///
+/// This preserves the existing [`fetch_tool_sources`] behavior for plain
+/// [`SourceProducer::Fetch`] sources and adds support for
+/// [`SourceProducer::NoPayload`] and [`SourceProducer::Chain`].
+///
+/// # Errors
+///
+/// Returns [`ConductorError`](crate::error::ConductorError) when a source
+/// cannot be resolved by any candidate.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the parallel futures' MultiItemBudget accounting must stay with the progress snapshots that read it"
+)]
+pub async fn fetch_tool_sources_with_resolver(
+    fetch: &ResolvedToolFetch,
+    cache: &crate::cache_user_level::UserLevelCache,
+    domain: &str,
+    progress_cb: Option<ProviderProgressCallback>,
+    pool: &TaskPool,
+    resolver: Option<&dyn PayloadStageResolver>,
+) -> Result<DownloadedSources, crate::error::ConductorError> {
     let total = fetch.sources.len() as u64;
 
-    // Create per-item budget: each source gets its own item.
-    // Wrapped in Arc so concurrent fetch futures can share it —
-    // MultiItemBudget uses AtomicU64 internally, so advance/set_total
-    // are safe under concurrent access.
     let budget = Arc::new({
         let mut b = MultiItemBudget::with_capacity(fetch.sources.len());
         for src in &fetch.sources {
@@ -564,25 +771,9 @@ pub async fn fetch_tool_sources(
         }
         b
     });
-    // Shared monotone count of sources that have finished downloading. Each
-    // parallel future increments this exactly once, so the reported
-    // `{completed}/{total}` prefix never moves backwards.
     let completed_sources = Arc::new(AtomicU64::new(0));
-    // Sources whose measured byte stream (download) or cache lookup has not
-    // ended yet. The last one to end flips the phase to Finalizing while
-    // checksum verification, cache stores, and result collection still run.
     let measured_remaining = Arc::new(AtomicU64::new(total));
 
-    // ── Parallel fetch phase ──────────────────────────────────────────
-    //
-    // Spawn one concurrent task per source. Each task performs its own cache
-    // lookup, downloads on miss, and returns the source index together with the
-    // result. A fetch with no sources collects nothing, so the stream below
-    // yields no results and the entry list stays empty.
-    //
-    // Fire an initial progress snapshot so the bar shows the byte aggregate
-    // immediately (matching the sequential contract where the first snapshot
-    // fires before any source completes).
     if let Some(cb) = progress_cb.as_ref() {
         fire_progress(
             cb,
@@ -593,184 +784,86 @@ pub async fn fetch_tool_sources(
         );
     }
 
-    // Build futures for every source, each carrying its index and
-    // owned URLs so the async block is self-contained.
     let fetch_futures: Vec<_> = fetch
         .sources
         .iter()
         .enumerate()
         .map(|(idx, source)| {
-            let SourceProducer::Fetch { urls } = &source.producer;
-            let urls = urls.clone();
+            let producer = source.producer.clone();
             let tool_id = fetch.tool_id.clone();
             let os_label = source.os.clone();
+            let arch_label = source.arch.clone();
             let identity = source.identity.clone();
+            let expected_size = source.expected_size;
+            let size_hint_bytes = source.size_hint_bytes;
             let cb = progress_cb.clone();
             let budget = budget.clone();
             let completed_sources = Arc::clone(&completed_sources);
             let measured_remaining = Arc::clone(&measured_remaining);
             async move {
-                // A cancelled pool stops the work at the source checkpoint:
-                // the future is a joined future, polled inline, so this is the
-                // cheapest place to observe the token.
                 if pool.is_cancelled() {
                     return (
                         idx,
                         Err(crate::error::ConductorError::Workflow(format!(
                             "tool {tool_id}: fetch was cancelled"
                         ))),
-                        false,
                     );
                 }
-                // Try cache lookup for each fallback URL, under the key
-                // that URL is stored with: the URL itself, plus the
-                // source's resolved identity when its URL is a moving
-                // permalink.
-                let mut cache_hit = None;
-                for url in &urls {
-                    let key = content_cache_key(url, identity.as_deref());
-                    if let Some(cached) = cache.lookup_bytes(domain, &key).await {
-                        cache.touch(domain, &key);
-                        cache_hit = Some((key, url.clone(), cached));
-                        break;
-                    }
-                }
-
-                if let Some((cache_key, requested_url, cached)) = cache_hit {
-                    let size = cached.len() as u64;
-                    budget.set_total(idx, size);
-                    budget.advance(idx, size);
-                    completed_sources.fetch_add(1, Ordering::AcqRel);
-                    // The cached bytes are usable the moment the lookup
-                    // returns, so this source's measured work ends here.
-                    finish_fetch_measured_work(
-                        &measured_remaining,
-                        &completed_sources,
-                        total,
-                        &budget,
-                        cb.as_ref(),
-                    );
-                    // A cache hit reports the candidate URL it was
-                    // looked up under; the bytes' original redirect
-                    // provenance is not retained, so the candidate is
-                    // the best-known actual URL. The key's identity
-                    // suffix is not part of a URL, and the bytes' final
-                    // URL is derived from it, so the requested URL is
-                    // reported unkeyed. A cache hit never reports
-                    // failures — the chain was not walked.
-                    let fetched = FetchedBytes {
-                        bytes: cached,
-                        cache_key: cache_key.clone(),
-                        final_url: Some(requested_url),
-                        failures: Vec::new(),
-                    };
-                    (idx, Ok(fetched), true)
-                } else {
-                    let estimate = source.expected_size.or(source.size_hint_bytes).unwrap_or(0);
-                    budget.set_total(idx, estimate);
-                    let total_sources = total;
-                    let result = fetch_bytes_from_candidates(
-                        &urls,
-                        &tool_id,
-                        &os_label,
-                        identity.as_deref(),
-                        &budget,
-                        idx,
-                        &completed_sources,
-                        total_sources,
-                        &measured_remaining,
-                        cb.as_ref(),
-                    )
-                    .await;
-                    match result {
-                        Ok(fetched) => {
-                            cache.store_bytes(domain, &fetched.cache_key, &fetched.bytes).await;
-                            completed_sources.fetch_add(1, Ordering::AcqRel);
-                            if let Some(ref cb) = cb {
-                                fire_fetch_chunk_progress(
-                                    cb,
-                                    &completed_sources,
-                                    total_sources,
-                                    &budget,
-                                    measured_progress_state(&measured_remaining),
-                                );
-                            }
-                            (idx, Ok(fetched), false)
-                        }
-                        Err(e) => {
-                            finish_fetch_measured_work(
-                                &measured_remaining,
-                                &completed_sources,
-                                total_sources,
-                                &budget,
-                                cb.as_ref(),
-                            );
-                            (idx, Err(e), false)
-                        }
-                    }
-                }
+                let result = resolve_source_bytes(
+                    &tool_id,
+                    &os_label,
+                    &arch_label,
+                    &producer,
+                    identity.as_deref(),
+                    expected_size,
+                    size_hint_bytes,
+                    cache,
+                    domain,
+                    resolver,
+                    &budget,
+                    idx,
+                    &completed_sources,
+                    total,
+                    &measured_remaining,
+                    cb.as_ref(),
+                )
+                .await;
+                (idx, result)
             }
         })
         .collect();
 
-    // Run all fetch futures concurrently as joined futures bounded by the
-    // pool's IO cap (`TaskPool::for_source_fetch` owns the optional
-    // `MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap; unset means every source of every
-    // tool starts at once). The futures borrow the budget and the resolved
-    // sources, so they are polled inline rather than spawned through
-    // `TaskPool::spawn_io`, which requires `'static`.
-    //
-    // The `.max(1)` floor is what lets a source list be empty: `buffer_unordered(0)`
-    // never polls its inner stream, so a zero-source fetch would never complete.
-    // A builtin tool resolves to exactly that list.
     let fetch_concurrency = pool.io_cap().unwrap_or(fetch_futures.len()).max(1);
-    let fetch_results: Vec<(usize, FetchResult, bool)> =
+    let mut fetch_results: Vec<(usize, Result<ResolvedSourceBytes, crate::error::ConductorError>)> =
         stream::iter(fetch_futures).buffer_unordered(fetch_concurrency).collect().await;
+    fetch_results.sort_by_key(|(idx, _)| *idx);
 
-    // Sort by source index to preserve original order (determinism).
-    let mut fetch_results = fetch_results;
-    fetch_results.sort_by_key(|&(idx, _, _)| idx);
-
-    // ── Collect results in source order ───────────────────────────────
     let mut entries = Vec::with_capacity(fetch.sources.len());
     let mut fetch_iter = fetch_results.into_iter().peekable();
     let mut total_cached: usize = 0;
-    // Chain members that a later member covered, as user-facing sentences.
     let mut warnings: Vec<String> = Vec::new();
 
     for source in &fetch.sources {
-        let SourceProducer::Fetch { urls } = &source.producer;
-        // The parallel fetch produced exactly one result per source, in sorted
-        // order — advance the iterator.
-        let (_, result, was_cached) =
-            fetch_iter.next().expect("parallel fetch result missing for Fetch source");
-        let FetchedBytes { bytes, final_url: actual_url, failures, .. } = result?;
-        if was_cached {
+        let (_, result) = fetch_iter.next().expect("parallel fetch result missing for source");
+        let resolved = result?;
+        if resolved.cached_hit {
             total_cached += 1;
         }
-        // A chain served by a later member is a warning, not a failure: the
-        // source provisioned, but a candidate it declares does not serve.
-        // Naming the tool, OS and arch is what lets an operator act on it.
-        let tool_id = &fetch.tool_id;
-        let os = &source.os;
-        let arch = &source.arch;
-        let served_url = actual_url.as_deref().unwrap_or("an unknown URL");
-        for (url, cause) in failures {
+        let served_url = resolved.actual_url.as_deref().unwrap_or("an unknown source");
+        for failure in &resolved.failures {
             warnings.push(format!(
-                "tool {tool_id} os {os} (arch {arch}): candidate failed ({cause} at \
-                 {url}); served by {served_url}"
+                "tool {} os {} (arch {}): candidate failed ({failure}); served by {served_url}",
+                fetch.tool_id, source.os, source.arch
             ));
         }
+        let actual_size = resolved.bytes.len() as u64;
         entries.push(DownloadedSource {
             os: source.os.clone(),
             arch: source.arch.clone(),
-            producer: SourceProducer::Fetch { urls: urls.clone() },
-            expected_size: {
-                let actual_size = bytes.len() as u64;
-                source.expected_size.map(|s| s.max(actual_size)).or(Some(actual_size))
-            },
-            bytes: bytes.into(),
-            actual_url,
+            producer: source.producer.clone(),
+            expected_size: source.expected_size.map(|s| s.max(actual_size)).or(Some(actual_size)),
+            bytes: resolved.bytes.into(),
+            actual_url: resolved.actual_url,
             layout: source.layout,
         });
         if let Some(cb) = progress_cb.as_ref() {
@@ -784,9 +877,6 @@ pub async fn fetch_tool_sources(
         }
     }
 
-    // Final fetch snapshot: every source's measured work ended and the last
-    // cache store has run, so no byte progress can arrive anymore. The
-    // counts are the final ones; collection and sorting above changed nothing.
     if let Some(cb) = progress_cb.as_ref() {
         fire_progress(
             cb,
@@ -805,6 +895,359 @@ pub async fn fetch_tool_sources(
     })
 }
 
+
+#[cfg(feature = "tool-presets")]
+#[derive(Debug, Clone)]
+struct ResolvedSourceBytes {
+    bytes: Vec<u8>,
+    actual_url: Option<String>,
+    cached_hit: bool,
+    failures: Vec<String>,
+}
+
+#[cfg(feature = "tool-presets")]
+struct FetchCandidateResult {
+    bytes: Vec<u8>,
+    actual_url: Option<String>,
+    cached_hit: bool,
+    failures: Vec<String>,
+}
+
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pipeline plumbing passes per-source context explicitly"
+)]
+async fn resolve_source_bytes(
+    tool_id: &str,
+    os_label: &str,
+    arch_label: &str,
+    producer: &SourceProducer,
+    identity: Option<&str>,
+    expected_size: Option<u64>,
+    size_hint_bytes: Option<u64>,
+    cache: &crate::cache_user_level::UserLevelCache,
+    domain: &str,
+    resolver: Option<&dyn PayloadStageResolver>,
+    budget: &MultiItemBudget,
+    item_idx: usize,
+    completed_sources: &AtomicU64,
+    total_sources: u64,
+    measured_remaining: &AtomicU64,
+    progress_cb: Option<&ProviderProgressCallback>,
+) -> Result<ResolvedSourceBytes, crate::error::ConductorError> {
+    match producer {
+        SourceProducer::NoPayload => {
+            finish_fetch_measured_work(
+                measured_remaining,
+                completed_sources,
+                total_sources,
+                budget,
+                progress_cb,
+            );
+            Err(crate::error::ConductorError::Workflow(format!(
+                "tool {tool_id} os {os_label} (arch {arch_label}): source producer is NoPayload (no bytes to fetch)"
+            )))
+        }
+        SourceProducer::Fetch { urls } => {
+            match resolve_fetch_candidate(
+                urls,
+                tool_id,
+                os_label,
+                identity,
+                expected_size,
+                size_hint_bytes,
+                cache,
+                domain,
+                budget,
+                item_idx,
+                completed_sources,
+                total_sources,
+                measured_remaining,
+                progress_cb,
+            )
+            .await
+            {
+                Ok(fetched) => {
+                    completed_sources.fetch_add(1, Ordering::AcqRel);
+                    if !fetched.cached_hit {
+                        if let Some(cb) = progress_cb {
+                            fire_fetch_chunk_progress(
+                                cb,
+                                completed_sources,
+                                total_sources,
+                                budget,
+                                measured_progress_state(measured_remaining),
+                            );
+                        }
+                    }
+                    Ok(ResolvedSourceBytes {
+                        bytes: fetched.bytes,
+                        actual_url: fetched.actual_url,
+                        cached_hit: fetched.cached_hit,
+                        failures: fetched.failures,
+                    })
+                }
+                Err(err) => {
+                    finish_fetch_measured_work(
+                        measured_remaining,
+                        completed_sources,
+                        total_sources,
+                        budget,
+                        progress_cb,
+                    );
+                    Err(err)
+                }
+            }
+        }
+        SourceProducer::Chain { candidates } => {
+            if candidates.is_empty() {
+                finish_fetch_measured_work(
+                    measured_remaining,
+                    completed_sources,
+                    total_sources,
+                    budget,
+                    progress_cb,
+                );
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {tool_id} os {os_label} (arch {arch_label}): chain has no candidates"
+                )));
+            }
+            let mut failures: Vec<String> = Vec::new();
+            for candidate in candidates {
+                match candidate {
+                    PayloadCandidate::LocalFile { path } => match std::fs::read(path) {
+                        Ok(bytes) => {
+                            let size = bytes.len() as u64;
+                            let (current_pos, _) = budget.snap(item_idx);
+                            let new_total = current_pos.max(size);
+                            budget.set_total(item_idx, new_total);
+                            let remaining = new_total.saturating_sub(current_pos);
+                            if remaining > 0 {
+                                budget.advance(item_idx, remaining);
+                            }
+                            finish_fetch_measured_work(
+                                measured_remaining,
+                                completed_sources,
+                                total_sources,
+                                budget,
+                                progress_cb,
+                            );
+                            completed_sources.fetch_add(1, Ordering::AcqRel);
+                            return Ok(ResolvedSourceBytes {
+                                bytes,
+                                actual_url: Some(path.display().to_string()),
+                                cached_hit: false,
+                                failures,
+                            });
+                        }
+                        Err(err) => {
+                            failures.push(format!("{}: {err}", candidate.describe()));
+                        }
+                    },
+                    PayloadCandidate::Fetch { urls } => {
+                        match resolve_fetch_candidate(
+                            urls,
+                            tool_id,
+                            os_label,
+                            identity,
+                            expected_size,
+                            size_hint_bytes,
+                            cache,
+                            domain,
+                            budget,
+                            item_idx,
+                            completed_sources,
+                            total_sources,
+                            measured_remaining,
+                            progress_cb,
+                        )
+                        .await
+                        {
+                            Ok(fetched) => {
+                                completed_sources.fetch_add(1, Ordering::AcqRel);
+                                if !fetched.cached_hit {
+                                    if let Some(cb) = progress_cb {
+                                        fire_fetch_chunk_progress(
+                                            cb,
+                                            completed_sources,
+                                            total_sources,
+                                            budget,
+                                            measured_progress_state(measured_remaining),
+                                        );
+                                    }
+                                }
+                                let mut combined = failures;
+                                combined.extend(fetched.failures);
+                                return Ok(ResolvedSourceBytes {
+                                    bytes: fetched.bytes,
+                                    actual_url: fetched.actual_url,
+                                    cached_hit: fetched.cached_hit,
+                                    failures: combined,
+                                });
+                            }
+                            Err(err) => {
+                                failures.push(format!("{}: {err}", candidate.describe()));
+                            }
+                        }
+                    }
+                    PayloadCandidate::External { stage } => {
+                        let Some(resolver) = resolver else {
+                            failures.push(format!(
+                                "{}: no resolver for external stage",
+                                candidate.describe()
+                            ));
+                            continue;
+                        };
+                        match resolver.resolve(stage).await {
+                            Ok(None) => {
+                                failures.push(format!("{}: unavailable", candidate.describe()));
+                            }
+                            Ok(Some(result)) => {
+                                let size = result.bytes.len() as u64;
+                                let (current_pos, _) = budget.snap(item_idx);
+                                let new_total = current_pos.max(size);
+                                budget.set_total(item_idx, new_total);
+                                let remaining = new_total.saturating_sub(current_pos);
+                                if remaining > 0 {
+                                    budget.advance(item_idx, remaining);
+                                }
+                                finish_fetch_measured_work(
+                                    measured_remaining,
+                                    completed_sources,
+                                    total_sources,
+                                    budget,
+                                    progress_cb,
+                                );
+                                completed_sources.fetch_add(1, Ordering::AcqRel);
+                                return Ok(ResolvedSourceBytes {
+                                    bytes: result.bytes,
+                                    actual_url: result.actual_url,
+                                    cached_hit: result.cached,
+                                    failures,
+                                });
+                            }
+                            Err(err) => {
+                                failures.push(format!("{}: {err}", candidate.describe()));
+                            }
+                        }
+                    }
+                }
+            }
+            finish_fetch_measured_work(
+                measured_remaining,
+                completed_sources,
+                total_sources,
+                budget,
+                progress_cb,
+            );
+            let detail = if failures.is_empty() {
+                "no candidates attempted".to_string()
+            } else {
+                failures
+                    .iter()
+                    .enumerate()
+                    .map(|(i, failure)| format!("{}: {failure}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            Err(crate::error::ConductorError::Workflow(format!(
+                "tool {tool_id} os {os_label} (arch {arch_label}): all payload candidates failed: {detail}"
+            )))
+        }
+    }
+}
+
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pipeline plumbing passes per-source context explicitly"
+)]
+async fn resolve_fetch_candidate(
+    urls: &[String],
+    tool_id: &str,
+    os_label: &str,
+    identity: Option<&str>,
+    expected_size: Option<u64>,
+    size_hint_bytes: Option<u64>,
+    cache: &crate::cache_user_level::UserLevelCache,
+    domain: &str,
+    budget: &MultiItemBudget,
+    item_idx: usize,
+    completed_sources: &AtomicU64,
+    total_sources: u64,
+    measured_remaining: &AtomicU64,
+    progress_cb: Option<&ProviderProgressCallback>,
+) -> Result<FetchCandidateResult, crate::error::ConductorError> {
+    let mut cache_hit = None;
+    for url in urls {
+        let key = content_cache_key(url, identity);
+        if let Some(cached) = cache.lookup_bytes(domain, &key).await {
+            cache.touch(domain, &key);
+            cache_hit = Some((url.clone(), cached));
+            break;
+        }
+    }
+
+    if let Some((requested_url, cached)) = cache_hit {
+        let size = cached.len() as u64;
+        let (current_pos, _) = budget.snap(item_idx);
+        let new_total = current_pos.max(size);
+        budget.set_total(item_idx, new_total);
+        let remaining = new_total.saturating_sub(current_pos);
+        if remaining > 0 {
+            budget.advance(item_idx, remaining);
+        }
+        finish_fetch_measured_work(
+            measured_remaining,
+            completed_sources,
+            total_sources,
+            budget,
+            progress_cb,
+        );
+        return Ok(FetchCandidateResult {
+            bytes: cached,
+            actual_url: Some(requested_url),
+            cached_hit: true,
+            failures: Vec::new(),
+        });
+    }
+
+    let (base_pos, _) = budget.snap(item_idx);
+    let estimate = expected_size.or(size_hint_bytes).unwrap_or(0);
+    budget.set_total(item_idx, base_pos.max(estimate));
+    let fetched = fetch_bytes_from_candidates(
+        urls,
+        tool_id,
+        os_label,
+        identity,
+        budget,
+        item_idx,
+        completed_sources,
+        total_sources,
+        measured_remaining,
+        progress_cb,
+    )
+    .await?;
+    finish_fetch_measured_work(
+        measured_remaining,
+        completed_sources,
+        total_sources,
+        budget,
+        progress_cb,
+    );
+    cache.store_bytes(domain, &fetched.cache_key, &fetched.bytes).await;
+    Ok(FetchCandidateResult {
+        bytes: fetched.bytes,
+        actual_url: fetched.final_url,
+        cached_hit: false,
+        failures: fetched
+            .failures
+            .into_iter()
+            .map(|(url, cause)| format!("{cause} at {url}"))
+            .collect(),
+    })
+}
 /// Bytes served by one chain member, plus the members that failed first.
 ///
 /// A chain that succeeds on a later member is not an error, but it is not
@@ -882,7 +1325,7 @@ async fn fetch_bytes_from_candidates(
     item_idx: usize,
     completed_sources: &AtomicU64,
     total_sources: u64,
-    measured_remaining: &AtomicU64,
+    _measured_remaining: &AtomicU64,
     progress_cb: Option<&ProviderProgressCallback>,
 ) -> Result<FetchedBytes, crate::error::ConductorError> {
     use crate::error::ConductorError;
@@ -894,10 +1337,11 @@ async fn fetch_bytes_from_candidates(
     // Per-candidate failure causes, kept in chain order so the exhaustion
     // error can name every endpoint the chain tried.
     let mut failures: Vec<(String, String)> = Vec::with_capacity(urls.len());
-    // Bytes already advanced for candidates that downloaded but then failed
-    // (checksum mismatch, mid-stream error). The budget is per source and
-    // monotone, so a later candidate's totals include the bytes spent on
-    // earlier ones — the work was really done, the bar just keeps counting.
+    // Bytes already advanced before this call (for example by a previous failed
+    // chain candidate) plus bytes spent on failed URL attempts within this call.
+    // The budget is per source and monotone, so totals/advances stay relative to
+    // the existing position.
+    let (base_pos, _) = budget.snap(item_idx);
     let mut spent_bytes: u64 = 0;
 
     for url in urls {
@@ -917,9 +1361,10 @@ async fn fetch_bytes_from_candidates(
                             // smoothly. Failed candidates' bytes stay counted
                             // (`spent_bytes`), keeping pos ≤ total monotone
                             // across chain members.
-                            let current_estimate =
-                                spent_bytes + total_bytes.unwrap_or(buffer.len() as u64);
-                            budget.set_total(item_idx, current_estimate);
+                            let current_estimate = base_pos
+                                + spent_bytes
+                                + total_bytes.unwrap_or(buffer.len() as u64);
+                            budget.set_total(item_idx, current_estimate.max(base_pos));
                             budget.advance(item_idx, chunk.len() as u64);
                             if let Some(cb) = progress_cb {
                                 fire_fetch_chunk_progress(
@@ -963,20 +1408,8 @@ async fn fetch_bytes_from_candidates(
                     failures.push((url.clone(), cause));
                     continue;
                 }
-                // The stream ended and the checksum passed: this source's
-                // measured byte work is over. The last source to end flips the
-                // phase to Finalizing for the cache store and collection that
-                // follow. The decrement sits after the checksum because a
-                // mismatch above retries another candidate; the bytes are final
-                // at the end of the stream, but the source is not done until one
-                // candidate's checksum passes.
-                finish_fetch_measured_work(
-                    measured_remaining,
-                    completed_sources,
-                    total_sources,
-                    budget,
-                    progress_cb,
-                );
+                // The stream ended and the checksum passed. The caller owns
+                // measured-work completion so chain fallback can continue.
                 return Ok(FetchedBytes {
                     bytes: buffer,
                     cache_key: content_cache_key(url, identity),
@@ -1434,18 +1867,26 @@ async fn process_tool_sources_inner(
         // identity). A caller that already knows the tool's canonical version
         // records that instead (see `process_tool_sources_with_recorded_version`);
         // otherwise the first candidate is the source's primary declaration.
-        let SourceProducer::Fetch { urls } = &source.producer;
-        let Some(declared_url) = urls.first() else {
-            return Err(crate::error::ConductorError::Workflow(format!(
-                "tool {}: source for '{}' declares no URL",
-                downloaded.tool_id, source.os
-            )));
-        };
-        let Some(declared_url) = DeclaredSourceUrl::parse(declared_url) else {
-            return Err(crate::error::ConductorError::Workflow(format!(
-                "tool {}: source for '{}' declares an unparseable URL",
-                downloaded.tool_id, source.os
-            )));
+        let declared_url = source.producer.first_declared_fetch_url();
+        let declared_source = match declared_url {
+            Some(url) => {
+                let Some(parsed) = DeclaredSourceUrl::parse(url) else {
+                    return Err(crate::error::ConductorError::Workflow(format!(
+                        "tool {}: source for '{}' declares an unparseable URL",
+                        downloaded.tool_id, source.os
+                    )));
+                };
+                Some(parsed)
+            }
+            None => {
+                if recorded_version.is_none() {
+                    return Err(crate::error::ConductorError::Workflow(format!(
+                        "tool {}: source for '{}' declares no URL and no recorded version was provided",
+                        downloaded.tool_id, source.os
+                    )));
+                }
+                None
+            }
         };
         for (key, hash) in processed.content_map {
             if content_map.insert(key.clone(), hash).is_some() {
@@ -1462,7 +1903,7 @@ async fn process_tool_sources_inner(
                     downloaded.tool_id
                 )));
             };
-            assets.insert(key, PayloadAsset { sha256, source: declared_url.clone() });
+            assets.insert(key, PayloadAsset { sha256, source: declared_source.clone() });
         }
         // The OS-keyed executable path stays os-keyed: a dual-arch slot
         // records only the host-arch payload (its exec path prefixed with
@@ -1561,8 +2002,10 @@ struct PayloadAsset {
     /// Declared source URL, already stripped of anything unsafe to persist.
     ///
     /// The README's fallback provenance: when the caller records the tool's
-    /// canonical version, that version labels the row instead.
-    source: DeclaredSourceUrl,
+    /// canonical version, that version labels the row instead. `None` is
+    /// allowed only when a recorded version is rendered instead of a declared
+    /// source.
+    source: Option<DeclaredSourceUrl>,
 }
 
 /// Orders the payload assets for the README: platform matrix order, then OS
@@ -1593,10 +2036,17 @@ fn ordered_readme_rows<'a>(
         .map(|(path, asset)| PayloadReadmeRow {
             path,
             sha256: asset.sha256.as_str(),
-            provenance: recorded_version.map_or(
-                PayloadReadmeProvenance::DeclaredSource(asset.source.as_str()),
-                PayloadReadmeProvenance::RecordedVersion,
-            ),
+            provenance: if let Some(version) = recorded_version {
+                PayloadReadmeProvenance::RecordedVersion(version)
+            } else {
+                PayloadReadmeProvenance::DeclaredSource(
+                    asset
+                        .source
+                        .as_ref()
+                        .expect("declared source is required when no recorded version is rendered")
+                        .as_str(),
+                )
+            },
         })
         .collect()
 }
@@ -1736,8 +2186,7 @@ fn served_source_url(entry: &DownloadedSource) -> &str {
     if let Some(url) = entry.actual_url.as_deref() {
         return url;
     }
-    let SourceProducer::Fetch { urls } = &entry.producer;
-    urls.first().map_or("", String::as_str)
+    entry.producer.first_declared_fetch_url().unwrap_or("")
 }
 
 /// Resolves one downloaded source's archive format.
@@ -9550,6 +9999,416 @@ mod tests {
         (crate::cache_user_level::UserLevelCache::from_cache(cache), dir)
     }
 
+
+    #[tokio::test]
+    async fn chain_prefers_local_file_before_network() {
+        use wiremock::MockServer;
+
+        let server = MockServer::start().await;
+        let dir = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let local = dir.path().join("tool.bin");
+        std::fs::write(&local, b"local-payload").expect("write local");
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![
+                        PayloadCandidate::LocalFile { path: local.clone() },
+                        PayloadCandidate::Fetch {
+                            urls: vec![format!("{}/should-not-hit.bin", server.uri())],
+                        },
+                    ],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let downloaded = fetch_tool_sources_with_resolver(
+            &fetch,
+            &cache,
+            "tools",
+            None,
+            &TaskPool::new(),
+            None,
+        )
+        .await
+        .expect("local file wins");
+
+        assert_eq!(downloaded.entries[0].bytes.as_ref(), b"local-payload");
+        assert_eq!(
+            downloaded.entries[0].actual_url.as_deref(),
+            Some(local.display().to_string().as_str())
+        );
+        assert_eq!(downloaded.cached_count, 0);
+        assert!(downloaded.warnings.is_empty(), "no warnings: {:?}", downloaded.warnings);
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert!(
+            requests.is_empty(),
+            "network must not be called when local file wins: {requests:?}"
+        );
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chain_falls_back_from_missing_local_to_fetch_url() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tool.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"remote-payload"))
+            .mount(&server)
+            .await;
+
+        let missing = std::path::PathBuf::from("/definitely/missing/mediapm-test-tool.bin");
+        let url = format!("{}/tool.bin", server.uri());
+        let fetch = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![
+                        PayloadCandidate::LocalFile { path: missing.clone() },
+                        PayloadCandidate::Fetch { urls: vec![url.clone()] },
+                    ],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let downloaded =
+            fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
+                .await
+                .expect("fetch fallback wins");
+
+        assert_eq!(downloaded.entries[0].bytes.as_ref(), b"remote-payload");
+        assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some(url.as_str()));
+        assert_eq!(downloaded.cached_count, 0);
+        assert_eq!(downloaded.warnings.len(), 1, "covered local failure should warn: {:?}", downloaded.warnings);
+        let warning = &downloaded.warnings[0];
+        assert!(warning.contains("local file"), "names local stage: {warning}");
+        assert!(
+            warning.contains(&missing.display().to_string()),
+            "names missing path: {warning}"
+        );
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chain_falls_back_to_external_stage_after_fetch_failure() {
+        use wiremock::MockServer;
+
+        let server = MockServer::start().await; // no routes mounted => 404
+
+        struct Resolver;
+        impl PayloadStageResolver for Resolver {
+            fn resolve<'a>(
+                &'a self,
+                _stage: &'a ExternalPayloadStage,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<Option<ExternalPayloadResult>, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async {
+                    Ok(Some(ExternalPayloadResult {
+                        bytes: b"generated-payload".to_vec(),
+                        actual_url: Some("generated://demo".to_string()),
+                        cached: false,
+                    }))
+                })
+            }
+        }
+
+        let url = format!("{}/missing.bin", server.uri());
+        let fetch = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![
+                        PayloadCandidate::Fetch { urls: vec![url.clone()] },
+                        PayloadCandidate::External {
+                            stage: ExternalPayloadStage::Generated {
+                                tool_id: "demo".to_string(),
+                                os: "linux".to_string(),
+                                arch: "x86_64".to_string(),
+                            },
+                        },
+                    ],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let downloaded = fetch_tool_sources_with_resolver(
+            &fetch,
+            &cache,
+            "tools",
+            None,
+            &TaskPool::new(),
+            Some(&Resolver),
+        )
+        .await
+        .expect("external fallback wins");
+
+        assert_eq!(downloaded.entries[0].bytes.as_ref(), b"generated-payload");
+        assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some("generated://demo"));
+        assert_eq!(downloaded.cached_count, 0);
+        assert_eq!(downloaded.warnings.len(), 1);
+        assert!(
+            downloaded.warnings[0].contains(&url),
+            "warning names failed fetch URL: {}",
+            downloaded.warnings[0]
+        );
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chain_failure_names_every_stage() {
+        use wiremock::MockServer;
+
+        let server = MockServer::start().await; // no routes => 404
+
+        struct Resolver;
+        impl PayloadStageResolver for Resolver {
+            fn resolve<'a>(
+                &'a self,
+                stage: &'a ExternalPayloadStage,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<Option<ExternalPayloadResult>, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                let name = stage.describe();
+                Box::pin(async move { Err(format!("boom: {name}")) })
+            }
+        }
+
+        let missing = std::path::PathBuf::from("/definitely/missing/mediapm-test-tool.bin");
+        let url = format!("{}/missing.bin", server.uri());
+        let fetch = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![
+                        PayloadCandidate::LocalFile { path: missing.clone() },
+                        PayloadCandidate::Fetch { urls: vec![url.clone()] },
+                        PayloadCandidate::External {
+                            stage: ExternalPayloadStage::Generated {
+                                tool_id: "demo".to_string(),
+                                os: "linux".to_string(),
+                                arch: "x86_64".to_string(),
+                            },
+                        },
+                    ],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let err = fetch_tool_sources_with_resolver(
+            &fetch,
+            &cache,
+            "tools",
+            None,
+            &TaskPool::new(),
+            Some(&Resolver),
+        )
+        .await
+        .expect_err("all candidates fail");
+        let message = err.to_string();
+        assert!(message.contains("all payload candidates failed"), "{message}");
+        assert!(message.contains(&missing.display().to_string()), "names local: {message}");
+        assert!(message.contains(&url), "names fetch url: {message}");
+        assert!(message.contains("generated"), "names external stage: {message}");
+        assert!(message.contains("boom"), "names resolver error: {message}");
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chain_preserves_cached_count_and_identity() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tool.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"cached-payload"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let url = format!("{}/tool.bin", server.uri());
+        let fetch = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![PayloadCandidate::Fetch { urls: vec![url.clone()] }],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: Some("v1".to_string()),
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let first =
+            fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
+                .await
+                .expect("first fetch");
+        assert_eq!(first.cached_count, 0);
+        assert_eq!(first.entries[0].bytes.as_ref(), b"cached-payload");
+
+        let second =
+            fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
+                .await
+                .expect("second fetch");
+        assert_eq!(second.cached_count, 1, "second run should hit cache");
+        assert_eq!(second.entries[0].bytes.as_ref(), b"cached-payload");
+
+        struct CachedResolver;
+        impl PayloadStageResolver for CachedResolver {
+            fn resolve<'a>(
+                &'a self,
+                _stage: &'a ExternalPayloadStage,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<Option<ExternalPayloadResult>, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async {
+                    Ok(Some(ExternalPayloadResult {
+                        bytes: b"cached-payload".to_vec(),
+                        actual_url: Some("artifact://demo".to_string()),
+                        cached: true,
+                    }))
+                })
+            }
+        }
+        let fetch2 = ResolvedToolFetch {
+            tool_id: "demo".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![PayloadCandidate::External {
+                        stage: ExternalPayloadStage::Generated {
+                            tool_id: "demo".to_string(),
+                            os: "linux".to_string(),
+                            arch: "x86_64".to_string(),
+                        },
+                    }],
+                },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let ext = fetch_tool_sources_with_resolver(
+            &fetch2,
+            &cache,
+            "tools",
+            None,
+            &TaskPool::new(),
+            Some(&CachedResolver),
+        )
+        .await
+        .expect("external cached");
+        assert_eq!(ext.cached_count, 1);
+        assert_eq!(ext.entries[0].bytes.as_ref(), b"cached-payload");
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chain_without_fetch_url_uses_recorded_version_for_readme() {
+        let cas = InMemoryCas::default();
+        let downloaded = DownloadedSources {
+            tool_id: "demo".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Chain {
+                    candidates: vec![
+                        PayloadCandidate::LocalFile {
+                            path: std::path::PathBuf::from("/tmp/demo"),
+                        },
+                        PayloadCandidate::External {
+                            stage: ExternalPayloadStage::Generated {
+                                tool_id: "demo".to_string(),
+                                os: "linux".to_string(),
+                                arch: "x86_64".to_string(),
+                            },
+                        },
+                    ],
+                },
+                bytes: bytes::Bytes::from_static(b"payload-bytes"),
+                expected_size: None,
+                actual_url: Some("/tmp/demo".to_string()),
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+
+        let result = process_tool_sources_with_recorded_version(
+            &downloaded,
+            &cas,
+            None,
+            Some("v9.9.9"),
+            &TaskPool::new(),
+        )
+        .await
+        .expect("recorded version should satisfy README provenance");
+
+        let readme_hash = result
+            .content_map
+            .get(PAYLOAD_README_FILE_NAME)
+            .expect("readme present");
+        let hash: mediapm_cas::Hash = readme_hash.parse().expect("hash");
+        let bytes = cas.get(hash).await.expect("readme bytes");
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+        assert!(text.contains("v9.9.9"), "recorded version rendered: {text}");
+        assert!(!text.contains("/tmp/demo"), "no invented URL: {text}");
+    }
+
     /// An OS label shared by two sources (a dual-arch slot) keys its content
     /// map as `{os}/{arch}/…` for both payloads, while a single-source OS
     /// slot keeps the flat `{os}/…` shape. The os-keyed executable path
@@ -11029,7 +11888,7 @@ mod tests {
             "linux/a|b\nc".to_string(),
             PayloadAsset {
                 sha256: "00".to_string(),
-                source: DeclaredSourceUrl("https://example.com/a|b".to_string()),
+                source: Some(DeclaredSourceUrl("https://example.com/a|b".to_string())),
             },
         )]);
         let readme = render_payload_readme("t", &ordered_readme_rows(&assets, None));

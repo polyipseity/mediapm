@@ -27,7 +27,7 @@ description: Use when changing tool sync/provisioning, tool identity/composite v
 - `resolve_tool_fetch` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups.
 - Fetched providers (`ffmpeg`,`yt-dlp`,`deno`,`rsgain`,`sd`) carry per-OS URLs. Selectors: `build_os_conditional_selector` prepends `{os}/`; `build_raw_os_conditional_selector` passes qualified path as-is.
 - Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade when index/assets unreadable. Format from bytes (`xz`/`zip`/`gzip`).
-- ffmpeg: autobuild + alias fallback; macOS martin-riedl -> jellyfin (dual arch). Independent lookups may overlap under `TaskPool` concurrency (same constraints as prefetch). media-tagger/media-tag-edit: self-binary CAS payload; `import` configures `import@v1`.
+- ffmpeg: autobuild + alias fallback; macOS martin-riedl -> jellyfin (dual arch). Independent lookups may overlap under `TaskPool` concurrency (same constraints as prefetch). media-tagger/media-tag-edit: generic fallback chain (local sibling, exact `v{CARGO_PKG_VERSION}` release, debug-only Actions artifact, optional generation), CAS payload; `import` configures `import@v1`.
 - `apply_preset(...)` dispatches to `tools/preset/` -> `ToolSpec`/`ToolRuntime`; policy lives only in `ToolSpec.runtime`; unknown tool panics.
 
 ## Cache and HTTP

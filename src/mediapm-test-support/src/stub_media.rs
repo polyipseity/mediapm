@@ -13,12 +13,9 @@
 //! documentation for the dispatch and for the two environment variables that
 //! carry the manifest path and the invocation record.
 //!
-//! [`mount_managed_tool_upstreams`] answers the four provider seams with
-//! payloads whose host-OS executable is the same stub bytes, so a sync
-//! provisions these tools without a network. Every other OS slot keeps a text
-//! body: the provider downloads and packs each slot, but only the host's
-//! payload is ever materialized into a sandbox, so a stub in the other slots
-//! would only cost time.
+//! [`stub_payload_bytes_for`] builds deterministic stub payload bytes for a
+//! managed tool slot so tests can provision through the generic fallback chain
+//! without network downloads.
 //!
 //! # Known limitation
 //!
@@ -421,121 +418,13 @@ fn archive() -> Vec<u8> {
     format!("youtube {VIDEO_ID}\n").into_bytes()
 }
 
-/// The tag the mocked yt-dlp release reports.
-const YT_DLP_TAG: &str = "2026.01.01";
-
-/// The tag the mocked deno release reports.
-const DENO_TAG: &str = "v2.5.0";
-
 /// The tag the mocked rsgain release reports.
-///
-/// The provider strips the leading `v` before building the versioned asset
-/// names, so this value exercises that strip.
 const RSGAIN_TAG: &str = "v3.7.0";
 
 /// The tag the mocked sd release reports.
 const SD_TAG: &str = "v1.1.0";
 
-/// The commit hash every mocked GitHub tag ref reports as its object.
-const COMMIT_SHA: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
-
-/// The commit hash the mocked deno tag ref reports, deliberately not [`COMMIT_SHA`].
-///
-/// deno and yt-dlp are both tagged releases whose canonical version is their
-/// commit hash, so sharing one value would make a composite version's deno
-/// segment indistinguishable from the requester's own version.
-const DENO_COMMIT_SHA: &str = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e";
-
-/// The `FFmpeg-Builds` autobuild tag the mocked releases list names.
-const AUTOBUILD_TAG: &str = "autobuild-2026-01-01-12-00";
-
-/// The martin-riedl build id the mocked permalink redirects to.
-const MARTIN_RIEDL_BUILD_ID: &str = "1767225600_N-127260-g7bc3576910";
-
-/// The jellyfin build line the mocked repository index names.
-const JELLYFIN_LINE: &str = "latest-10.x";
-
-/// The jellyfin version the mocked archive names carry.
-const JELLYFIN_VERSION: &str = "7.1.1";
-
-/// The host-OS payload URL of each managed tool the mount answered, and the
-/// stub bytes those payloads carry.
-pub struct ManagedToolUpstreams {
-    /// One payload URL per tool, for the OS slot this host runs.
-    host_payload_urls: BTreeMap<&'static str, String>,
-    /// The stub bytes read once after `stub_tool_path()` settles, shared by every
-    /// mounted host payload.
-    stub_bytes: Vec<u8>,
-}
-
-impl ManagedToolUpstreams {
-    /// The URL of the payload this host's OS slot serves for `tool`, or `None`
-    /// for a tool the mount does not cover.
-    ///
-    /// The bytes at that URL are the payload a sync would download and
-    /// materialize: the stub for the host's executable, wrapped in the asset's
-    /// own container (a bare binary for yt-dlp, an archive for the rest).
-    #[must_use]
-    pub fn host_payload_url(&self, tool: &str) -> Option<&str> {
-        self.host_payload_urls.get(tool).map(String::as_str)
-    }
-
-    /// The stub bytes every host payload executable carries.
-    ///
-    /// The mount reads the stub once, after `stub_tool_path()` settles, and uses
-    /// that same read for every payload it serves; this exposes the same bytes so
-    /// a caller can compare a fetched payload against them without a second read
-    /// that a concurrent rebuild could make differ.
-    #[must_use]
-    pub fn stub_bytes(&self) -> &[u8] {
-        &self.stub_bytes
-    }
-}
-
-/// Mounts every managed tool's upstream traffic with stub payloads for this
-/// host's OS slot.
-///
-/// The returned value names the host payload URL per tool, so a caller can fetch
-/// what a sync would download; the routes themselves are mounted on `mock`.
-///
-/// # Panics
-///
-/// Panics when the stub payload file cannot be read.
-#[must_use]
-pub async fn mount_managed_tool_upstreams(mock: &MockUpstream) -> ManagedToolUpstreams {
-    let stub = std::fs::read(stub_tool_path())
-        .unwrap_or_else(|error| panic!("cannot read the stub: {error}"));
-    let mut host_payload_urls = BTreeMap::new();
-
-    host_payload_urls.insert("yt-dlp", mount_yt_dlp(mock, &stub).await);
-    host_payload_urls.insert("deno", mount_deno(mock, &stub).await);
-    host_payload_urls.insert("rsgain", mount_rsgain(mock, &stub).await);
-    host_payload_urls.insert("sd", mount_sd(mock, &stub).await);
-    host_payload_urls.insert("ffmpeg", mount_ffmpeg(mock, &stub).await);
-
-    ManagedToolUpstreams { host_payload_urls, stub_bytes: stub }
-}
-
-/// Returns the file name the provider's `find_os_executable` resolves in a slot.
-///
-/// The provider looks for `{tool_id}` and `{tool_id}.exe` in every slot, so
-/// either name resolves; the entry still carries the name the slot's own OS
-/// gives the tool, because a payload stands in for the asset upstream serves,
-/// and a Windows slot holding the plain name on a unix host is not that shape.
-/// Every slot label but `windows` is a unix slot: the per-OS loops pass their
-/// OS, and the martin-riedl and jellyfin payloads pass the macOS architecture
-/// they cover.
-fn slot_executable_name(tool: &str, slot: &str) -> String {
-    if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() }
-}
-
 /// The architecture label the provider resolves for this host.
-///
-/// The provider maps every host outside ARM to `x86_64` rather than to the
-/// host's own architecture (`host_arch_label` in
-/// `src/mediapm-conductor/src/tools/provider/mod.rs`), so the mock has to follow
-/// that mapping to name the assets the provider asks for. It is restated here
-/// because this crate does not depend on the conductor.
 fn provider_host_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "aarch64",
@@ -544,40 +433,16 @@ fn provider_host_arch() -> &'static str {
 }
 
 /// Whether `os` is the OS label this host runs.
-///
-/// The provider layer's own OS label is out of reach here — this crate does not
-/// depend on the conductor — so the comparison rests on
-/// [`crate::stub_payload::host_os`], this crate's copy of that label, the same
-/// way [`provider_host_arch`] restates the conductor's arch label.
 fn is_host_os(os: &str) -> bool {
     os == crate::stub_payload::host_os()
 }
 
-/// Packs one OS slot's entries: the stub when this slot is the one the host runs.
-///
-/// Every slot's payload is downloaded and packed by the provider, but only the
-/// host's is materialized, so the other slots carry a small text body naming the
-/// slot they stand for. The entry's name is the slot's own, not this host's
-/// ([`slot_executable_name`]).
-fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
-    let body = match stub {
-        Some(stub) => stub.to_vec(),
-        None => format!("{tool} stub for {slot}\n").into_bytes(),
-    };
-    let name = match archive_root(tool, slot) {
-        Some(root) => format!("{root}/{}", slot_executable_name(tool, slot)),
-        None => slot_executable_name(tool, slot),
-    };
-    vec![StubEntry::executable(name, body)]
+/// Returns the file name the provider's `find_os_executable` resolves in a slot.
+fn slot_executable_name(tool: &str, slot: &str) -> String {
+    if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() }
 }
 
 /// The wrapper directory an upstream archive is rooted at, if it has one.
-///
-/// FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
-/// `ffmpeg-master-latest-<platform>-gpl/` directory, sd and rsgain assets at
-/// `sd-<tag>-<triple>/` and `rsgain-<version>-<label>/`, so the provider strips
-/// one component for each. The macOS ffmpeg archives (martin-riedl, jellyfin)
-/// and deno's zip are flat: the executable sits at the archive root.
 fn archive_root(tool: &str, slot: &str) -> Option<String> {
     let rsgain_version = RSGAIN_TAG.strip_prefix('v').unwrap_or(RSGAIN_TAG);
     match (tool, slot) {
@@ -592,184 +457,79 @@ fn archive_root(tool: &str, slot: &str) -> Option<String> {
     }
 }
 
-/// Mounts yt-dlp's upstream traffic: one bare binary per OS slot.
+/// Packs one OS slot's entries.
+fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
+    let body = match stub {
+        Some(stub) => stub.to_vec(),
+        None => format!("{tool} stub for {slot}\n").into_bytes(),
+    };
+    let name = match archive_root(tool, slot) {
+        Some(root) => format!("{root}/{}", slot_executable_name(tool, slot)),
+        None => slot_executable_name(tool, slot),
+    };
+    vec![StubEntry::executable(name, body)]
+}
+
+/// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
 ///
-/// The host slot's bytes are the stub itself, and the provisioned file keeps the
-/// asset's basename, so the stub is reached as `yt-dlp_macos`, `yt-dlp_linux` or
-/// `yt-dlp.exe` — every name its dispatch claims.
-async fn mount_yt_dlp(mock: &MockUpstream, stub: &[u8]) -> String {
-    let assets = [("windows", "yt-dlp.exe"), ("macos", "yt-dlp_macos"), ("linux", "yt-dlp_linux")];
-    let mut host_url = String::new();
-    let assets: Vec<crate::stub_payload::StubAsset> = assets
-        .into_iter()
-        .map(|(os, name)| {
-            let bytes = if is_host_os(os) {
-                host_url =
-                    format!("{}/yt-dlp/yt-dlp/releases/download/{YT_DLP_TAG}/{name}", mock.base());
-                stub.to_vec()
-            } else {
-                format!("yt-dlp stub for {os}\n").into_bytes()
+/// The bytes match the container/entry shape the mock upstream serves for that
+/// tool, so provisioner extraction works the same way. Host-platform payloads
+/// carry the real stub tool binary when available; non-host payloads carry a
+/// small deterministic placeholder.
+pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let stub = std::fs::read(crate::stub_tool::stub_tool_path())
+        .map_err(|e| format!("read stub tool: {e}"))?;
+
+    let bytes = match tool_id {
+        "yt-dlp" => {
+            if is_host_os(os) { stub.clone() } else { format!("yt-dlp stub for {os}\n").into_bytes() }
+        }
+        "deno" => {
+            let entries = slot_entries("deno", os, if is_host_os(os) { Some(&stub) } else { None });
+            PayloadFormat::Zip.pack(&entries)
+        }
+        "rsgain" => {
+            let format = match os {
+                "linux" => PayloadFormat::TarXz,
+                _ => PayloadFormat::Zip,
             };
-            crate::stub_payload::StubAsset { name: name.to_string(), bytes }
-        })
-        .collect();
-    mock.mount_github_release("yt-dlp", "yt-dlp", YT_DLP_TAG, COMMIT_SHA, &assets).await;
-    host_url
-}
-
-/// Mounts deno's upstream traffic: one ZIP per OS slot.
-///
-/// The macOS and Linux asset names follow the host architecture, exactly as the
-/// provider's own slot table does. The host slot's bytes are the stub itself,
-/// so a provisioned deno runs under the executable name the archive carries.
-async fn mount_deno(mock: &MockUpstream, stub: &[u8]) -> String {
-    let arch = provider_host_arch();
-    let assets = [
-        ("windows", "deno-x86_64-pc-windows-msvc.zip".to_string()),
-        ("macos", format!("deno-{arch}-apple-darwin.zip")),
-        ("linux", format!("deno-{arch}-unknown-linux-gnu.zip")),
-    ];
-    let mut host_url = String::new();
-    let mut mounted = Vec::new();
-    for (os, name) in assets {
-        if is_host_os(os) {
-            host_url = format!("{}/denoland/deno/releases/download/{DENO_TAG}/{name}", mock.base());
+            let entries = slot_entries("rsgain", os, if is_host_os(os) { Some(&stub) } else { None });
+            format.pack(&entries)
         }
-        mounted.push(crate::stub_payload::StubAsset {
-            name,
-            bytes: PayloadFormat::Zip.pack(&slot_entries(
-                "deno",
-                os,
-                is_host_os(os).then_some(stub),
-            )),
-        });
-    }
-    mock.mount_github_release("denoland", "deno", DENO_TAG, DENO_COMMIT_SHA, &mounted).await;
-    host_url
-}
-
-/// Mounts rsgain's upstream traffic: two ZIPs and one `tar.xz`.
-///
-/// rsgain publishes a single `x86_64` build per OS, so no asset name follows the
-/// host architecture. The asset names embed the version with the tag's leading
-/// `v` stripped, which is the shape the provider's own rewrite builds.
-async fn mount_rsgain(mock: &MockUpstream, stub: &[u8]) -> String {
-    let version = RSGAIN_TAG.strip_prefix('v').unwrap_or(RSGAIN_TAG);
-    let assets = [
-        ("windows", format!("rsgain-{version}-win64.zip"), PayloadFormat::Zip),
-        ("macos", format!("rsgain-{version}-macOS-x86_64.zip"), PayloadFormat::Zip),
-        ("linux", format!("rsgain-{version}-Linux.tar.xz"), PayloadFormat::TarXz),
-    ];
-    let mut host_url = String::new();
-    let mut mounted = Vec::new();
-    for (os, name, format) in assets {
-        if is_host_os(os) {
-            host_url = format!(
-                "{}/complexlogic/rsgain/releases/download/{RSGAIN_TAG}/{name}",
-                mock.base()
-            );
+        "sd" => {
+            let format = match os {
+                "windows" => PayloadFormat::Zip,
+                _ => PayloadFormat::TarGz,
+            };
+            let entries = slot_entries("sd", os, if is_host_os(os) { Some(&stub) } else { None });
+            format.pack(&entries)
         }
-        mounted.push(crate::stub_payload::StubAsset {
-            name,
-            bytes: format.pack(&slot_entries("rsgain", os, is_host_os(os).then_some(stub))),
-        });
-    }
-    mock.mount_github_release("complexlogic", "rsgain", RSGAIN_TAG, COMMIT_SHA, &mounted).await;
-    host_url
-}
-
-/// Mounts sd's upstream traffic: one ZIP and two `tar.gz` archives.
-///
-/// sd's asset names embed the tag itself, `v` included.
-async fn mount_sd(mock: &MockUpstream, stub: &[u8]) -> String {
-    let arch = provider_host_arch();
-    let assets = [
-        ("windows", format!("sd-{SD_TAG}-x86_64-pc-windows-msvc.zip"), PayloadFormat::Zip),
-        ("macos", format!("sd-{SD_TAG}-{arch}-apple-darwin.tar.gz"), PayloadFormat::TarGz),
-        ("linux", format!("sd-{SD_TAG}-x86_64-unknown-linux-gnu.tar.gz"), PayloadFormat::TarGz),
-    ];
-    let mut host_url = String::new();
-    let mut mounted = Vec::new();
-    for (os, name, format) in assets {
-        if is_host_os(os) {
-            host_url = format!("{}/chmln/sd/releases/download/{SD_TAG}/{name}", mock.base());
-        }
-        mounted.push(crate::stub_payload::StubAsset {
-            name,
-            bytes: format.pack(&slot_entries("sd", os, is_host_os(os).then_some(stub))),
-        });
-    }
-    mock.mount_github_release("chmln", "sd", SD_TAG, COMMIT_SHA, &mounted).await;
-    host_url
-}
-
-/// Mounts ffmpeg's upstream traffic: the `FFmpeg-Builds` tag and alias
-/// downloads, the martin-riedl macOS chain, and the jellyfin macOS fallback.
-///
-/// All four assets are mounted, each under the tag's own path and the
-/// `latest/download` alias, so a run does not depend on which of the shared and
-/// non-shared assets the chain prefers, nor on which of the two shapes it
-/// addresses. Both martin-riedl channels are mounted for the same reason: the
-/// chain tries the snapshot permalink
-/// first, and mounting the release permalink too keeps the fixture from encoding
-/// that order. The macOS chain publishes both architectures, so the host arch's
-/// payload carries the stub and the other arch's does not; the jellyfin
-/// fallback's archive is resolved but never downloaded while the permalink
-/// serves, so only its pointer and index routes need to exist.
-async fn mount_ffmpeg(mock: &MockUpstream, stub: &[u8]) -> String {
-    mock.mount_github_release_list("FFmpeg-Builds", "FFmpeg-Builds", &[AUTOBUILD_TAG]).await;
-    let mut host_url = String::new();
-
-    let tag_assets = [
-        ("windows", "ffmpeg-master-latest-win64-gpl-shared.zip", PayloadFormat::Zip),
-        ("windows", "ffmpeg-master-latest-win64-gpl.zip", PayloadFormat::Zip),
-        ("linux", "ffmpeg-master-latest-linux64-gpl-shared.tar.xz", PayloadFormat::TarXz),
-        ("linux", "ffmpeg-master-latest-linux64-gpl.tar.xz", PayloadFormat::TarXz),
-    ];
-    let mut assets = Vec::new();
-    for (os, name, format) in tag_assets {
-        if is_host_os(os) {
-            host_url = format!(
-                "{}/FFmpeg-Builds/FFmpeg-Builds/releases/download/{AUTOBUILD_TAG}/{name}",
-                mock.base()
-            );
-        }
-        assets.push(crate::stub_payload::StubAsset {
-            name: name.to_string(),
-            bytes: format.pack(&slot_entries("ffmpeg", os, is_host_os(os).then_some(stub))),
-        });
-    }
-    mock.mount_github_release("FFmpeg-Builds", "FFmpeg-Builds", AUTOBUILD_TAG, COMMIT_SHA, &assets)
-        .await;
-
-    let host_arch = provider_host_arch();
-    for (canonical, site_label) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
-        let payload = PayloadFormat::Zip.pack(&slot_entries(
-            "ffmpeg",
-            canonical,
-            (is_host_os("macos") && canonical == host_arch).then_some(stub),
-        ));
-        for channel in ["snapshot", "release"] {
-            mock.mount_martin_riedl(site_label, channel, MARTIN_RIEDL_BUILD_ID, &payload).await;
-            if is_host_os("macos") && canonical == host_arch && channel == "snapshot" {
-                host_url = format!(
-                    "{}/redirect/latest/macos/{site_label}/snapshot/ffmpeg.zip",
-                    mock.base()
-                );
+        "ffmpeg" => match os {
+            "windows" | "linux" => {
+                let format = match os {
+                    "windows" => PayloadFormat::Zip,
+                    _ => PayloadFormat::TarXz,
+                };
+                let entries = slot_entries("ffmpeg", os, if is_host_os(os) { Some(&stub) } else { None });
+                format.pack(&entries)
             }
+            "macos" => {
+                let is_host = is_host_os("macos") && arch == provider_host_arch();
+                let entries = slot_entries("ffmpeg", arch, if is_host { Some(&stub) } else { None });
+                PayloadFormat::Zip.pack(&entries)
+            }
+            _ => return Err(format!("unsupported ffmpeg os: {os}")),
+        },
+        "media-tagger" | "media-tag-edit" => {
+            let is_host = is_host_os(os) && arch == provider_host_arch();
+            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
         }
-    }
-
-    for (canonical, site_dir, site_token) in
-        [("aarch64", "arm64", "macarm64"), ("x86_64", "x86_64", "mac64")]
-    {
-        let archive =
-            format!("jellyfin-ffmpeg_{JELLYFIN_VERSION}_portable_{site_token}-gpl.tar.xz");
-        let payload = PayloadFormat::TarXz.pack(&slot_entries("ffmpeg", canonical, None));
-        mock.mount_jellyfin(JELLYFIN_LINE, site_dir, site_token, &archive, &payload).await;
-    }
-
-    host_url
+        _ => {
+            let is_host = is_host_os(os) && arch == provider_host_arch();
+            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
+        }
+    };
+    Ok(bytes)
 }
 
 #[cfg(test)]

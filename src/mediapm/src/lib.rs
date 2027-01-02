@@ -70,6 +70,8 @@ pub(crate) mod source_metadata;
 pub mod state;
 pub mod sync_report;
 pub(crate) mod tools;
+#[doc(hidden)]
+pub use tools::provider::fallback::ToolPayloadGenerator;
 pub(crate) mod util;
 
 use std::collections::BTreeMap;
@@ -1289,10 +1291,10 @@ pub fn merge_runtime_storage(
         provisioned_tool_ttl_override: override_value
             .provisioned_tool_ttl_override
             .or(config_value.provisioned_tool_ttl_override),
-        self_binary_dir_override: override_value
-            .self_binary_dir_override
+        tool_payload_generator: override_value
+            .tool_payload_generator
             .clone()
-            .or_else(|| config_value.self_binary_dir_override.clone()),
+            .or_else(|| config_value.tool_payload_generator.clone()),
     }
 }
 

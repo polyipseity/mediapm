@@ -536,6 +536,9 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
         user_cache_dir_override: Some(roots.cache_root.clone()),
         user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
+        tool_payload_generator: Some(mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+            mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+        })),
         ..MediaRuntimeStorage::default()
     }
 }
@@ -4261,7 +4264,6 @@ impl<'a> OfflineRun<'a> {
         let chain = stub_media::mount_offline_tool_chain(chain_dir.path(), &fixture);
 
         let upstream = MockUpstream::start().await;
-        let _upstreams = stub_media::mount_managed_tool_upstreams(&upstream).await;
         let mock = MockMusicBrainz::start().await;
         mount_pinned_release_override(&mock).await;
 
@@ -4755,14 +4757,12 @@ struct DemoArgs {
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
-    /// `--no-cross-build`: stage no shims for the other platforms.
-    no_cross_build: bool,
     /// `--timeout-secs <N>`: per-sync phase budget cap in seconds; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
 /// The demo's entire route grammar: the shared example flags plus `--online`,
-/// `--skip-auth-preflight`, `--no-cross-build`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
+/// `--skip-auth-preflight`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
@@ -4786,7 +4786,6 @@ where
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
             "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
-            "--no-cross-build" => parsed.no_cross_build = true,
             "--keep" => parsed.example.keep = true,
             "--workspace-root" => {
                 let value = flag_value(&mut iter, "--workspace-root", "<dir>")?;
@@ -4815,7 +4814,7 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--no-cross-build`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
@@ -5074,21 +5073,9 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked shims under the cache
-    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
-    // provisioner's own hard error instead. The env lock serializes the write
-    // against other examples.
-    {
-        let _env_lock = example_isolation::lock_process_env();
-        mediapm_example_support::platform_binaries::ensure_self_binaries(
-            &roots.cache_root,
-            mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
-                args.no_cross_build,
-            ),
-        )?;
-    }
+    // Payload provisioning uses the generic fallback chain. Examples install a
+    // stub payload generator via runtime storage so they do not need network
+    // payload downloads.
 
     // The route has exactly one selector now: `--online`. A bare invocation is
     // the stub chain, so a run has to ask for the real upstream by name
@@ -6567,10 +6554,6 @@ mod tests {
             .expect("`--skip-auth-preflight` must parse");
         assert!(args.skip_auth_preflight, "the flag must reach the preflight decision");
         assert!(!args.online, "the opt-out says nothing about the route");
-
-        let args = super::parse_demo_args([std::ffi::OsString::from("--no-cross-build")])
-            .expect("`--no-cross-build` must parse");
-        assert!(args.no_cross_build, "the flag must reach the preflight options");
 
         let args = super::parse_demo_args(
             ["--auth-file", "/fixtures/auth.json"].map(std::ffi::OsString::from),

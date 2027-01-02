@@ -21,10 +21,8 @@ use crate::tools::workflows::definition::ToolDefinition;
 /// Where a media tool's payload bytes come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PayloadSource {
-    /// Fetch the payload from an external source and import it into the CAS.
+    /// Fetch or resolve the payload through the provider and import it into CAS.
     Fetch,
-    /// Provision the currently running mediapm binary as the payload.
-    SelfBinary,
     /// No downloadable/provisioned payload: the tool is implemented inside
     /// conductor as a builtin.
     NoPayload,
@@ -90,34 +88,14 @@ pub(crate) fn conductor_tool_has_no_payload(conductor_tool_id: &str) -> bool {
 /// Returns the payload source for a media tool id.
 ///
 /// Media tools that configure a conductor builtin (no payload) return
-/// [`PayloadSource::NoPayload`]. The mediapm self-binary tools (`media-tagger`,
-/// `media-tag-edit`) use [`PayloadSource::SelfBinary`]. Other external
-/// executable media tools default to [`PayloadSource::Fetch`]. This is the
-/// single mapping; callers do not match on tool ids.
+/// [`PayloadSource::NoPayload`]. All other media tools, including mediapm
+/// self-binary builtins, resolve payloads through the provider fetch path.
 #[must_use]
 pub(crate) fn payload_source_for_tool_id(tool_id: &str) -> PayloadSource {
     if matches!(conductor_kind(tool_id), ConductorKind::Builtin(_)) {
         return PayloadSource::NoPayload;
     }
-    if is_self_binary_tool_id(tool_id) {
-        return PayloadSource::SelfBinary;
-    }
     PayloadSource::Fetch
-}
-
-/// Returns whether `tool_id` names a mediapm self-binary tool.
-#[must_use]
-fn is_self_binary_tool_id(tool_id: &str) -> bool {
-    #[cfg(feature = "media-tag-edit")]
-    if tool_id.eq_ignore_ascii_case("media-tag-edit") {
-        return true;
-    }
-    #[cfg(feature = "media-tagger")]
-    if tool_id.eq_ignore_ascii_case("media-tagger") {
-        return true;
-    }
-    let _ = tool_id;
-    false
 }
 
 /// Returns whether `tool_id` names a known media tool id.

@@ -22,7 +22,6 @@ use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, OutputSaveMode, ToolKindSpec, ToolRuntime, ToolSpec,
     config::ExternalDataEntry, decode_document, encode_document,
 };
-use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
     format_example_end, format_example_section, format_example_start, print_error,
@@ -41,9 +40,6 @@ struct AddToolsCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
-    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
-    #[arg(long)]
-    no_cross_build: bool,
 }
 
 /// Runtime storage for example runs, using the resolved user-level cache root.
@@ -219,23 +215,7 @@ async fn main() -> ExampleResult<()> {
         )
     );
 
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked shims under the cache
-    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
-    // provisioner's own hard error instead. The env lock serializes the write
-    // against other examples.
-    let outcome: ExampleResult<()> = async {
-        {
-            let _env_lock = mediapm::example_isolation::lock_process_env();
-            platform_binaries::ensure_self_binaries(
-                &roots.cache_root,
-                PreflightOptions::from_flag(cli.no_cross_build),
-            )?;
-        }
-        run_add_tools_example(&roots).await
-    }
-    .await;
+    let outcome: ExampleResult<()> = run_add_tools_example(&roots).await;
     match &outcome {
         Ok(()) => println!(
             "{}",
@@ -325,7 +305,11 @@ mod tests {
 
         for logical_tool_name in super::TOOL_NAMES {
             let tool_id = super::tool_id_for(logical_tool_name);
-            let tool = machine.tools.get(&tool_id).expect("expected tool '{tool_id}'");
+            let tool = machine
+                .tools
+                .value()
+                .get(&tool_id)
+                .unwrap_or_else(|| panic!("expected tool '{tool_id}'"));
             assert!(
                 !tool.runtime.value().content_map.value().is_empty(),
                 "expected content map entries for dummy tool '{tool_id}'"
@@ -353,11 +337,9 @@ mod tests {
             "/tmp/tools-cache",
             "--auth-file",
             "/tmp/tools-auth.json",
-            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
-        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/tools-workspace")));
         assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/tools-cache")));
         assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/tools-auth.json")));
