@@ -1,8 +1,8 @@
 //! Fallback chain builder and external-stage resolver for mediapm builtin tools.
 //!
-//! Mediapm self-binary tools (`media-tagger`, `media-tag-edit`) are provisioned
-//! as normal CAS payloads through a generic conductor [`SourceProducer::Chain`].
-//! This module owns the chain shape (local sibling, exact-version release URL,
+//! Mediapm builtins (`media-tagger`, `media-tag-edit`) are provisioned as normal
+//! CAS payloads through a generic conductor [`SourceProducer::Chain`]. This
+//! module owns the chain shape (local sibling, exact-version release URL,
 //! debug-only GitHub Actions artifact, optional runtime generation) and the
 //! [`PayloadStageResolver`] that resolves the external stages.
 
@@ -17,6 +17,23 @@ use mediapm_conductor::tools::provider::{
 use mediapm_platforms::Platform;
 
 use super::GitHubAuth;
+
+/// Build profile controlling debug-only fallback candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PayloadBuildProfile {
+    /// Debug build: allows debug-only candidates (cargo target, Actions artifact).
+    Debug,
+    /// Release build: omits debug-only candidates.
+    Release,
+}
+
+impl PayloadBuildProfile {
+    /// Returns the profile for the current build.
+    #[must_use]
+    pub(crate) fn current() -> Self {
+        if cfg!(debug_assertions) { Self::Debug } else { Self::Release }
+    }
+}
 
 /// Runtime generator for a managed tool payload.
 ///
@@ -53,16 +70,38 @@ impl std::fmt::Debug for ToolPayloadGenerator {
     }
 }
 
-/// Returns the resolved source descriptors for a mediapm self-binary builtin.
+/// Returns the resolved source descriptors for a mediapm builtin.
 ///
-/// Each supported platform becomes one source whose producer is a
-/// [`SourceProducer::Chain`] tried in fallback order: installed sibling,
-/// exact-version GitHub release, debug-only GitHub Actions artifact, then an
-/// optional runtime generator.
+/// This is a thin wrapper over [`mediapm_builtin_fetch`] using the current
+/// executable and current build profile so existing callers keep compiling.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "thin wrapper kept so existing callers compile per the fallback-chain contract; production arms use mediapm_builtin_fetch explicitly"
+    )
+)]
 #[must_use]
 pub(crate) fn mediapm_builtin_sources(
     tool_id: &str,
     generator_installed: bool,
+) -> ResolvedToolFetch {
+    let current_exe = std::env::current_exe().unwrap_or_default();
+    mediapm_builtin_fetch(tool_id, &current_exe, PayloadBuildProfile::current(), generator_installed)
+}
+
+/// Returns the resolved source descriptors for a mediapm builtin.
+///
+/// Each supported platform becomes one source whose producer is a
+/// [`SourceProducer::Chain`] tried in fallback order: installed sibling,
+/// debug-only existing cargo target candidate, exact-version GitHub release,
+/// debug-only GitHub Actions artifact, then an optional runtime generator.
+#[must_use]
+pub(crate) fn mediapm_builtin_fetch(
+    tool_id: &str,
+    current_exe: &std::path::Path,
+    profile: PayloadBuildProfile,
+    stubs_enabled: bool,
 ) -> ResolvedToolFetch {
     let sources = mediapm_platforms::PLATFORMS
         .into_iter()
@@ -70,7 +109,7 @@ pub(crate) fn mediapm_builtin_sources(
             os: platform.os.to_string(),
             arch: platform.arch.to_string(),
             producer: SourceProducer::Chain {
-                candidates: build_candidates(tool_id, platform, generator_installed),
+                candidates: build_candidates(tool_id, current_exe, profile, platform, stubs_enabled),
             },
             expected_size: None,
             size_hint_bytes: None,
@@ -85,17 +124,17 @@ pub(crate) fn mediapm_builtin_sources(
 /// specifies.
 fn build_candidates(
     tool_id: &str,
+    current_exe: &std::path::Path,
+    profile: PayloadBuildProfile,
     platform: Platform,
-    generator_installed: bool,
+    stubs_enabled: bool,
 ) -> Vec<PayloadCandidate> {
     let mut candidates = Vec::new();
 
-    if let Some(path) = installed_sibling_candidate(platform) {
+    if let Some(path) = installed_sibling_candidate(current_exe, platform) {
         candidates.push(PayloadCandidate::LocalFile { path });
     }
-    // Debug-only: also try the cargo target debug candidate when it exists.
-    // Never a release target dir, and never a test env override in release.
-    if cfg!(debug_assertions) {
+    if profile == PayloadBuildProfile::Debug {
         if let Some(path) = debug_target_candidate(platform) {
             let dominated = candidates
                 .iter()
@@ -116,7 +155,7 @@ fn build_candidates(
     candidates.push(PayloadCandidate::Fetch { urls: vec![release_url] });
 
     // Debug-only GitHub Actions artifact.
-    if cfg!(debug_assertions) {
+    if profile == PayloadBuildProfile::Debug {
         candidates.push(PayloadCandidate::External {
             stage: ExternalPayloadStage::GithubActionsArtifact {
                 owner: "polyipseity".to_string(),
@@ -129,7 +168,7 @@ fn build_candidates(
     }
 
     // Optional runtime generation.
-    if generator_installed {
+    if stubs_enabled {
         candidates.push(PayloadCandidate::External {
             stage: ExternalPayloadStage::Generated {
                 tool_id: tool_id.to_string(),
@@ -143,10 +182,10 @@ fn build_candidates(
 }
 
 /// LocalFile sibling next to the executing binary: `<exe_dir>/libexec/mediapm/<release_name()>`.
-fn installed_sibling_candidate(platform: Platform) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    Some(dir.join("libexec").join("mediapm").join(platform.release_name()))
+fn installed_sibling_candidate(current_exe: &std::path::Path, platform: Platform) -> Option<PathBuf> {
+    let dir = current_exe.parent()?;
+    let path = dir.join("libexec").join("mediapm").join(platform.release_name());
+    Some(path)
 }
 
 /// Debug-only cargo target candidate:
@@ -160,6 +199,29 @@ fn debug_target_candidate(platform: Platform) -> Option<PathBuf> {
         .join("debug")
         .join(format!("mediapm{}", platform.exe_suffix));
     if candidate.is_file() { Some(candidate) } else { None }
+}
+
+#[derive(serde::Deserialize)]
+struct WorkflowRunsResponse {
+    workflow_runs: Vec<WorkflowRun>,
+}
+
+#[derive(serde::Deserialize)]
+struct WorkflowRun {
+    id: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct RunArtifactsResponse {
+    artifacts: Vec<RunArtifact>,
+}
+
+#[derive(serde::Deserialize)]
+struct RunArtifact {
+    id: u64,
+    name: String,
+    expired: bool,
+    updated_at: String,
 }
 
 /// Resolves external payload stages for mediapm builtin chains.
@@ -194,74 +256,108 @@ impl ToolPayloadResolver<'_> {
         );
         let runs_bytes = super::github_api_get(&client, &runs_url, self.github_token)
             .await
-            .map_err(|e| e.to_string())?;
-        let runs: serde_json::Value =
-            serde_json::from_slice(&runs_bytes).map_err(|e| format!("parse runs: {e}"))?;
-        let Some(items) = runs.get("workflow_runs").and_then(|v| v.as_array()) else {
+            .map_err(|e| format!("GitHub Actions runs request failed for {owner}/{repo} workflow {workflow}: {e}"))?;
+        let runs: WorkflowRunsResponse = serde_json::from_slice(&runs_bytes).map_err(|e| {
+            format!("GitHub Actions runs parse failed for {owner}/{repo} workflow {workflow}: {e}")
+        })?;
+        if runs.workflow_runs.is_empty() {
             return Ok(None);
-        };
-        for run in items {
-            let Some(run_id) = run.get("id").and_then(|v| v.as_u64()) else {
-                continue;
-            };
+        }
+
+        let mut saw_expired_match = false;
+        for run in &runs.workflow_runs {
+            let run_id = run.id;
             let artifacts_url = format!(
                 "{}/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
                 super::github_api_base()
             );
             let artifacts_bytes =
-                match super::github_api_get(&client, &artifacts_url, self.github_token).await {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-            let artifacts: serde_json::Value = match serde_json::from_slice(&artifacts_bytes) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let Some(arts) = artifacts.get("artifacts").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            for art in arts {
-                let name = art.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let expired = art.get("expired").and_then(|v| v.as_bool()).unwrap_or(false);
-                if name != artifact || expired {
+                super::github_api_get(&client, &artifacts_url, self.github_token)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "GitHub Actions artifacts request failed for {owner}/{repo} run {run_id}: {e}"
+                        )
+                    })?;
+            let artifacts: RunArtifactsResponse =
+                serde_json::from_slice(&artifacts_bytes).map_err(|e| {
+                    format!(
+                        "GitHub Actions artifacts parse failed for {owner}/{repo} run {run_id}: {e}"
+                    )
+                })?;
+
+            let mut matched_name = false;
+            for art in &artifacts.artifacts {
+                if art.name != artifact {
                     continue;
                 }
-                let Some(artifact_id) = art.get("id").and_then(|v| v.as_u64()) else {
+                matched_name = true;
+                if art.expired {
+                    saw_expired_match = true;
                     continue;
-                };
-                let updated_at = art.get("updated_at").and_then(|v| v.as_str()).unwrap_or("");
+                }
+                let artifact_id = art.id;
+                let updated_at = &art.updated_at;
                 let cache_key = format!(
                     "https://api.github.com/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip#{member}@{updated_at}"
                 );
                 if let Some(cache) = self.cache {
                     if let Some(bytes) = cache.lookup_bytes(self.cache_domain, &cache_key).await {
-                        if let Some(member_bytes) = extract_zip_member(&bytes, member)? {
-                            return Ok(Some(ExternalPayloadResult {
-                                bytes: member_bytes,
-                                actual_url: Some(cache_key),
-                                cached: true,
-                            }));
-                        }
+                        let member_bytes = extract_zip_member(&bytes, member)?.ok_or_else(|| {
+                            format!(
+                                "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) missing member {member}"
+                            )
+                        })?;
+                        cache.touch(self.cache_domain, &cache_key);
+                        return Ok(Some(ExternalPayloadResult {
+                            bytes: member_bytes,
+                            actual_url: Some(cache_key),
+                            cached: true,
+                        }));
                     }
                 }
                 let download_url = format!(
                     "{}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip",
                     super::github_api_base()
                 );
-                let zip_bytes = super::github_api_get(&client, &download_url, self.github_token)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let zip_bytes =
+                    super::github_api_get(&client, &download_url, self.github_token)
+                        .await
+                        .map_err(|e| {
+                            let msg = e.to_string();
+                            if msg.contains("HTTP 410") {
+                                format!(
+                                    "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) download failed: artifact expired (HTTP 410): {msg}"
+                                )
+                            } else {
+                                format!(
+                                    "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) download failed: {msg}"
+                                )
+                            }
+                        })?;
                 if let Some(cache) = self.cache {
                     cache.store_bytes(self.cache_domain, &cache_key, &zip_bytes).await;
                 }
-                if let Some(member_bytes) = extract_zip_member(&zip_bytes, member)? {
-                    return Ok(Some(ExternalPayloadResult {
-                        bytes: member_bytes,
-                        actual_url: Some(cache_key),
-                        cached: false,
-                    }));
-                }
+                let member_bytes = extract_zip_member(&zip_bytes, member)?.ok_or_else(|| {
+                    format!(
+                        "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) missing member {member}"
+                    )
+                })?;
+                return Ok(Some(ExternalPayloadResult {
+                    bytes: member_bytes,
+                    actual_url: Some(cache_key),
+                    cached: false,
+                }));
             }
+            if !matched_name {
+                // No artifact with this name in this run; keep scanning older runs.
+            }
+        }
+
+        if saw_expired_match {
+            return Err(format!(
+                "GitHub Actions artifact {artifact} for {owner}/{repo} workflow {workflow} is expired (HTTP 410) and no usable non-expired artifact was found"
+            ));
         }
         Ok(None)
     }
@@ -323,4 +419,342 @@ fn extract_zip_member(zip_bytes: &[u8], member: &str) -> Result<Option<Vec<u8>>,
         }
     }
     Ok(None)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::example_isolation::lock_process_env;
+    use mediapm_conductor::cache_user_level::UserLevelCache;
+    use mediapm_conductor::tools::provider::PayloadStageResolver;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn make_zip(member_name: &str, contents: &[u8]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file(member_name, options).unwrap();
+            std::io::Write::write_all(&mut writer, contents).unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn artifact_stage(member: &str) -> ExternalPayloadStage {
+        ExternalPayloadStage::GithubActionsArtifact {
+            owner: "polyipseity".to_string(),
+            repo: "mediapm".to_string(),
+            workflow: "release-rolling.yml".to_string(),
+            artifact: "mediapm-platforms".to_string(),
+            member: member.to_string(),
+        }
+    }
+
+    async fn open_cache() -> (UserLevelCache, mediapm_utils::temp::ManagedTempDir) {
+        let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
+        let cache = UserLevelCache::open(temp_dir.path(), "test_metadata.json", 3600)
+            .await
+            .unwrap();
+        (cache, temp_dir)
+    }
+
+    fn set_api_base(server: &MockServer) -> (parking_lot::ReentrantMutexGuard<'static, ()>, Option<std::ffi::OsString>) {
+        let guard = lock_process_env();
+        let prev = std::env::var_os(super::super::GITHUB_API_BASE_ENV);
+        // SAFETY: process env lock is held for the duration of the test.
+        unsafe {
+            std::env::set_var(super::super::GITHUB_API_BASE_ENV, server.uri());
+        }
+        (guard, prev)
+    }
+
+    fn restore_api_base(prev: Option<std::ffi::OsString>) {
+        // SAFETY: process env lock is held by caller.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(super::super::GITHUB_API_BASE_ENV, v),
+                None => std::env::remove_var(super::super::GITHUB_API_BASE_ENV),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_picks_newest_successful_nonexpired_run() {
+        let server = MockServer::start().await;
+        let member = "mediapm-x86_64-unknown-linux-musl";
+        let zip_bytes = make_zip(member, b"payload-newest");
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [
+                    { "id": 200 },
+                    { "id": 100 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/200/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 20, "name": "mediapm-platforms", "expired": false, "updated_at": "2027-01-02T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/artifacts/20/zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes))
+            .mount(&server)
+            .await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: None,
+            cache_domain: "default",
+        };
+        let result = resolver.resolve(&artifact_stage(member)).await;
+        restore_api_base(prev);
+
+        let result = result.expect("resolve should succeed").expect("artifact should be found");
+        assert_eq!(result.bytes, b"payload-newest");
+        assert!(!result.cached);
+        assert!(result.actual_url.as_deref().unwrap_or("").contains("/actions/artifacts/20/zip"));
+        assert!(result.actual_url.as_deref().unwrap_or("").contains("#mediapm-x86_64-unknown-linux-musl@2027-01-02T00:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_skips_expired_and_older_runs() {
+        let server = MockServer::start().await;
+        let member = "mediapm-x86_64-unknown-linux-musl";
+        let zip_old = make_zip(member, b"payload-old");
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [
+                    { "id": 300 },
+                    { "id": 200 },
+                    { "id": 100 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        // Newest run has expired matching artifact.
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/300/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 30, "name": "mediapm-platforms", "expired": true, "updated_at": "2027-01-03T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        // Middle run has non-matching artifact.
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/200/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 21, "name": "other-artifact", "expired": false, "updated_at": "2027-01-02T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        // Older run has valid matching artifact.
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/100/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 10, "name": "mediapm-platforms", "expired": false, "updated_at": "2027-01-01T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/artifacts/10/zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_old))
+            .mount(&server)
+            .await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: None,
+            cache_domain: "default",
+        };
+        let result = resolver.resolve(&artifact_stage(member)).await;
+        restore_api_base(prev);
+
+        let result = result.expect("resolve should succeed").expect("artifact should be found");
+        assert_eq!(result.bytes, b"payload-old");
+        assert!(result.actual_url.as_deref().unwrap_or("").contains("/actions/artifacts/10/zip"));
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_missing_member_errors() {
+        let server = MockServer::start().await;
+        let zip_bytes = make_zip("some-other-member", b"wrong");
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [{ "id": 100 }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/100/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 10, "name": "mediapm-platforms", "expired": false, "updated_at": "2027-01-01T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/artifacts/10/zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes))
+            .mount(&server)
+            .await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: None,
+            cache_domain: "default",
+        };
+        let err = resolver
+            .resolve(&artifact_stage("mediapm-x86_64-unknown-linux-musl"))
+            .await
+            .expect_err("missing member should error");
+        restore_api_base(prev);
+
+        assert!(err.contains("missing member"), "error should name missing member: {err}");
+        assert!(err.contains("mediapm-x86_64-unknown-linux-musl"), "error should name member: {err}");
+        assert!(err.contains("10") || err.contains("run 100"), "error should name artifact/run: {err}");
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_cache_hit_touches_and_reports_cached() {
+        let server = MockServer::start().await;
+        let member = "mediapm-x86_64-unknown-linux-musl";
+        let zip_bytes = make_zip(member, b"cached-payload");
+        // Only metadata endpoints are mounted; no zip download endpoint.
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [{ "id": 100 }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/100/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 10, "name": "mediapm-platforms", "expired": false, "updated_at": "2027-01-01T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (cache, _tmp) = open_cache().await;
+        let cache_key = "https://api.github.com/repos/polyipseity/mediapm/actions/artifacts/10/zip#mediapm-x86_64-unknown-linux-musl@2027-01-01T00:00:00Z";
+        cache.store_bytes("default", cache_key, &zip_bytes).await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: Some(&cache),
+            cache_domain: "default",
+        };
+        let result = resolver.resolve(&artifact_stage(member)).await;
+        restore_api_base(prev);
+
+        let result = result.expect("resolve should succeed").expect("artifact should be found");
+        assert_eq!(result.bytes, b"cached-payload");
+        assert!(result.cached, "cache hit should report cached=true");
+        assert_eq!(result.actual_url.as_deref(), Some(cache_key));
+
+        // Touch should not error and should keep the entry present (behavioral smoke check).
+        let touched = cache.lookup_bytes("default", cache_key).await;
+        assert!(touched.is_some(), "touched cache entry should still be present");
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_410_errors_clearly() {
+        let server = MockServer::start().await;
+        let member = "mediapm-x86_64-unknown-linux-musl";
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [{ "id": 100 }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/100/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 10, "name": "mediapm-platforms", "expired": false, "updated_at": "2027-01-01T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/artifacts/10/zip"))
+            .respond_with(ResponseTemplate::new(410))
+            .mount(&server)
+            .await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: None,
+            cache_domain: "default",
+        };
+        let err = resolver
+            .resolve(&artifact_stage(member))
+            .await
+            .expect_err("410 should error");
+        restore_api_base(prev);
+
+        assert!(err.contains("410"), "error should mention 410: {err}");
+        assert!(err.contains("expired"), "error should mention expired: {err}");
+        assert!(err.contains("10"), "error should name artifact id: {err}");
+        assert!(err.contains("100"), "error should name run id: {err}");
+    }
+
+    #[tokio::test]
+    async fn resolver_generation_calls_generator_and_returns_uncached() {
+        let generator = ToolPayloadGenerator::new(|tool_id, os, arch| {
+            Ok(format!("{tool_id}:{os}:{arch}").into_bytes())
+        });
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: Some(&generator),
+            cache: None,
+            cache_domain: "default",
+        };
+        let result = resolver
+            .resolve(&ExternalPayloadStage::Generated {
+                tool_id: "media-tagger".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+            })
+            .await
+            .expect("generation should succeed")
+            .expect("generator should produce bytes");
+        assert_eq!(result.bytes, b"media-tagger:linux:x86_64");
+        assert_eq!(result.actual_url, None);
+        assert!(!result.cached);
+    }
 }

@@ -259,7 +259,7 @@ impl Drop for ResolveRow {
 /// provisioning.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, GitHub credential, progress screen, recheck override, self-binary directory override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
+    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, GitHub credential, progress screen, recheck override, generator, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
 )]
 #[expect(
     clippy::too_many_lines,

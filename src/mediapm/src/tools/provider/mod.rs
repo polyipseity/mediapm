@@ -1536,15 +1536,25 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
         n if n.eq_ignore_ascii_case("media-tagger") => {
             let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
             let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
+            let current_exe = std::env::current_exe().map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "tool {tool_name}: cannot determine current executable: {e}"
+                ))
+            })?;
             (
-                media_tagger::sources(generator.is_some()),
+                fallback::mediapm_builtin_fetch(
+                    "media-tagger",
+                    &current_exe,
+                    fallback::PayloadBuildProfile::current(),
+                    generator.is_some(),
+                ),
                 ResolvedToolMetadata {
                     human_readable_version: hr,
                     canonical_version: canonical.clone(),
                     metadata_cached: false,
                     metadata_fetch_count: 0,
-                    // WHY: media-tagger is a self-binary payload tool (the mediapm
-                    // executable is provisioned as its payload); there is no upstream
+                    // WHY: media-tagger is a mediapm builtin payload tool (the mediapm
+                    // binary is provisioned as its payload); there is no upstream
                     // tagged release to resolve.
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -1578,15 +1588,25 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
         {
             let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
             let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
+            let current_exe = std::env::current_exe().map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "tool {tool_name}: cannot determine current executable: {e}"
+                ))
+            })?;
             (
-                media_tag_edit::sources(generator.is_some()),
+                fallback::mediapm_builtin_fetch(
+                    crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+                    &current_exe,
+                    fallback::PayloadBuildProfile::current(),
+                    generator.is_some(),
+                ),
                 ResolvedToolMetadata {
                     human_readable_version: hr,
                     canonical_version: canonical.clone(),
                     metadata_cached: false,
                     metadata_fetch_count: 0,
-                    // WHY: media-tag-edit is a self-binary payload tool (the mediapm
-                    // executable is provisioned as its payload); there is no upstream
+                    // WHY: media-tag-edit is a mediapm builtin payload tool (the mediapm
+                    // binary is provisioned as its payload); there is no upstream
                     // tagged release to resolve.
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -2521,10 +2541,10 @@ mod tests {
 
         seed_jellyfin_metadata(&cache, "default").await;
 
-        // No-fetch-source media tools (conductor builtins / self-binary)
+        // No-fetch-source media tools (conductor builtins / mediapm builtins)
         // have no external OS payload sources to assert here.
         let expected_oses = ["windows", "linux", "macos"];
-        let expected_canonicals: std::collections::BTreeMap<&str, &str> = [
+        let mut expected_canonicals: std::collections::BTreeMap<&str, &str> = [
             ("ffmpeg", "autobuild-2025-07-15-12-00+1759500000_N-127260-g7bc3576910"),
             ("yt-dlp", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
             ("deno", "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"),
@@ -2533,6 +2553,13 @@ mod tests {
         ]
         .into_iter()
         .collect();
+        #[cfg(feature = "media-tag-edit")]
+        expected_canonicals.insert(
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+            crate::global::MEDIAPM_GIT_HASH,
+        );
+        #[cfg(feature = "media-tagger")]
+        expected_canonicals.insert("media-tagger", crate::global::MEDIAPM_GIT_HASH);
         let mut checked = 0usize;
         for name in crate::tools::preset::media_tool_ids() {
             if !matches!(
@@ -3237,7 +3264,7 @@ mod tests {
         // the provider answers with no source at all.
         {
             let (fetch, _metadata) = resolve_tool_fetch(
-                "media-tagger",
+                "import",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 None,
@@ -3571,8 +3598,19 @@ mod tests {
 
             let mut payload_urls = 0_usize;
             for source in &fetch.sources {
-                let SourceProducer::Fetch { urls } = &source.producer else {
-                    panic!("expected Fetch producer")
+                let urls: Vec<&str> = match &source.producer {
+                    SourceProducer::Fetch { urls } => urls.iter().map(String::as_str).collect(),
+                    SourceProducer::Chain { candidates } => candidates
+                        .iter()
+                        .filter_map(|c| match c {
+                            mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
+                                Some(urls.iter().map(String::as_str))
+                            }
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect(),
+                    SourceProducer::NoPayload => Vec::new(),
                 };
                 for url in urls {
                     payload_urls += 1;
@@ -3839,7 +3877,7 @@ mod tests {
         for tool in crate::tools::preset::media_tool_ids() {
             match crate::tools::preset::payload_source_for_tool_id(tool) {
                 PayloadSource::Fetch => {
-                    // Mediapm self-binary builtins are provisioned as raw binaries
+                    // Mediapm builtins are provisioned as raw binaries
                     // through a fallback chain; there is no upstream archive wrapper.
                     if tool == "media-tagger" || tool == "media-tag-edit" {
                         continue;
@@ -4190,6 +4228,228 @@ mod tests_task5 {
                     ));
                 }
                 other => panic!("expected chain, got {other:?}"),
+            }
+        }
+        cache.shutdown().await;
+    }
+
+    async fn seed_five_tools_metadata(cache: &ToolDownloadCache, domain: &str) {
+        let api = super::github_api_base();
+        for (repo, tag, hash) in [
+            ("yt-dlp/yt-dlp", "2025.07.15", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
+            ("denoland/deno", "v2.2.12", "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"),
+            ("complexlogic/rsgain", "v3.7", "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2"),
+            ("chmln/sd", "v1.1.0", "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"),
+        ] {
+            let api_url = format!("{api}/repos/{repo}/releases/latest");
+            cache.store_bytes(domain, &api_url, format!("{tag}\n{hash}").as_bytes()).await;
+        }
+        cache
+            .store_bytes(
+                domain,
+                &format!("{api}/repos/FFmpeg-Builds/FFmpeg-Builds/releases?per_page=10"),
+                b"autobuild-2025-07-15-12-00",
+            )
+            .await;
+        let key = format!(
+            "{api}/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/autobuild-2025-07-15-12-00"
+        );
+        cache
+            .store_bytes(
+                domain,
+                &key,
+                b"ffmpeg-master-latest-win64-gpl-shared.zip\nffmpeg-master-latest-win64-gpl.zip\nffmpeg-master-latest-linux64-gpl-shared.tar.xz\nffmpeg-master-latest-linux64-gpl.tar.xz",
+            )
+            .await;
+        cache
+            .store_bytes(
+                domain,
+                &format!(
+                    "{}/redirect/latest/macos/arm64/snapshot/ffmpeg.zip",
+                    super::ffmpeg::martin_riedl_base()
+                ),
+                b"1759500000_N-127260-g7bc3576910",
+            )
+            .await;
+        let base = super::ffmpeg::jellyfin_base();
+        cache
+            .store_bytes(
+                domain,
+                &format!("{base}/files/ffmpeg/macos/"),
+                b"<a href=\"latest-7.x/\">latest-7.x/</a><a href=\"latest-8.x/\">latest-8.x/</a>",
+            )
+            .await;
+        cache
+            .store_bytes(
+                domain,
+                &format!("{base}/files/ffmpeg/macos/latest-8.x/arm64/macarm64-gpl.txt"),
+                b"jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz\n",
+            )
+            .await;
+        cache
+            .store_bytes(
+                domain,
+                &format!("{base}/files/ffmpeg/macos/latest-8.x/x86_64/mac64-gpl.txt"),
+                b"jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz\n",
+            )
+            .await;
+    }
+
+    #[test]
+    fn mediapm_builtin_release_tag_is_exact_v_version() {
+        let fetch = super::fallback::mediapm_builtin_fetch(
+            "media-tagger",
+            std::path::Path::new("/tmp/mediapm"),
+            super::fallback::PayloadBuildProfile::Release,
+            false,
+        );
+        let v = env!("CARGO_PKG_VERSION");
+        for source in &fetch.sources {
+            let SourceProducer::Chain { candidates } = &source.producer else {
+                panic!("expected chain");
+            };
+            let fetch_urls: Vec<&String> = candidates
+                .iter()
+                .filter_map(|c| match c {
+                    PayloadCandidate::Fetch { urls } => urls.first(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(fetch_urls.len(), 1, "expected exactly one fetch candidate");
+            let url = fetch_urls[0];
+            assert!(
+                url.contains(&format!("/releases/download/v{v}/")),
+                "url should contain exact version tag: {url}"
+            );
+            assert!(!url.contains("/releases/latest"), "url must not use releases/latest: {url}");
+            assert!(
+                !url.contains(crate::global::MEDIAPM_GIT_HASH),
+                "url must not use git hash: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_profile_omits_actions_artifact_stage() {
+        let debug = super::fallback::mediapm_builtin_fetch(
+            "media-tagger",
+            std::path::Path::new("/tmp/mediapm"),
+            super::fallback::PayloadBuildProfile::Debug,
+            false,
+        );
+        let release = super::fallback::mediapm_builtin_fetch(
+            "media-tagger",
+            std::path::Path::new("/tmp/mediapm"),
+            super::fallback::PayloadBuildProfile::Release,
+            false,
+        );
+        for source in &debug.sources {
+            let SourceProducer::Chain { candidates } = &source.producer else {
+                panic!("expected chain");
+            };
+            assert!(
+                candidates.iter().any(|c| matches!(
+                    c,
+                    PayloadCandidate::External {
+                        stage: ExternalPayloadStage::GithubActionsArtifact { .. }
+                    }
+                )),
+                "debug should include artifact stage"
+            );
+        }
+        for source in &release.sources {
+            let SourceProducer::Chain { candidates } = &source.producer else {
+                panic!("expected chain");
+            };
+            assert!(
+                !candidates.iter().any(|c| matches!(
+                    c,
+                    PayloadCandidate::External {
+                        stage: ExternalPayloadStage::GithubActionsArtifact { .. }
+                    }
+                )),
+                "release must not include artifact stage"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_generator_omits_generation_candidate() {
+        let fetch = super::fallback::mediapm_builtin_fetch(
+            "media-tagger",
+            std::path::Path::new("/tmp/mediapm"),
+            super::fallback::PayloadBuildProfile::Release,
+            false,
+        );
+        for source in &fetch.sources {
+            let SourceProducer::Chain { candidates } = &source.producer else {
+                panic!("expected chain");
+            };
+            assert!(
+                !candidates.iter().any(|c| matches!(
+                    c,
+                    PayloadCandidate::External { stage: ExternalPayloadStage::Generated { .. } }
+                )),
+                "generation candidate should be omitted when stubs are disabled"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn enabled_generator_appends_generation_candidate_for_non_builtin_tool() {
+        let _env = crate::example_isolation::lock_process_env();
+        let (cache, _tmp) = seeded_yt_dlp_cache().await;
+        let generator = ToolPayloadGenerator::new(|_, _, _| Err("unused".to_string()));
+        let (fetch, _meta) = super::resolve_tool_fetch_with_generator(
+            "yt-dlp",
+            &VersionSpec::Latest,
+            Some((&*cache, "default")),
+            None,
+            Some(&generator),
+        )
+        .await
+        .expect("resolve yt-dlp with generator");
+        for source in &fetch.sources {
+            match &source.producer {
+                SourceProducer::Chain { candidates } => {
+                    assert!(matches!(
+                        candidates.last(),
+                        Some(PayloadCandidate::External {
+                            stage: ExternalPayloadStage::Generated { .. }
+                        })
+                    ));
+                }
+                other => panic!("expected chain with generated fallback, got {other:?}"),
+            }
+        }
+        cache.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resolve_tool_fetch_without_generator_preserves_provider_shapes() {
+        let _env = crate::example_isolation::lock_process_env();
+        let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
+        let cache =
+            ToolDownloadCache::open(temp_dir.path(), "test_metadata.json", 3600).await.unwrap();
+        seed_five_tools_metadata(&cache, "default").await;
+
+        for tool in ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd"] {
+            let (fetch, _meta) =
+                super::resolve_tool_fetch(tool, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap_or_else(|e| panic!("resolve {tool} failed: {e}"));
+            assert!(!fetch.sources.is_empty(), "{tool} should have sources");
+            for source in &fetch.sources {
+                assert!(
+                    matches!(
+                        source.producer,
+                        SourceProducer::Fetch { .. } | SourceProducer::NoPayload
+                    ),
+                    "{tool} source for {}/{} should remain Fetch/NoPayload, got {:?}",
+                    source.os,
+                    source.arch,
+                    source.producer
+                );
             }
         }
         cache.shutdown().await;
