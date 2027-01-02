@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use mediapm_conductor::cache_user_level::UserLevelCache;
 use mediapm_conductor::tools::provider::{
-    ArchiveLayout, ExecutableName, ExternalPayloadResult, ExternalPayloadStage,
-    PayloadCandidate, PayloadStageResolver, ResolvedSource, ResolvedToolFetch, SourceProducer,
+    ArchiveLayout, ExecutableName, ExternalPayloadResult, ExternalPayloadStage, PayloadCandidate,
+    PayloadStageResolver, ResolvedSource, ResolvedToolFetch, SourceProducer,
 };
 use mediapm_platforms::Platform;
 
@@ -294,10 +294,8 @@ impl PayloadStageResolver for ToolPayloadResolver<'_> {
                     artifact,
                     member,
                 } => {
-                    self.resolve_github_actions_artifact(
-                        owner, repo, workflow, artifact, member,
-                    )
-                    .await
+                    self.resolve_github_actions_artifact(owner, repo, workflow, artifact, member)
+                        .await
                 }
             }
         })
@@ -307,16 +305,15 @@ impl PayloadStageResolver for ToolPayloadResolver<'_> {
 /// Extracts one exact member from a zip archive.
 fn extract_zip_member(zip_bytes: &[u8], member: &str) -> Result<Option<Vec<u8>>, String> {
     let reader = std::io::Cursor::new(zip_bytes);
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("open artifact zip: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| format!("open artifact zip: {e}"))?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| format!("read artifact zip entry: {e}"))?;
         if file.is_dir() {
             continue;
         }
-        let name = file
-            .name()
-            .map_err(|e| format!("read artifact zip entry name: {e}"))?
-            .into_owned();
+        let name =
+            file.name().map_err(|e| format!("read artifact zip entry name: {e}"))?.into_owned();
         let basename = name.rsplit('/').next().unwrap_or(&name);
         if name == member || basename == member {
             let mut buf = Vec::new();

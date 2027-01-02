@@ -895,7 +895,6 @@ pub async fn fetch_tool_sources_with_resolver(
     })
 }
 
-
 #[cfg(feature = "tool-presets")]
 #[derive(Debug, Clone)]
 struct ResolvedSourceBytes {
@@ -1361,9 +1360,8 @@ async fn fetch_bytes_from_candidates(
                             // smoothly. Failed candidates' bytes stay counted
                             // (`spent_bytes`), keeping pos ≤ total monotone
                             // across chain members.
-                            let current_estimate = base_pos
-                                + spent_bytes
-                                + total_bytes.unwrap_or(buffer.len() as u64);
+                            let current_estimate =
+                                base_pos + spent_bytes + total_bytes.unwrap_or(buffer.len() as u64);
                             budget.set_total(item_idx, current_estimate.max(base_pos));
                             budget.advance(item_idx, chunk.len() as u64);
                             if let Some(cb) = progress_cb {
@@ -9999,7 +9997,6 @@ mod tests {
         (crate::cache_user_level::UserLevelCache::from_cache(cache), dir)
     }
 
-
     #[tokio::test]
     async fn chain_prefers_local_file_before_network() {
         use wiremock::MockServer;
@@ -10030,16 +10027,10 @@ mod tests {
         };
 
         let (cache, _cache_dir) = open_tools_cache().await;
-        let downloaded = fetch_tool_sources_with_resolver(
-            &fetch,
-            &cache,
-            "tools",
-            None,
-            &TaskPool::new(),
-            None,
-        )
-        .await
-        .expect("local file wins");
+        let downloaded =
+            fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
+                .await
+                .expect("local file wins");
 
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"local-payload");
         assert_eq!(
@@ -10097,13 +10088,15 @@ mod tests {
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"remote-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some(url.as_str()));
         assert_eq!(downloaded.cached_count, 0);
-        assert_eq!(downloaded.warnings.len(), 1, "covered local failure should warn: {:?}", downloaded.warnings);
+        assert_eq!(
+            downloaded.warnings.len(),
+            1,
+            "covered local failure should warn: {:?}",
+            downloaded.warnings
+        );
         let warning = &downloaded.warnings[0];
         assert!(warning.contains("local file"), "names local stage: {warning}");
-        assert!(
-            warning.contains(&missing.display().to_string()),
-            "names missing path: {warning}"
-        );
+        assert!(warning.contains(&missing.display().to_string()), "names missing path: {warning}");
         cache.shutdown().await;
     }
 
@@ -10120,9 +10113,8 @@ mod tests {
                 _stage: &'a ExternalPayloadStage,
             ) -> std::pin::Pin<
                 Box<
-                    dyn std::future::Future<
-                            Output = Result<Option<ExternalPayloadResult>, String>,
-                        > + Send
+                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                        + Send
                         + 'a,
                 >,
             > {
@@ -10198,9 +10190,8 @@ mod tests {
                 stage: &'a ExternalPayloadStage,
             ) -> std::pin::Pin<
                 Box<
-                    dyn std::future::Future<
-                            Output = Result<Option<ExternalPayloadResult>, String>,
-                        > + Send
+                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                        + Send
                         + 'a,
                 >,
             > {
@@ -10307,9 +10298,8 @@ mod tests {
                 _stage: &'a ExternalPayloadStage,
             ) -> std::pin::Pin<
                 Box<
-                    dyn std::future::Future<
-                            Output = Result<Option<ExternalPayloadResult>, String>,
-                        > + Send
+                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                        + Send
                         + 'a,
                 >,
             > {
@@ -10367,9 +10357,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 producer: SourceProducer::Chain {
                     candidates: vec![
-                        PayloadCandidate::LocalFile {
-                            path: std::path::PathBuf::from("/tmp/demo"),
-                        },
+                        PayloadCandidate::LocalFile { path: std::path::PathBuf::from("/tmp/demo") },
                         PayloadCandidate::External {
                             stage: ExternalPayloadStage::Generated {
                                 tool_id: "demo".to_string(),
@@ -10398,10 +10386,7 @@ mod tests {
         .await
         .expect("recorded version should satisfy README provenance");
 
-        let readme_hash = result
-            .content_map
-            .get(PAYLOAD_README_FILE_NAME)
-            .expect("readme present");
+        let readme_hash = result.content_map.get(PAYLOAD_README_FILE_NAME).expect("readme present");
         let hash: mediapm_cas::Hash = readme_hash.parse().expect("hash");
         let bytes = cas.get(hash).await.expect("readme bytes");
         let text = String::from_utf8(bytes.to_vec()).expect("utf8");

@@ -174,7 +174,10 @@ fn strict_v2_rejects_malformed_closed_surface_fields() {
     let msg = decode_error(UNKNOWN_TOP_LEVEL_FIELD_DOC);
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
     let msg = decode_error(EMPTY_HASH_DOC);
-    assert!(msg.contains("hash") && msg.contains("contract"), "error must mention the hash contract: {msg}");
+    assert!(
+        msg.contains("hash") && msg.contains("contract"),
+        "error must mention the hash contract: {msg}"
+    );
     let msg = decode_error(UNKNOWN_PLATFORM_KEY_DOC);
     assert!(
         msg.contains("other_os") || msg.contains("platform"),

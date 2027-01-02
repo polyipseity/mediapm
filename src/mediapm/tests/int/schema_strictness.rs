@@ -222,17 +222,38 @@ const REALISTIC_V2_DOC: &str = r#"
 fn strict_v1_contracts_reject_unknown_and_invalid_fields() {
     let cases: &[(&str, &str)] = &[
         ("validate_document_v1", r"{ version = 1, media = { m1 = { bogus = 1 } } }"),
-        ("validate_document_v1", r#"{ version = 1, media = { m1 = { steps = [ { tool = "wget" } ] } } }"#),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, media = { m1 = { steps = [ { tool = "wget" } ] } } }"#,
+        ),
         ("validate_document_v1", r#"{ version = 1, hierarchy = [ { kind = "video" } ] }"#),
-        ("validate_document_v1", r#"{ version = 1, hierarchy = [ { path = "a", bogus = true } ] }"#),
-        ("validate_document_v1", r#"{ version = 1, hierarchy = [ { path = "a", format = "mp4" } ] }"#),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, hierarchy = [ { path = "a", bogus = true } ] }"#,
+        ),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, hierarchy = [ { path = "a", format = "mp4" } ] }"#,
+        ),
         ("validate_document_v1", r"{ version = 1, runtime = { bogus = 1 } }"),
         ("validate_document_v1", r"{ version = 1, runtime = { instance_ttl_seconds = 2.5 } }"),
-        ("validate_document_v1", r#"{ version = 1, runtime = { materialization_preference_order = ["write"] } }"#),
-        ("validate_document_v1", r"{ version = 1, tools = { ffmpeg = { recheck_seconds = 1.5 } } }"),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, runtime = { materialization_preference_order = ["write"] } }"#,
+        ),
+        (
+            "validate_document_v1",
+            r"{ version = 1, tools = { ffmpeg = { recheck_seconds = 1.5 } } }",
+        ),
         ("validate_document_v1", r"{ version = 1, tools = { ffmpeg = { bogus = 1 } } }"),
-        ("validate_document_v1", r#"{ version = 1, tools = { ffmpeg = { version_spec = { vcs_hash = "abc", bogus = 1 } } } }"#),
-        ("validate_document_v1", r#"{ version = 1, tools = { ffmpeg = { version_spec = "inherits" } } }"#),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, tools = { ffmpeg = { version_spec = { vcs_hash = "abc", bogus = 1 } } } }"#,
+        ),
+        (
+            "validate_document_v1",
+            r#"{ version = 1, tools = { ffmpeg = { version_spec = "inherits" } } }"#,
+        ),
         (
             "MediaPmStateV1",
             r#"{ version = 3, managed_files = { "a" = { media_id = "x", variant = "v", hash = "h" } }, bogus = 2 }"#,
@@ -417,10 +438,22 @@ fn strict_v2_rejects_legacy_state_and_unknown_top_level_fields() {
 #[test]
 fn strict_v3_rejects_invalid_staging_and_unknown_fields() {
     for (contract, source) in [
-        ("validate_document_v3", r#"{ version = 3, runtime = { materialization = { payload_staging = "inherit" } } }"#),
-        ("validate_document_v3", r#"{ version = 3, runtime = { materialization = { payload_staging = "symlink" } } }"#),
-        ("validate_document_v3", r#"{ version = 3, tools = { ffmpeg = { payload_staging = "symlink" } } }"#),
-        ("validate_document_v3", r#"{ version = 3, tools = { ffmpeg = { payload_staging = "latest" } } }"#),
+        (
+            "validate_document_v3",
+            r#"{ version = 3, runtime = { materialization = { payload_staging = "inherit" } } }"#,
+        ),
+        (
+            "validate_document_v3",
+            r#"{ version = 3, runtime = { materialization = { payload_staging = "symlink" } } }"#,
+        ),
+        (
+            "validate_document_v3",
+            r#"{ version = 3, tools = { ffmpeg = { payload_staging = "symlink" } } }"#,
+        ),
+        (
+            "validate_document_v3",
+            r#"{ version = 3, tools = { ffmpeg = { payload_staging = "latest" } } }"#,
+        ),
         ("validate_document_v3", r"{ version = 3, bogus = 1 }"),
     ] {
         expect_rejected_v3(contract, source);
