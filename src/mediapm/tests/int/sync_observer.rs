@@ -265,6 +265,7 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 3,
             failed_tools: 0,
+            notices: Vec::new(),
             warnings: vec![],
             elapsed: std::time::Duration::ZERO,
         };
@@ -338,6 +339,7 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
+            notices: Vec::new(),
             warnings,
             elapsed: std::time::Duration::from_secs(0),
         }
@@ -354,6 +356,7 @@ mod tests {
         let s = ToolsSyncSummary {
             added_tools: 2,
             failed_tools: 1,
+            notices: Vec::new(),
             warnings: vec!["tool nonexistent-tool: no provider registered".to_string()],
             ..tools_sync_summary(vec![])
         };
@@ -935,6 +938,7 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
+            notices: Vec::new(),
             warnings: vec![],
             elapsed: std::time::Duration::from_secs(0),
         }));

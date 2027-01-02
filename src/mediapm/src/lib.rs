@@ -71,7 +71,7 @@ pub mod state;
 pub mod sync_report;
 pub(crate) mod tools;
 #[doc(hidden)]
-pub use tools::provider::fallback::ToolPayloadGenerator;
+pub use tools::provider::chain::ToolPayloadGenerator;
 pub(crate) mod util;
 
 use std::collections::BTreeMap;
@@ -370,6 +370,8 @@ pub struct ToolsSyncSummary {
     /// reads it before the warnings so a counted failure is never reported as a
     /// mere notice.
     pub failed_tools: usize,
+    /// Informational per-candidate notices (non-warning).
+    pub notices: Vec<String>,
     /// Tool-specific warnings, one per notice the pass reported.
     ///
     /// Non-empty means [`crate::output::tool_sync_outcome`] answers

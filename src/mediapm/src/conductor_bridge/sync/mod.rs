@@ -576,7 +576,8 @@ async fn provision_entry(
                     ),
                 });
             };
-            let resolver = crate::tools::provider::fallback::ToolPayloadResolver {
+            let resolver = crate::tools::provider::chain::ToolPayloadResolver {
+                profile: crate::tools::provider::chain::PayloadBuildProfile::current(),
                 github_token,
                 generator,
                 cache: Some(cache),
@@ -1094,10 +1095,10 @@ fn apply_entry_outcome(
             Some(resolved_key)
         }
         EntryOutcome::Fetched { tool_id, mut payload } => {
-            // Chain-member failures a later member covered: the tool
-            // provisioned, but a source it declares does not serve. The sync
-            // summary colours a non-empty warning list as a warning rather
-            // than an error, so the run still succeeds while saying so.
+            // Chain-member misses a later member covered: the tool
+            // provisioned, but a candidate it declares was not found. These are
+            // informational notices, not warnings.
+            report.notices.append(&mut payload.notices);
             report.warnings.append(&mut payload.warnings);
             // Compute content-addressed hash. The payload's content map was
             // already inlined with same-step dep payloads by `provision_entry`.
@@ -1313,6 +1314,8 @@ pub(crate) struct ToolSyncReport {
     /// entries mediapm did not produce (they belong in the user-owned
     /// `mediapm.conductor.ncl`).
     pub(crate) pruned_tools: usize,
+    /// Informational notices collected during reconciliation.
+    pub(crate) notices: Vec<String>,
     /// Non-fatal warnings collected during reconciliation.
     pub(crate) warnings: Vec<String>,
     /// Per-tool deployment records populated during provisioning.
@@ -1990,9 +1993,9 @@ pub(crate) async fn open_workspace_cas_store(
 ///
 /// The list is this phase's own observations, and the library sync copies it into
 /// the run summary's `warnings`. So the bar, the summary icon and the exit status
-/// agree: a run whose only notice was a tool-phase one — a fetch whose first
-/// candidate failed and a later one served it, a payload directory that survived
-/// its own removal — ends yellow, `[W]`, and with the warning status.
+/// agree: a run whose only warning was a tool-phase one — a payload directory
+/// that survived its own removal — ends yellow, `[W]`, and with the warning
+/// status. Candidate-miss notices are reported separately and do not warn.
 ///
 /// One function rather than the branch at its call sites so both endings are
 /// assertable: the sync path that reaches them needs a mocked provisioning

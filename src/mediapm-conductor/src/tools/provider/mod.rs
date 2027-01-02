@@ -599,17 +599,12 @@ pub struct DownloadedSources {
     /// Number of sources that were served from the download cache
     /// (not fetched from the network).
     pub cached_count: usize,
-    /// Per-candidate failures that a later chain member covered, in fetch
-    /// order: the source provisioned, but a candidate it declares does not
-    /// serve. Each entry is a user-facing sentence naming the tool, its OS
-    /// and arch, the failed candidate with its cause, and the candidate that
-    /// served instead. An empty list means every source was served by its
-    /// first candidate, or from cache.
-    ///
-    /// Carried rather than merely logged so the mediapm layer can surface it
-    /// in its `ToolSyncReport.warnings`: this crate must not depend on a
-    /// terminal progress layer, and a silently-covered fallback is exactly
-    /// the case an operator needs to see.
+    /// Per-candidate misses that a later chain member covered, in fetch
+    /// order. Each entry names the tool, OS, arch, the skipped candidate, and
+    /// the source that served instead. These are informational and do not mark
+    /// a sync as warned.
+    pub notices: Vec<String>,
+    /// Real warnings from source resolution.
     pub warnings: Vec<String>,
 }
 
@@ -748,6 +743,11 @@ pub async fn fetch_tool_sources(
 ///
 /// Returns [`ConductorError`](crate::error::ConductorError) when a source
 /// cannot be resolved by any candidate.
+///
+/// # Panics
+///
+/// Panics if the internal parallel fetch result stream yields fewer items
+/// than the source list, which indicates a bug in the collection logic.
 #[cfg(feature = "tool-presets")]
 #[expect(
     clippy::too_many_lines,
@@ -841,29 +841,35 @@ pub async fn fetch_tool_sources_with_resolver(
     let mut entries = Vec::with_capacity(fetch.sources.len());
     let mut fetch_iter = fetch_results.into_iter().peekable();
     let mut total_cached: usize = 0;
-    let mut warnings: Vec<String> = Vec::new();
+    let mut notices: Vec<String> = Vec::new();
+    let warnings: Vec<String> = Vec::new();
 
     for source in &fetch.sources {
         let (_, result) = fetch_iter.next().expect("parallel fetch result missing for source");
-        let resolved = result?;
-        if resolved.cached_hit {
+        let resolved_source = result?;
+        if resolved_source.cached_hit {
             total_cached += 1;
         }
-        let served_url = resolved.actual_url.as_deref().unwrap_or("an unknown source");
-        for failure in &resolved.failures {
-            warnings.push(format!(
-                "tool {} os {} (arch {}): candidate failed ({failure}); served by {served_url}",
+        let served_source = match resolved_source.actual_url.as_deref() {
+            Some(url) => url
+                .strip_prefix("generated://")
+                .map_or_else(|| url.to_string(), |rest| format!("generated payload ({rest})")),
+            None => "an unknown source".to_string(),
+        };
+        for failure in &resolved_source.failures {
+            notices.push(format!(
+                "tool {} os {} (arch {}): candidate not found ({failure}); served by {served_source}",
                 fetch.tool_id, source.os, source.arch
             ));
         }
-        let actual_size = resolved.bytes.len() as u64;
+        let actual_size = resolved_source.bytes.len() as u64;
         entries.push(DownloadedSource {
             os: source.os.clone(),
             arch: source.arch.clone(),
             producer: source.producer.clone(),
             expected_size: source.expected_size.map(|s| s.max(actual_size)).or(Some(actual_size)),
-            bytes: resolved.bytes.into(),
-            actual_url: resolved.actual_url,
+            bytes: resolved_source.bytes.into(),
+            actual_url: resolved_source.actual_url,
             layout: source.layout,
         });
         if let Some(cb) = progress_cb.as_ref() {
@@ -891,6 +897,7 @@ pub async fn fetch_tool_sources_with_resolver(
         tool_id: fetch.tool_id.clone(),
         entries,
         cached_count: total_cached,
+        notices,
         warnings,
     })
 }
@@ -916,6 +923,10 @@ struct FetchCandidateResult {
 #[expect(
     clippy::too_many_arguments,
     reason = "pipeline plumbing passes per-source context explicitly"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "source-chain candidate handling stays in one match until Task 4/5 splits it by concern"
 )]
 async fn resolve_source_bytes(
     tool_id: &str,
@@ -969,16 +980,16 @@ async fn resolve_source_bytes(
             {
                 Ok(fetched) => {
                     completed_sources.fetch_add(1, Ordering::AcqRel);
-                    if !fetched.cached_hit {
-                        if let Some(cb) = progress_cb {
-                            fire_fetch_chunk_progress(
-                                cb,
-                                completed_sources,
-                                total_sources,
-                                budget,
-                                measured_progress_state(measured_remaining),
-                            );
-                        }
+                    if !fetched.cached_hit
+                        && let Some(cb) = progress_cb
+                    {
+                        fire_fetch_chunk_progress(
+                            cb,
+                            completed_sources,
+                            total_sources,
+                            budget,
+                            measured_progress_state(measured_remaining),
+                        );
                     }
                     Ok(ResolvedSourceBytes {
                         bytes: fetched.bytes,
@@ -1065,16 +1076,16 @@ async fn resolve_source_bytes(
                         {
                             Ok(fetched) => {
                                 completed_sources.fetch_add(1, Ordering::AcqRel);
-                                if !fetched.cached_hit {
-                                    if let Some(cb) = progress_cb {
-                                        fire_fetch_chunk_progress(
-                                            cb,
-                                            completed_sources,
-                                            total_sources,
-                                            budget,
-                                            measured_progress_state(measured_remaining),
-                                        );
-                                    }
+                                if !fetched.cached_hit
+                                    && let Some(cb) = progress_cb
+                                {
+                                    fire_fetch_chunk_progress(
+                                        cb,
+                                        completed_sources,
+                                        total_sources,
+                                        budget,
+                                        measured_progress_state(measured_remaining),
+                                    );
                                 }
                                 let mut combined = failures;
                                 combined.extend(fetched.failures);
@@ -1407,7 +1418,7 @@ async fn fetch_bytes_from_candidates(
                     continue;
                 }
                 // The stream ended and the checksum passed. The caller owns
-                // measured-work completion so chain fallback can continue.
+                // measured-work completion so the next chain candidate can continue.
                 return Ok(FetchedBytes {
                     bytes: buffer,
                     cache_key: content_cache_key(url, identity),
@@ -1866,25 +1877,22 @@ async fn process_tool_sources_inner(
         // records that instead (see `process_tool_sources_with_recorded_version`);
         // otherwise the first candidate is the source's primary declaration.
         let declared_url = source.producer.first_declared_fetch_url();
-        let declared_source = match declared_url {
-            Some(url) => {
-                let Some(parsed) = DeclaredSourceUrl::parse(url) else {
-                    return Err(crate::error::ConductorError::Workflow(format!(
-                        "tool {}: source for '{}' declares an unparseable URL",
-                        downloaded.tool_id, source.os
-                    )));
-                };
-                Some(parsed)
+        let declared_source = if let Some(url) = declared_url {
+            let Some(parsed) = DeclaredSourceUrl::parse(url) else {
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {}: source for '{}' declares an unparseable URL",
+                    downloaded.tool_id, source.os
+                )));
+            };
+            Some(parsed)
+        } else {
+            if recorded_version.is_none() {
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {}: source for '{}' declares no URL and no recorded version was provided",
+                    downloaded.tool_id, source.os
+                )));
             }
-            None => {
-                if recorded_version.is_none() {
-                    return Err(crate::error::ConductorError::Workflow(format!(
-                        "tool {}: source for '{}' declares no URL and no recorded version was provided",
-                        downloaded.tool_id, source.os
-                    )));
-                }
-                None
-            }
+            None
         };
         for (key, hash) in processed.content_map {
             if content_map.insert(key.clone(), hash).is_some() {
@@ -6953,6 +6961,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -7060,6 +7069,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -8311,6 +8321,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -8347,6 +8358,7 @@ mod tests {
                     layout: ArchiveLayout::none(),
                 }],
                 cached_count: 0,
+                notices: Vec::new(),
                 warnings: Vec::new(),
             };
             let cas = InMemoryCas::default();
@@ -8504,6 +8516,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
@@ -10042,7 +10055,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chain_falls_back_from_missing_local_to_fetch_url() {
+    async fn chain_tries_next_candidate_after_missing_local_file() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -10077,28 +10090,32 @@ mod tests {
         let downloaded =
             fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
                 .await
-                .expect("fetch fallback wins");
+                .expect("fetch candidate wins");
 
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"remote-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some(url.as_str()));
         assert_eq!(downloaded.cached_count, 0);
-        assert_eq!(
-            downloaded.warnings.len(),
-            1,
-            "covered local failure should warn: {:?}",
+        assert!(
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
             downloaded.warnings
         );
-        let warning = &downloaded.warnings[0];
-        assert!(warning.contains("local file"), "names local stage: {warning}");
-        assert!(warning.contains(&missing.display().to_string()), "names missing path: {warning}");
+        assert_eq!(
+            downloaded.notices.len(),
+            1,
+            "covered local failure should be reported as a notice: {:?}",
+            downloaded.notices
+        );
+        let notice = &downloaded.notices[0];
+        assert!(notice.contains("local file"), "names local stage: {notice}");
+        assert!(notice.contains(&missing.display().to_string()), "names missing path: {notice}");
+        assert!(notice.contains("candidate not found"), "states candidate not found: {notice}");
         cache.shutdown().await;
     }
 
     #[tokio::test]
-    async fn chain_falls_back_to_external_stage_after_fetch_failure() {
+    async fn chain_tries_next_candidate_after_fetch_failure() {
         use wiremock::MockServer;
-
-        let server = MockServer::start().await; // no routes mounted => 404
 
         struct Resolver;
         impl PayloadStageResolver for Resolver {
@@ -10121,6 +10138,8 @@ mod tests {
                 })
             }
         }
+
+        let server = MockServer::start().await; // no routes mounted => 404
 
         let url = format!("{}/missing.bin", server.uri());
         let fetch = ResolvedToolFetch {
@@ -10157,16 +10176,31 @@ mod tests {
             Some(&Resolver),
         )
         .await
-        .expect("external fallback wins");
+        .expect("external candidate wins");
 
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"generated-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some("generated://demo"));
         assert_eq!(downloaded.cached_count, 0);
-        assert_eq!(downloaded.warnings.len(), 1);
         assert!(
-            downloaded.warnings[0].contains(&url),
-            "warning names failed fetch URL: {}",
-            downloaded.warnings[0]
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
+            downloaded.warnings
+        );
+        assert_eq!(downloaded.notices.len(), 1);
+        assert!(
+            downloaded.notices[0].contains(&url),
+            "notice names failed fetch URL: {}",
+            downloaded.notices[0]
+        );
+        assert!(
+            downloaded.notices[0].contains("generated payload"),
+            "notice names the generated served source: {}",
+            downloaded.notices[0]
+        );
+        assert!(
+            !downloaded.notices[0].contains("unknown source"),
+            "notice must not call the source unknown: {}",
+            downloaded.notices[0]
         );
         cache.shutdown().await;
     }
@@ -10174,8 +10208,6 @@ mod tests {
     #[tokio::test]
     async fn chain_failure_names_every_stage() {
         use wiremock::MockServer;
-
-        let server = MockServer::start().await; // no routes => 404
 
         struct Resolver;
         impl PayloadStageResolver for Resolver {
@@ -10193,6 +10225,8 @@ mod tests {
                 Box::pin(async move { Err(format!("boom: {name}")) })
             }
         }
+
+        let server = MockServer::start().await; // no routes => 404
 
         let missing = std::path::PathBuf::from("/definitely/missing/mediapm-test-tool.bin");
         let url = format!("{}/missing.bin", server.uri());
@@ -10246,6 +10280,28 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
+        struct CachedResolver;
+        impl PayloadStageResolver for CachedResolver {
+            fn resolve<'a>(
+                &'a self,
+                _stage: &'a ExternalPayloadStage,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async {
+                    Ok(Some(ExternalPayloadResult {
+                        bytes: b"cached-payload".to_vec(),
+                        actual_url: Some("artifact://demo".to_string()),
+                        cached: true,
+                    }))
+                })
+            }
+        }
+
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/tool.bin"))
@@ -10284,28 +10340,6 @@ mod tests {
                 .expect("second fetch");
         assert_eq!(second.cached_count, 1, "second run should hit cache");
         assert_eq!(second.entries[0].bytes.as_ref(), b"cached-payload");
-
-        struct CachedResolver;
-        impl PayloadStageResolver for CachedResolver {
-            fn resolve<'a>(
-                &'a self,
-                _stage: &'a ExternalPayloadStage,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
-                        + Send
-                        + 'a,
-                >,
-            > {
-                Box::pin(async {
-                    Ok(Some(ExternalPayloadResult {
-                        bytes: b"cached-payload".to_vec(),
-                        actual_url: Some("artifact://demo".to_string()),
-                        cached: true,
-                    }))
-                })
-            }
-        }
         let fetch2 = ResolvedToolFetch {
             tool_id: "demo".to_string(),
             sources: vec![ResolvedSource {
@@ -10367,6 +10401,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10438,6 +10473,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10529,7 +10565,7 @@ mod tests {
             layout: ArchiveLayout::none(),
         };
 
-        let served_fallback = fetch(
+        let served_candidate = fetch(
             vec![
                 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip",
                 jellyfin,
@@ -10537,7 +10573,7 @@ mod tests {
             Some(jellyfin),
         );
         assert_eq!(
-            resolve_format_and_filename(&served_fallback, "ffmpeg").0,
+            resolve_format_and_filename(&served_candidate, "ffmpeg").0,
             Some(ARCHIVE_TAR_XZ),
             "the served URL names the container that arrived"
         );
@@ -10630,6 +10666,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10712,6 +10749,7 @@ mod tests {
                 source("macos", "x86_64", "https://example.com/ffmpeg-mac-intel.tar.xz", mac_intel),
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10775,6 +10813,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10822,20 +10861,20 @@ mod tests {
             .mount(&server)
             .await;
         // Fallback: serves bytes with the matching checksum.
-        let fallback_body = b"fallback-payload";
+        let next_body = b"next-payload";
         Mock::given(method("GET"))
-            .and(path("/fallback.zip"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(fallback_body.to_vec()))
+            .and(path("/next.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(next_body.to_vec()))
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/fallback.zip.sha256"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(sha256_hex(fallback_body)))
+            .and(path("/next.zip.sha256"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sha256_hex(next_body)))
             .mount(&server)
             .await;
 
         let primary_url = format!("{}/redirect-a.zip", server.uri());
-        let fallback_url = format!("{}/fallback.zip", server.uri());
+        let fallback_url = format!("{}/next.zip", server.uri());
         let fetch = ResolvedToolFetch {
             tool_id: "ffmpeg".to_string(),
             sources: vec![ResolvedSource {
@@ -10858,7 +10897,7 @@ mod tests {
 
         assert_eq!(
             &downloaded.entries[0].bytes[..],
-            &fallback_body[..],
+            &next_body[..],
             "the checksum-verified fallback member's bytes must win"
         );
         assert_eq!(
@@ -10949,13 +10988,13 @@ mod tests {
         // Second endpoint: the payload; no `.sha256` sibling is mounted, so
         // the "verify when served" probe finds none and accepts the bytes.
         Mock::given(method("GET"))
-            .and(path("/fallback.zip"))
+            .and(path("/next.zip"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"payload"))
             .mount(&server)
             .await;
 
         let missing_url = format!("{}/missing.zip", server.uri());
-        let fallback_url = format!("{}/fallback.zip", server.uri());
+        let fallback_url = format!("{}/next.zip", server.uri());
         let fetch = ResolvedToolFetch {
             tool_id: "ffmpeg".to_string(),
             sources: vec![ResolvedSource {
@@ -10978,22 +11017,28 @@ mod tests {
 
         assert_eq!(downloaded.entries.len(), 1, "one source, one entry");
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"payload");
-        assert_eq!(
-            downloaded.warnings.len(),
-            1,
-            "exactly the covered failure is reported: {:?}",
+        assert!(
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
             downloaded.warnings
         );
-        let warning = downloaded.warnings.first().expect("one warning");
-        assert!(
-            warning.contains("tool ffmpeg os macos (arch aarch64)"),
-            "the warning says which tool, OS and arch: {warning}"
+        assert_eq!(
+            downloaded.notices.len(),
+            1,
+            "exactly the covered miss is reported as a notice: {:?}",
+            downloaded.notices
         );
-        assert!(warning.contains(&missing_url), "names the failed candidate: {warning}");
-        assert!(warning.contains("HTTP 404"), "names that candidate's cause: {warning}");
+        let notice = downloaded.notices.first().expect("one notice");
         assert!(
-            warning.contains(&fallback_url),
-            "names the candidate that served instead: {warning}"
+            notice.contains("tool ffmpeg os macos (arch aarch64)"),
+            "the notice says which tool, OS and arch: {notice}"
+        );
+        assert!(notice.contains(&missing_url), "names the failed candidate: {notice}");
+        assert!(notice.contains("HTTP 404"), "names that candidate's cause: {notice}");
+        assert!(notice.contains("candidate not found"), "states candidate not found: {notice}");
+        assert!(
+            notice.contains(&fallback_url),
+            "names the candidate that served instead: {notice}"
         );
         cache.shutdown().await;
     }
@@ -11276,6 +11321,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11408,6 +11454,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11442,6 +11489,7 @@ mod tests {
                 layout,
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11615,6 +11663,7 @@ mod tests {
                 source("macos", "aarch64", "https://example.com/macos-aarch64.zip", b"arm"),
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -11726,6 +11775,7 @@ mod tests {
             tool_id: "echo".to_string(),
             entries: Vec::new(),
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())

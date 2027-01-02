@@ -368,13 +368,15 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
     vec![StubEntry::executable(name, body)]
 }
 
+type StubPayloadKey = (String, String, String);
+type StubPayloadCache = Mutex<BTreeMap<StubPayloadKey, Vec<u8>>>;
+
 /// Cache of packed stub payload bytes keyed by tool/OS/arch.
 ///
 /// Provisioning repeats the same (tool, os, arch) payload across many tests;
 /// packing reads the stub binary and builds an archive, so the result is cached
 /// per process and cloned at the boundary.
-static STUB_PAYLOAD_CACHE: OnceLock<Mutex<BTreeMap<(String, String, String), Vec<u8>>>> =
-    OnceLock::new();
+static STUB_PAYLOAD_CACHE: OnceLock<StubPayloadCache> = OnceLock::new();
 
 /// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
 ///
@@ -382,6 +384,11 @@ static STUB_PAYLOAD_CACHE: OnceLock<Mutex<BTreeMap<(String, String, String), Vec
 /// tool, so provisioner extraction works the same way. Host-platform payloads
 /// carry the real stub tool binary when available; non-host payloads carry a
 /// small deterministic placeholder.
+///
+/// # Errors
+///
+/// Returns an error when the stub tool binary cannot be read or the requested
+/// tool/container shape is unsupported.
 pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
     let key = (tool_id.to_owned(), os.to_owned(), arch.to_owned());
     let cache = STUB_PAYLOAD_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));

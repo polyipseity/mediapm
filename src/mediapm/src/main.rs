@@ -2739,6 +2739,7 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
+            notices: Vec::new(),
             warnings: vec![],
             elapsed: std::time::Duration::from_secs(0),
         }
@@ -2797,6 +2798,7 @@ mod tests {
         assert_tool_sync_printer_uses_shared_renderer(include_str!("main.rs"));
 
         let summary = mediapm::ToolsSyncSummary {
+            notices: Vec::new(),
             warnings: vec!["backfilled resolved fields for 3 tool(s)".to_string()],
             ..tools_sync_summary()
         };
@@ -2857,6 +2859,7 @@ mod tests {
     fn tool_sync_exits_three_when_warnings_are_reported() {
         let summary = mediapm::ToolsSyncSummary {
             added_tools: 2,
+            notices: Vec::new(),
             warnings: vec![
                 "backfilled resolved fields for 3 tool(s) from provider metadata".to_string(),
             ],
@@ -2889,6 +2892,7 @@ mod tests {
     fn tool_sync_does_not_exit_four_for_warnings() {
         let summary = mediapm::ToolsSyncSummary {
             added_tools: 2,
+            notices: Vec::new(),
             warnings: vec![
                 "backfilled resolved fields for 3 tool(s) from provider metadata".to_string(),
             ],

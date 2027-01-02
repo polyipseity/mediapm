@@ -54,6 +54,9 @@ pub(super) struct FetchedToolPayload {
     /// Resolved upstream VCS commit hash, or `None` when the provider has no
     /// hash.
     pub(super) resolved_vcs_hash: Option<String>,
+    /// Per-candidate misses a later chain member covered, in fetch order.
+    /// Threaded to the sync report as informational notices.
+    pub(super) notices: Vec<String>,
     /// Per-candidate fetch failures a later chain member covered, in fetch
     /// order. Threaded to the sync report's warnings so a silently-covered
     /// fallback reaches the operator instead of only the log.
@@ -505,10 +508,9 @@ pub(super) async fn fetch_and_import_tool_payload(
     process_bar.finish_success();
     cas_bar.finish_success();
 
-    // Both phases report non-fatal problems through the same channel: the
-    // fetch's covered candidates, the process phase's skipped archive entries,
-    // and the resolve's stale-metadata notice. The sync summary treats a
-    // non-empty list as a warning.
+    // The fetch's covered candidates are informational notices. Real
+    // non-fatal problems (stale metadata, skipped archive entries, resolver
+    // warnings) remain warnings.
     let mut warnings = metadata_warnings;
     warnings.extend(downloaded.warnings);
     warnings.extend(result.warnings);
@@ -521,6 +523,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         resolved_tag,
         resolved_version,
         resolved_vcs_hash,
+        notices: downloaded.notices,
         warnings,
     }))
 }
@@ -718,9 +721,8 @@ mod tests {
     /// A hermetic mock-server-backed fetch for resolve-bar tests.
     ///
     /// The resolve-bar tests assert progress/label behavior, not real network
-    /// fetching. `provider::media_tagger::sources(false)` now returns the real
-    /// fallback chain (local/release URL/debug artifact), which is not hermetic.
-    /// This helper serves a tiny payload per OS so the fetch+import succeeds.
+    /// fetching. The real source chain (local/release URL/debug artifact) is
+    /// not hermetic, so this helper serves a tiny payload per OS.
     async fn mock_fetch_for_tool(tool_id: &str) -> (MockServer, ResolvedToolFetch) {
         let mock_server = MockServer::start().await;
         let binaries: &[(&str, &str, &[u8])] = &[
@@ -1665,6 +1667,10 @@ mod tests {
     // -- Phase 3: metadata_cached / metadata_fetch_count progress bar tests --
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "integration-style test keeps setup/assertions in one flow"
+    )]
     async fn resolve_bar_reports_cache_and_fetch_counts() {
         struct Case {
             name: &'static str,

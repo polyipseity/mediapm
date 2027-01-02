@@ -917,51 +917,18 @@ fn reset_output_root(
     Ok((root.clone(), None))
 }
 
-/// Artifact-path lines printed when a run fails. A line is emitted only when
-/// its subject exists on disk, so a missing artifact is absent rather than
-/// reported as a placeholder.
-fn failure_root_messages(output_root: &Path) -> Vec<String> {
-    let mut lines = Vec::new();
-    if output_root.exists() {
-        lines.push(format_note_line(format!(
-            "[demo_online] output root: {}",
-            output_root.display()
-        )));
-    }
-    let manifest = output_root.join("manifest.json");
-    if manifest.exists() {
-        lines.push(format_note_line(format!("[demo_online] manifest: {}", manifest.display())));
-    }
-    let media = output_root.join("media");
-    if media.exists() {
-        lines.push(format_note_line(format!("[demo_online] hierarchy root: {}", media.display())));
-    }
-    lines
-}
-
 #[cfg(test)]
 thread_local! {
-    static FAILURE_ROOT_LINES: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
     /// Every line [`print_lines`] emitted on this thread, so a test can assert
     /// the framing wiring itself and not only the pure helpers' output.
     static FRAMING_LINES: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Forgets a fallback temp root on failure and prints the output root paths.
-fn report_failure_output_root(
-    output_root: &Path,
-    fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>,
-) {
+/// Keeps a fallback temp output root alive for inspection after a failed run.
+fn forget_fallback_output_root(fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>) {
     if let Some(guard) = fallback_output.take() {
         std::mem::forget(guard);
-    }
-    let lines = failure_root_messages(output_root);
-    #[cfg(test)]
-    FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
-    for line in lines {
-        eprintln!("{line}");
     }
 }
 
@@ -4454,7 +4421,7 @@ async fn run_online_demo(
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = Box::pin(async {
         let (reset_root, reset_fallback) = reset_output_root(roots, user_supplied_workspace)
             .inspect_err(|_error| {
-                report_failure_output_root(&roots.workspace_root, &mut fallback_output);
+                forget_fallback_output_root(&mut fallback_output);
             })?;
         output_root = reset_root;
         fallback_output = reset_fallback;
@@ -4638,14 +4605,14 @@ async fn run_online_demo(
     let (paths, probe_cache_file) = match result {
         Ok(values) => values,
         Err(error) => {
-            report_failure_output_root(&output_root, &mut fallback_output);
+            forget_fallback_output_root(&mut fallback_output);
             print_lines(&end_framing_lines(&output_root, started.elapsed()));
             return Err(error);
         }
     };
 
     if !probe_cache_file.is_file() {
-        report_failure_output_root(&output_root, &mut fallback_output);
+        forget_fallback_output_root(&mut fallback_output);
         print_lines(&end_framing_lines(&output_root, started.elapsed()));
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
@@ -5261,7 +5228,6 @@ mod tests {
                 let bad_auth = temp.path().join("bad-auth.json");
                 std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
 
-                super::FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().clear());
                 super::FRAMING_LINES.with(|buf| buf.borrow_mut().clear());
                 let error = super::run_online_demo(
                     super::ToolRoute::RealUpstream,
@@ -5290,25 +5256,6 @@ mod tests {
                     "failing run must leave the durable default root on disk"
                 );
 
-                let expected = super::failure_root_messages(&durable_root);
-                assert_eq!(
-                    expected,
-                    vec![mediapm_utils::report::format_note_line(format!(
-                        "[demo_online] output root: {}",
-                        durable_root.display()
-                    ))],
-                    "a run that fails before writing artifacts names the output root only"
-                );
-                super::FAILURE_ROOT_LINES.with(|buf| {
-                    let emitted = buf.borrow();
-                    for line in &expected {
-                        assert!(
-                            emitted.iter().any(|entry| entry == line),
-                            "failing run must emit output root line {line:?}; got {emitted:?}"
-                        );
-                    }
-                });
-
                 // The run really prints the framing, not only the helpers'
                 // text: deleting a `print_lines` call in `run_online_demo`
                 // fails here. The auth failure lands after the start block and
@@ -5329,6 +5276,10 @@ mod tests {
                 assert_eq!(
                     framing[3],
                     plain(&mediapm_utils::report::format_example_end(super::DEMO_EXAMPLE_NAME))
+                );
+                assert!(
+                    !framing.iter().any(|line| line.contains("[demo_online] output root:")),
+                    "failure-only output root diagnostic was removed; framing already names the root: {framing:?}"
                 );
             });
     }
@@ -5466,61 +5417,6 @@ mod tests {
         );
         drop(roots);
         assert!(sentinel.exists(), "explicit workspace root must survive after roots are dropped");
-    }
-
-    #[test]
-    fn failure_messages_name_only_the_artifacts_that_exist() {
-        let root = mediapm_utils::temp::output_dir().expect("temp dir");
-        let messages = super::failure_root_messages(root.path());
-        assert_eq!(
-            messages,
-            vec![mediapm_utils::report::format_note_line(format!(
-                "[demo_online] output root: {}",
-                root.path().display()
-            ))],
-            "an empty root names the output root and no placeholder artifact"
-        );
-
-        std::fs::write(root.path().join("manifest.json"), b"{}").expect("seed manifest");
-        std::fs::create_dir(root.path().join("media")).expect("seed media root");
-        assert_eq!(
-            super::failure_root_messages(root.path()),
-            vec![
-                mediapm_utils::report::format_note_line(format!(
-                    "[demo_online] output root: {}",
-                    root.path().display()
-                )),
-                mediapm_utils::report::format_note_line(format!(
-                    "[demo_online] manifest: {}",
-                    root.path().join("manifest.json").display()
-                )),
-                mediapm_utils::report::format_note_line(format!(
-                    "[demo_online] hierarchy root: {}",
-                    root.path().join("media").display()
-                )),
-            ],
-            "each artifact line appears exactly when its subject exists"
-        );
-    }
-
-    #[test]
-    fn failure_messages_omit_missing_manifest_and_media_paths() {
-        let root = mediapm_utils::temp::output_dir().expect("temp dir");
-        let messages = super::failure_root_messages(root.path());
-        assert_eq!(
-            messages,
-            vec![mediapm_utils::report::format_note_line(format!(
-                "[demo_online] output root: {}",
-                root.path().display()
-            ))],
-            "only the existing output root should be named: {messages:?}"
-        );
-        let missing = root.path().join("missing-root");
-        let missing_messages = super::failure_root_messages(&missing);
-        assert!(
-            missing_messages.is_empty(),
-            "no line should be printed when no subject exists: {missing_messages:?}"
-        );
     }
 
     #[test]
