@@ -264,7 +264,7 @@ impl ToolPayloadResolver<'_> {
             return Ok(None);
         }
 
-        let mut saw_expired_match = false;
+        let mut last_expired_match: Option<(u64, u64)> = None;
         for run in &runs.workflow_runs {
             let run_id = run.id;
             let artifacts_url = format!(
@@ -293,7 +293,7 @@ impl ToolPayloadResolver<'_> {
                 }
                 matched_name = true;
                 if art.expired {
-                    saw_expired_match = true;
+                    last_expired_match = Some((art.id, run_id));
                     continue;
                 }
                 let artifact_id = art.id;
@@ -354,9 +354,9 @@ impl ToolPayloadResolver<'_> {
             }
         }
 
-        if saw_expired_match {
+        if let Some((expired_artifact_id, expired_run_id)) = last_expired_match {
             return Err(format!(
-                "GitHub Actions artifact {artifact} for {owner}/{repo} workflow {workflow} is expired (HTTP 410) and no usable non-expired artifact was found"
+                "GitHub Actions artifact {artifact} (id {expired_artifact_id}, run {expired_run_id}) for {owner}/{repo} workflow {workflow} is expired (HTTP 410) and no usable non-expired artifact was found"
             ));
         }
         Ok(None)
@@ -725,6 +725,46 @@ mod tests {
             .resolve(&artifact_stage(member))
             .await
             .expect_err("410 should error");
+        restore_api_base(prev);
+
+        assert!(err.contains("410"), "error should mention 410: {err}");
+        assert!(err.contains("expired"), "error should mention expired: {err}");
+        assert!(err.contains("10"), "error should name artifact id: {err}");
+        assert!(err.contains("100"), "error should name run id: {err}");
+    }
+
+    #[tokio::test]
+    async fn resolver_artifact_metadata_expired_errors_clearly() {
+        let server = MockServer::start().await;
+        let member = "mediapm-x86_64-unknown-linux-musl";
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/workflows/release-rolling.yml/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "workflow_runs": [{ "id": 100 }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/polyipseity/mediapm/actions/runs/100/artifacts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "artifacts": [
+                    { "id": 10, "name": "mediapm-platforms", "expired": true, "updated_at": "2027-01-01T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, prev) = set_api_base(&server);
+        let resolver = ToolPayloadResolver {
+            github_token: None,
+            generator: None,
+            cache: None,
+            cache_domain: "default",
+        };
+        let err = resolver
+            .resolve(&artifact_stage(member))
+            .await
+            .expect_err("metadata-expired artifact should error");
         restore_api_base(prev);
 
         assert!(err.contains("410"), "error should mention 410: {err}");
