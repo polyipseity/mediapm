@@ -1173,10 +1173,10 @@ mod tests {
 
     use super::v_latest::{MediaRuntimeStorageLatest, RuntimePathsConfigLatest};
     use super::{
-        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations,
-        apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
-        explicit_document, resolve_runtime_storage, resolve_strategy_order, runtime_boundary,
-        spelled_path, validate_v9_document, validate_v12_document, validate_v14_document,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, apply_v11_contract,
+        apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression, explicit_document,
+        resolve_runtime_storage, resolve_strategy_order, runtime_boundary, spelled_path,
+        validate_v9_document, validate_v12_document, validate_v14_document,
     };
     use crate::config::{MediaPmDocument, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -2632,26 +2632,70 @@ mod tests {
     fn v14_v15_migration_preserves_presence_for_removed_fields_and_old_default_values() {
         let ev = |src: &str| evaluate_mod_ncl_expression(src).expect("migration must evaluate");
         // Explicit false equals the old profiler_enabled default and must still be dropped on up.
-        let up_false = ev(r#"shared.migrate_to 15 { version = 14, runtime = { environment = { profiler_enabled = false, platform_inherited_env_vars = { windows = ["PATH"] } }, retry_impure = false, lifecycle = { instance_ttl_seconds = 17 } } }"#);
+        let up_false = ev(
+            r#"shared.migrate_to 15 { version = 14, runtime = { environment = { profiler_enabled = false, platform_inherited_env_vars = { windows = ["PATH"] } }, retry_impure = false, lifecycle = { instance_ttl_seconds = 17 } } }"#,
+        );
         assert_eq!(up_false["version"], 15);
-        assert!(up_false["runtime"]["environment"].get("profiler_enabled").is_none(), "profiler_enabled=false (old default) must be dropped on v14->v15: {up_false}");
-        assert!(up_false["runtime"].get("retry_impure").is_none(), "retry_impure=false must be dropped on v14->v15: {up_false}");
-        assert_eq!(up_false["runtime"]["environment"]["platform_inherited_env_vars"], serde_json::json!({ "windows": ["PATH"] }), "sibling environment fields must survive v14->v15: {up_false}");
-        assert_eq!(up_false["runtime"]["lifecycle"]["instance_ttl_seconds"], 17, "sibling runtime fields must survive v14->v15: {up_false}");
+        assert!(
+            up_false["runtime"]["environment"].get("profiler_enabled").is_none(),
+            "profiler_enabled=false (old default) must be dropped on v14->v15: {up_false}"
+        );
+        assert!(
+            up_false["runtime"].get("retry_impure").is_none(),
+            "retry_impure=false must be dropped on v14->v15: {up_false}"
+        );
+        assert_eq!(
+            up_false["runtime"]["environment"]["platform_inherited_env_vars"],
+            serde_json::json!({ "windows": ["PATH"] }),
+            "sibling environment fields must survive v14->v15: {up_false}"
+        );
+        assert_eq!(
+            up_false["runtime"]["lifecycle"]["instance_ttl_seconds"], 17,
+            "sibling runtime fields must survive v14->v15: {up_false}"
+        );
         // Explicit true is also dropped on up.
-        let up_true = ev(r"shared.migrate_to 15 { version = 14, runtime = { environment = { profiler_enabled = true }, retry_impure = true } }");
-        assert!(up_true["runtime"]["environment"].get("profiler_enabled").is_none(), "profiler_enabled=true must be dropped on v14->v15: {up_true}");
-        assert!(up_true["runtime"].get("retry_impure").is_none(), "retry_impure=true must be dropped on v14->v15: {up_true}");
+        let up_true = ev(
+            r"shared.migrate_to 15 { version = 14, runtime = { environment = { profiler_enabled = true }, retry_impure = true } }",
+        );
+        assert!(
+            up_true["runtime"]["environment"].get("profiler_enabled").is_none(),
+            "profiler_enabled=true must be dropped on v14->v15: {up_true}"
+        );
+        assert!(
+            up_true["runtime"].get("retry_impure").is_none(),
+            "retry_impure=true must be dropped on v14->v15: {up_true}"
+        );
         // Down migration must not re-inject removed fields when they were absent.
-        let down = ev(r#"shared.migrate_to 14 { version = 15, runtime = { environment = { platform_inherited_env_vars = { windows = ["PATH"] } }, lifecycle = { instance_ttl_seconds = 17 } } }"#);
+        let down = ev(
+            r#"shared.migrate_to 14 { version = 15, runtime = { environment = { platform_inherited_env_vars = { windows = ["PATH"] } }, lifecycle = { instance_ttl_seconds = 17 } } }"#,
+        );
         assert_eq!(down["version"], 14);
-        assert!(down["runtime"]["environment"].get("profiler_enabled").is_none(), "v15->v14 must not inject profiler_enabled when absent: {down}");
-        assert!(down["runtime"].get("retry_impure").is_none(), "v15->v14 must not inject retry_impure when absent: {down}");
-        assert_eq!(down["runtime"]["environment"]["platform_inherited_env_vars"], serde_json::json!({ "windows": ["PATH"] }), "sibling environment fields must survive v15->v14: {down}");
-        assert_eq!(down["runtime"]["lifecycle"]["instance_ttl_seconds"], 17, "sibling runtime fields must survive v15->v14: {down}");
+        assert!(
+            down["runtime"]["environment"].get("profiler_enabled").is_none(),
+            "v15->v14 must not inject profiler_enabled when absent: {down}"
+        );
+        assert!(
+            down["runtime"].get("retry_impure").is_none(),
+            "v15->v14 must not inject retry_impure when absent: {down}"
+        );
+        assert_eq!(
+            down["runtime"]["environment"]["platform_inherited_env_vars"],
+            serde_json::json!({ "windows": ["PATH"] }),
+            "sibling environment fields must survive v15->v14: {down}"
+        );
+        assert_eq!(
+            down["runtime"]["lifecycle"]["instance_ttl_seconds"], 17,
+            "sibling runtime fields must survive v15->v14: {down}"
+        );
         // Minimal document: version-only migrates with an empty runtime group injected (known contract).
-        assert_eq!(ev("shared.migrate_to 15 { version = 14 }"), serde_json::json!({ "version": 15, "runtime": {} }));
-        assert_eq!(ev("shared.migrate_to 14 { version = 15 }"), serde_json::json!({ "version": 14, "runtime": {} }));
+        assert_eq!(
+            ev("shared.migrate_to 15 { version = 14 }"),
+            serde_json::json!({ "version": 15, "runtime": {} })
+        );
+        assert_eq!(
+            ev("shared.migrate_to 14 { version = 15 }"),
+            serde_json::json!({ "version": 14, "runtime": {} })
+        );
     }
     /// v15<->v16 preserves explicit/omitted presence for removed materialization
     /// fields, including explicit values equal to old defaults. Known
@@ -2661,36 +2705,74 @@ mod tests {
     #[test]
     fn v15_v16_migration_preserves_presence_and_injected_group_behavior() {
         let ev = |src: &str| evaluate_mod_ncl_expression(src).expect("migration must evaluate");
-        let up = ev(r#"shared.migrate_to 16 { version = 15, runtime = { materialization = { materialization_preference_order = ["copy", "hardlink"], path_sanitization = false, verify_materialization = false, payload_staging = "copy" } } }"#);
+        let up = ev(
+            r#"shared.migrate_to 16 { version = 15, runtime = { materialization = { materialization_preference_order = ["copy", "hardlink"], path_sanitization = false, verify_materialization = false, payload_staging = "copy" } } }"#,
+        );
         assert_eq!(up["version"], 16);
-        assert_eq!(up["runtime"]["materialization"]["strategy_order"], serde_json::json!(["copy", "hardlink"]));
+        assert_eq!(
+            up["runtime"]["materialization"]["strategy_order"],
+            serde_json::json!(["copy", "hardlink"])
+        );
         // v15->v16 keeps `path_sanitization` name (no rename to `sanitize_paths`).
         assert_eq!(up["runtime"]["materialization"]["path_sanitization"], serde_json::json!(false));
         assert!(up["runtime"]["materialization"].get("sanitize_paths").is_none());
         assert!(up["runtime"]["materialization"].get("verify_materialization").is_none());
         assert!(up["runtime"]["materialization"].get("materialization_preference_order").is_none());
         assert!(up["runtime"]["materialization"].get("payload_staging").is_none());
-        assert_eq!(up["runtime"]["conductor"]["provisioned_tool_payload_staging"], serde_json::json!("copy"));
-        let up_true = ev(r"shared.migrate_to 16 { version = 15, runtime = { materialization = { path_sanitization = true } } }");
-        assert_eq!(up_true["runtime"]["materialization"]["path_sanitization"], serde_json::json!(true));
-        let up_omitted = ev(r"shared.migrate_to 16 { version = 15, runtime = { materialization = {} } }");
+        assert_eq!(
+            up["runtime"]["conductor"]["provisioned_tool_payload_staging"],
+            serde_json::json!("copy")
+        );
+        let up_true = ev(
+            r"shared.migrate_to 16 { version = 15, runtime = { materialization = { path_sanitization = true } } }",
+        );
+        assert_eq!(
+            up_true["runtime"]["materialization"]["path_sanitization"],
+            serde_json::json!(true)
+        );
+        let up_omitted =
+            ev(r"shared.migrate_to 16 { version = 15, runtime = { materialization = {} } }");
         assert_eq!(up_omitted["runtime"]["materialization"], serde_json::json!({}));
         assert_eq!(up_omitted["runtime"]["conductor"], serde_json::json!({}));
-        assert_eq!(ev("shared.migrate_to 16 { version = 15 }"), serde_json::json!({"version": 16, "runtime": {"conductor": {}, "materialization": {}}}));
+        assert_eq!(
+            ev("shared.migrate_to 16 { version = 15 }"),
+            serde_json::json!({"version": 16, "runtime": {"conductor": {}, "materialization": {}}})
+        );
 
-        let down = ev(r#"shared.migrate_to 15 { version = 16, runtime = { materialization = { strategy_order = ["copy", "hardlink"], sanitize_paths = false, verify_materialization = false }, conductor = { provisioned_tool_payload_staging = "copy" } } }"#);
+        let down = ev(
+            r#"shared.migrate_to 15 { version = 16, runtime = { materialization = { strategy_order = ["copy", "hardlink"], sanitize_paths = false, verify_materialization = false }, conductor = { provisioned_tool_payload_staging = "copy" } } }"#,
+        );
         assert_eq!(down["version"], 15);
-        assert_eq!(down["runtime"]["materialization"]["materialization_preference_order"], serde_json::json!(["copy", "hardlink"]));
-        assert_eq!(down["runtime"]["materialization"]["path_sanitization"], serde_json::json!(false));
-        assert_eq!(down["runtime"]["materialization"]["payload_staging"], serde_json::json!("copy"));
+        assert_eq!(
+            down["runtime"]["materialization"]["materialization_preference_order"],
+            serde_json::json!(["copy", "hardlink"])
+        );
+        assert_eq!(
+            down["runtime"]["materialization"]["path_sanitization"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            down["runtime"]["materialization"]["payload_staging"],
+            serde_json::json!("copy")
+        );
         assert!(down["runtime"]["materialization"].get("verify_materialization").is_none());
         assert!(down["runtime"].get("conductor").is_none());
-        let down_true = ev(r"shared.migrate_to 15 { version = 16, runtime = { materialization = { sanitize_paths = true }, conductor = {} } }");
-        assert_eq!(down_true["runtime"]["materialization"]["path_sanitization"], serde_json::json!(true));
-        let down_omitted = ev(r"shared.migrate_to 15 { version = 16, runtime = { materialization = {}, conductor = {} } }");
+        let down_true = ev(
+            r"shared.migrate_to 15 { version = 16, runtime = { materialization = { sanitize_paths = true }, conductor = {} } }",
+        );
+        assert_eq!(
+            down_true["runtime"]["materialization"]["path_sanitization"],
+            serde_json::json!(true)
+        );
+        let down_omitted = ev(
+            r"shared.migrate_to 15 { version = 16, runtime = { materialization = {}, conductor = {} } }",
+        );
         assert_eq!(down_omitted["runtime"]["materialization"], serde_json::json!({}));
         assert!(down_omitted["runtime"].get("conductor").is_none());
-        assert_eq!(ev("shared.migrate_to 15 { version = 16 }"), serde_json::json!({"version": 15, "runtime": {"materialization": {}}}));
+        assert_eq!(
+            ev("shared.migrate_to 15 { version = 16 }"),
+            serde_json::json!({"version": 15, "runtime": {"materialization": {}}})
+        );
     }
 
     /// v16<->v17 preserves explicit/omitted presence for sanitize path/name
@@ -2701,28 +2783,52 @@ mod tests {
     #[test]
     fn v16_v17_migration_preserves_sanitize_presence_and_known_injected_group_behavior() {
         let ev = |src: &str| evaluate_mod_ncl_expression(src).expect("migration must evaluate");
-        let up = ev(r#"shared.migrate_to 17 { version = 16, runtime = { materialization = { sanitize_paths = true, verify_materialization = false } }, hierarchy = [ { name = "a", sanitize_names = true, children = [ { name = "b", sanitize_names = false }, { name = "c" } ] } ] }"#);
+        let up = ev(
+            r#"shared.migrate_to 17 { version = 16, runtime = { materialization = { sanitize_paths = true, verify_materialization = false } }, hierarchy = [ { name = "a", sanitize_names = true, children = [ { name = "b", sanitize_names = false }, { name = "c" } ] } ] }"#,
+        );
         assert_eq!(up["version"], 17);
-        assert_eq!(up["runtime"]["materialization"]["sanitize_paths"], serde_json::json!("default"));
-        assert_eq!(up["runtime"]["materialization"]["verify_materialization"], serde_json::json!(false));
+        assert_eq!(
+            up["runtime"]["materialization"]["sanitize_paths"],
+            serde_json::json!("default")
+        );
+        assert_eq!(
+            up["runtime"]["materialization"]["verify_materialization"],
+            serde_json::json!(false)
+        );
         assert_eq!(up["hierarchy"][0]["sanitize_names"], serde_json::json!("inherit"));
         assert_eq!(up["hierarchy"][0]["children"][0]["sanitize_names"], serde_json::json!(false));
         assert!(up["hierarchy"][0]["children"][1].get("sanitize_names").is_none());
-        let up_omitted = ev(r"shared.migrate_to 17 { version = 16, runtime = { materialization = {} } }");
+        let up_omitted =
+            ev(r"shared.migrate_to 17 { version = 16, runtime = { materialization = {} } }");
         assert!(up_omitted["runtime"]["materialization"].get("sanitize_paths").is_none());
-        assert_eq!(ev("shared.migrate_to 17 { version = 16 }"), serde_json::json!({"version": 17, "runtime": {"materialization": {}}}));
+        assert_eq!(
+            ev("shared.migrate_to 17 { version = 16 }"),
+            serde_json::json!({"version": 17, "runtime": {"materialization": {}}})
+        );
 
-        let down = ev(r#"shared.migrate_to 16 { version = 17, runtime = { materialization = { sanitize_paths = "default", verify_materialization = true } }, hierarchy = [ { name = "a", sanitize_names = "inherit", children = [ { name = "b", sanitize_names = "default" }, { name = "c", sanitize_names = false }, { name = "d" } ] } ] }"#);
+        let down = ev(
+            r#"shared.migrate_to 16 { version = 17, runtime = { materialization = { sanitize_paths = "default", verify_materialization = true } }, hierarchy = [ { name = "a", sanitize_names = "inherit", children = [ { name = "b", sanitize_names = "default" }, { name = "c", sanitize_names = false }, { name = "d" } ] } ] }"#,
+        );
         assert_eq!(down["version"], 16);
         assert_eq!(down["runtime"]["materialization"]["sanitize_paths"], serde_json::json!(true));
-        assert_eq!(down["runtime"]["materialization"]["verify_materialization"], serde_json::json!(true));
+        assert_eq!(
+            down["runtime"]["materialization"]["verify_materialization"],
+            serde_json::json!(true)
+        );
         assert_eq!(down["hierarchy"][0]["sanitize_names"], serde_json::json!(true));
-        assert_eq!(down["hierarchy"][0]["children"][0]["sanitize_names"], serde_json::json!({"<": "_", ">": "_", ":": "_", "\"": "_", "|": "_", "?": "_", "*": "_", "/": "_", "\\": "_"}));
+        assert_eq!(
+            down["hierarchy"][0]["children"][0]["sanitize_names"],
+            serde_json::json!({"<": "_", ">": "_", ":": "_", "\"": "_", "|": "_", "?": "_", "*": "_", "/": "_", "\\": "_"})
+        );
         assert_eq!(down["hierarchy"][0]["children"][1]["sanitize_names"], serde_json::json!(false));
         assert!(down["hierarchy"][0]["children"][2].get("sanitize_names").is_none());
-        let down_omitted = ev(r"shared.migrate_to 16 { version = 17, runtime = { materialization = {} } }");
+        let down_omitted =
+            ev(r"shared.migrate_to 16 { version = 17, runtime = { materialization = {} } }");
         assert!(down_omitted["runtime"]["materialization"].get("sanitize_paths").is_none());
-        assert_eq!(ev("shared.migrate_to 16 { version = 17 }"), serde_json::json!({"version": 16, "runtime": {"materialization": {}}}));
+        assert_eq!(
+            ev("shared.migrate_to 16 { version = 17 }"),
+            serde_json::json!({"version": 16, "runtime": {"materialization": {}}})
+        );
     }
 
     /// v20<->v21 preserves explicit/omitted presence for the renamed schema-dir
@@ -2731,30 +2837,70 @@ mod tests {
     #[test]
     fn v20_v21_migration_preserves_schema_dir_presence_and_old_default_values() {
         let ev = |src: &str| evaluate_mod_ncl_expression(src).expect("migration must evaluate");
-        let up = ev(r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_schema_dir = "custom/conductor-schemas", mediapm_schema_dir = "custom/mediapm-schemas", conductor_config_file = "custom/conductor.ncl" } } }"#);
+        let up = ev(
+            r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_schema_dir = "custom/conductor-schemas", mediapm_schema_dir = "custom/mediapm-schemas", conductor_config_file = "custom/conductor.ncl" } } }"#,
+        );
         assert_eq!(up["version"], 21);
-        assert_eq!(up["runtime"]["paths"]["conductor_schemas_dir"], serde_json::json!("custom/conductor-schemas"));
-        assert_eq!(up["runtime"]["paths"]["mediapm_schemas_dir"], serde_json::json!("custom/mediapm-schemas"));
+        assert_eq!(
+            up["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!("custom/conductor-schemas")
+        );
+        assert_eq!(
+            up["runtime"]["paths"]["mediapm_schemas_dir"],
+            serde_json::json!("custom/mediapm-schemas")
+        );
         assert!(up["runtime"]["paths"].get("conductor_schema_dir").is_none());
         assert!(up["runtime"]["paths"].get("mediapm_schema_dir").is_none());
-        assert_eq!(up["runtime"]["paths"]["conductor_config_file"], serde_json::json!("custom/conductor.ncl"));
-        let up_defaults = ev(r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor", mediapm_schema_dir = ".mediapm/schemas/mediapm" } } }"#);
-        assert_eq!(up_defaults["runtime"]["paths"]["conductor_schemas_dir"], serde_json::json!(".mediapm/schemas/conductor"));
-        assert_eq!(up_defaults["runtime"]["paths"]["mediapm_schemas_dir"], serde_json::json!(".mediapm/schemas/mediapm"));
-        let up_omitted = ev(r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_config_file = "custom/conductor.ncl" } } }"#);
+        assert_eq!(
+            up["runtime"]["paths"]["conductor_config_file"],
+            serde_json::json!("custom/conductor.ncl")
+        );
+        let up_defaults = ev(
+            r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor", mediapm_schema_dir = ".mediapm/schemas/mediapm" } } }"#,
+        );
+        assert_eq!(
+            up_defaults["runtime"]["paths"]["conductor_schemas_dir"],
+            serde_json::json!(".mediapm/schemas/conductor")
+        );
+        assert_eq!(
+            up_defaults["runtime"]["paths"]["mediapm_schemas_dir"],
+            serde_json::json!(".mediapm/schemas/mediapm")
+        );
+        let up_omitted = ev(
+            r#"shared.migrate_to 21 { version = 20, runtime = { paths = { conductor_config_file = "custom/conductor.ncl" } } }"#,
+        );
         assert!(up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none());
         assert!(up_omitted["runtime"]["paths"].get("mediapm_schemas_dir").is_none());
-        assert_eq!(ev("shared.migrate_to 21 { version = 20, runtime = {} }"), serde_json::json!({"version": 21, "runtime": {}}));
+        assert_eq!(
+            ev("shared.migrate_to 21 { version = 20, runtime = {} }"),
+            serde_json::json!({"version": 21, "runtime": {}})
+        );
 
-        let down = ev(r#"shared.migrate_to 20 { version = 21, runtime = { paths = { conductor_schemas_dir = "custom/conductor-schemas", mediapm_schemas_dir = "custom/mediapm-schemas", conductor_config_file = "custom/conductor.ncl" } } }"#);
+        let down = ev(
+            r#"shared.migrate_to 20 { version = 21, runtime = { paths = { conductor_schemas_dir = "custom/conductor-schemas", mediapm_schemas_dir = "custom/mediapm-schemas", conductor_config_file = "custom/conductor.ncl" } } }"#,
+        );
         assert_eq!(down["version"], 20);
-        assert_eq!(down["runtime"]["paths"]["conductor_schema_dir"], serde_json::json!("custom/conductor-schemas"));
-        assert_eq!(down["runtime"]["paths"]["mediapm_schema_dir"], serde_json::json!("custom/mediapm-schemas"));
+        assert_eq!(
+            down["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!("custom/conductor-schemas")
+        );
+        assert_eq!(
+            down["runtime"]["paths"]["mediapm_schema_dir"],
+            serde_json::json!("custom/mediapm-schemas")
+        );
         assert!(down["runtime"]["paths"].get("conductor_schemas_dir").is_none());
         assert!(down["runtime"]["paths"].get("mediapm_schemas_dir").is_none());
-        let down_defaults = ev(r#"shared.migrate_to 20 { version = 21, runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor", mediapm_schemas_dir = ".mediapm/schemas/mediapm" } } }"#);
-        assert_eq!(down_defaults["runtime"]["paths"]["conductor_schema_dir"], serde_json::json!(".mediapm/schemas/conductor"));
-        assert_eq!(down_defaults["runtime"]["paths"]["mediapm_schema_dir"], serde_json::json!(".mediapm/schemas/mediapm"));
+        let down_defaults = ev(
+            r#"shared.migrate_to 20 { version = 21, runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor", mediapm_schemas_dir = ".mediapm/schemas/mediapm" } } }"#,
+        );
+        assert_eq!(
+            down_defaults["runtime"]["paths"]["conductor_schema_dir"],
+            serde_json::json!(".mediapm/schemas/conductor")
+        );
+        assert_eq!(
+            down_defaults["runtime"]["paths"]["mediapm_schema_dir"],
+            serde_json::json!(".mediapm/schemas/mediapm")
+        );
         let down_omitted = ev(r"shared.migrate_to 20 { version = 21, runtime = { paths = {} } }");
         assert!(down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none());
         assert!(down_omitted["runtime"]["paths"].get("mediapm_schema_dir").is_none());
@@ -2767,24 +2913,61 @@ mod tests {
         let ev = |src: &str| evaluate_mod_ncl_expression(src).expect("migration must evaluate");
         let up = ev(r"shared.migrate_to 18 { version = 17, runtime = {} }");
         assert_eq!(up["version"], 18);
-        assert_eq!(up["runtime"], serde_json::json!({}), "v17->v18 must not inject paths/groups into an empty runtime: {up}");
-        let down = ev(r"shared.migrate_to 17 (shared.migrate_to 18 { version = 17, runtime = {} })");
-        assert_eq!(down["runtime"], serde_json::json!({}), "v17->v18->v17 must preserve an empty runtime: {down}");
+        assert_eq!(
+            up["runtime"],
+            serde_json::json!({}),
+            "v17->v18 must not inject paths/groups into an empty runtime: {up}"
+        );
+        let down =
+            ev(r"shared.migrate_to 17 (shared.migrate_to 18 { version = 17, runtime = {} })");
+        assert_eq!(
+            down["runtime"],
+            serde_json::json!({}),
+            "v17->v18->v17 must preserve an empty runtime: {down}"
+        );
 
         let up_paths = ev(r"shared.migrate_to 18 { version = 17, runtime = { paths = {} } }");
-        assert_eq!(up_paths["runtime"]["paths"], serde_json::json!({}), "v17->v18 must keep an empty paths group empty: {up_paths}");
+        assert_eq!(
+            up_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v17->v18 must keep an empty paths group empty: {up_paths}"
+        );
         assert!(up_paths["runtime"].get("cas").is_none(), "no cas injected: {up_paths}");
-        assert!(up_paths["runtime"].get("conductor").is_none(), "no conductor injected: {up_paths}");
+        assert!(
+            up_paths["runtime"].get("conductor").is_none(),
+            "no conductor injected: {up_paths}"
+        );
         assert!(up_paths["runtime"].get("mediapm").is_none(), "no mediapm injected: {up_paths}");
-        let down_paths = ev(r"shared.migrate_to 17 (shared.migrate_to 18 { version = 17, runtime = { paths = {} } })");
-        assert_eq!(down_paths["runtime"]["paths"], serde_json::json!({}), "v17->v18->v17 must keep an empty paths group empty: {down_paths}");
-        assert!(down_paths["runtime"].get("cas").is_none(), "no cas injected on round trip: {down_paths}");
-        assert!(down_paths["runtime"].get("conductor").is_none(), "no conductor injected on round trip: {down_paths}");
+        let down_paths = ev(
+            r"shared.migrate_to 17 (shared.migrate_to 18 { version = 17, runtime = { paths = {} } })",
+        );
+        assert_eq!(
+            down_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v17->v18->v17 must keep an empty paths group empty: {down_paths}"
+        );
+        assert!(
+            down_paths["runtime"].get("cas").is_none(),
+            "no cas injected on round trip: {down_paths}"
+        );
+        assert!(
+            down_paths["runtime"].get("conductor").is_none(),
+            "no conductor injected on round trip: {down_paths}"
+        );
 
         let down_empty = ev(r"shared.migrate_to 17 { version = 18, runtime = {} }");
-        assert_eq!(down_empty["runtime"], serde_json::json!({}), "v18->v17 must not inject paths/groups into an empty runtime: {down_empty}");
-        let down_empty_paths = ev(r"shared.migrate_to 17 { version = 18, runtime = { paths = {} } }");
-        assert_eq!(down_empty_paths["runtime"]["paths"], serde_json::json!({}), "v18->v17 must keep an empty paths group empty: {down_empty_paths}");
+        assert_eq!(
+            down_empty["runtime"],
+            serde_json::json!({}),
+            "v18->v17 must not inject paths/groups into an empty runtime: {down_empty}"
+        );
+        let down_empty_paths =
+            ev(r"shared.migrate_to 17 { version = 18, runtime = { paths = {} } }");
+        assert_eq!(
+            down_empty_paths["runtime"]["paths"],
+            serde_json::json!({}),
+            "v18->v17 must keep an empty paths group empty: {down_empty_paths}"
+        );
     }
 
     /// v18 -> v19 renames tool runtime `impure` to `pure` (inverted) and v19 -> v18
@@ -2796,8 +2979,16 @@ mod tests {
         assert_eq!(up["version"], 19);
         assert_eq!(up["tools"]["impure_tool"]["runtime"]["pure"], serde_json::json!(false));
         assert_eq!(up["tools"]["pure_tool"]["runtime"]["pure"], serde_json::json!(true));
-        assert!(up["tools"]["inherited_tool"]["runtime"].get("pure").is_none(), "absent impure must remain absent: {}", up["tools"]["inherited_tool"]["runtime"]);
-        assert!(up["tools"]["inherited_tool"]["runtime"].get("impure").is_none(), "old field must not remain: {}", up["tools"]["inherited_tool"]["runtime"]);
+        assert!(
+            up["tools"]["inherited_tool"]["runtime"].get("pure").is_none(),
+            "absent impure must remain absent: {}",
+            up["tools"]["inherited_tool"]["runtime"]
+        );
+        assert!(
+            up["tools"]["inherited_tool"]["runtime"].get("impure").is_none(),
+            "old field must not remain: {}",
+            up["tools"]["inherited_tool"]["runtime"]
+        );
         assert!(up["tools"]["no_runtime_tool"].get("runtime").is_none());
 
         let down = evaluate_mod_ncl_expression(r"shared.migrate_to 18 (shared.migrate_to 19 { version = 18, tools = { impure_tool = { runtime = { impure = true } }, pure_tool = { runtime = { impure = false } }, inherited_tool = { runtime = {} } } })")
@@ -2806,12 +2997,21 @@ mod tests {
         assert_eq!(down["tools"]["impure_tool"]["runtime"]["impure"], serde_json::json!(true));
         assert_eq!(down["tools"]["pure_tool"]["runtime"]["impure"], serde_json::json!(false));
         assert!(down["tools"]["impure_tool"]["runtime"].get("pure").is_none());
-        assert!(down["tools"]["inherited_tool"]["runtime"].get("impure").is_none(), "absent pure must remain absent on down migration: {}", down["tools"]["inherited_tool"]["runtime"]);
+        assert!(
+            down["tools"]["inherited_tool"]["runtime"].get("impure").is_none(),
+            "absent pure must remain absent on down migration: {}",
+            down["tools"]["inherited_tool"]["runtime"]
+        );
 
-        let err = super::validate_v19_document(r"{ version = 19, tools = { t = { runtime = { impure = true } } } }")
-            .expect_err("v19 must reject tool runtime impure");
+        let err = super::validate_v19_document(
+            r"{ version = 19, tools = { t = { runtime = { impure = true } } } }",
+        )
+        .expect_err("v19 must reject tool runtime impure");
         let msg = err.to_string();
-        assert!(msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"), "error should mention impure/extra field: {msg}");
+        assert!(
+            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
+            "error should mention impure/extra field: {msg}"
+        );
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,
@@ -2829,29 +3029,65 @@ mod tests {
     /// Pinned to the V21 contract: top-level fields, runtime groups and leaves.
     /// `media`/`hierarchy`/`tools` entries are user content; groups are listed here.
     const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
-        "version","media","hierarchy","tools","runtime","runtime.cas",
-        "runtime.cas.maintenance_interval_seconds","runtime.cas.reconstructed_cache_ttl_seconds",
-        "runtime.cas.verify_on_read","runtime.cas.verify_on_read.always","runtime.cas.verify_on_read.modified",
-        "runtime.cas.verify_on_read.sample","runtime.cas.verify_on_read.sample.denominator",
-        "runtime.cas.verify_on_read.stale","runtime.cas.verify_on_read.stale.timeout_seconds",
-        "runtime.conductor","runtime.conductor.environment","runtime.conductor.environment.platform_inherited_env_vars",
-        "runtime.conductor.environment.platform_inherited_env_vars.windows","runtime.conductor.environment.platform_inherited_env_vars.linux",
-        "runtime.conductor.environment.platform_inherited_env_vars.macos","runtime.conductor.instance_key_secret",
-        "runtime.conductor.instance_key_secret.use_secret","runtime.conductor.instance_key_secret.require_generated_format",
-        "runtime.conductor.instance_ttl_seconds","runtime.conductor.maintenance_interval_seconds",
-        "runtime.conductor.provisioned_tools","runtime.conductor.provisioned_tools.payload_staging_strategy",
-        "runtime.conductor.provisioned_tools.ttl_seconds","runtime.conductor.step_outputs",
-        "runtime.conductor.step_outputs.enabled","runtime.conductor.step_outputs.retention_seconds",
-        "runtime.mediapm","runtime.mediapm.auth","runtime.mediapm.auth.refresh_expired_login",
-        "runtime.mediapm.auth.cache_ttl_seconds","runtime.mediapm.materialization",
-        "runtime.mediapm.materialization.strategy_order","runtime.mediapm.materialization.sanitize_paths",
-        "runtime.mediapm.metadata_cache_ttl_seconds","runtime.paths","runtime.paths.cas_store_dir",
-        "runtime.paths.conductor_cache_dir","runtime.paths.conductor_config_file","runtime.paths.conductor_env_example_file",
-        "runtime.paths.conductor_env_file","runtime.paths.conductor_gitignore_file","runtime.paths.conductor_provisioned_tools_dir",
-        "runtime.paths.conductor_schemas_dir","runtime.paths.conductor_state_config_file","runtime.paths.conductor_step_outputs_dir",
-        "runtime.paths.mediapm_auth_file","runtime.paths.mediapm_cache_dir","runtime.paths.mediapm_dir",
-        "runtime.paths.mediapm_env_generated_file","runtime.paths.mediapm_generated_conductor_config_file",
-        "runtime.paths.mediapm_hierarchy_root_dir","runtime.paths.mediapm_schemas_dir","runtime.paths.mediapm_state_config_file",
+        "version",
+        "media",
+        "hierarchy",
+        "tools",
+        "runtime",
+        "runtime.cas",
+        "runtime.cas.maintenance_interval_seconds",
+        "runtime.cas.reconstructed_cache_ttl_seconds",
+        "runtime.cas.verify_on_read",
+        "runtime.cas.verify_on_read.always",
+        "runtime.cas.verify_on_read.modified",
+        "runtime.cas.verify_on_read.sample",
+        "runtime.cas.verify_on_read.sample.denominator",
+        "runtime.cas.verify_on_read.stale",
+        "runtime.cas.verify_on_read.stale.timeout_seconds",
+        "runtime.conductor",
+        "runtime.conductor.environment",
+        "runtime.conductor.environment.platform_inherited_env_vars",
+        "runtime.conductor.environment.platform_inherited_env_vars.windows",
+        "runtime.conductor.environment.platform_inherited_env_vars.linux",
+        "runtime.conductor.environment.platform_inherited_env_vars.macos",
+        "runtime.conductor.instance_key_secret",
+        "runtime.conductor.instance_key_secret.use_secret",
+        "runtime.conductor.instance_key_secret.require_generated_format",
+        "runtime.conductor.instance_ttl_seconds",
+        "runtime.conductor.maintenance_interval_seconds",
+        "runtime.conductor.provisioned_tools",
+        "runtime.conductor.provisioned_tools.payload_staging_strategy",
+        "runtime.conductor.provisioned_tools.ttl_seconds",
+        "runtime.conductor.step_outputs",
+        "runtime.conductor.step_outputs.enabled",
+        "runtime.conductor.step_outputs.retention_seconds",
+        "runtime.mediapm",
+        "runtime.mediapm.auth",
+        "runtime.mediapm.auth.refresh_expired_login",
+        "runtime.mediapm.auth.cache_ttl_seconds",
+        "runtime.mediapm.materialization",
+        "runtime.mediapm.materialization.strategy_order",
+        "runtime.mediapm.materialization.sanitize_paths",
+        "runtime.mediapm.metadata_cache_ttl_seconds",
+        "runtime.paths",
+        "runtime.paths.cas_store_dir",
+        "runtime.paths.conductor_cache_dir",
+        "runtime.paths.conductor_config_file",
+        "runtime.paths.conductor_env_example_file",
+        "runtime.paths.conductor_env_file",
+        "runtime.paths.conductor_gitignore_file",
+        "runtime.paths.conductor_provisioned_tools_dir",
+        "runtime.paths.conductor_schemas_dir",
+        "runtime.paths.conductor_state_config_file",
+        "runtime.paths.conductor_step_outputs_dir",
+        "runtime.paths.mediapm_auth_file",
+        "runtime.paths.mediapm_cache_dir",
+        "runtime.paths.mediapm_dir",
+        "runtime.paths.mediapm_env_generated_file",
+        "runtime.paths.mediapm_generated_conductor_config_file",
+        "runtime.paths.mediapm_hierarchy_root_dir",
+        "runtime.paths.mediapm_schemas_dir",
+        "runtime.paths.mediapm_state_config_file",
     ];
 
     /// Collects the dotted paths of one JSON value, groups included.
@@ -2878,23 +3114,45 @@ mod tests {
         let saved = serde_json::to_value(&default_document).expect("default document serializes");
         let saved = saved.as_object().expect("document is an object");
         for key in ["media", "hierarchy", "tools", "runtime"] {
-            assert!(!saved.contains_key(key), "ordinary save must keep omitted top-level group `{key}` missing: {saved:?}");
+            assert!(
+                !saved.contains_key(key),
+                "ordinary save must keep omitted top-level group `{key}` missing: {saved:?}"
+            );
         }
 
         let value = serde_json::to_value(&explicit).expect("the explicit document serializes");
         let mut emitted = BTreeSet::new();
         for (key, entry) in value.as_object().expect("the document is an object") {
-            if key == "runtime" || key == "auth" { collect_leaf_paths(entry, key, &mut emitted); } else { emitted.insert(key.clone()); }
+            if key == "runtime" || key == "auth" {
+                collect_leaf_paths(entry, key, &mut emitted);
+            } else {
+                emitted.insert(key.clone());
+            }
         }
-        let exceptions: BTreeSet<String> = MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS.iter().map(|e| e.field.to_string()).collect();
+        let exceptions: BTreeSet<String> =
+            MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS.iter().map(|e| e.field.to_string()).collect();
         let emitted_by_exception: Vec<&String> = exceptions.intersection(&emitted).collect();
-        assert!(emitted_by_exception.is_empty(), "fields listed as exceptions but still emitted: {emitted_by_exception:?}");
+        assert!(
+            emitted_by_exception.is_empty(),
+            "fields listed as exceptions but still emitted: {emitted_by_exception:?}"
+        );
         let mut contract_paths = emitted.clone();
         contract_paths.extend(exceptions.iter().cloned());
-        assert_eq!(schema, contract_paths, "v21 schema field list must equal emitted explicit-document paths plus declared exceptions");
+        assert_eq!(
+            schema, contract_paths,
+            "v21 schema field list must equal emitted explicit-document paths plus declared exceptions"
+        );
         for exception in MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS {
-            assert!(!exception.reason.trim().is_empty(), "exception '{}' needs an owner justification", exception.field);
-            assert!(schema.contains(exception.field), "exception '{}' is not a schema field", exception.field);
+            assert!(
+                !exception.reason.trim().is_empty(),
+                "exception '{}' needs an owner justification",
+                exception.field
+            );
+            assert!(
+                schema.contains(exception.field),
+                "exception '{}' is not a schema field",
+                exception.field
+            );
         }
     }
 
@@ -2903,33 +3161,97 @@ mod tests {
     #[test]
     fn explicit_document_spells_layout_and_dynamic_defaults() {
         let config_dir = Path::new("/workspace/mediapm");
-        let explicit = explicit_document(&MediaPmDocument::default(), config_dir).expect("explicit document");
+        let explicit =
+            explicit_document(&MediaPmDocument::default(), config_dir).expect("explicit document");
         let paths = explicit.runtime_value().paths_value();
         for (name, got, want) in [
             ("mediapm_dir", paths.mediapm_dir.as_stated().map(String::as_str), Some(".mediapm")),
-            ("mediapm_hierarchy_root_dir", paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str), Some(".")),
-            ("mediapm_state_config_file", paths.mediapm_state_config_file.as_stated().map(String::as_str), Some(".mediapm/state.json")),
-            ("conductor_config_file", paths.conductor_config_file.as_stated().map(String::as_str), Some("mediapm.conductor.ncl")),
-            ("mediapm_generated_conductor_config_file", paths.mediapm_generated_conductor_config_file.as_stated().map(String::as_str), Some("mediapm.conductor.generated.ncl")),
-            ("conductor_state_config_file", paths.conductor_state_config_file.as_stated().map(String::as_str), Some(".mediapm/state.conductor.json")),
-            ("conductor_schemas_dir", paths.conductor_schemas_dir.as_stated().map(String::as_str), Some(".mediapm/schemas/conductor")),
-            ("mediapm_schemas_dir", paths.mediapm_schemas_dir.as_stated().map(String::as_str), Some(".mediapm/schemas/mediapm")),
-            ("conductor_env_file", paths.conductor_env_file.as_stated().map(String::as_str), Some(".mediapm/.env")),
-            ("mediapm_env_generated_file", paths.mediapm_env_generated_file.as_stated().map(String::as_str), Some(".mediapm/.env.generated")),
-            ("conductor_step_outputs_dir", paths.conductor_step_outputs_dir.as_stated().map(String::as_str), Some(".mediapm/outputs")),
-            ("mediapm_auth_file", paths.mediapm_auth_file.as_stated().map(String::as_str), Some(".mediapm/auth.json")),
-        ] { assert_eq!(got, want, "{name}"); }
+            (
+                "mediapm_hierarchy_root_dir",
+                paths.mediapm_hierarchy_root_dir.as_stated().map(String::as_str),
+                Some("."),
+            ),
+            (
+                "mediapm_state_config_file",
+                paths.mediapm_state_config_file.as_stated().map(String::as_str),
+                Some(".mediapm/state.json"),
+            ),
+            (
+                "conductor_config_file",
+                paths.conductor_config_file.as_stated().map(String::as_str),
+                Some("mediapm.conductor.ncl"),
+            ),
+            (
+                "mediapm_generated_conductor_config_file",
+                paths.mediapm_generated_conductor_config_file.as_stated().map(String::as_str),
+                Some("mediapm.conductor.generated.ncl"),
+            ),
+            (
+                "conductor_state_config_file",
+                paths.conductor_state_config_file.as_stated().map(String::as_str),
+                Some(".mediapm/state.conductor.json"),
+            ),
+            (
+                "conductor_schemas_dir",
+                paths.conductor_schemas_dir.as_stated().map(String::as_str),
+                Some(".mediapm/schemas/conductor"),
+            ),
+            (
+                "mediapm_schemas_dir",
+                paths.mediapm_schemas_dir.as_stated().map(String::as_str),
+                Some(".mediapm/schemas/mediapm"),
+            ),
+            (
+                "conductor_env_file",
+                paths.conductor_env_file.as_stated().map(String::as_str),
+                Some(".mediapm/.env"),
+            ),
+            (
+                "mediapm_env_generated_file",
+                paths.mediapm_env_generated_file.as_stated().map(String::as_str),
+                Some(".mediapm/.env.generated"),
+            ),
+            (
+                "conductor_step_outputs_dir",
+                paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+                Some(".mediapm/outputs"),
+            ),
+            (
+                "mediapm_auth_file",
+                paths.mediapm_auth_file.as_stated().map(String::as_str),
+                Some(".mediapm/auth.json"),
+            ),
+        ] {
+            assert_eq!(got, want, "{name}");
+        }
 
         let mut document = MediaPmDocument::default();
-        document.runtime_mut().paths_mut().mediapm_dir = mediapm_utils::Value::Raw::Stated("custom-runtime".to_string());
-        let explicit = explicit_document(&document, Path::new("/workspace")).expect("explicit document");
+        document.runtime_mut().paths_mut().mediapm_dir =
+            mediapm_utils::Value::Raw::Stated("custom-runtime".to_string());
+        let explicit =
+            explicit_document(&document, Path::new("/workspace")).expect("explicit document");
         let paths = explicit.runtime_value().paths_value();
         assert_eq!(paths.mediapm_dir.as_stated().map(String::as_str), Some("custom-runtime"));
-        assert_eq!(paths.mediapm_state_config_file.as_stated().map(String::as_str), Some("custom-runtime/state.json"));
-        assert_eq!(paths.conductor_env_file.as_stated().map(String::as_str), Some("custom-runtime/.env"));
-        assert_eq!(paths.conductor_step_outputs_dir.as_stated().map(String::as_str), Some("custom-runtime/outputs"));
-        assert_eq!(paths.mediapm_auth_file.as_stated().map(String::as_str), Some("custom-runtime/auth.json"));
-        assert_eq!(paths.conductor_config_file.as_stated().map(String::as_str), Some("mediapm.conductor.ncl"));
+        assert_eq!(
+            paths.mediapm_state_config_file.as_stated().map(String::as_str),
+            Some("custom-runtime/state.json")
+        );
+        assert_eq!(
+            paths.conductor_env_file.as_stated().map(String::as_str),
+            Some("custom-runtime/.env")
+        );
+        assert_eq!(
+            paths.conductor_step_outputs_dir.as_stated().map(String::as_str),
+            Some("custom-runtime/outputs")
+        );
+        assert_eq!(
+            paths.mediapm_auth_file.as_stated().map(String::as_str),
+            Some("custom-runtime/auth.json")
+        );
+        assert_eq!(
+            paths.conductor_config_file.as_stated().map(String::as_str),
+            Some("mediapm.conductor.ncl")
+        );
 
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let config_dir = tmp.path().join("workspace");
@@ -2939,16 +3261,35 @@ mod tests {
         let conductor_document = conductor_dir.join("mediapm.conductor.ncl");
         std::fs::write(&conductor_document, "{ version = 12 }").expect("write conductor document");
         let mut document = MediaPmDocument::default();
-        document.runtime_mut().paths_mut().conductor_config_file = mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
-        document.runtime_mut().paths_mut().conductor_step_outputs_dir = mediapm_utils::Value::Raw::Stated("custom/outputs".to_string());
+        document.runtime_mut().paths_mut().conductor_config_file =
+            mediapm_utils::Value::Raw::Stated(conductor_document.to_string_lossy().into_owned());
+        document.runtime_mut().paths_mut().conductor_step_outputs_dir =
+            mediapm_utils::Value::Raw::Stated("custom/outputs".to_string());
         let explicit = explicit_document(&document, &config_dir).expect("explicit document");
-        assert_eq!(explicit.runtime_value().paths_value().conductor_step_outputs_dir.as_stated().map(String::as_str), Some("custom/outputs"));
+        assert_eq!(
+            explicit
+                .runtime_value()
+                .paths_value()
+                .conductor_step_outputs_dir
+                .as_stated()
+                .map(String::as_str),
+            Some("custom/outputs")
+        );
 
         let mut document = MediaPmDocument::default();
         let absent = config_dir.join("nope/conductor/mediapm.conductor.ncl");
-        document.runtime_mut().paths_mut().conductor_config_file = mediapm_utils::Value::Raw::Stated(absent.to_string_lossy().into_owned());
+        document.runtime_mut().paths_mut().conductor_config_file =
+            mediapm_utils::Value::Raw::Stated(absent.to_string_lossy().into_owned());
         let explicit = explicit_document(&document, &config_dir).expect("explicit document");
-        assert_eq!(explicit.runtime_value().paths.as_stated().and_then(|p| p.conductor_step_outputs_dir.as_stated()).map(String::as_str), Some(".mediapm/outputs"));
+        assert_eq!(
+            explicit
+                .runtime_value()
+                .paths
+                .as_stated()
+                .and_then(|p| p.conductor_step_outputs_dir.as_stated())
+                .map(String::as_str),
+            Some(".mediapm/outputs")
+        );
     }
 
     /// A path the text document cannot spell is refused, never written lossily.
@@ -2960,6 +3301,9 @@ mod tests {
         let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', b'a', 0xff]));
         let error = super::document_path_string(&path, Path::new("/a"))
             .expect_err("a non-UTF-8 path must be refused");
-        assert!(matches!(error, crate::error::MediaPmError::Workflow(_)), "the refusal names the unspellable path, got {error}");
+        assert!(
+            matches!(error, crate::error::MediaPmError::Workflow(_)),
+            "the refusal names the unspellable path, got {error}"
+        );
     }
 }

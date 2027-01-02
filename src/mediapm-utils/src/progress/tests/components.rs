@@ -9,43 +9,92 @@ fn render_prefix_components_renders_fields_markers_and_reset() {
 
     let cases: &[(PrefixComponents, TrackStatus, &str, &str)] = &[
         (
-            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
             TrackStatus::Active,
             "\x1b[0mwget 1.2.3 [fch] 2/5",
             "all fields rendered",
         ),
         (
-            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: String::new(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
             TrackStatus::Active,
             "\x1b[0mwget [fch] 2/5",
             "version omitted when empty",
         ),
         (
-            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
             TrackStatus::Active,
             "\x1b[0mwget",
             "only tool name when rest empty",
         ),
         (
-            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: "1.2.3".into(), phase: String::new(), count: String::new(), total: String::new() },
+            PrefixComponents {
+                marker: String::new(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
             TrackStatus::Active,
             "\x1b[0mwget 1.2.3",
             "version without phase/count",
         ),
         (
-            PrefixComponents { marker: "F".into(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
             TrackStatus::Failed,
             "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
             "failed marker rendered red",
         ),
         (
-            PrefixComponents { marker: "W".into(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            PrefixComponents {
+                marker: "W".into(),
+                tool_name: "wget".into(),
+                version: "1.2.3".into(),
+                phase: "fch".into(),
+                count: "2".into(),
+                total: "5".into(),
+            },
             TrackStatus::Warning,
             "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
             "warning marker rendered yellow",
         ),
         (
-            PrefixComponents { marker: "F".into(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
+            PrefixComponents {
+                marker: "F".into(),
+                tool_name: "wget".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
             TrackStatus::Active,
             "\x1b[0m[F] wget",
             "marker bracket uncolored for normal status",
@@ -58,14 +107,36 @@ fn render_prefix_components_renders_fields_markers_and_reset() {
     }
     for status in [TrackStatus::Active, TrackStatus::Success] {
         let result = render_prefix_components(
-            &PrefixComponents { marker: String::new(), tool_name: "child".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
+            &PrefixComponents {
+                marker: String::new(),
+                tool_name: "child".into(),
+                version: String::new(),
+                phase: String::new(),
+                count: String::new(),
+                total: String::new(),
+            },
             status,
         );
         assert_eq!(result, "\x1b[0mchild", "{status:?}: no bracket for empty marker");
     }
-    let warning_parts = PrefixComponents { marker: "W".into(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() };
-    assert_eq!(render_prefix_components(&warning_parts, TrackStatus::Active), "\x1b[0m[W] wget", "active renders marker uncolored");
-    assert_eq!(render_prefix_components(&warning_parts, TrackStatus::Success), "\x1b[0m[W] wget", "success renders marker uncolored");
+    let warning_parts = PrefixComponents {
+        marker: "W".into(),
+        tool_name: "wget".into(),
+        version: String::new(),
+        phase: String::new(),
+        count: String::new(),
+        total: String::new(),
+    };
+    assert_eq!(
+        render_prefix_components(&warning_parts, TrackStatus::Active),
+        "\x1b[0m[W] wget",
+        "active renders marker uncolored"
+    );
+    assert_eq!(
+        render_prefix_components(&warning_parts, TrackStatus::Success),
+        "\x1b[0m[W] wget",
+        "success renders marker uncolored"
+    );
 }
 
 /// Render truncated prefix components with Active status for assertions.
@@ -78,9 +149,17 @@ fn render_prefix(parts: &super::super::inner::PrefixComponents) -> String {
 #[test]
 fn regression_finish_methods_store_expected_status() {
     for (name, finish, expected) in [
-        ("warning", ProgressBarHandle::finish_warning as fn(&ProgressBarHandle), TrackStatus::Warning),
+        (
+            "warning",
+            ProgressBarHandle::finish_warning as fn(&ProgressBarHandle),
+            TrackStatus::Warning,
+        ),
         ("error", ProgressBarHandle::finish_error as fn(&ProgressBarHandle), TrackStatus::Failed),
-        ("success", ProgressBarHandle::finish_success as fn(&ProgressBarHandle), TrackStatus::Success),
+        (
+            "success",
+            ProgressBarHandle::finish_success as fn(&ProgressBarHandle),
+            TrackStatus::Success,
+        ),
     ] {
         let h = ProgressBarHandle::new(10);
         assert!(!h.is_finished(), "{name}: starts unfinished");
@@ -255,7 +334,8 @@ fn semantic_truncate_prefix_fits_removes_and_shrinks_in_order() {
         "all optional components dropped"
     );
 
-    let parsed = super::super::inner::prefix_components_from_str("ffmpeg autobuild-2026-07-31 [res]");
+    let parsed =
+        super::super::inner::prefix_components_from_str("ffmpeg autobuild-2026-07-31 [res]");
     let parsed = super::super::inner::semantic_truncate_prefix(&parsed, 26);
     assert_eq!(parsed.tool_name, "ffmpeg");
     assert_eq!(parsed.version, "autobuild-202");
@@ -508,7 +588,10 @@ fn render_suffix_components_formats_rate_eta_color_and_custom() {
             finalizing: false,
         };
         let result = super::super::inner::render_suffix_components(&parts, code);
-        assert!(result.contains(&format!("\x1b[{code}m")), "{status_name} should use code {code}: {result:?}");
+        assert!(
+            result.contains(&format!("\x1b[{code}m")),
+            "{status_name} should use code {code}: {result:?}"
+        );
         assert!(result.contains("1/2"), "{status_name} count/total absent: {result:?}");
     }
 }

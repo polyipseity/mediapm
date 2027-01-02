@@ -218,9 +218,7 @@ async fn examples_provision_builtin_payloads_without_network_payload_mounts()
     storage.tools.retain(|id, _| id == "media-tagger");
     let (mut service, _root, _cache_root) = service_with_cache(storage).await?;
 
-    service
-        .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
-        .await?;
+    service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let doc = read_generated_doc(&service);
     let spec = active_tool_spec(&doc, "media-tagger");

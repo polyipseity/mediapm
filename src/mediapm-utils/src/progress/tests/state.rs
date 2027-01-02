@@ -690,7 +690,11 @@ fn recycled_bar_spinner_animates() {
     });
     assert!(snapshots.len() >= 10, "expected >=10 snapshots, got {}", snapshots.len());
     let first = &snapshots[0];
-    assert!(first.len() >= 2, "expected at least 2 visible bars (child + overall), got {}", first.len());
+    assert!(
+        first.len() >= 2,
+        "expected at least 2 visible bars (child + overall), got {}",
+        first.len()
+    );
     let distinct_child: std::collections::BTreeSet<char> =
         snapshots.iter().filter_map(|s| s.first()).copied().collect();
     assert!(

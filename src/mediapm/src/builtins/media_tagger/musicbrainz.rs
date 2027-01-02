@@ -3319,7 +3319,11 @@ mod tests {
             },
         )
         .expect("tags");
-        assert_eq!(genre_values(&tags), vec!["Jazz", "Rock"], "case variants must share one slot before the limit is applied");
+        assert_eq!(
+            genre_values(&tags),
+            vec!["Jazz", "Rock"],
+            "case variants must share one slot before the limit is applied"
+        );
 
         let payload = genre_payload(
             &serde_json::json!([{ "name": "public", "count": 100 }]),
@@ -3339,10 +3343,30 @@ mod tests {
             standalone_artist_genres: true,
             folksonomy_tags,
         };
-        let genre_tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &genre_cfg(false)).expect("genre source tags");
-        assert_eq!(genre_values(&genre_tags), vec!["My-Genre", "Release-Genre"], "only_my_genres with folksonomy_tags=false should use user genres");
-        let folksonomy_tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &genre_cfg(true)).expect("folksonomy source tags");
-        assert_eq!(genre_values(&folksonomy_tags), vec!["My-Tag", "Release-Tag"], "only_my_genres with folksonomy_tags=true should use user tags as folksonomy");
+        let genre_tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &genre_cfg(false),
+        )
+        .expect("genre source tags");
+        assert_eq!(
+            genre_values(&genre_tags),
+            vec!["My-Genre", "Release-Genre"],
+            "only_my_genres with folksonomy_tags=false should use user genres"
+        );
+        let folksonomy_tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &genre_cfg(true),
+        )
+        .expect("folksonomy source tags");
+        assert_eq!(
+            genre_values(&folksonomy_tags),
+            vec!["My-Tag", "Release-Tag"],
+            "only_my_genres with folksonomy_tags=true should use user tags as folksonomy"
+        );
     }
 
     #[test]

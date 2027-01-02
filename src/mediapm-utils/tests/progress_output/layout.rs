@@ -599,7 +599,10 @@ fn structured_prefix_routes_render_the_same_frames_as_label_routes() {
                 ..Default::default()
             },
         ),
-        ("materializing", PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() }),
+        (
+            "materializing",
+            PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() },
+        ),
     ];
     for (label, prefix) in overall_cases {
         assert_eq!(
@@ -621,12 +624,23 @@ fn structured_prefix_routes_render_the_same_frames_as_label_routes() {
         ),
         (
             "media-tagger [fch]",
-            PrefixComponents { tool_name: "media-tagger".to_string(), phase: "fch".to_string(), ..Default::default() },
+            PrefixComponents {
+                tool_name: "media-tagger".to_string(),
+                phase: "fch".to_string(),
+                ..Default::default()
+            },
         ),
-        ("materializing", PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() }),
+        (
+            "materializing",
+            PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() },
+        ),
     ];
     for (label, prefix) in bar_cases {
-        assert_eq!(frame_from_label(label), frame_from_prefix(&prefix), "{label:?} must draw the same row through both constructors");
+        assert_eq!(
+            frame_from_label(label),
+            frame_from_prefix(&prefix),
+            "{label:?} must draw the same row through both constructors"
+        );
     }
 }
 

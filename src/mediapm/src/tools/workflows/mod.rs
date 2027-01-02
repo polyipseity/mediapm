@@ -3208,8 +3208,14 @@ mod tests {
         ))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        assert_eq!(scalar.get("merge_output_format"), Some(&mediapm_conductor::InputBinding::String("mkv".to_string())));
-        assert_eq!(scalar.get("no_playlist"), Some(&mediapm_conductor::InputBinding::String("true".to_string())));
+        assert_eq!(
+            scalar.get("merge_output_format"),
+            Some(&mediapm_conductor::InputBinding::String("mkv".to_string()))
+        );
+        assert_eq!(
+            scalar.get("no_playlist"),
+            Some(&mediapm_conductor::InputBinding::String("true".to_string()))
+        );
 
         let split = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
@@ -3219,8 +3225,20 @@ mod tests {
         ))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        assert_eq!(split.get("leading_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--no-config".to_string(), "--verbose".to_string()])));
-        assert_eq!(split.get("trailing_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--limit-rate".to_string(), "1M".to_string()])));
+        assert_eq!(
+            split.get("leading_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--no-config".to_string(),
+                "--verbose".to_string()
+            ]))
+        );
+        assert_eq!(
+            split.get("trailing_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--limit-rate".to_string(),
+                "1M".to_string()
+            ]))
+        );
 
         let json = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
@@ -3230,7 +3248,13 @@ mod tests {
         ))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        assert_eq!(json.get("trailing_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--title".to_string(), "My Song".to_string()])));
+        assert_eq!(
+            json.get("trailing_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--title".to_string(),
+                "My Song".to_string()
+            ]))
+        );
 
         let malformed = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
@@ -3240,7 +3264,13 @@ mod tests {
         ))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        assert_eq!(malformed.get("leading_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["[\"--flag\",".to_string(), "\"unterminated".to_string()])));
+        assert_eq!(
+            malformed.get("leading_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "[\"--flag\",".to_string(),
+                "\"unterminated".to_string()
+            ]))
+        );
 
         let skipped = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,

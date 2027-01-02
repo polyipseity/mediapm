@@ -9919,19 +9919,35 @@ mod tests {
             (serde_json::json!("inherit"), ConfigVersionSpec::Inherit),
             (
                 serde_json::json!({"vcs_hash": "abc123"}),
-                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: Some("abc123".into()), version: None, tag: None }),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: Some("abc123".into()),
+                    version: None,
+                    tag: None,
+                }),
             ),
             (
                 serde_json::json!({"version": "1.0"}),
-                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: None, version: Some("1.0".into()), tag: None }),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: None,
+                    version: Some("1.0".into()),
+                    tag: None,
+                }),
             ),
             (
                 serde_json::json!({"tag": "v1.2.3"}),
-                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: None, version: None, tag: Some("v1.2.3".into()) }),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: None,
+                    version: None,
+                    tag: Some("v1.2.3".into()),
+                }),
             ),
             (
                 serde_json::json!({"vcs_hash": "abc", "version": "1.0", "tag": "v1.0"}),
-                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: Some("abc".into()), version: Some("1.0".into()), tag: Some("v1.0".into()) }),
+                ConfigVersionSpec::Exact(VersionSpecFields {
+                    vcs_hash: Some("abc".into()),
+                    version: Some("1.0".into()),
+                    tag: Some("v1.0".into()),
+                }),
             ),
         ] {
             let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).expect("valid spec");
@@ -11098,7 +11114,11 @@ mod tests {
         let zip = synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES)]);
         let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", ArchiveLayout::none()).await;
-        assert_eq!(result.expect("archive processes").exec_path, "ffmpeg-8.0/bin/ffmpeg", "strip_zero keeps the root directory");
+        assert_eq!(
+            result.expect("archive processes").exec_path,
+            "ffmpeg-8.0/bin/ffmpeg",
+            "strip_zero keeps the root directory"
+        );
     }
 
     #[tokio::test]

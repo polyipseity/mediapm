@@ -87,7 +87,12 @@ pub(crate) fn mediapm_builtin_sources(
     generator_installed: bool,
 ) -> ResolvedToolFetch {
     let current_exe = std::env::current_exe().unwrap_or_default();
-    mediapm_builtin_fetch(tool_id, &current_exe, PayloadBuildProfile::current(), generator_installed)
+    mediapm_builtin_fetch(
+        tool_id,
+        &current_exe,
+        PayloadBuildProfile::current(),
+        generator_installed,
+    )
 }
 
 /// Returns the resolved source descriptors for a mediapm builtin.
@@ -109,7 +114,13 @@ pub(crate) fn mediapm_builtin_fetch(
             os: platform.os.to_string(),
             arch: platform.arch.to_string(),
             producer: SourceProducer::Chain {
-                candidates: build_candidates(tool_id, current_exe, profile, platform, stubs_enabled),
+                candidates: build_candidates(
+                    tool_id,
+                    current_exe,
+                    profile,
+                    platform,
+                    stubs_enabled,
+                ),
             },
             expected_size: None,
             size_hint_bytes: None,
@@ -182,7 +193,10 @@ fn build_candidates(
 }
 
 /// LocalFile sibling next to the executing binary: `<exe_dir>/libexec/mediapm/<release_name()>`.
-fn installed_sibling_candidate(current_exe: &std::path::Path, platform: Platform) -> Option<PathBuf> {
+fn installed_sibling_candidate(
+    current_exe: &std::path::Path,
+    platform: Platform,
+) -> Option<PathBuf> {
     let dir = current_exe.parent()?;
     let path = dir.join("libexec").join("mediapm").join(platform.release_name());
     Some(path)
@@ -254,9 +268,12 @@ impl ToolPayloadResolver<'_> {
             "{}/repos/{owner}/{repo}/actions/workflows/{workflow}/runs?status=success&per_page=20",
             super::github_api_base()
         );
-        let runs_bytes = super::github_api_get(&client, &runs_url, self.github_token)
-            .await
-            .map_err(|e| format!("GitHub Actions runs request failed for {owner}/{repo} workflow {workflow}: {e}"))?;
+        let runs_bytes =
+            super::github_api_get(&client, &runs_url, self.github_token).await.map_err(|e| {
+                format!(
+                    "GitHub Actions runs request failed for {owner}/{repo} workflow {workflow}: {e}"
+                )
+            })?;
         let runs: WorkflowRunsResponse = serde_json::from_slice(&runs_bytes).map_err(|e| {
             format!("GitHub Actions runs parse failed for {owner}/{repo} workflow {workflow}: {e}")
         })?;
@@ -279,8 +296,8 @@ impl ToolPayloadResolver<'_> {
                             "GitHub Actions artifacts request failed for {owner}/{repo} run {run_id}: {e}"
                         )
                     })?;
-            let artifacts: RunArtifactsResponse =
-                serde_json::from_slice(&artifacts_bytes).map_err(|e| {
+            let artifacts: RunArtifactsResponse = serde_json::from_slice(&artifacts_bytes)
+                .map_err(|e| {
                     format!(
                         "GitHub Actions artifacts parse failed for {owner}/{repo} run {run_id}: {e}"
                     )
@@ -421,7 +438,6 @@ fn extract_zip_member(zip_bytes: &[u8], member: &str) -> Result<Option<Vec<u8>>,
     Ok(None)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,13 +472,14 @@ mod tests {
 
     async fn open_cache() -> (UserLevelCache, mediapm_utils::temp::ManagedTempDir) {
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
-        let cache = UserLevelCache::open(temp_dir.path(), "test_metadata.json", 3600)
-            .await
-            .unwrap();
+        let cache =
+            UserLevelCache::open(temp_dir.path(), "test_metadata.json", 3600).await.unwrap();
         (cache, temp_dir)
     }
 
-    fn set_api_base(server: &MockServer) -> (parking_lot::ReentrantMutexGuard<'static, ()>, Option<std::ffi::OsString>) {
+    fn set_api_base(
+        server: &MockServer,
+    ) -> (parking_lot::ReentrantMutexGuard<'static, ()>, Option<std::ffi::OsString>) {
         let guard = lock_process_env();
         let prev = std::env::var_os(super::super::GITHUB_API_BASE_ENV);
         // SAFETY: process env lock is held for the duration of the test.
@@ -526,7 +543,13 @@ mod tests {
         assert_eq!(result.bytes, b"payload-newest");
         assert!(!result.cached);
         assert!(result.actual_url.as_deref().unwrap_or("").contains("/actions/artifacts/20/zip"));
-        assert!(result.actual_url.as_deref().unwrap_or("").contains("#mediapm-x86_64-unknown-linux-musl@2027-01-02T00:00:00Z"));
+        assert!(
+            result
+                .actual_url
+                .as_deref()
+                .unwrap_or("")
+                .contains("#mediapm-x86_64-unknown-linux-musl@2027-01-02T00:00:00Z")
+        );
     }
 
     #[tokio::test]
@@ -636,8 +659,14 @@ mod tests {
         restore_api_base(prev);
 
         assert!(err.contains("missing member"), "error should name missing member: {err}");
-        assert!(err.contains("mediapm-x86_64-unknown-linux-musl"), "error should name member: {err}");
-        assert!(err.contains("10") || err.contains("run 100"), "error should name artifact/run: {err}");
+        assert!(
+            err.contains("mediapm-x86_64-unknown-linux-musl"),
+            "error should name member: {err}"
+        );
+        assert!(
+            err.contains("10") || err.contains("run 100"),
+            "error should name artifact/run: {err}"
+        );
     }
 
     #[tokio::test]
@@ -721,10 +750,7 @@ mod tests {
             cache: None,
             cache_domain: "default",
         };
-        let err = resolver
-            .resolve(&artifact_stage(member))
-            .await
-            .expect_err("410 should error");
+        let err = resolver.resolve(&artifact_stage(member)).await.expect_err("410 should error");
         restore_api_base(prev);
 
         assert!(err.contains("410"), "error should mention 410: {err}");
