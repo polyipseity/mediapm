@@ -200,7 +200,10 @@ fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], tool_name: &str, s
 /// produce four provider phase bars — `[res]`, `[fch]`, `[pro]`, `[cas]`.
 /// The overall bar adds 1.
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "integration-style test keeps setup/assertions in one flow")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "integration-style test keeps setup/assertions in one flow"
+)]
 async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let _env = lock_process_env();
     let tmp = mediapm_utils::temp::output_dir().unwrap();

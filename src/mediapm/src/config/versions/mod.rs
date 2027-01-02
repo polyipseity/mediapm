@@ -3159,7 +3159,10 @@ mod tests {
     /// The explicit form spells the documented layout relative to the config dir,
     /// computes dynamic defaults from stated layout, and anchors step outputs.
     #[test]
-    #[expect(clippy::too_many_lines, reason = "declarative config-layout test keeps cases in one place")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "declarative config-layout test keeps cases in one place"
+    )]
     fn explicit_document_spells_layout_and_dynamic_defaults() {
         let config_dir = Path::new("/workspace/mediapm");
         let explicit =
