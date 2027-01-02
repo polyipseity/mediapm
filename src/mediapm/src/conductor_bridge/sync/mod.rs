@@ -34,7 +34,7 @@ use mediapm_conductor::config::PlatformInheritedEnvVars;
 use mediapm_conductor::provision::{RetainEvent, retain_only_tool_dirs_with_progress};
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
- 
+
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
@@ -259,7 +259,7 @@ impl Drop for ResolveRow {
 /// provisioning.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, GitHub credential, progress screen, recheck override, self-binary directory override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
+    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, GitHub credential, progress screen, recheck override, generator, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
 )]
 #[expect(
     clippy::too_many_lines,
@@ -2344,7 +2344,6 @@ pub(crate) async fn reconcile_desired_tools(
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
     user_cache_dir_override: Option<&Path>,
-    _self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
@@ -2358,6 +2357,12 @@ pub(crate) async fn reconcile_desired_tools(
         && let Some(cache_root) = user_cache_dir_override
     {
         runtime.user_config_dir_override = Some(cache_root.join("user-config"));
+    }
+    if runtime.tool_payload_generator.is_none() {
+        runtime.tool_payload_generator =
+            Some(crate::tools::provider::ToolPayloadGenerator::new(|tool_id, os, arch| {
+                mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+            }));
     }
     reconcile_desired_tools_until(
         workspace_cas,
@@ -3194,4 +3199,3 @@ mod tests_tool_change_counts;
 mod tests_tool_pinning;
 #[cfg(test)]
 mod tests_tool_sync_cache;
-

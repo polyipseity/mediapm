@@ -27,8 +27,6 @@ use crate::conductor_bridge::sync::{ProvisionFailure, ProvisionPhase};
 use crate::error::MediaPmError;
 use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::tools::downloader::ToolDownloadCache;
-#[cfg(test)]
-use crate::tools::provider;
 use crate::tools::provider::ResolvedToolMetadata;
 
 /// Result of fetching and importing a tool payload into CAS.
@@ -63,38 +61,11 @@ pub(super) struct FetchedToolPayload {
 }
 
 /// Outcome of the pre-resolve step that determines whether a tool should be
-/// provisioned or skipped.
+/// provisioned.
 #[derive(Debug, Clone)]
 pub(super) enum PreResolveOutcome {
     /// Tool should be fetched and imported normally.
     Resolved(ResolvedToolFetch, ResolvedToolMetadata),
-    /// Tool is already provisioned at the given canonical version (skip).
-    // WHY: production code destructures this variant in
-    // `fetch_and_import_tool_payload` to render the skipped-tool resolve bar,
-    // but nothing in the production call graph constructs it — the reconcile
-    // loop's version-matched skip returns `EntryOutcome::Skipped` before it
-    // reaches here. Only the unit tests below build a `Skip`, so `dead_code`
-    // reports the variant as never constructed even though its match arms are
-    // live. Deleting it would mean deleting those arms, i.e. removing the
-    // documented skip-bar rendering path.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "matched by production skip-bar rendering but constructed only in tests; the production skip path returns EntryOutcome::Skipped earlier"
-        )
-    )]
-    Skip {
-        /// Human-readable version string (informational only).
-        human_readable_version: String,
-        /// Whether the version/tag lookups were served from metadata cache.
-        metadata_cached: bool,
-        /// Number of individual metadata lookups performed (e.g., ffmpeg = 6: the
-        /// `FFmpeg-Builds` autobuild tag, that tag's asset list, the martin-riedl
-        /// macOS-leg probe, and three jellyfin fallback reads — the repo index plus
-        /// one pointer file per macOS arch — while every other tool performs 1).
-        metadata_fetch_count: u32,
-    },
 }
 
 /// Returns `true` if the source producer represents an archive download.
@@ -293,11 +264,8 @@ pub(super) async fn fetch_and_import_tool_payload(
     };
 
     // Phase 1: Resolve — get source descriptors from the mediapm provider.
-    let version_for_label = match &outcome {
-        PreResolveOutcome::Resolved(_, metadata) => metadata.human_readable_version.as_str(),
-        PreResolveOutcome::Skip { human_readable_version, .. } => human_readable_version.as_str(),
-    };
-    let version_for_label = display_version(version_for_label);
+    let PreResolveOutcome::Resolved(mut fetch, metadata) = outcome;
+    let version_for_label = display_version(&metadata.human_readable_version);
     let version_suffix =
         if version_for_label.is_empty() { String::new() } else { format!(" {version_for_label}") };
     // The fields each phase bar draws, given to the bar rather than rendered
@@ -309,55 +277,30 @@ pub(super) async fn fetch_and_import_tool_payload(
         phase: phase.to_string(),
         ..Default::default()
     };
-    let metadata_fetch_count = match &outcome {
-        PreResolveOutcome::Resolved(_, metadata) => metadata.metadata_fetch_count,
-        PreResolveOutcome::Skip { metadata_fetch_count, .. } => *metadata_fetch_count,
-    };
-    let bar_total = metadata_fetch_count;
+    let bar_total = metadata.metadata_fetch_count;
     // The `[res]` row was created before the resolve lookup (see
     // `provision_entry`) and already carries the resolved version and lookup
     // count; this pass renders its outcome. Phase bars animate while they
     // carry live work (Task 6); their `finish_*` transitions park the row.
     error_bars.push(resolve_bar.clone());
-    let (
-        mut fetch,
-        human_readable_version,
-        canonical_version,
-        resolved_tag,
-        resolved_version,
-        resolved_vcs_hash,
-        metadata_warnings,
-    ) = match outcome {
-        PreResolveOutcome::Resolved(f, metadata) => {
-            if metadata.metadata_cached {
-                resolve_bar.set_suffix_components(SuffixComponents {
-                    custom: SuffixComponents::status_list(&[StatusCount {
-                        word: "cached",
-                        count: Some(metadata.metadata_fetch_count),
-                    }])
-                    .custom,
-                    ..Default::default()
-                });
-            }
-            resolve_bar.set_position(bar_total.into());
-            resolve_bar.finish_success();
-            (
-                f,
-                metadata.human_readable_version,
-                metadata.canonical_version,
-                metadata.resolved_tag,
-                metadata.resolved_version,
-                metadata.resolved_vcs_hash,
-                metadata.warnings,
-            )
-        }
-        PreResolveOutcome::Skip { metadata_cached, metadata_fetch_count, .. } => {
-            // Tool is already provisioned at this version — show resolve bar
-            // with "skipped" indicator, then return early.
-            finish_skipped_resolve_bar(resolve_bar.as_ref(), metadata_cached, metadata_fetch_count);
-            return Ok(None);
-        }
-    };
+    if metadata.metadata_cached {
+        resolve_bar.set_suffix_components(SuffixComponents {
+            custom: SuffixComponents::status_list(&[StatusCount {
+                word: "cached",
+                count: Some(metadata.metadata_fetch_count),
+            }])
+            .custom,
+            ..Default::default()
+        });
+    }
+    resolve_bar.set_position(bar_total.into());
+    resolve_bar.finish_success();
+    let human_readable_version = metadata.human_readable_version;
+    let canonical_version = metadata.canonical_version;
+    let resolved_tag = metadata.resolved_tag;
+    let resolved_version = metadata.resolved_version;
+    let resolved_vcs_hash = metadata.resolved_vcs_hash;
+    let metadata_warnings = metadata.warnings;
 
     if fetch.sources.is_empty() {
         // No sources to fetch — return None without error bars since
@@ -650,12 +593,14 @@ async fn probe_expected_sizes(sources: &[ResolvedSource], cap: usize) -> Vec<(us
         .filter_map(|(idx, source)| {
             let url = match &source.producer {
                 SourceProducer::Fetch { urls } => urls.first()?.clone(),
-                SourceProducer::Chain { candidates } => candidates.iter().find_map(|c| match c {
-                    mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
-                        urls.first().cloned()
-                    }
-                    _ => None,
-                })?,
+                SourceProducer::Chain { candidates } => {
+                    candidates.iter().find_map(|c| match c {
+                        mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
+                            urls.first().cloned()
+                        }
+                        _ => None,
+                    })?
+                }
                 SourceProducer::NoPayload => return None,
             };
             let client = client.clone();
@@ -751,15 +696,8 @@ mod tests {
         outcome: &PreResolveOutcome,
     ) -> Arc<dyn ProgressBarApi> {
         let row = crate::conductor_bridge::sync::ResolveRow::new(group, tool_id, true);
-        let (version, total) = match outcome {
-            PreResolveOutcome::Resolved(_, metadata) => {
-                (metadata.human_readable_version.as_str(), metadata.metadata_fetch_count)
-            }
-            PreResolveOutcome::Skip { human_readable_version, metadata_fetch_count, .. } => {
-                (human_readable_version.as_str(), *metadata_fetch_count)
-            }
-        };
-        row.fill(tool_id, version, total);
+        let PreResolveOutcome::Resolved(_, metadata) = outcome;
+        row.fill(tool_id, &metadata.human_readable_version, metadata.metadata_fetch_count);
         row.take().expect("a fetch-provider entry owns a resolve row")
     }
 
@@ -775,6 +713,53 @@ mod tests {
     ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
         let resolve_row = resolve_row(group, tool_id, &outcome);
         fetch_and_import_tool_payload(cas, tool_id, cache, group, resolve_row, outcome, None).await
+    }
+
+    /// A hermetic mock-server-backed fetch for resolve-bar tests.
+    ///
+    /// The resolve-bar tests assert progress/label behavior, not real network
+    /// fetching. `provider::media_tagger::sources(false)` now returns the real
+    /// fallback chain (local/release URL/debug artifact), which is not hermetic.
+    /// This helper serves a tiny payload per OS so the fetch+import succeeds.
+    async fn mock_fetch_for_tool(tool_id: &str) -> (MockServer, ResolvedToolFetch) {
+        let mock_server = MockServer::start().await;
+        let binaries: &[(&str, &str, &[u8])] = &[
+            ("windows", "fake-windows.bin", b"fake windows bytes"),
+            ("macos", "fake-macos.bin", b"fake macos bytes"),
+            ("linux", "fake-linux.bin", b"fake linux bytes"),
+        ];
+        for (_os_name, filename, bytes) in binaries {
+            Mock::given(method("GET"))
+                .and(path(format!("/{filename}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(bytes.to_vec())
+                        .insert_header("Content-Length", bytes.len().to_string()),
+                )
+                .mount(&mock_server)
+                .await;
+        }
+        let fetch = ResolvedToolFetch {
+            tool_id: tool_id.to_string(),
+            sources: binaries
+                .iter()
+                .map(|(os_name, filename, _)| ResolvedSource {
+                    os: (*os_name).to_string(),
+                    arch: host_arch_label(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec![format!(
+                            "http://127.0.0.1:{}/{filename}",
+                            mock_server.address().port()
+                        )],
+                    },
+                    expected_size: None,
+                    size_hint_bytes: None,
+                    identity: None,
+                    layout: ArchiveLayout::none(),
+                })
+                .collect(),
+        };
+        (mock_server, fetch)
     }
 
     #[tokio::test]
@@ -924,7 +909,9 @@ mod tests {
         // Patch download URLs to point at wiremock (so the prefetch probe and
         // download hit the local server instead of GitHub).
         for source in &mut fetch.sources {
-            let SourceProducer::Fetch { urls } = &mut source.producer;
+            let SourceProducer::Fetch { urls } = &mut source.producer else {
+                panic!("expected Fetch producer")
+            };
             for url in urls.iter_mut() {
                 let filename = url.rsplit('/').next().unwrap_or(url);
                 *url = format!("http://127.0.0.1:{}/{}", mock_server.address().port(), filename);
@@ -1678,364 +1665,154 @@ mod tests {
     // -- Phase 3: metadata_cached / metadata_fetch_count progress bar tests --
 
     #[tokio::test]
-    async fn resolve_bar_shows_cached_when_metadata_cached() {
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 1));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
+    async fn resolve_bar_reports_cache_and_fetch_counts() {
+        struct Case {
+            name: &'static str,
+            metadata_cached: bool,
+            metadata_fetch_count: u32,
+            expected_total: u64,
+            expected_position: u64,
+            expected_suffix: Option<&'static str>,
+            forbidden_suffix: Option<&'static str>,
+        }
 
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components } if components.custom == "1 cached"
-            )),
-            "expected SetSuffixComponents(custom=1 cached) in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
+        let cases = [
+            Case {
+                name: "cached-one",
+                metadata_cached: true,
+                metadata_fetch_count: 1,
+                expected_total: 1,
+                expected_position: 1,
+                expected_suffix: Some("1 cached"),
+                forbidden_suffix: None,
+            },
+            Case {
+                name: "not-cached-one",
+                metadata_cached: false,
+                metadata_fetch_count: 1,
+                expected_total: 1,
+                expected_position: 1,
+                expected_suffix: None,
+                forbidden_suffix: Some("cached"),
+            },
+            Case {
+                name: "not-cached-two",
+                metadata_cached: false,
+                metadata_fetch_count: 2,
+                expected_total: 2,
+                expected_position: 2,
+                expected_suffix: None,
+                forbidden_suffix: Some("cached"),
+            },
+            Case {
+                name: "cached-two",
+                metadata_cached: true,
+                metadata_fetch_count: 2,
+                expected_total: 2,
+                expected_position: 2,
+                expected_suffix: Some("2 cached"),
+                forbidden_suffix: Some("cached"),
+            },
+            Case {
+                name: "zero-count",
+                metadata_cached: false,
+                metadata_fetch_count: 0,
+                expected_total: 0,
+                expected_position: 0,
+                expected_suffix: None,
+                forbidden_suffix: Some("cached"),
+            },
+        ];
 
-    #[tokio::test]
-    async fn resolve_bar_shows_total_two_when_metadata_fetch_count_two() {
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 2));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
+        for case in cases {
+            let cas = new_in_memory_cas();
+            let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+            let cache =
+                Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
+            let cache = UserLevelCache::from_cache(cache);
+            let tracker = RecordingProgressTracker::new();
+            let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
+            let outcome = PreResolveOutcome::Resolved(
+                fetch,
+                test_metadata("", "v1.0.0", case.metadata_cached, case.metadata_fetch_count),
+            );
+            let result =
+                fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                    .await;
+            assert!(result.is_ok(), "{}: resolve should succeed", case.name);
 
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
-            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
-            "expected SetPosition pos=2 in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn skip_bar_shows_skipped_cached_when_metadata_cached() {
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let outcome = PreResolveOutcome::Skip {
-            human_readable_version: String::new(),
-            metadata_cached: true,
-            metadata_fetch_count: 1,
-        };
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
-        assert!(result.is_ok(), "Skip should return Ok");
-        assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped 1 cached"
-            )),
-            "expected SetSuffixComponents(custom=skipped 1 cached) in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.contains(&ProgressOp::FinishSuccess),
-            "expected FinishSuccess in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn skip_bar_shows_skipped_when_metadata_not_cached() {
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let outcome = PreResolveOutcome::Skip {
-            human_readable_version: String::new(),
-            metadata_cached: false,
-            metadata_fetch_count: 1,
-        };
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
-        assert!(result.is_ok(), "Skip should return Ok");
-        assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped"
-            )),
-            "expected SetSuffixComponents(custom=skipped) in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.contains(&ProgressOp::FinishSuccess),
-            "expected FinishSuccess in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn resolve_bar_no_cached_message_when_not_cached() {
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
-
-        let ops = tracker.ops();
-        assert!(
-            !ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components } if components.custom == "cached"
-            )),
-            "unexpected SetSuffixComponents(custom=cached) in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn resolve_bar_zero_metadata_fetch_count_uses_min_one() {
-        // Regression: resolve bar with metadata_fetch_count=0 gets total=0
-        // (indeterminate bar — set_suffix_components works correctly after
-        // disabled flag was moved out of the total==0 proxy check).
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 0));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::AddBar { total: 0, .. })),
-            "expected AddBar total=0 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 0 })),
-            "expected SetPosition pos=0 in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn resolve_bar_cached_two_shows_cached_two() {
-        // Regression: resolve bar with metadata_cached=true and
-        // metadata_fetch_count=2 (a two-lookup resolve, as ffmpeg's own count
-        // was before the jellyfin fallback reads were added) must show the
-        // "2 cached" status list (not bare "cached" without count).
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 2));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
-            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
-            "expected SetPosition pos=2 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components } if components.custom == "2 cached"
-            )),
-            "expected SetSuffixComponents(custom=2 cached) in ops\ngot: {ops:#?}",
-        );
-        // Also verify bare "cached" (without count) never appears.
-        assert!(
-            !ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components } if components.custom == "cached"
-            )),
-            "unexpected SetSuffixComponents(custom=cached) in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn skip_bar_shows_skipped_cached_two() {
-        // Regression: skip bar with metadata_cached=true and
-        // metadata_fetch_count=2 must show "skipped 2 cached" and fill the
-        // bar to position = total.
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let outcome = PreResolveOutcome::Skip {
-            human_readable_version: "v1.0.0".to_string(),
-            metadata_cached: true,
-            metadata_fetch_count: 2,
-        };
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
-        assert!(result.is_ok(), "Skip should return Ok");
-        assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
-            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
-            "expected SetPosition pos=2 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped 2 cached"
-            )),
-            "expected SetSuffixComponents(custom=skipped 2 cached) in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.contains(&ProgressOp::FinishSuccess),
-            "expected FinishSuccess in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn skip_bar_zero_metadata_fetch_count_uses_min_one() {
-        // Regression: skip bar with metadata_fetch_count=0 uses total=0
-        // (indeterminate bar — set_suffix_components works correctly).
-        let cas = new_in_memory_cas();
-        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
-        let cache =
-            Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
-        let cache = UserLevelCache::from_cache(cache);
-        let tracker = RecordingProgressTracker::new();
-        let outcome = PreResolveOutcome::Skip {
-            human_readable_version: String::new(),
-            metadata_cached: false,
-            metadata_fetch_count: 0,
-        };
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
-        assert!(result.is_ok(), "Skip should return Ok");
-        assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::AddBar { total: 0, .. })),
-            "expected AddBar total=0 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 0 })),
-            "expected SetPosition pos=1 in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped"
-            )),
-            "expected SetSuffixComponents(custom=skipped) in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            ops.contains(&ProgressOp::FinishSuccess),
-            "expected FinishSuccess in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
+            let ops = tracker.ops();
+            assert!(
+                ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total } if *total == case.expected_total)),
+                "{}: expected SetTotal total={} in ops\ngot: {ops:#?}",
+                case.name,
+                case.expected_total,
+            );
+            assert!(
+                ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos } if *pos == case.expected_position)),
+                "{}: expected SetPosition pos={} in ops\ngot: {ops:#?}",
+                case.name,
+                case.expected_position,
+            );
+            if let Some(expected_suffix) = case.expected_suffix {
+                assert!(
+                    ops.iter().any(|op| matches!(
+                        op,
+                        ProgressOp::SetSuffixComponents { components } if components.custom == expected_suffix
+                    )),
+                    "{}: expected SetSuffixComponents(custom={expected_suffix}) in ops\ngot: {ops:#?}",
+                    case.name,
+                );
+            }
+            if let Some(forbidden_suffix) = case.forbidden_suffix {
+                assert!(
+                    !ops.iter().any(|op| matches!(
+                        op,
+                        ProgressOp::SetSuffixComponents { components } if components.custom == forbidden_suffix
+                    )),
+                    "{}: unexpected SetSuffixComponents(custom={forbidden_suffix}) in ops\ngot: {ops:#?}",
+                    case.name,
+                );
+            }
+            cache.shutdown().await;
+        }
     }
 
     #[test]
-    fn infer_archive_format_recognises_zip() {
-        assert!(infer_archive_format("https://example.com/file.zip").is_some());
-        assert!(infer_archive_format("https://example.com/file.zip?query=1").is_some());
+    fn infer_archive_format_classifies_urls() {
+        let cases = [
+            ("https://example.com/file.zip", Some("zip")),
+            ("https://example.com/file.zip?query=1", Some("zip")),
+            ("https://example.com/file.tar.gz", Some("tar.gz")),
+            ("https://example.com/file.tgz", Some("tar.gz")),
+            ("https://example.com/file.tar.xz", Some("tar.xz")),
+            ("https://example.com/ffmpeg-linux-amd64", None),
+            ("https://example.com/ffmpeg.exe", None),
+            ("", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(infer_archive_format(url), expected, "url={url}");
+        }
     }
 
     #[test]
-    fn infer_archive_format_recognises_tar_gz() {
-        assert!(infer_archive_format("https://example.com/file.tar.gz").is_some());
-        assert!(infer_archive_format("https://example.com/file.tgz").is_some());
-    }
-
-    #[test]
-    fn infer_archive_format_recognises_tar_xz() {
-        assert!(infer_archive_format("https://example.com/file.tar.xz").is_some());
-    }
-
-    #[test]
-    fn infer_archive_format_rejects_binary_urls() {
-        assert!(infer_archive_format("https://example.com/ffmpeg-linux-amd64").is_none());
-        assert!(infer_archive_format("https://example.com/ffmpeg.exe").is_none());
-    }
-
-    #[test]
-    fn infer_archive_format_empty_url_returns_none() {
-        assert!(infer_archive_format("").is_none());
-    }
-
-    #[test]
-    fn is_archive_source_fetch_zip_returns_true() {
-        let producer =
-            SourceProducer::Fetch { urls: vec!["https://example.com/tool.zip".to_string()] };
-        assert!(is_archive_source(&producer));
-    }
-
-    #[test]
-    fn is_archive_source_fetch_binary_returns_false() {
-        let producer = SourceProducer::Fetch {
-            urls: vec!["https://example.com/tool-linux-amd64".to_string()],
-        };
-        assert!(!is_archive_source(&producer));
-    }
-
-    #[test]
-    fn is_archive_source_no_urls_returns_false() {
-        let producer = SourceProducer::Fetch { urls: vec![] };
-        assert!(!is_archive_source(&producer));
+    fn is_archive_source_classifies_producers() {
+        let cases = [
+            (
+                SourceProducer::Fetch { urls: vec!["https://example.com/tool.zip".to_string()] },
+                true,
+            ),
+            (
+                SourceProducer::Fetch {
+                    urls: vec!["https://example.com/tool-linux-amd64".to_string()],
+                },
+                false,
+            ),
+            (SourceProducer::Fetch { urls: vec![] }, false),
+        ];
+        for (producer, expected) in cases {
+            assert_eq!(is_archive_source(&producer), expected, "producer={producer:?}");
+        }
     }
 
     #[test]
@@ -2661,77 +2438,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_bar_label_includes_version() {
-        let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("v7.1", "v7.1", false, 1));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
+    async fn resolve_bar_label_versions_are_formatted() {
+        struct Case {
+            name: &'static str,
+            human_readable_version: &'static str,
+            expect_prefix_version_contains: Option<&'static str>,
+            expect_add_bar_label: Option<&'static str>,
+            forbidden_substring: Option<&'static str>,
+        }
 
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetPrefixComponents { version, phase, .. }
-                    if version.contains("v7.1") && phase == "res"
-            )),
-            "expected the resolve row's prefix to carry 'v7.1' and the [res] phase in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
+        let cases = [
+            Case {
+                name: "includes-version",
+                human_readable_version: "v7.1",
+                expect_prefix_version_contains: Some("v7.1"),
+                expect_add_bar_label: None,
+                forbidden_substring: None,
+            },
+            Case {
+                name: "omits-empty-version",
+                human_readable_version: "",
+                expect_prefix_version_contains: None,
+                expect_add_bar_label: Some("media-tagger [res]"),
+                forbidden_substring: None,
+            },
+            Case {
+                name: "strips-build-metadata",
+                human_readable_version: "0.0.0+cfa32c3182b",
+                expect_prefix_version_contains: Some("0.0.0"),
+                expect_add_bar_label: None,
+                forbidden_substring: Some("cfa32c3182b"),
+            },
+        ];
 
-    #[tokio::test]
-    async fn resolve_bar_label_omits_version_when_empty() {
-        let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
+        for case in cases {
+            let (cas, cache, tracker, _tmp) = label_setup().await;
+            let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
+            let outcome = PreResolveOutcome::Resolved(
+                fetch,
+                test_metadata(case.human_readable_version, "v1.0.0", false, 1),
+            );
+            let result =
+                fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                    .await;
+            assert!(result.is_ok(), "{}: resolve should succeed", case.name);
 
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::AddBar { label, .. } if label == "media-tagger [res]"
-            )),
-            "expected AddBar label exactly 'media-tagger [res]' in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn skip_bar_label_includes_version() {
-        let (cas, cache, tracker, _tmp) = label_setup().await;
-        let outcome = PreResolveOutcome::Skip {
-            human_readable_version: "v7.1".to_string(),
-            metadata_cached: false,
-            metadata_fetch_count: 1,
-        };
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
-        assert!(result.is_ok(), "Skip should return Ok");
-        assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
-
-        let ops = tracker.ops();
-        assert!(
-            ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::SetPrefixComponents { version, phase, .. }
-                    if version.contains("v7.1") && phase == "res"
-            )),
-            "expected the resolve row's prefix to carry 'v7.1' and the [res] phase in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
+            let ops = tracker.ops();
+            if let Some(expected) = case.expect_prefix_version_contains {
+                assert!(
+                    ops.iter().any(|op| matches!(
+                        op,
+                        ProgressOp::SetPrefixComponents { version, phase, .. }
+                            if version.contains(expected) && phase == "res"
+                    )),
+                    "{}: expected prefix version containing {expected} in ops\ngot: {ops:#?}",
+                    case.name,
+                );
+            }
+            if let Some(expected) = case.expect_add_bar_label {
+                assert!(
+                    ops.iter().any(|op| matches!(
+                        op,
+                        ProgressOp::AddBar { label, .. } if label == expected
+                    )),
+                    "{}: expected AddBar label {expected:?} in ops\ngot: {ops:#?}",
+                    case.name,
+                );
+            }
+            if let Some(forbidden) = case.forbidden_substring {
+                let recorded: Vec<String> = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        ProgressOp::SetPrefixComponents { version, .. } => Some(version.clone()),
+                        ProgressOp::AddBar { label, .. } => Some(label.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    recorded.iter().any(|r| r.contains("0.0.0")),
+                    "{}: the label must still carry the version; recorded: {recorded:?}",
+                    case.name,
+                );
+                assert!(
+                    recorded.iter().all(|r| !r.contains(forbidden)),
+                    "{}: forbidden {forbidden:?} in labels; recorded: {recorded:?}",
+                    case.name,
+                );
+            }
+            cache.shutdown().await;
+        }
     }
 
     #[tokio::test]
     async fn resolve_bar_label_uses_shortened_phases() {
         let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -2739,7 +2540,6 @@ mod tests {
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
-        // AddBar labels must use shortened phase names.
         assert!(
             ops.iter().any(|op| matches!(
                 op,
@@ -2747,66 +2547,15 @@ mod tests {
             )),
             "expected [res] in ops\ngot: {ops:#?}",
         );
-        assert!(
-            !ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::AddBar { label, .. } if label.contains("[resolve]")
-            )),
-            "unexpected [resolve] in ops\ngot: {ops:#?}",
-        );
-        // Fetch and process bars also use shortened names when present.
-        assert!(
-            !ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::AddBar { label, .. } if label.contains("[fetch]")
-            )),
-            "unexpected [fetch] in ops\ngot: {ops:#?}",
-        );
-        assert!(
-            !ops.iter().any(|op| matches!(
-                op,
-                ProgressOp::AddBar { label, .. } if label.contains("[process]")
-            )),
-            "unexpected [process] in ops\ngot: {ops:#?}",
-        );
-        cache.shutdown().await;
-    }
-
-    /// Progress labels show the `SemVer` version without build metadata (spec R4).
-    ///
-    /// `media-tagger` reports `0.0.0+<build hash>`; the hash is provider/state
-    /// material and eats the prefix budget, which is what made two rows of the
-    /// same tool truncate to different lengths.
-    #[tokio::test]
-    async fn resolve_bar_label_strips_build_metadata() {
-        let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
-        let outcome = PreResolveOutcome::Resolved(
-            fetch,
-            test_metadata("0.0.0+cfa32c3182b", "0.0.0+cfa32c3182b", false, 1),
-        );
-        let result =
-            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
-                .await;
-        assert!(result.is_ok(), "resolve should succeed");
-
-        let ops = tracker.ops();
-        let recorded: Vec<String> = ops
-            .iter()
-            .filter_map(|op| match op {
-                ProgressOp::SetPrefixComponents { version, .. } => Some(version.clone()),
-                ProgressOp::AddBar { label, .. } => Some(label.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            recorded.iter().any(|r| r.contains("0.0.0")),
-            "the label must still carry the version; recorded: {recorded:?}"
-        );
-        assert!(
-            recorded.iter().all(|r| !r.contains("cfa32c3182b")),
-            "progress labels must not carry build metadata (spec R4); recorded: {recorded:?}"
-        );
+        for forbidden in ["[resolve]", "[fetch]", "[process]"] {
+            assert!(
+                !ops.iter().any(|op| matches!(
+                    op,
+                    ProgressOp::AddBar { label, .. } if label.contains(forbidden)
+                )),
+                "unexpected {forbidden} in ops\ngot: {ops:#?}",
+            );
+        }
         cache.shutdown().await;
     }
 

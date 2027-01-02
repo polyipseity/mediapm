@@ -128,3 +128,13 @@ pub(crate) const SEEDED_AUTH_BANNER: [&str; 3] = [
     "\u{2192} GitHub: logged in as octocat",
     "\u{2192} MusicBrainz: logged in as alice",
 ];
+
+/// Renders a process output as a diagnostic naming both streams and the status.
+pub(crate) fn describe(what: &str, output: &Output) -> String {
+    format!(
+        "{what}\nstatus: {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    )
+}

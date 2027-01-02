@@ -18,21 +18,6 @@ use mediapm_conductor::tools::provider::{
 pub(crate) const LAYOUT: ArchiveLayout =
     ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
-use super::MetadataCacheTracker;
-
-/// Resolves the latest tag for rsgain from GitHub releases.
-///
-/// Returns `(tag, commit_hash, metadata_cached)` where `tag` is used for URL
-/// substitution and `commit_hash` is the canonical version identifier.
-/// `metadata_cached` is `true` when the result was served from the metadata
-/// cache.
-pub(crate) async fn resolve_tag(
-    metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&super::GitHubAuth<'_>>,
-) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("complexlogic", "rsgain", metadata_cache, token).await
-}
-
 /// Returns the per-OS asset slots as `(os, asset-name suffix, size hint)`.
 ///
 /// rsgain publishes one artifact per OS and all three are `x86_64` builds, so
@@ -49,7 +34,7 @@ fn os_slots() -> [(String, String, u64); 3] {
 /// Returns the resolved sources for `rsgain`.
 ///
 /// The URLs contain an `rsgain-latest` token that is replaced with the
-/// concrete version by [`resolve_tag`] in [`super::resolve_tool_fetch`].
+/// concrete version in [`super::resolve_tool_fetch`].
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
     ResolvedToolFetch {

@@ -55,7 +55,6 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -159,7 +158,6 @@ async fn prune_bar_reaches_the_display() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &screen,
         None,
     )
@@ -307,7 +305,6 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &screen,
         None,
     )
@@ -498,7 +495,6 @@ async fn a_stale_tool_dir_alone_opens_grows_and_finishes_the_prune_bar() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )

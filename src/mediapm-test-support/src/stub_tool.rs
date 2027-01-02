@@ -58,6 +58,7 @@ use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -281,6 +282,12 @@ fn move_staged_into_place(
     }
 }
 
+/// Memoized stub binary path resolved once per process.
+///
+/// The probe/compile is expensive and process-global state is immutable for a
+/// test run, so every caller shares one resolved path.
+static STUB_TOOL_PATH: OnceLock<PathBuf> = OnceLock::new();
+
 /// Path of the record beside `executable` that says which source built it.
 ///
 /// The record lives beside the file it describes, so removing the artifact
@@ -433,6 +440,10 @@ fn behaves_like_the_stub(path: &Path) -> bool {
 /// unhashed stub there, which is the same executable built from the same source,
 /// and the replacement is what puts the file under a recorded fingerprint.
 ///
+/// The result is memoized for the process: the stub binary and its recorded
+/// source do not change during one test run, and repeating the probe would
+/// recompile/recheck on every call.
+///
 /// # Panics
 ///
 /// Panics when the fallback cannot be produced: the running executable's
@@ -442,6 +453,10 @@ fn behaves_like_the_stub(path: &Path) -> bool {
 /// absent tool.
 #[must_use]
 pub fn stub_tool_path() -> PathBuf {
+    STUB_TOOL_PATH.get_or_init(resolve_stub_tool_path).clone()
+}
+
+fn resolve_stub_tool_path() -> PathBuf {
     let suffix = std::env::consts::EXE_SUFFIX;
     let file_name = format!("{STUB_TOOL_BIN_NAME}{suffix}");
     let current = std::env::current_exe().unwrap_or_else(|error| {
@@ -839,7 +854,7 @@ mod tests {
         let record = record_path(&fallback);
         std::fs::write(&record, "0000000000000000").expect("the record must be writable");
 
-        let answer = stub_tool_path();
+        let answer = resolve_stub_tool_path();
 
         assert!(
             answer != fallback || compiled_from(&fallback, STUB_TOOL_SOURCE),

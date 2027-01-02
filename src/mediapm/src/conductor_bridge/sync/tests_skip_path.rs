@@ -74,7 +74,6 @@ async fn reconcile_desired_tools_skipped_tool_preserves_env_entries() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -185,7 +184,6 @@ async fn reconcile_keys_tool_runtimes_by_conductor_tool_id() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -291,7 +289,6 @@ async fn regression_skip_path_registers_managed_tool() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -395,7 +392,6 @@ async fn reconcile_media_tagger(
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -709,7 +705,6 @@ async fn a_post_resolve_skip_parks_its_resolve_row_with_the_skipped_suffix() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -855,7 +850,6 @@ impl SkipPathFixture {
             None,
             &self.state,
             Some(self.cache_root.path()),
-            None,
             &ProgressScreen::disabled(),
             None,
         )

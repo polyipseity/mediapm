@@ -10,8 +10,8 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 - Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain `#[test]`. Keep actual stdout/stderr and exit status for offline (hermetic) and owner-authorized online runs.
 - Deterministic: full path in tests, no CI detection/reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, no env route in `main`.
-- `mediapm_demo_online`: offline/hermetic stub chain default; `--online` real providers/binaries/MusicBrainz. Release refuses offline stub before tool resolve (names `--release`). Each sync call carries its own `SyncPhaseTimeouts`; `--timeout-secs` caps per sync (`MediaPmError::PhaseTimeout`).
-- Offline deselects `include_user_genres`/`include_user_ratings`/`include_user_collections`/`include_user_tags`. `--online` keeps defaults (user data owner/manual).
+- `mediapm_demo_online`: offline/hermetic default uses a stub fixture and a metadata-only MusicBrainz mock injected as tagger step option `musicbrainz_endpoint` (not an env seam); no Cover Art Archive mock. `--online` uses real providers/binaries/MusicBrainz. Release refuses offline stub before tool resolve (names `--release`). Each sync call carries its own `SyncPhaseTimeouts`; `--timeout-secs` caps per sync (`MediaPmError::PhaseTimeout`).
+- Offline deselects `include_user_genres`/`include_user_ratings`/`include_user_collections`/`include_user_tags` and sets `save_images_to_tags=false`, `write_images=none` (both routes pin `write_images=none`). `--online` keeps user-data defaults (owner/manual).
 
 ## Invocation and roots
 

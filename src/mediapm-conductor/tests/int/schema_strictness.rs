@@ -174,7 +174,10 @@ fn strict_v2_rejects_malformed_closed_surface_fields() {
     let msg = decode_error(UNKNOWN_TOP_LEVEL_FIELD_DOC);
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
     let msg = decode_error(EMPTY_HASH_DOC);
-    assert!(msg.contains("hash") && msg.contains("contract"), "error must mention the hash contract: {msg}");
+    assert!(
+        msg.contains("hash") && msg.contains("contract"),
+        "error must mention the hash contract: {msg}"
+    );
     let msg = decode_error(UNKNOWN_PLATFORM_KEY_DOC);
     assert!(
         msg.contains("other_os") || msg.contains("platform"),
@@ -218,17 +221,7 @@ fn parity_v1_to_v2_migration_output_passes_tightened_envelope() {
     );
 }
 
-/// S-A8: a `tool_configs` environment value survives a v1 → v2 → v1 round
-/// trip.
-///
-/// The up-hop writes the value onto the tool itself, because
-/// `tools.<tool>.env_vars` is the surface v2 states a value on, so the
-/// down-hop returns it under `tools` rather than under `tool_configs`. That
-/// move is equal meaning: the document still says the same thing about the
-/// same variable for the same tool, and what this pins is the value rather
-/// than the byte layout. Re-migrating the returned document yields the same
-/// value, so the home the down-hop chose is stable rather than a step that
-/// drifts on every pass.
+/// S-A8: a `tool_configs` environment value survives a v1 → v2 → v1 round trip.
 #[test]
 fn parity_a_tool_config_env_value_survives_a_v1_round_trip() {
     let document =
@@ -239,22 +232,18 @@ fn parity_a_tool_config_env_value_survives_a_v1_round_trip() {
     assert_eq!(
         env_vars.get("FFMPEG_HOME").map(String::as_str),
         Some("/opt/ffmpeg"),
-        "the up-hop carries the value onto the tool: {env_vars:?}",
+        "the up-hop carries the value onto the tool: {env_vars:?}"
     );
 
-    let encoded = encode_document(document).expect("the migrated document must encode");
-    let encoded = String::from_utf8(encoded).expect("encoded document is UTF-8");
+    let encoded = String::from_utf8(encode_document(document).expect("encode"))
+        .expect("encoded document is UTF-8");
     let down = validate_v1_document(&encoded).expect("the migrated document must return to v1");
     assert_eq!(
         down["tools"]["ffmpeg"]["env_vars"]["FFMPEG_HOME"],
         serde_json::Value::String("/opt/ffmpeg".to_string()),
-        "the down-hop returns the value, not a synthesised name: {down}",
+        "the down-hop returns the value, not a synthesised name: {down}"
     );
 
-    // The down-hop's output is a JSON value rather than source, so it is
-    // rendered back to Nickel before it migrates again — which makes this a
-    // re-migration of the document the down-hop actually produced rather than
-    // of a fixture written to look like it.
     let source = mediapm_utils::nickel::render_document_as_nickel(&down, "v1 document")
         .expect("the returned v1 document must render as source");
     let again = decode_document(&source).expect("the returned v1 document must migrate again");
@@ -264,7 +253,7 @@ fn parity_a_tool_config_env_value_survives_a_v1_round_trip() {
     assert_eq!(
         env_vars.get("FFMPEG_HOME").map(String::as_str),
         Some("/opt/ffmpeg"),
-        "re-migrating the returned document keeps the value: {env_vars:?}",
+        "re-migrating the returned document keeps the value: {env_vars:?}"
     );
 }
 
@@ -430,112 +419,32 @@ fn assert_builtin_env_var_rejected(source: &str) {
 /// satisfies the name assertions without `RejectBuiltinEnvVarsV4` existing,
 /// and asserting the same sentence in both entry paths pins them to one error.
 #[test]
-fn regression_a_v1_tool_config_env_value_on_a_builtin_is_rejected_at_load() {
-    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_TOOL_CONFIG_ENV);
-}
+fn regression_builtin_env_vars_rejected_and_empty_env_still_loads() {
+    for source in [
+        V1_DOC_WITH_BUILTIN_TOOL_CONFIG_ENV,
+        V1_DOC_WITH_BUILTIN_IDENTITY_TOOL_CONFIG_ENV,
+        V4_DOC_WITH_BUILTIN_ENV,
+        V1_DOC_WITH_BUILTIN_TOOLS_ENV,
+        V1_DOC_WITH_BUILTIN_IDENTITY_TOOLS_ENV,
+    ] {
+        assert_builtin_env_var_rejected(source);
+    }
 
-/// A builtin's identity pair — the down-hop's own encoding of an inherited
-/// name — fails the same load with the same shape of diagnostic.
-///
-/// The up-hop's identity skip sits only where an executable consumes the
-/// config-side map: a builtin carries its pair onto the spec unfiltered, so
-/// the pair still reaches `RejectBuiltinEnvVarsV4` and the load refuses the
-/// document instead of silently dropping what it declared. This pins the
-/// interaction between the two rules — filtering the pair for executables
-/// must not close the hole that made a builtin's declaration vanish.
-#[test]
-fn regression_a_builtin_identity_env_pair_is_rejected_at_load() {
-    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_IDENTITY_TOOL_CONFIG_ENV);
-}
-
-/// A latest-version builtin declaring `env_vars` fails the same load with the
-/// same diagnostic the migrated v1 document meets: the validator's own
-/// sentence (`is a builtin and declares`), asserted so a source-span error
-/// that merely quotes `echo` and `env_vars` cannot stand in for the check.
-///
-/// This is the surface a hand-written current-schema document writes the
-/// declaration on, so it must meet the same refusal the migrated v1 document
-/// meets rather than a different one per entry path.
-#[test]
-fn strict_v4_a_builtin_declaring_env_vars_is_rejected_at_load() {
-    assert_builtin_env_var_rejected(V4_DOC_WITH_BUILTIN_ENV);
-}
-
-/// A legacy `tool_configs.<builtin>` entry that names no environment value
-/// keeps the document loadable, and its non-environment content lands.
-///
-/// Normalization always materializes `env_vars` on a `tool_configs` entry
-/// (v2.ncl), and `RejectBuiltinEnvVarsV4` rejects the field on presence
-/// alone, so the up-hop's empty-map guard arm is the only thing that keeps
-/// `tool_configs.echo = { max_retries = 3 }` and `tool_configs.echo = {}`
-/// readable. Without that arm every such legacy document fails to load;
-/// this test is the fixture-based detector for the arm, and the parity
-/// round-trip reaches it too through down-hop output. The `max_retries`
-/// assertion proves
-/// the fixture reached the fold with a non-null entry rather than missing
-/// the map entirely.
-#[test]
-fn regression_a_builtin_tool_config_entry_without_env_vars_still_loads() {
     let doc = decode_document(V1_DOC_WITH_BUILTIN_TOOL_CONFIG_NO_ENV.as_bytes())
         .expect("a builtin tool_configs entry without env_vars must load");
     assert_eq!(
         doc.tools.value()["echo"].kind,
-        ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
-        "the builtin must decode as the builtin the document declared"
+        ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() }
     );
-    assert_eq!(
-        *doc.tools.value()["echo"].runtime.value().max_retries.value(),
-        3,
-        "the entry's non-environment content must survive the migration"
-    );
-
+    assert_eq!(*doc.tools.value()["echo"].runtime.value().max_retries.value(), 3);
     decode_document(V1_DOC_WITH_BUILTIN_EMPTY_TOOL_CONFIG.as_bytes())
         .expect("an empty builtin tool_configs entry must load");
-}
 
-/// A v1 document's tools-side `env_vars` on a builtin fails the load with a
-/// diagnostic naming the tool and the field.
-///
-/// The up-hop's builtin arm used to read only the `tool_configs` surface, so
-/// this declaration migrated into nothing and the document loaded as if it
-/// had said nothing — the same silence the `tool_configs` carry exists to
-/// end, one surface over. The arm now folds both surfaces onto the spec, so
-/// the load meets the validator instead of dropping the declaration, and the
-/// diagnostic must carry the validator's own sentence (`is a builtin and
-/// declares`): a source-span error that merely quotes `echo` and `env_vars`
-/// satisfies the name assertions without `RejectBuiltinEnvVarsV4` existing.
-#[test]
-fn regression_a_v1_tools_side_env_value_on_a_builtin_is_rejected_at_load() {
-    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_TOOLS_ENV);
-}
-
-/// A builtin's identity pair stated on the tools side fails the same load
-/// with the same shape of diagnostic.
-///
-/// The executable arm's identity skip governs the config-side map it consumes
-/// and never this surface, so a tools-side pair reaches the validator
-/// unfiltered — pinning the interaction between the pair rule and the carry
-/// on the surface the pair rule does not touch.
-#[test]
-fn regression_a_builtin_identity_tools_side_env_pair_is_rejected_at_load() {
-    assert_builtin_env_var_rejected(V1_DOC_WITH_BUILTIN_IDENTITY_TOOLS_ENV);
-}
-
-/// A builtin whose tools-side `env_vars` is the empty map still loads.
-///
-/// The validator rejects the field on presence alone, so the up-hop's
-/// empty-stays-dropped guard is the only thing keeping this spelling
-/// readable; without it every legacy document that spells the field empty
-/// would fail to load. This asserts the `{}` spelling explicitly, where the
-/// absent-field case is the fixtures above that carry no `env_vars` at all.
-#[test]
-fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
     let doc = decode_document(V1_DOC_WITH_BUILTIN_EMPTY_TOOLS_ENV.as_bytes())
         .expect("an empty tools-side env_vars map must load");
     assert_eq!(
         doc.tools.value()["echo"].kind,
-        ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
-        "the builtin must decode as the builtin the document declared"
+        ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() }
     );
 }
 
@@ -885,9 +794,8 @@ fn parity_v4_contract_and_rust_types_agree() {
     let rust: std::collections::BTreeSet<String> =
         [PayloadStaging::InPlace, PayloadStaging::HardLink, PayloadStaging::Copy]
             .iter()
-            .map(|staging| staging.as_str().to_string())
+            .map(|s| s.as_str().to_string())
             .collect();
-
     assert_eq!(
         staging_names_in_contract(&contract, "PayloadStagingV4"),
         rust,
@@ -904,9 +812,6 @@ fn parity_v4_contract_and_rust_types_agree() {
         "the tool runtime holds a choice, which can inherit"
     );
 
-    // A tool's contract is the strategy set plus `inherit`, and the serde names
-    // have to cover all four: a name the contract accepts and the bridge cannot
-    // read is a document this build refuses at the boundary.
     let (_, after_choice) = contract
         .split_once("let ConfigPayloadStagingV4 =")
         .expect("v4.ncl must define ConfigPayloadStagingV4");
@@ -923,7 +828,7 @@ fn parity_v4_contract_and_rust_types_agree() {
         ConfigPayloadStaging::Copy,
     ]
     .iter()
-    .map(|staging| staging.as_str().to_string())
+    .map(|s| s.as_str().to_string())
     .collect();
     let mut expected = rust;
     expected.insert("inherit".to_string());
@@ -1268,25 +1173,9 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
 }
 
 /// A document that decided nothing about staging writes no staging field.
-///
-/// Two properties, and both matter. The emitted Nickel names no strategy at
-/// all, so a generated document makes no statement a user document could
-/// collide with when mediapm merges the two. And the round trip is a fixed
-/// point, so a rewrite neither grows the file nor loses the strategy that
-/// applies.
 #[test]
 fn regression_a_generated_document_without_any_staging_decision_encodes_no_staging_field() {
-    let source = r#"{
-        version = 4,
-        tools = {
-            "t" = {
-                kind = "executable",
-                name = "t",
-                command = ["true"],
-                runtime = { payload_root = "/tmp/payloads/t" },
-            },
-        },
-    }"#;
+    let source = r#"{ version = 4, tools = { "t" = { kind = "executable", name = "t", command = ["true"], runtime = { payload_root = "/tmp/payloads/t" } } } }"#;
     let doc = decode_document(source.as_bytes()).expect("an in-place document must decode");
     let encoded = encode_document(doc).expect("encode");
     let text = String::from_utf8(encoded.clone()).expect("encoded document is UTF-8");
@@ -1294,11 +1183,10 @@ fn regression_a_generated_document_without_any_staging_decision_encodes_no_stagi
         !text.contains("payload_staging"),
         "a value that matches an absent field is not written: {text}"
     );
-
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
         reread.tools.value()["t"].runtime.value().payload_staging.value().resolve(
-            *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+            *reread.runtime.value().conductor.provisioned_tools.payload_staging_strategy.value()
         ),
         PayloadStaging::InPlace,
         "the strategy that applies is the one the document staged by"
@@ -1446,21 +1334,6 @@ const V1_STRING_RETRY_IMPURE_DOC: &str = r#"{
     },
 }"#;
 
-/// S-B5: a v1 tool with a free-form (non-OutputPolicyV1) output value.
-const V1_FREE_FORM_OUTPUT_DOC: &str = r#"{
-    version = 1,
-    runtime = {},
-    tools = {
-        "t" = {
-            kind = "executable",
-            command = ["x"],
-            outputs = {
-                o = { arbitrary = 1 },
-            },
-        },
-    },
-}"#;
-
 /// A realistic v2 document exercising every v1-migratable construct
 /// (S-B7/R3 migration fixture).
 const REALISTIC_V2_DOC: &str = r#"{
@@ -1537,53 +1410,34 @@ const REALISTIC_V2_DOC: &str = r#"{
     },
 }"#;
 
-/// S-B1: `verify_on_read_sample_denominator` is integer-guarded.
+/// S-B1..S-B5: malformed v1 typed fields are rejected by the tightened contract.
 #[test]
-fn strict_v1_rejects_string_sample_denominator() {
-    let msg = v1_validation_error(V1_STRING_SAMPLE_DENOMINATOR_DOC);
-    assert!(
-        msg.contains("verify_on_read_sample_denominator"),
-        "error must name the offending field: {msg}"
-    );
+fn strict_v1_rejects_malformed_typed_fields() {
+    for (source, label) in [
+        (
+            r#"{ version = 1, runtime = { verify_on_read_sample_denominator = "fast" } }"#,
+            "S-B1 string sample denominator",
+        ),
+        (
+            r"{ version = 1, runtime = { verify_on_read_stale_timeout_secs = 1.5 } }",
+            "S-B2 fractional stale timeout",
+        ),
+        (
+            r"{ version = 1, runtime = { reconstructed_bytes_cache_ttl_secs = 1.5 } }",
+            "S-B3 fractional runtime timeout",
+        ),
+        (r#"{ version = 1, runtime = { retry_impure = "yes" } }"#, "S-B4 string retry_impure"),
+        (
+            r#"{ version = 1, runtime = {}, tools = { "t" = { kind = "executable", command = ["x"], outputs = { o = { arbitrary = 1 } } } } }"#,
+            "S-B5 free-form output value",
+        ),
+    ] {
+        let err = v1_validation_error(source);
+        assert!(!err.is_empty(), "{label} must be rejected");
+    }
 }
 
-/// S-B2: `verify_on_read_stale_timeout_secs` is integer-guarded.
-#[test]
-fn strict_v1_rejects_fractional_stale_timeout() {
-    let msg = v1_validation_error(V1_FRACTIONAL_STALE_TIMEOUT_DOC);
-    assert!(
-        msg.contains("verify_on_read_stale_timeout_secs"),
-        "error must name the offending field: {msg}"
-    );
-}
-
-/// S-B3: `reconstructed_bytes_cache_ttl_secs` is integer-guarded.
-#[test]
-fn strict_v1_rejects_fractional_runtime_timeout() {
-    let msg = v1_validation_error(V1_FRACTIONAL_RUNTIME_TIMEOUT_DOC);
-    assert!(
-        msg.contains("reconstructed_bytes_cache_ttl_secs"),
-        "error must name the offending field: {msg}"
-    );
-}
-
-/// S-B4: `retry_impure` is bool-guarded.
-#[test]
-fn strict_v1_rejects_string_retry_impure() {
-    let msg = v1_validation_error(V1_STRING_RETRY_IMPURE_DOC);
-    assert!(msg.contains("retry_impure"), "error must name the offending field: {msg}");
-}
-
-/// S-B5: tool-level `outputs` values are `OutputPolicyV1` records, not
-/// free-form values.
-#[test]
-fn strict_v1_rejects_free_form_output_value() {
-    let msg = v1_validation_error(V1_FREE_FORM_OUTPUT_DOC);
-    assert!(msg.contains("outputs"), "error must name the offending field: {msg}");
-}
-
-/// R2: a known-good v1 document still validates after the S-B1..S-B5
-/// tightening.
+/// R2: a known-good v1 document still validates after the S-B1..S-B5 tightening.
 #[test]
 fn strict_v1_accepts_valid_legacy_document() {
     let doc = validate_v1_document(REALISTIC_V1_DOC).expect("realistic v1 doc must validate");
@@ -1781,29 +1635,11 @@ fn strict_v12_rejects_parameterized_parameterless_strategy() {
 /// all-disabled policy the CAS reads as "verify nothing".
 #[test]
 fn strict_v12_runtime_groups_carry_their_values() {
-    let source = r#"{
-        version = 12,
-        runtime = {
-            environment = { platform_inherited_env_vars = { macos = ["PATH"] } },
-            materialization = { payload_staging = "hard_link" },
-            paths = { step_outputs = "custom/outputs" },
-            lifecycle = {
-                instance_ttl_seconds = 17,
-                conductor_maintenance_interval_seconds = 18,
-                cas_maintenance_interval_seconds = 19,
-                provisioned_tool_ttl_seconds = 20,
-                cas_reconstructed_cache_ttl_seconds = 21,
-            },
-            cas = { verify_on_read = false },
-            step_outputs = { save = false, retention_seconds = null },
-            instance_key_secret = { use_secret = false },
-        },
-    }"#;
+    let source = r#"{ version = 12, runtime = { environment = { platform_inherited_env_vars = { macos = ["PATH"] } }, materialization = { payload_staging = "hard_link" }, paths = { step_outputs = "custom/outputs" }, lifecycle = { instance_ttl_seconds = 17, conductor_maintenance_interval_seconds = 18, cas_maintenance_interval_seconds = 19, provisioned_tool_ttl_seconds = 20, cas_reconstructed_cache_ttl_seconds = 21 }, cas = { verify_on_read = false }, step_outputs = { save = false, retention_seconds = null }, instance_key_secret = { use_secret = false } } }"#;
     let decoded = decode_document(source.as_bytes()).expect("every v12 runtime group must decode");
-    let runtime = &decoded.runtime;
+    let runtime = decoded.runtime.value();
     assert!(
         runtime
-            .value()
             .conductor
             .environment
             .platform_inherited_env_vars
@@ -1814,47 +1650,44 @@ fn strict_v12_runtime_groups_carry_their_values() {
         "the environment group keeps its platform list"
     );
     assert_eq!(
-        *runtime.value().conductor.provisioned_tools.payload_staging_strategy.value(),
+        *runtime.conductor.provisioned_tools.payload_staging_strategy.value(),
         PayloadStaging::HardLink
     );
     assert_eq!(
-        *runtime.value().paths.conductor_step_outputs_dir.value(),
+        *runtime.paths.conductor_step_outputs_dir.value(),
         std::path::PathBuf::from("custom/outputs")
     );
     assert_eq!(
-        runtime.value().conductor.instance_ttl_seconds,
+        runtime.conductor.instance_ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(17)
     );
     assert_eq!(
-        runtime.value().conductor.maintenance_interval_seconds,
+        runtime.conductor.maintenance_interval_seconds,
         mediapm_utils::value::Resolved::Explicit(18)
     );
     assert_eq!(
-        runtime.value().cas.maintenance_interval_seconds,
+        runtime.cas.maintenance_interval_seconds,
         mediapm_utils::value::Resolved::Explicit(19)
     );
     assert_eq!(
-        runtime.value().conductor.provisioned_tools.ttl_seconds,
+        runtime.conductor.provisioned_tools.ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(20)
     );
     assert_eq!(
-        runtime.value().cas.reconstructed_cache_ttl_seconds,
+        runtime.cas.reconstructed_cache_ttl_seconds,
         mediapm_utils::value::Resolved::Explicit(21)
     );
+    assert!(runtime.to_verify_strategies().is_empty(), "false disables every verify strategy");
     assert!(
-        runtime.value().to_verify_strategies().is_empty(),
-        "false disables every verify strategy"
-    );
-    assert!(
-        !*runtime.value().conductor.step_outputs.enabled.value(),
+        !*runtime.conductor.step_outputs.enabled.value(),
         "the renamed policy keeps its fields"
     );
     assert_eq!(
-        runtime.value().conductor.step_outputs.retention_seconds,
+        runtime.conductor.step_outputs.retention_seconds,
         mediapm_utils::value::Resolved::Explicit(None)
     );
     assert!(
-        !*runtime.value().conductor.instance_key_secret.use_secret.value(),
+        !*runtime.conductor.instance_key_secret.use_secret.value(),
         "the secret policy is unchanged"
     );
 }

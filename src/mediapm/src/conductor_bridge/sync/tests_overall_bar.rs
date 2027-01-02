@@ -25,7 +25,6 @@ async fn reconcile_desired_tools_records_progress_ops() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -120,7 +119,6 @@ async fn reconcile_desired_tools_resolve_failure_fails_fast() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -181,7 +179,6 @@ async fn reconcile_desired_tools_drives_the_callers_overall_bar() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &screen,
         Some(Arc::new(overall)),
     )
@@ -325,7 +322,6 @@ async fn reconcile_desired_tools_finish_overall_bar_red_when_tail_fails() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -424,7 +420,6 @@ async fn reconcile_desired_tools_finish_prune_bar_red_when_tail_fails() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &tracker,
         None,
     )
@@ -818,7 +813,6 @@ impl BlockedTailSync {
                     None,
                     &MediaPmState::default(),
                     Some(cache_root_path.as_path()),
-                    None,
                     &screen,
                     None,
                 )
@@ -980,7 +974,6 @@ async fn an_expired_deadline_finishes_the_overall_bar_red() {
         &BTreeMap::new(),
         None,
         &MediaPmState::default(),
-        None,
         None,
         &tracker,
         Some(Arc::new(overall.clone())),

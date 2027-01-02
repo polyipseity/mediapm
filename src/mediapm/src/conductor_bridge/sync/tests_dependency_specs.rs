@@ -79,18 +79,22 @@ fn tool_requirement_dependencies_round_trip_flat() {
     );
 }
 
-/// A requirement that declares no dependency reads back as an empty map.
+/// A requirement that declares no dependency reads back as semantically empty.
 ///
 /// The field is `#[serde(default)]`, so the document a user writes without
-/// a `dependencies` key must decode rather than fail, and must decode to
-/// the same empty map a written-out empty map produces. The two encodings
-/// are compared so a default that ever stopped matching the explicit form
-/// would show up here.
+/// a `dependencies` key must decode rather than fail. The Raw contract keeps
+/// omission distinct from an explicit empty map: omitted => Missing, explicit
+/// empty => Stated({}). Both are semantically empty.
 #[test]
 fn tool_requirement_without_dependencies_decodes_to_an_empty_map() {
     let omitted = serde_json::json!({ "version_spec": "latest" });
     let decoded: ToolRequirement =
         serde_json::from_value(omitted.clone()).expect("an omitted map falls back to the default");
+    assert!(
+        decoded.dependencies.is_missing(),
+        "an omitted dependencies field is Missing, not an explicit empty map: {:?}",
+        decoded.dependencies
+    );
     assert!(
         decoded.dependencies.as_stated().is_none_or(std::collections::BTreeMap::is_empty),
         "no dependencies declared means no dependencies: {:?}",
@@ -100,9 +104,15 @@ fn tool_requirement_without_dependencies_decodes_to_an_empty_map() {
     let explicit = serde_json::json!({ "version_spec": "latest", "dependencies": {} });
     let decoded_explicit: ToolRequirement =
         serde_json::from_value(explicit).expect("an empty map decodes");
-    assert_eq!(
-        decoded_explicit.dependencies, decoded.dependencies,
-        "the omitted and the written-out empty map must land on the same value"
+    assert!(
+        decoded_explicit.dependencies.as_stated().is_some_and(std::collections::BTreeMap::is_empty),
+        "an explicit empty dependencies map is Stated(empty): {:?}",
+        decoded_explicit.dependencies
+    );
+    assert!(
+        decoded_explicit.dependencies.as_stated().is_none_or(std::collections::BTreeMap::is_empty),
+        "an explicit empty dependencies map is semantically empty: {:?}",
+        decoded_explicit.dependencies
     );
 }
 

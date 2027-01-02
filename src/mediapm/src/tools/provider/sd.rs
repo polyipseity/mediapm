@@ -18,21 +18,6 @@ use mediapm_conductor::tools::provider::{
 pub(crate) const LAYOUT: ArchiveLayout =
     ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
-use super::MetadataCacheTracker;
-
-/// Resolves the latest tag for sd from GitHub releases.
-///
-/// Returns `(tag, commit_hash, metadata_cached)` where `tag` is used for URL
-/// substitution and `commit_hash` is the canonical version identifier.
-/// `metadata_cached` is `true` when the result was served from the metadata
-/// cache.
-pub(crate) async fn resolve_tag(
-    metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&super::GitHubAuth<'_>>,
-) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("chmln", "sd", metadata_cache, token).await
-}
-
 /// Returns the per-OS asset slots as `(os, asset-name suffix, arch, size hint)`.
 ///
 /// sd publishes `x86_64`-only Windows and Linux builds and both `x86_64` and
@@ -62,7 +47,7 @@ fn os_slots() -> [(String, String, String, u64); 3] {
 /// Returns the resolved sources for `sd`.
 ///
 /// The URLs contain an `sd-latest` token that is replaced with the concrete
-/// tag by [`resolve_tag`] in [`super::resolve_tool_fetch`].
+/// tag in [`super::resolve_tool_fetch`].
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
     ResolvedToolFetch {

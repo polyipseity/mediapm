@@ -1,79 +1,36 @@
-//! The offline tool chain: the stub executables a hermetic run invokes, and the
-//! upstreams that provision them.
-//!
-//! A hermetic run needs two things a network run gets from the internet: the
-//! tool executables, and the upstream hosts that serve them. Both are covered
-//! here.
-//!
-//! [`mount_offline_tool_chain`] writes the executables — one copy of the
-//! compiled stub (`crate::stub_tool::stub_tool_path`) per tool, named after the
-//! tool — plus the manifest the `yt-dlp` copy emits, which is what produces the
-//! media and sidecar set the demo's hierarchy consumes. A copy carries no
-//! `--mode`, so it dispatches on its own file name; see the stub binary's module
-//! documentation for the dispatch and for the two environment variables that
-//! carry the manifest path and the invocation record.
+//! Stub tool payloads and a minimal offline fixture for hermetic runs.
 //!
 //! [`stub_payload_bytes_for`] builds deterministic stub payload bytes for a
 //! managed tool slot so tests can provision through the generic fallback chain
 //! without network downloads.
 //!
-//! # Known limitation
+//! [`mount_stub_fixture`] writes the smallest offline fixture a demo run needs:
+//! the manifest the `yt-dlp` stub emits, an invocation record, and one
+//! `ffprobe` executable copy for the materializer's hard-coded bare-`ffprobe`
+//! probe. Other managed tools are provisioned through generated payload bytes.
 //!
-//! A chain copy is handed a real tool's command line, so the copy-shaped
-//! fallback has to guess its one output path from that line: it takes the
-//! rightmost argument that is neither an option nor an option's value, and only
-//! when that argument is path-shaped — carrying a path separator, or a last dot
-//! that leaves a non-empty extension (`looks_like_a_path` in
-//! `src/bin/mediapm-stub-tool.rs`). Whatever else a command line names is a
-//! value, and writing one escapes the sandbox the step was given, so a line
-//! with no path-shaped token writes nothing and succeeds.
-//! An `ffmpeg` step that binds more than one output slot therefore gets
-//! its highest-indexed path written and the others left absent. `ffmpeg`
-//! renders one `${inputs.output_path_N}` per slot (`build_ffmpeg_command` in
-//! `src/mediapm/src/tools/workflows/ffmpeg.rs`) and the command line carries
-//! them as bare trailing arguments, so nothing on it says how many slots are
-//! bound or which path belongs to which. The limitation is not fixable from a
-//! real command line: a stub that assigned the positional arguments to slots
-//! would write the wrong files rather than none, and a marker it could read
-//! would be a flag the real tool would reject. An offline step that needs
-//! several outputs is out of this chain's reach.
-//!
-//! The upstream shapes mirror `src/mediapm/tests/common/stub_upstream.rs`,
-//! which cannot be reused: it is a test module of the `mediapm` crate, and this
-//! crate does not depend on `mediapm` (a dependency that would put `wiremock`
-//! into shipped binaries, which is why `mediapm-test-support` is a
-//! dev-dependency of `mediapm` and never the other way around). The tag and
-//! asset-name constants are restated here deliberately rather than approximated:
-//! a provider's asset-name template is part of its resolve logic, so the two
-//! mounts have to agree on the names, and a value that drifts would fail the
-//! sync with a 404 rather than with a clear message.
+//! The manifest path and invocation record are published through
+//! [`MANIFEST_ENV`] and [`INVOCATION_RECORD_ENV`]; the stub binary reads them
+//! from its environment.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-use crate::mock_upstream::MockUpstream;
 use crate::stub_payload::{PayloadFormat, StubEntry};
 use crate::stub_tool::stub_tool_path;
 
 /// Environment variable naming the manifest a `yt-dlp`-named stub emits.
 ///
 /// The command line belongs to the real tool, so the manifest path cannot
-/// travel on it. The stub binary reads this name from its environment, and the
-/// chain publishes it through [`OfflineToolChain::env_pairs`];
-/// `stub_tool::tests::the_stub_source_names_the_chain_environment_variables`
-/// fails if the embedded stub source stops naming it.
+/// travel on it. The stub binary reads this name from its environment.
 pub const MANIFEST_ENV: &str = "MEDIAPM_STUB_MANIFEST";
 
 /// Environment variable naming the file every stub invocation is recorded in.
-///
-/// Published the same way as [`MANIFEST_ENV`], and pinned by the same test.
 pub const INVOCATION_RECORD_ENV: &str = "MEDIAPM_STUB_INVOCATIONS";
 
-/// The tools an offline chain stands in for, in the order it writes them.
-pub const CHAIN_TOOLS: [&str; 6] = ["yt-dlp", "ffmpeg", "ffprobe", "rsgain", "sd", "deno"];
-
-/// The upstream title the chain's yt-dlp artifacts are named after.
+/// The upstream title the offline yt-dlp artifacts are named after.
 ///
 /// The sandbox output template is `%(title)s [%(id)s]%(playlist_index|)s__mediapm__`, so this
 /// text is both part of every emitted file name and the `title` the emitted
@@ -84,14 +41,14 @@ pub const CHAIN_TOOLS: [&str; 6] = ["yt-dlp", "ffmpeg", "ffprobe", "rsgain", "sd
 /// own title carries.
 pub const PROVIDER_TITLE: &str = "Rick Astley - Never Gonna Give You Up";
 
-/// The raw video id the chain's yt-dlp artifact names carry.
+/// The raw video id the offline yt-dlp artifact names carry.
 ///
 /// The demo pins the same id (`ONLINE_DEMO_YT_DLP_VIDEO_ID` in
 /// `src/mediapm/src/demo_hierarchy_spec.rs`) and asserts it in the emitted
 /// `info.json`, in the sidecar link names, and in the emitted URL files.
 pub const VIDEO_ID: &str = "dQw4w9WgXcQ";
 
-/// The page the chain's yt-dlp artifacts point at.
+/// The page the offline yt-dlp artifacts point at.
 ///
 /// The demo asserts this URL in the emitted `.url`, `.webloc` and `.desktop`
 /// files (`ONLINE_DEMO_YOUTUBE_URL` in `src/mediapm/src/demo_hierarchy_spec.rs`).
@@ -100,10 +57,10 @@ pub const SOURCE_URL: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 /// The sandbox directory the yt-dlp preset's `--paths` option writes under.
 const SANDBOX_DOWNLOADS_DIR: &str = "downloads";
 
-/// The chain directory holding the sidecar source files the manifest reads.
+/// The offline fixture directory holding the sidecar source files the manifest reads.
 const SIDECAR_SOURCE_DIR: &str = "emit";
 
-/// One recorded invocation of a chain executable.
+/// One recorded invocation of a stub executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StubInvocation {
     /// The program's file stem, which is what selected the stub's mode.
@@ -112,44 +69,25 @@ pub struct StubInvocation {
     pub args: Vec<String>,
 }
 
-/// A mounted offline tool chain: the executables, the emit manifest, and the
-/// invocation record.
-///
-/// The executables are copies of the compiled stub, so a run reaches them the
-/// way it reaches a provisioned tool: by path, with a real tool's command line
-/// and no stub flag. Every invocation appends a line to the record, which is
-/// how a caller shows a tool was reached after the run.
-pub struct OfflineToolChain {
-    /// The directory holding every executable, the manifest and the record.
+/// Minimal offline fixture for an example run: a yt-dlp emit manifest, an invocation log, and a
+/// single `ffprobe` executable copy for the materializer's hard-coded bare-`ffprobe` probe.
+pub struct StubFixture {
+    /// The directory holding the manifest, record, and ffprobe copy.
     dir: PathBuf,
-    /// One executable per entry of [`CHAIN_TOOLS`].
-    executables: BTreeMap<&'static str, PathBuf>,
-    /// The manifest the `yt-dlp` copy emits.
+    /// The manifest the `yt-dlp` stub emits.
     manifest: PathBuf,
     /// The file every invocation appends to.
     invocations: PathBuf,
 }
 
-impl OfflineToolChain {
-    /// The directory holding every executable, the manifest and the record.
+impl StubFixture {
+    /// The fixture directory.
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// The executable standing in for `tool`, or `None` for a tool outside
-    /// [`CHAIN_TOOLS`].
-    #[must_use]
-    pub fn executable(&self, tool: &str) -> Option<&Path> {
-        self.executables.get(tool).map(PathBuf::as_path)
-    }
-
-    /// Every executable with the tool it stands in for, in [`CHAIN_TOOLS`] order.
-    pub fn executables(&self) -> impl Iterator<Item = (&'static str, &Path)> {
-        CHAIN_TOOLS.iter().filter_map(|tool| self.executable(tool).map(|path| (*tool, path)))
-    }
-
-    /// The manifest the `yt-dlp` copy emits.
+    /// The manifest the `yt-dlp` stub emits.
     #[must_use]
     pub fn manifest_path(&self) -> &Path {
         &self.manifest
@@ -161,33 +99,13 @@ impl OfflineToolChain {
         &self.invocations
     }
 
-    /// The host-environment names the chain's stub binaries read.
-    ///
-    /// Under the child-environment whitelist, a conductor-spawned step receives
-    /// only the names its tool declares as inherited. A run that mounts this
-    /// chain must declare these names on each stub tool's
-    /// `runtime.inherited_env_vars` so the resolver reads the host values and
-    /// the whitelisted child receives them. The emit-mode `yt-dlp` stub needs
-    /// both: the manifest to know what to emit and the invocation log to record
-    /// that it ran. The other chain copies record invocations when
-    /// [`INVOCATION_RECORD_ENV`] is set, so a step that must leave evidence in
-    /// the log needs that name declared; declaring [`MANIFEST_ENV`] on a
-    /// non-emit stub is harmless.
+    /// The host-environment names stub binaries read for manifest emission and invocation logging.
     #[must_use]
     pub const fn inherited_env_names() -> &'static [&'static str] {
         &[MANIFEST_ENV, INVOCATION_RECORD_ENV]
     }
 
-    /// The environment pairs a run has to publish in the host environment for
-    /// the chain to work.
-    ///
-    /// `host_env_pairs` resolves inherited names from the process environment,
-    /// so a whitelisted child receives these values only when the caller has
-    /// installed them in the host environment and declared the corresponding
-    /// names on the tool (see [`Self::inherited_env_names`]). Install the pairs
-    /// under the environment lock a caller already holds — in a `mediapm` test
-    /// that is `example_isolation::env_lock()` — so a parallel test cannot see
-    /// or replace them.
+    /// The environment pairs a run publishes so stub binaries can emit the manifest and record invocations.
     #[must_use]
     pub fn env_pairs(&self) -> Vec<(&'static str, String)> {
         vec![
@@ -197,15 +115,6 @@ impl OfflineToolChain {
     }
 
     /// Every invocation recorded so far, in the order the stubs ran.
-    ///
-    /// An absent or empty record reads as no invocations: a chain that was
-    /// mounted and never used is not an error, and the mount leaves the file
-    /// present so a caller can tell that apart from a missing directory.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the record cannot be read or holds a line without the
-    /// NUL-separated fields the stub writes.
     #[must_use]
     pub fn invocations(&self) -> Vec<StubInvocation> {
         let Ok(text) = std::fs::read_to_string(&self.invocations) else {
@@ -222,8 +131,7 @@ impl OfflineToolChain {
     }
 }
 
-/// Writes the chain's executables, its emit manifest and its invocation record
-/// into `dir`.
+/// Writes the offline fixture's manifest, invocation record, and a single `ffprobe` executable copy into `dir`.
 ///
 /// `fixture` is the media file the emitted artifact carries: the manifest names
 /// it as the source of the media file, so the stub writes the committed fixture's
@@ -232,35 +140,25 @@ impl OfflineToolChain {
 /// # Panics
 ///
 /// Panics when the stub cannot be located or copied, when a sidecar source or
-/// the manifest cannot be written, or when `fixture` is not a readable file: a
-/// chain that is missing a piece would fail the run it was mounted for with an
-/// error that names the symptom rather than the cause.
+/// the manifest cannot be written, or when `fixture` is not a readable file.
 #[must_use]
-pub fn mount_offline_tool_chain(dir: &Path, fixture: &Path) -> OfflineToolChain {
+pub fn mount_stub_fixture(dir: &Path, fixture: &Path) -> StubFixture {
     let stub = stub_tool_path();
-    let mut executables = BTreeMap::new();
-    for tool in CHAIN_TOOLS {
-        let path = dir.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(&stub, &path).unwrap_or_else(|error| {
-            panic!("cannot copy the stub to '{}': {error}", path.display());
-        });
-        executables.insert(tool, path);
-    }
+    let ffprobe = dir.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&stub, &ffprobe).unwrap_or_else(|error| {
+        panic!("cannot copy the stub to '{}': {error}", ffprobe.display());
+    });
 
     let manifest = dir.join("yt-dlp.manifest");
     let contents = yt_dlp_manifest(dir, fixture);
     std::fs::write(&manifest, contents)
         .unwrap_or_else(|error| panic!("cannot write '{}': {error}", manifest.display()));
 
-    // The record is created empty rather than left absent, so a caller reading
-    // it after a run distinguishes "no invocation" from "no chain here", and a
-    // chain directory reused across runs cannot answer with an earlier run's
-    // invocations.
     let invocations = dir.join("invocations.log");
     std::fs::write(&invocations, b"")
         .unwrap_or_else(|error| panic!("cannot write '{}': {error}", invocations.display()));
 
-    OfflineToolChain { dir: dir.to_path_buf(), executables, manifest, invocations }
+    StubFixture { dir: dir.to_path_buf(), manifest, invocations }
 }
 
 /// Writes the sidecar sources into `dir` and returns the manifest's contents.
@@ -470,6 +368,14 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
     vec![StubEntry::executable(name, body)]
 }
 
+/// Cache of packed stub payload bytes keyed by tool/OS/arch.
+///
+/// Provisioning repeats the same (tool, os, arch) payload across many tests;
+/// packing reads the stub binary and builds an archive, so the result is cached
+/// per process and cloned at the boundary.
+static STUB_PAYLOAD_CACHE: OnceLock<Mutex<BTreeMap<(String, String, String), Vec<u8>>>> =
+    OnceLock::new();
+
 /// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
 ///
 /// The bytes match the container/entry shape the mock upstream serves for that
@@ -477,12 +383,27 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
 /// carry the real stub tool binary when available; non-host payloads carry a
 /// small deterministic placeholder.
 pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let key = (tool_id.to_owned(), os.to_owned(), arch.to_owned());
+    let cache = STUB_PAYLOAD_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(bytes) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Ok(bytes.clone());
+    }
+    let bytes = build_stub_payload_bytes_for(tool_id, os, arch)?;
+    cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, bytes.clone());
+    Ok(bytes)
+}
+
+fn build_stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
     let stub = std::fs::read(crate::stub_tool::stub_tool_path())
         .map_err(|e| format!("read stub tool: {e}"))?;
 
     let bytes = match tool_id {
         "yt-dlp" => {
-            if is_host_os(os) { stub.clone() } else { format!("yt-dlp stub for {os}\n").into_bytes() }
+            if is_host_os(os) {
+                stub.clone()
+            } else {
+                format!("yt-dlp stub for {os}\n").into_bytes()
+            }
         }
         "deno" => {
             let entries = slot_entries("deno", os, if is_host_os(os) { Some(&stub) } else { None });
@@ -493,7 +414,8 @@ pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec
                 "linux" => PayloadFormat::TarXz,
                 _ => PayloadFormat::Zip,
             };
-            let entries = slot_entries("rsgain", os, if is_host_os(os) { Some(&stub) } else { None });
+            let entries =
+                slot_entries("rsgain", os, if is_host_os(os) { Some(&stub) } else { None });
             format.pack(&entries)
         }
         "sd" => {
@@ -510,23 +432,25 @@ pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec
                     "windows" => PayloadFormat::Zip,
                     _ => PayloadFormat::TarXz,
                 };
-                let entries = slot_entries("ffmpeg", os, if is_host_os(os) { Some(&stub) } else { None });
+                let entries =
+                    slot_entries("ffmpeg", os, if is_host_os(os) { Some(&stub) } else { None });
                 format.pack(&entries)
             }
             "macos" => {
                 let is_host = is_host_os("macos") && arch == provider_host_arch();
-                let entries = slot_entries("ffmpeg", arch, if is_host { Some(&stub) } else { None });
+                let entries =
+                    slot_entries("ffmpeg", arch, if is_host { Some(&stub) } else { None });
                 PayloadFormat::Zip.pack(&entries)
             }
             _ => return Err(format!("unsupported ffmpeg os: {os}")),
         },
-        "media-tagger" | "media-tag-edit" => {
-            let is_host = is_host_os(os) && arch == provider_host_arch();
-            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
-        }
         _ => {
             let is_host = is_host_os(os) && arch == provider_host_arch();
-            if is_host { stub.clone() } else { format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes() }
+            if is_host {
+                stub.clone()
+            } else {
+                format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes()
+            }
         }
     };
     Ok(bytes)
@@ -580,5 +504,23 @@ mod tests {
         assert_eq!(name("linux"), "deno", "the Linux slot's entry is the plain name");
         assert_eq!(name("macos"), "deno", "the macOS slot's entry is the plain name");
         assert_eq!(name("aarch64"), "deno", "a macOS architecture label is not a Windows slot");
+    }
+
+    /// Repeated payload generation returns identical bytes and reuses the
+    /// process cache so tests do not re-read and re-pack on every call.
+    #[test]
+    fn stub_payload_bytes_are_cached_and_deterministic() {
+        let first = stub_payload_bytes_for("yt-dlp", "linux", "x86_64").expect("payload bytes");
+        let second = stub_payload_bytes_for("yt-dlp", "linux", "x86_64").expect("payload bytes");
+        assert_eq!(first, second, "cached payload bytes must be deterministic");
+        let cache = STUB_PAYLOAD_CACHE
+            .get()
+            .expect("cache initialized")
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            cache.contains_key(&("yt-dlp".to_owned(), "linux".to_owned(), "x86_64".to_owned(),)),
+            "cache must hold the requested key after lookup"
+        );
     }
 }

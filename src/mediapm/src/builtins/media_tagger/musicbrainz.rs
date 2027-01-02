@@ -3264,7 +3264,7 @@ mod tests {
     }
 
     #[test]
-    fn build_ffmetadata_map_omits_genres_when_max_genres_is_zero() {
+    fn build_ffmetadata_map_genre_limits_and_user_source_cases() {
         let payload = genre_payload(
             &serde_json::json!([{ "name": "rock", "count": 10 }]),
             vec![],
@@ -3289,11 +3289,8 @@ mod tests {
             },
         )
         .expect("tags");
-        assert_eq!(genre_values(&tags), Vec::<&str>::new());
-    }
+        assert_eq!(genre_values(&tags), Vec::<&str>::new(), "max_genres=0 omits genres");
 
-    #[test]
-    fn build_ffmetadata_map_deduplicates_genre_case_before_limit() {
         let payload = genre_payload(
             &serde_json::json!([
                 { "name": "rock", "count": 100 },
@@ -3325,12 +3322,9 @@ mod tests {
         assert_eq!(
             genre_values(&tags),
             vec!["Jazz", "Rock"],
-            "case variants must share one slot before the limit is applied",
+            "case variants must share one slot before the limit is applied"
         );
-    }
 
-    #[test]
-    fn build_ffmetadata_map_only_my_genres_uses_selected_user_source() {
         let payload = genre_payload(
             &serde_json::json!([{ "name": "public", "count": 100 }]),
             vec![("my-genre".to_string(), 7)],
@@ -3349,7 +3343,6 @@ mod tests {
             standalone_artist_genres: true,
             folksonomy_tags,
         };
-
         let genre_tags = build_ffmetadata_map(
             &payload,
             &WriteTags::parse("all").unwrap(),
@@ -3360,9 +3353,8 @@ mod tests {
         assert_eq!(
             genre_values(&genre_tags),
             vec!["My-Genre", "Release-Genre"],
-            "only_my_genres with folksonomy_tags=false should use user genres",
+            "only_my_genres with folksonomy_tags=false should use user genres"
         );
-
         let folksonomy_tags = build_ffmetadata_map(
             &payload,
             &WriteTags::parse("all").unwrap(),
@@ -3373,7 +3365,7 @@ mod tests {
         assert_eq!(
             genre_values(&folksonomy_tags),
             vec!["My-Tag", "Release-Tag"],
-            "only_my_genres with folksonomy_tags=true should use user tags as folksonomy",
+            "only_my_genres with folksonomy_tags=true should use user tags as folksonomy"
         );
     }
 

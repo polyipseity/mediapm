@@ -98,7 +98,6 @@ async fn reconcile_retain_active_set_uses_conductor_tool_ids() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -176,7 +175,6 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -259,7 +257,6 @@ async fn reconcile_media_tagger_latest(
         None,
         state,
         Some(cache_root),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -491,7 +488,6 @@ async fn reconcile_drops_manual_entries_from_generated_doc() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -560,7 +556,6 @@ async fn regression_a_seeded_entry_no_sync_produces_is_pruned() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -630,7 +625,6 @@ async fn regression_a_generated_document_naming_an_unregistered_builtin_is_prune
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )

@@ -11,21 +11,21 @@ use std::collections::BTreeSet;
 
 use super::*;
 
-/// Seeds a user-level download cache with yt-dlp metadata (tag+hash)
-/// and three plain-binary payloads (windows/macos/linux).
+/// Seeds a user-level download cache with yt-dlp metadata (tag+hash) and
+/// payloads for both yt-dlp and media-tagger.
 ///
 /// Returns the cache root path. The `Cache` handle is stopped with
 /// [`Cache::shutdown`] before return, so the store is released and the
 /// caller's `TempDir` can be removed without a prune pass writing into it;
 /// the caller keeps the `TempDir` alive so the data persists.
 ///
-/// media-tagger is a managed tool whose provider resolves with no fetch
-/// sources: its `resolve_tool_fetch` arm returns no sources, so no metadata or
-/// payload seeding is required and the pass creates no fetch or process bar for
-/// it.
+/// yt-dlp metadata is seeded so resolution stays cache-only. Payloads for both
+/// tools are seeded at their release URLs so the fallback-chain Fetch candidate
+/// succeeds without network (the chain tries local candidates first, then the
+/// release URL, then debug Actions artifact, then the optional generator).
 ///
-/// Returns the total number of payload bytes seeded, so a caller can assert the
-/// fetch row's final fill against the bytes actually served.
+/// Returns the total number of yt-dlp payload bytes seeded, so a caller can
+/// assert the yt-dlp fetch row's final fill against the bytes actually served.
 async fn seed_two_tool_cache(cache_root: &std::path::Path) -> u64 {
     let cache =
         Cache::open(cache_root, &CacheTtls::default().domains()).await.expect("test cache opens");
@@ -56,6 +56,18 @@ async fn seed_two_tool_cache(cache_root: &std::path::Path) -> u64 {
             crate::tools::provider::github_download_base()
         );
         cache.store_bytes("tools", &url, payload).await;
+    }
+    // Media-tagger is resolved through the generic fallback chain (local sibling,
+    // exact-version release, debug Actions artifact, optional generator). Seed the
+    // release URLs so the Fetch candidate is served from cache without network.
+    let mediapm_release = format!(
+        "{}/polyipseity/mediapm/releases/download/v{}",
+        crate::tools::provider::github_download_base(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    for platform in mediapm_platforms::PLATFORMS {
+        let url = format!("{mediapm_release}/{}", platform.release_name());
+        cache.store_bytes("tools", &url, b"fake mediapm self-binary").await;
     }
     // The stop has to be observed before this returns: dropping the handle
     // only requests it, and the caller's TempDir outlives this call, so a
@@ -144,32 +156,36 @@ fn replay_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64, u64) {
 /// provider-reported measured total (which may shrink from the hint). The fill
 /// never recedes, and the final total/position must equal the measured served
 /// bytes with position <= total.
-fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64) {
+fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], tool_name: &str, served_bytes: u64) {
     let fetch_bar = recorded
         .iter()
         .find_map(|entry| match &entry.op {
-            ProgressOp::AddBar { label, .. } if label.ends_with("[fch]") => Some(entry.bar),
+            ProgressOp::AddBar { label, .. }
+                if label.starts_with(tool_name) && label.ends_with("[fch]") =>
+            {
+                Some(entry.bar)
+            }
             _ => None,
         })
-        .expect("the fetch row was added");
+        .unwrap_or_else(|| panic!("the {tool_name} fetch row was added"));
     let (hint_total, final_total, final_position, set_total_count) =
         replay_bar(recorded, fetch_bar);
     assert!(
         set_total_count > 0,
-        "the fetch row never re-set its total, so the replay saw no reconciliation"
+        "the {tool_name} fetch row never re-set its total, so the replay saw no reconciliation"
     );
-    assert!(hint_total > 0, "the fetch row opens on the providers' size hints, got 0");
+    assert!(hint_total > 0, "the {tool_name} fetch row opens on the providers' size hints, got 0");
     assert_eq!(
         final_total, served_bytes,
-        "the fetch row total must reconcile to the measured served bytes"
+        "the {tool_name} fetch row total must reconcile to the measured served bytes"
     );
     assert_eq!(
         final_position, served_bytes,
-        "the fetch fill must land on the bytes the cache served"
+        "the {tool_name} fetch fill must land on the bytes the cache served"
     );
     assert!(
         final_position <= final_total,
-        "the fetch fill cannot exceed its total: {final_position} > {final_total}"
+        "the {tool_name} fetch fill cannot exceed its total: {final_position} > {final_total}"
     );
 }
 
@@ -178,13 +194,11 @@ fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64)
 /// **sorted multiset** of `(tool_id, phase)` pairs extracted from every
 /// `AddBar` label — order-free by construction.
 ///
-/// Two tools: yt-dlp (seeded metadata + payloads) and media-tagger (a
-/// self-binary payload tool). Both take the provisioning path (empty
-/// `MediaPmState` defeats both skip checks). yt-dlp goes through the normal
-/// provider pipeline and produces four bars — `[res]`, `[fch]`, `[pro]`, `[cas]`.
-/// media-tagger is provisioned via the self-binary shortcut (its bytes are the
-/// running mediapm binary) which does not emit per-phase provider bars. The
-/// overall bar adds 1.
+/// Two tools: yt-dlp (seeded metadata + payloads) and media-tagger (a mediapm
+/// self-binary resolved through the generic fallback chain). Both take the
+/// provisioning path (empty `MediaPmState` defeats both skip checks) and both
+/// produce four provider phase bars — `[res]`, `[fch]`, `[pro]`, `[cas]`.
+/// The overall bar adds 1.
 #[tokio::test]
 async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let _env = lock_process_env();
@@ -231,7 +245,6 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         None,
         &state,
         Some(cache_root_tmp.path()),
-        None,
         &tracker,
         None,
     )
@@ -247,9 +260,8 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         ops.iter().filter(|op| matches!(op, ProgressOp::AddBar { .. })).collect();
     assert_eq!(
         add_bars.len(),
-        1 + 4,
-        "expected 1 overall + 4 bars for yt-dlp (res/fch/pro/cas); the self-binary \
-         media-tagger emits no provider phase bars = 5, got {}",
+        1 + 4 + 4,
+        "expected 1 overall + 4 bars per fetched-provider tool (yt-dlp, media-tagger) = 9, got {}",
         add_bars.len()
     );
     // The overall row opens the screen and counts entries, not bars: two tools
@@ -285,6 +297,10 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
 
     let mut expected: Vec<(String, String)> = vec![
         ("tools".to_string(), "overall".to_string()),
+        ("media-tagger".to_string(), "res".to_string()),
+        ("media-tagger".to_string(), "fch".to_string()),
+        ("media-tagger".to_string(), "pro".to_string()),
+        ("media-tagger".to_string(), "cas".to_string()),
         ("yt-dlp".to_string(), "res".to_string()),
         ("yt-dlp".to_string(), "fch".to_string()),
         ("yt-dlp".to_string(), "pro".to_string()),
@@ -298,16 +314,21 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     );
 
     // --- bar totals: [pro] opens on the item count, [fch] on the size hints ---
-    // Only the provider-pipeline tool (yt-dlp) draws fetch/process bars.
+    // Both tools are fetched-provider entries now; yt-dlp has 3 plain-binary sources.
     for op in &add_bars {
         if let ProgressOp::AddBar { label, total } = op
             && label.ends_with("[pro]")
         {
             assert!(
-                label.starts_with("yt-dlp"),
-                "only a fetching tool draws fetch and process bars, got {label}"
+                label.starts_with("yt-dlp") || label.starts_with("media-tagger"),
+                "only fetched-provider tools draw process bars, got {label}"
             );
-            assert_eq!(*total, 3, "{label}: one process item per plain-binary source, got {total}");
+            if label.starts_with("yt-dlp") {
+                assert_eq!(
+                    *total, 3,
+                    "{label}: one process item per plain-binary source, got {total}"
+                );
+            }
         }
     }
 
@@ -315,9 +336,9 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     // to the provider-reported measured total (which may shrink from the
     // hint). The fill never recedes, and the final total/position land on the
     // measured served bytes.
-    assert_fetch_bar_contract(&tracker.recorded(), served_bytes);
+    assert_fetch_bar_contract(&tracker.recorded(), "yt-dlp", served_bytes);
 
-    assert_cas_bar_totals_the_payload(&tracker, served_bytes);
+    assert_cas_bar_totals_the_payload(&tracker, "yt-dlp", served_bytes);
 
     // --- overall position reaches total (spec AC3, fetched-only success) ---
     // Both entries took the `Resolved` path (seeded cache, no network): the
@@ -331,15 +352,23 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
 /// The row is created with total 0 beside its siblings and sized once the CAS
 /// item knows how many bytes the import will consume. Reading the last total it
 /// recorded ties the visible denominator to the bytes actually served.
-fn assert_cas_bar_totals_the_payload(tracker: &RecordingProgressTracker, served_bytes: u64) {
+fn assert_cas_bar_totals_the_payload(
+    tracker: &RecordingProgressTracker,
+    tool_name: &str,
+    served_bytes: u64,
+) {
     let recorded = tracker.recorded();
     let cas_bar = recorded
         .iter()
         .find_map(|entry| match &entry.op {
-            ProgressOp::AddBar { label, .. } if label.ends_with("[cas]") => Some(entry.bar),
+            ProgressOp::AddBar { label, .. }
+                if label.starts_with(tool_name) && label.ends_with("[cas]") =>
+            {
+                Some(entry.bar)
+            }
             _ => None,
         })
-        .expect("the provider pipeline draws a [cas] row");
+        .unwrap_or_else(|| panic!("the {tool_name} pipeline draws a [cas] row"));
     let cas_total = recorded
         .iter()
         .filter(|entry| entry.bar == cas_bar)
@@ -351,7 +380,7 @@ fn assert_cas_bar_totals_the_payload(tracker: &RecordingProgressTracker, served_
         .expect("the [cas] row is sized before its import finishes");
     assert_eq!(
         cas_total, served_bytes,
-        "the [cas] row totals the payload bytes the import consumed"
+        "the {tool_name} [cas] row totals the payload bytes the import consumed"
     );
 }
 
@@ -366,11 +395,9 @@ fn assert_cas_bar_totals_the_payload(tracker: &RecordingProgressTracker, served_
 /// than a fixed three-part label.
 ///
 /// The fixture is the same two tools the order-independence test seeds.
-/// yt-dlp resolves a tag out of the seeded metadata and takes the normal
-/// provider path, so it draws a `[res]`, a `[fch]` and a `[pro]`. media-tagger
-/// is a self-binary payload tool (its bytes are the running mediapm binary)
-/// and is provisioned via the self-binary shortcut, which does not emit the
-/// provider per-phase bars.
+/// Both are fetched-provider entries (yt-dlp via seeded metadata/payloads,
+/// media-tagger via the generic fallback chain), so each draws `[res]`,
+/// `[fch]`, `[pro]`, and `[cas]`.
 #[tokio::test]
 async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() {
     let _env = lock_process_env();
@@ -406,7 +433,6 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         None,
         &state,
         Some(cache_root_tmp.path()),
-        None,
         &tracker,
         None,
     )
@@ -451,21 +477,16 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
     }
     assert_eq!(
         rows.len(),
-        4,
-        "yt-dlp draws four provider phase bars; the self-binary media-tagger emits none: {rows:?}"
+        8,
+        "both fetched-provider tools draw four provider phase bars each: {rows:?}"
     );
 
-    // yt-dlp's provider resolves a tag from the seeded metadata, so its
-    // rows must carry it between the tool id and the phase tag. The tag is
-    // `2025.07.15`; pinning it here is what makes a version that went
-    // missing, or moved behind the phase tag, a failure rather than a
-    // shorter label nobody reads.
-    // Each bar reads tool id, then the version the provider reported, then the phase
-    // tag. Pinning the exact version strings would fail whenever a resolved `Latest`
-    // moved to a new content hash, which is not what this row is about: the row asks
-    // that the segment be present at all. So the shape is checked, and the segment is
-    // checked for being non-empty, which is the part the order-independent test
-    // discarded.
+    // Each fetched-provider tool reports a version (yt-dlp from seeded metadata,
+    // media-tagger from the mediapm build identity). Pinning the exact version
+    // strings would fail whenever a resolved `Latest` moved to a new content hash,
+    // which is not what this row is about: the row asks that the segment be
+    // present at all. So the shape is checked, and the segment is checked for
+    // being non-empty, which is the part the order-independent test discarded.
     let mut seen: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (tool, version, phase) in rows.values() {
         assert!(
@@ -479,11 +500,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         seen.entry(tool.as_str()).or_default().insert(phase.as_str());
     }
 
-    assert_eq!(
-        seen.len(),
-        1,
-        "only the provider-pipeline tool draws phase bars; the self-binary media-tagger emits none: {seen:?}"
-    );
+    assert_eq!(seen.len(), 2, "both fetched-provider tools draw phase bars: {seen:?}");
     for (tool, phases) in &seen {
         let expected: BTreeSet<&str> = ["cas", "fch", "pro", "res"].into_iter().collect();
         assert_eq!(phases, &expected, "{tool} drew the bars its payload admits: {phases:?}");
@@ -495,8 +512,8 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
 ///
 /// The version is only known once the lookup returns, so a row registered with
 /// the tool id and the phase tag but no version is proof that the placeholder
-/// was created before the resolve finished. The self-binary tool draws no
-/// phase row at all.
+/// was created before the resolve finished. Both tools are fetched-provider
+/// entries in this fixture (yt-dlp and media-tagger via the fallback chain).
 #[tokio::test]
 async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
     let _env = lock_process_env();
@@ -531,7 +548,6 @@ async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
         None,
         &state,
         Some(cache_root_tmp.path()),
-        None,
         &tracker,
         None,
     )
@@ -540,15 +556,20 @@ async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
     assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
 
     let mut placeholders: BTreeSet<BarId> = BTreeSet::new();
+    let mut placeholder_tools: BTreeSet<String> = BTreeSet::new();
     let mut filled: BTreeSet<BarId> = BTreeSet::new();
     for entry in tracker.recorded() {
         match &entry.op {
             ProgressOp::AddBar { label, .. } if label.ends_with("[res]") => {
-                assert_eq!(
-                    label, "yt-dlp [res]",
-                    "only the fetch-provider entry draws a resolve row, and no version is known yet"
+                let tool = label
+                    .strip_suffix(" [res]")
+                    .unwrap_or_else(|| panic!("a resolve row ends with [res]: {label}"));
+                assert!(
+                    tool == "yt-dlp" || tool == "media-tagger",
+                    "only fetched-provider entries draw a resolve row, and no version is known yet: {label}"
                 );
                 assert!(placeholders.insert(entry.bar), "one resolve row per entry");
+                placeholder_tools.insert(tool.to_string());
             }
             ProgressOp::SetPrefixComponents { version, phase, .. } if phase == "res" => {
                 assert!(!version.is_empty(), "a resolved row carries its version");
@@ -557,7 +578,12 @@ async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
             _ => {}
         }
     }
-    assert_eq!(placeholders.len(), 1, "the one fetch-provider entry draws a resolve row");
+    assert_eq!(
+        placeholder_tools,
+        BTreeSet::from(["media-tagger".to_string(), "yt-dlp".to_string()]),
+        "both fetched-provider entries draw a resolve row before the version exists"
+    );
+    assert_eq!(placeholders.len(), 2, "both fetched-provider entries draw a resolve row");
     assert_eq!(filled, placeholders, "every resolve placeholder is filled by its own resolve");
 }
 
@@ -670,7 +696,6 @@ async fn sync_parallel_fetch_is_deterministic() {
         None,
         &state,
         Some(cache1.path()),
-        None,
         &tracker1,
         None,
     )
@@ -690,7 +715,6 @@ async fn sync_parallel_fetch_is_deterministic() {
         None,
         &state,
         Some(cache2.path()),
-        None,
         &tracker2,
         None,
     )
@@ -922,7 +946,6 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
         override_recheck,
         &state,
         Some(cache_root_tmp.path()),
-        None,
         &tracker,
         None,
         None,

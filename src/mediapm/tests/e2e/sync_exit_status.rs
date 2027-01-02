@@ -32,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::subprocess::run_sync;
+use super::subprocess::{describe, run_sync};
 use crate::common::{seed_cas, service_at};
 use bytes::Bytes;
 use mediapm::{
@@ -324,17 +324,6 @@ fn materialized(workspace: &Path) -> PathBuf {
 /// streams carry summary lines and nothing else.
 fn sync(workspace: &Path, cache_home: &Path) -> std::process::Output {
     run_sync(workspace, cache_home, true)
-}
-
-/// Renders an [`std::process::Output`] as a diagnostic naming both streams and
-/// the status.
-fn describe(what: &str, output: &std::process::Output) -> String {
-    format!(
-        "{what}\nstatus: {:?}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    )
 }
 
 /// Counts the warning lines in `stderr`.

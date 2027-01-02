@@ -338,7 +338,6 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -395,7 +394,6 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
         None,
@@ -442,7 +440,6 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
         None,
@@ -1210,9 +1207,23 @@ fn mirror_runtime_states_the_full_runtime() {
         document.runtime.value().conductor.provisioned_tools.ttl_seconds.value(),
         runtime.conductor.provisioned_tools.ttl_seconds.value(),
     );
+    let doc_env =
+        document.runtime.value().conductor.environment.platform_inherited_env_vars.value();
+    let runtime_env = runtime.conductor.environment.platform_inherited_env_vars.value();
     assert_eq!(
-        document.runtime.value().conductor.environment.platform_inherited_env_vars.value(),
-        runtime.conductor.environment.platform_inherited_env_vars.value(),
+        doc_env.windows.value(),
+        runtime_env.windows.value(),
+        "mirrored windows inherited env names must match the runtime value",
+    );
+    assert_eq!(
+        doc_env.linux.value(),
+        runtime_env.linux.value(),
+        "mirrored linux inherited env names must match the runtime value",
+    );
+    assert_eq!(
+        doc_env.macos.value(),
+        runtime_env.macos.value(),
+        "mirrored macos inherited env names must match the runtime value",
     );
     assert!(document.runtime.value().conductor.instance_ttl_seconds.is_explicit());
     assert!(document.runtime.value().conductor.maintenance_interval_seconds.is_explicit());
@@ -1306,7 +1317,6 @@ async fn stale_generated_document_with_old_tag_writer_tool_id_is_regenerated() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1360,7 +1370,6 @@ async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1427,7 +1436,6 @@ async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1715,7 +1723,9 @@ async fn seed_tool_download_cache(
     .await
     .unwrap_or_else(|error| panic!("resolve {tool} against the seeded metadata: {error}"));
     for source in fetch.sources {
-        let SourceProducer::Fetch { urls } = source.producer;
+        let SourceProducer::Fetch { urls } = source.producer else {
+            continue;
+        };
         for url in urls {
             cache.store_bytes("tools", &url, payload).await;
         }
@@ -1785,7 +1795,6 @@ async fn user_runtime_override_reaches_executable_spec() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1856,7 +1865,6 @@ async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_pre
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1929,7 +1937,6 @@ async fn user_runtime_override_reaches_builtin_spec() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )

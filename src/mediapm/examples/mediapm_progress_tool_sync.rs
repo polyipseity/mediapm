@@ -75,13 +75,12 @@ fn main() {
     } else {
         support::cli::parse_process_args()
     };
-    let roots =
+    let _roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))
             .expect("resolve example roots");
 
     // Payload provisioning uses the generic fallback chain. Examples install a
     // stub payload generator via runtime storage.
-
 
     let scenario = tool_sync::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
     let config = support::cli::screen_config(&args, &scenario);

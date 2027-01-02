@@ -19,7 +19,7 @@ applyTo: "src/**/paths.rs,src/**/temp.rs,src/mediapm-cas/src/storage/file_system
 ## Allocation rules
 
 - Temp dirs: `output_dir()` / `cache_dir()` (role-prefixed, RAII). Persistent non-temp: `PathBuf` + `create_dir_all` at point of use. No `into_path`/`keep` leaks; no raw temp remove. `is_managed_path()` guards managed-root checks.
-- Role prefixes: `mediapm-conductor-runtime-`, `mediapm-conductor-output-<id>-`, `mediapm-conductor-payload-<id>-`, `mediapm-conductor-generated-<step-id>-`, `mediapm-materialization-*`, `mediapm-tool-fs-`, `mediapm-tool-download-`, `mediapm-tool-archive-`, `mediapm-tool-image-`, `mediapm-cas-*`, `mediapm-import-*`, `mediapm-export-*`.
+- Managed prefixes/constructors: base `mediapm-`; `output_dir()` -> `mediapm-output-<suffix>`; `cache_dir()` -> `mediapm-cache-<suffix>`; `runtime_dir_for_workspace()` -> `mediapm-runtime-{key}` under the OS temp dir.
 - `mediapm-output-<id>` durable until consumer finishes. Conductor runtime roots lazy and removed on every `run_workflow` exit; SIGKILL/crash leaves janitor cleanup.
 
 ## CAS temp root removal and janitor

@@ -1034,7 +1034,9 @@ mod tests {
         assert_eq!(macos[0].arch, "aarch64");
         assert_eq!(macos[1].arch, "x86_64");
         for source in &macos {
-            let SourceProducer::Fetch { urls } = &source.producer;
+            let SourceProducer::Fetch { urls } = &source.producer else {
+                panic!("expected Fetch producer")
+            };
             let archive = jellyfin.urls.get(&source.arch).expect("every arch has an archive");
             assert_eq!(
                 urls,
@@ -1059,7 +1061,9 @@ mod tests {
     /// fetch covers Windows, both macOS arches, and Linux.
     fn leg_urls_of<'a>(fetch: &'a ResolvedToolFetch, os: &str) -> &'a [String] {
         let source = fetch.sources.iter().find(|source| source.os == os).expect("leg exists");
-        let SourceProducer::Fetch { urls } = &source.producer;
+        let SourceProducer::Fetch { urls } = &source.producer else {
+            panic!("expected Fetch producer")
+        };
         urls
     }
 
@@ -1164,7 +1168,9 @@ mod tests {
             sources(&VersionSpec::Latest, None, UNRESOLVED_MACOS_LEG, TEST_AUTOBUILD_TAG, &[]);
 
         for source in fetch.sources.iter().filter(|s| s.os == "macos") {
-            let SourceProducer::Fetch { urls } = &source.producer;
+            let SourceProducer::Fetch { urls } = &source.producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(
                 urls,
                 &[
@@ -1194,7 +1200,9 @@ mod tests {
         let fetch = sources(&target, Some(&jellyfin), build_id, TEST_AUTOBUILD_TAG, &[]);
 
         for source in fetch.sources.iter().filter(|s| s.os == "macos") {
-            let SourceProducer::Fetch { urls } = &source.producer;
+            let SourceProducer::Fetch { urls } = &source.producer else {
+                panic!("expected Fetch producer")
+            };
             let archive = jellyfin.urls.get(&source.arch).expect("every arch has an archive");
             assert_eq!(
                 urls,

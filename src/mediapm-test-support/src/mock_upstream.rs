@@ -20,6 +20,69 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::seams::{self, SeamGuard};
 use crate::stub_payload::StubAsset;
 
+/// The tag the mocked yt-dlp release reports.
+pub const STUB_YT_DLP_TAG: &str = "2026.01.01";
+
+/// The tag the mocked deno release reports.
+pub const STUB_DENO_TAG: &str = "v2.5.0";
+
+/// The tag the mocked rsgain release reports.
+///
+/// rsgain tags carry a leading `v` that the provider strips before building
+/// the versioned asset names, so this fixture exercises that strip.
+pub const STUB_RSGAIN_TAG: &str = "v3.7.0";
+
+/// The tag the mocked sd release reports.
+pub const STUB_SD_TAG: &str = "v1.1.0";
+
+/// The commit hash every mocked GitHub tag ref reports as its object.
+///
+/// The value is arbitrary: it becomes the tool's canonical version, which is
+/// compared as a string and never parsed.
+///
+/// A tool whose composite version is asserted as carrying its *own* version
+/// needs a value of its own; see [`STUB_DENO_COMMIT_SHA`].
+pub const STUB_COMMIT_SHA: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+
+/// The commit hash the mocked `deno` tag ref reports, deliberately not
+/// [`STUB_COMMIT_SHA`].
+///
+/// deno and yt-dlp are both tagged releases whose canonical version is their
+/// commit hash, so sharing one value would make a composite version's deno
+/// segment indistinguishable from the requester's own version: an assertion
+/// that a dependency carries its own version would then pass even if it carried
+/// the requester's. The value is otherwise arbitrary.
+pub const STUB_DENO_COMMIT_SHA: &str = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e";
+
+/// The `FFmpeg-Builds` autobuild tag the mocked releases list names.
+pub const STUB_AUTOBUILD_TAG: &str = "autobuild-2026-01-01-12-00";
+
+/// The martin-riedl build id the mocked permalink redirects to.
+///
+/// martin-riedl publishes one build id for both macOS architectures, so both
+/// permalinks redirect to a path carrying this id.
+pub const STUB_MARTIN_RIEDL_BUILD_ID: &str = "1767225600_N-127260-g7bc3576910";
+
+/// The jellyfin build line the mocked repository index names.
+pub const STUB_JELLYFIN_LINE: &str = "latest-10.x";
+
+/// The jellyfin version the mocked archive names carry.
+pub const STUB_JELLYFIN_VERSION: &str = "7.1.1";
+
+/// The architecture label the provider resolves for sources that publish one universal artifact per OS.
+fn host_arch_label() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        _ => "x86_64",
+    }
+}
+
+/// Builds one bare-binary asset whose bytes name the tool and the slot.
+#[must_use]
+pub fn binary_asset(name: &str, tool: &str, slot: &str) -> StubAsset {
+    StubAsset { name: name.to_string(), bytes: format!("{tool} stub for {slot}\n").into_bytes() }
+}
+
 /// A `wiremock` server standing in for the four upstream hosts.
 pub struct MockUpstream {
     /// The server every mounted route is attached to.
@@ -227,6 +290,207 @@ impl MockUpstream {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.to_vec()))
             .mount(&self.server)
             .await;
+    }
+
+    /// Mounts GitHub release metadata (latest, release-by-tag, and tag ref) without mounting
+    /// any asset download route.
+    ///
+    /// The release-by-tag document lists `asset_names` so providers can resolve asset names and
+    /// URLs. Download URLs point at this server but are intentionally not mounted, so payload
+    /// fetches return 404 and the generic generation stage can supply bytes.
+    pub async fn mount_github_release_metadata(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+        commit_sha: &str,
+        asset_names: &[&str],
+    ) {
+        let base = self.server.uri();
+
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{owner}/{repo}/releases/latest")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tag_name": tag })),
+            )
+            .mount(&self.server)
+            .await;
+
+        let asset_documents: Vec<serde_json::Value> = asset_names
+            .iter()
+            .map(|name| {
+                serde_json::json!({
+                    "name": name,
+                    "browser_download_url": format!(
+                        "{base}/{owner}/{repo}/releases/download/{tag}/{name}"
+                    ),
+                })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{owner}/{repo}/releases/tags/{tag}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tag_name": tag,
+                "assets": asset_documents,
+            })))
+            .mount(&self.server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{owner}/{repo}/git/refs/tags/{tag}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "object": { "type": "commit", "sha": commit_sha },
+            })))
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Mounts the martin-riedl macOS redirect metadata without mounting the versioned download.
+    pub async fn mount_martin_riedl_metadata(
+        &self,
+        arch_label: &str,
+        channel: &str,
+        build_id: &str,
+    ) {
+        let versioned = format!("/download/macos/{arch_label}/{build_id}/ffmpeg.zip");
+        let location = format!("{}{versioned}", self.server.uri());
+
+        Mock::given(method("GET"))
+            .and(path(format!("/redirect/latest/macos/{arch_label}/{channel}/ffmpeg.zip")))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", location.as_str()))
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Mounts the jellyfin macOS metadata (index + pointer) without mounting the archive download.
+    pub async fn mount_jellyfin_metadata(
+        &self,
+        line: &str,
+        arch_dir: &str,
+        file_token: &str,
+        archive_name: &str,
+    ) {
+        let index = format!(
+            "<html><body><pre><a href=\"latest-9.x/\">latest-9.x/</a>\n\
+             <a href=\"{line}/\">{line}/</a>\n</pre></body></html>"
+        );
+        Mock::given(method("GET"))
+            .and(path("/files/ffmpeg/macos/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(index))
+            .mount(&self.server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/files/ffmpeg/macos/{line}/{arch_dir}/{file_token}-gpl.txt")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(archive_name))
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Mounts yt-dlp release metadata without payload downloads.
+    pub async fn mount_yt_dlp_metadata(&self) {
+        self.mount_github_release_metadata(
+            "yt-dlp",
+            "yt-dlp",
+            STUB_YT_DLP_TAG,
+            STUB_COMMIT_SHA,
+            &["yt-dlp.exe", "yt-dlp_macos", "yt-dlp_linux"],
+        )
+        .await;
+    }
+
+    /// Mounts deno release metadata without payload downloads.
+    pub async fn mount_deno_metadata(&self) {
+        let arch = host_arch_label();
+        let macos = format!("deno-{arch}-apple-darwin.zip");
+        let linux = format!("deno-{arch}-unknown-linux-gnu.zip");
+        self.mount_github_release_metadata(
+            "denoland",
+            "deno",
+            STUB_DENO_TAG,
+            STUB_DENO_COMMIT_SHA,
+            &["deno-x86_64-pc-windows-msvc.zip", &macos, &linux],
+        )
+        .await;
+    }
+
+    /// Mounts rsgain release metadata without payload downloads.
+    pub async fn mount_rsgain_metadata(&self) {
+        let version = STUB_RSGAIN_TAG.strip_prefix('v').unwrap_or(STUB_RSGAIN_TAG);
+        let win = format!("rsgain-{version}-win64.zip");
+        let mac = format!("rsgain-{version}-macOS-x86_64.zip");
+        let linux = format!("rsgain-{version}-Linux.tar.xz");
+        self.mount_github_release_metadata(
+            "complexlogic",
+            "rsgain",
+            STUB_RSGAIN_TAG,
+            STUB_COMMIT_SHA,
+            &[&win, &mac, &linux],
+        )
+        .await;
+    }
+
+    /// Mounts sd release metadata without payload downloads.
+    pub async fn mount_sd_metadata(&self) {
+        let arch = host_arch_label();
+        let tag = STUB_SD_TAG;
+        let win = format!("sd-{tag}-x86_64-pc-windows-msvc.zip");
+        let mac = format!("sd-{tag}-{arch}-apple-darwin.tar.gz");
+        let linux = format!("sd-{tag}-x86_64-unknown-linux-gnu.tar.gz");
+        self.mount_github_release_metadata(
+            "chmln",
+            "sd",
+            STUB_SD_TAG,
+            STUB_COMMIT_SHA,
+            &[&win, &mac, &linux],
+        )
+        .await;
+    }
+
+    /// Mounts ffmpeg metadata without payload downloads.
+    pub async fn mount_ffmpeg_metadata(&self) {
+        self.mount_github_release_list("FFmpeg-Builds", "FFmpeg-Builds", &[STUB_AUTOBUILD_TAG])
+            .await;
+        self.mount_github_release_metadata(
+            "FFmpeg-Builds",
+            "FFmpeg-Builds",
+            STUB_AUTOBUILD_TAG,
+            STUB_COMMIT_SHA,
+            &[
+                "ffmpeg-master-latest-win64-gpl-shared.zip",
+                "ffmpeg-master-latest-win64-gpl.zip",
+                "ffmpeg-master-latest-linux64-gpl-shared.tar.xz",
+                "ffmpeg-master-latest-linux64-gpl.tar.xz",
+            ],
+        )
+        .await;
+
+        for (_canonical, site_label) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
+            for channel in ["snapshot", "release"] {
+                self.mount_martin_riedl_metadata(site_label, channel, STUB_MARTIN_RIEDL_BUILD_ID)
+                    .await;
+            }
+        }
+
+        for (_canonical, site_dir, site_token) in
+            [("aarch64", "arm64", "macarm64"), ("x86_64", "x86_64", "mac64")]
+        {
+            let archive =
+                format!("jellyfin-ffmpeg_{STUB_JELLYFIN_VERSION}_portable_{site_token}-gpl.tar.xz");
+            self.mount_jellyfin_metadata(STUB_JELLYFIN_LINE, site_dir, site_token, &archive).await;
+        }
+    }
+
+    /// Mounts metadata for every managed tool's upstream without mounting payload download routes.
+    ///
+    /// Providers can resolve versions and asset names from these routes. Payload URLs return 404,
+    /// so provisioning must supply bytes through the generic generation stage.
+    pub async fn mount_managed_tool_metadata(&self) {
+        self.mount_yt_dlp_metadata().await;
+        self.mount_deno_metadata().await;
+        self.mount_rsgain_metadata().await;
+        self.mount_sd_metadata().await;
+        self.mount_ffmpeg_metadata().await;
     }
 }
 
