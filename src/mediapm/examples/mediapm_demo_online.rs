@@ -6897,23 +6897,10 @@ mod tests {
     #[test]
     fn demo_timeouts_fall_back_to_the_defaults() {
         let timeouts = super::demo_timeouts(None);
-        assert_eq!(
-            timeouts.tool_sync,
-            std::time::Duration::from_secs(super::DEMO_TOOL_SYNC_TIMEOUT_SECS)
-        );
-        assert_eq!(
-            timeouts.workflow,
-            std::time::Duration::from_secs(super::DEMO_WORKFLOW_TIMEOUT_SECS)
-        );
-        assert_eq!(
-            timeouts.materialize,
-            std::time::Duration::from_secs(super::DEMO_MATERIALIZE_TIMEOUT_SECS)
-        );
-    }
+        assert_eq!(timeouts.tool_sync, std::time::Duration::from_secs(super::DEMO_TOOL_SYNC_TIMEOUT_SECS));
+        assert_eq!(timeouts.workflow, std::time::Duration::from_secs(super::DEMO_WORKFLOW_TIMEOUT_SECS));
+        assert_eq!(timeouts.materialize, std::time::Duration::from_secs(super::DEMO_MATERIALIZE_TIMEOUT_SECS));
 
-    /// A per-sync cap override is honored independently of other syncs.
-    #[test]
-    fn demo_timeouts_use_the_per_sync_override() {
         let timeouts = super::demo_timeouts(Some(42));
         assert_eq!(
             timeouts,
@@ -6923,13 +6910,8 @@ mod tests {
                 materialize: std::time::Duration::from_secs(30),
             }
         );
-
         let below_materialize = super::demo_timeouts(Some(10));
-        assert_eq!(
-            below_materialize.materialize,
-            std::time::Duration::from_secs(10),
-            "a per-sync cap below the materialize default caps it too"
-        );
+        assert_eq!(below_materialize.materialize, std::time::Duration::from_secs(10), "a per-sync cap below the materialize default caps it too");
     }
 
     /// The offline route's refusal is one testable decision, not a `cfg` arm.

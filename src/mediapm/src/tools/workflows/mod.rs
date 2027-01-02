@@ -3199,100 +3199,58 @@ mod tests {
     }
 
     #[test]
-    fn step_option_bindings_keep_scalar_values() {
-        let step = media_step(
+    fn step_option_bindings_cover_scalars_lists_json_fallback_and_skips() {
+        let scalar = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
             vec![],
             vec![],
             vec![("merge_output_format", "mkv"), ("no_playlist", "true")],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+        ))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        assert_eq!(scalar.get("merge_output_format"), Some(&mediapm_conductor::InputBinding::String("mkv".to_string())));
+        assert_eq!(scalar.get("no_playlist"), Some(&mediapm_conductor::InputBinding::String("true".to_string())));
 
-        assert_eq!(
-            bindings.get("merge_output_format"),
-            Some(&mediapm_conductor::InputBinding::String("mkv".to_string()))
-        );
-        assert_eq!(
-            bindings.get("no_playlist"),
-            Some(&mediapm_conductor::InputBinding::String("true".to_string()))
-        );
-    }
-
-    #[test]
-    fn step_option_bindings_split_argument_lists() {
-        let step = media_step(
+        let split = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
             vec![],
             vec![],
             vec![("leading_args", "--no-config --verbose"), ("trailing_args", "--limit-rate 1M")],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+        ))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        assert_eq!(split.get("leading_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--no-config".to_string(), "--verbose".to_string()])));
+        assert_eq!(split.get("trailing_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--limit-rate".to_string(), "1M".to_string()])));
 
-        assert_eq!(
-            bindings.get("leading_args"),
-            Some(&mediapm_conductor::InputBinding::Vec(vec![
-                "--no-config".to_string(),
-                "--verbose".to_string()
-            ]))
-        );
-        assert_eq!(
-            bindings.get("trailing_args"),
-            Some(&mediapm_conductor::InputBinding::Vec(vec![
-                "--limit-rate".to_string(),
-                "1M".to_string()
-            ]))
-        );
-    }
-
-    #[test]
-    fn step_option_bindings_parse_json_argument_arrays() {
-        let step = media_step(
+        let json = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
             vec![],
             vec![],
             vec![("trailing_args", r#"["--title","My Song"]"#)],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+        ))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        assert_eq!(json.get("trailing_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["--title".to_string(), "My Song".to_string()])));
 
-        assert_eq!(
-            bindings.get("trailing_args"),
-            Some(&mediapm_conductor::InputBinding::Vec(vec![
-                "--title".to_string(),
-                "My Song".to_string()
-            ]))
-        );
-    }
-
-    #[test]
-    fn step_option_bindings_fall_back_on_malformed_json_arguments() {
-        let step = media_step(
+        let malformed = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
             vec![],
             vec![],
             vec![("leading_args", r#"["--flag", "unterminated"#)],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+        ))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        assert_eq!(malformed.get("leading_args"), Some(&mediapm_conductor::InputBinding::Vec(vec!["[\"--flag\",".to_string(), "\"unterminated".to_string()])));
 
-        assert_eq!(
-            bindings.get("leading_args"),
-            Some(&mediapm_conductor::InputBinding::Vec(vec![
-                "[\"--flag\",".to_string(),
-                "\"unterminated".to_string()
-            ]))
-        );
-    }
-
-    #[test]
-    fn step_option_bindings_skip_yt_dlp_uri_option() {
-        let step = media_step(
+        let skipped = step_option_input_bindings(&media_step(
             MediaStepTool::YtDlp,
             vec![],
             vec![],
             vec![("uri", "https://example.com/video")],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
-
-        assert!(!bindings.contains_key("uri"));
+        ))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        assert!(!skipped.contains_key("uri"));
     }
 
     #[test]
@@ -4727,9 +4685,10 @@ mod tests {
     }
 
     /// Source identifier defaults are omitted; non-default intents and all seven keys are inherited.
+    /// Step identifier options override source identifiers per key and merge independently.
     #[test]
     #[expect(clippy::too_many_lines, reason = "table-driven consolidation test")]
-    fn media_tagger_workflow_inherits_source_identifier_intents() {
+    fn media_tagger_workflow_identifier_cases() {
         use crate::config::{DiscId, IdentifierIntent, Isrc, Iswc, Mbid};
 
         let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
@@ -4921,16 +4880,8 @@ mod tests {
                 );
             }
         }
-    }
 
-    /// Step identifier options override source identifiers per key and merge independently.
-    #[test]
-    fn media_tagger_workflow_step_identifier_overrides_source_identifier() {
-        use crate::config::{IdentifierIntent, Isrc, Mbid};
-
-        let generated_doc = tools_document(&["media-tagger", "media-tag-edit", "ffmpeg"]);
-
-        // Override case.
+        // Step identifier options override source identifiers per key and merge independently.
         let mut source = media_source(
             "",
             vec![("default", ZERO_HASH)],
@@ -4963,7 +4914,6 @@ mod tests {
             "step option must override source non-default intent"
         );
 
-        // Mixed case.
         let mut source = media_source(
             "",
             vec![("default", ZERO_HASH)],

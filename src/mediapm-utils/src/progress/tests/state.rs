@@ -418,25 +418,20 @@ fn tracked_handle_new_advance_and_snapshot() {
 }
 
 #[test]
-fn tracked_handle_is_finished_after_finish_success() {
-    let h = ProgressBarHandle::new(10);
-    assert!(!h.is_finished());
-    h.finish_success();
-    assert!(h.is_finished());
-}
-
-#[test]
-fn tracked_handle_is_finished_after_finish_error() {
-    let h = ProgressBarHandle::new(10);
-    h.finish_error();
-    assert!(h.is_finished());
-}
-
-#[test]
-fn tracked_handle_is_finished_after_finish_warning() {
-    let h = ProgressBarHandle::new(10);
-    h.finish_warning();
-    assert!(h.is_finished());
+fn tracked_handle_finish_methods_mark_finished() {
+    for (name, finish) in [
+        (
+            "success",
+            Box::new(|h: &ProgressBarHandle| h.finish_success()) as Box<dyn Fn(&ProgressBarHandle)>,
+        ),
+        ("error", Box::new(|h: &ProgressBarHandle| h.finish_error())),
+        ("warning", Box::new(|h: &ProgressBarHandle| h.finish_warning())),
+    ] {
+        let h = ProgressBarHandle::new(10);
+        assert!(!h.is_finished(), "{name}: starts unfinished");
+        finish(&h);
+        assert!(h.is_finished(), "{name}: finished");
+    }
 }
 
 #[test]
@@ -565,66 +560,20 @@ fn rate_computation_handles_non_monotonic_position() {
     assert!(matches!(snap.status, TrackStatus::Active));
 }
 
-#[test]
-fn spinner_advances_per_cycle_for_all_bars() {
-    // Each bar's spinner character must change across ticks, not just
-    // the overall bar's.
-    use super::super::inner::DimensionSource;
-    use std::sync::Arc;
-
-    let term = indicatif::InMemoryTerm::new(10, 80);
-    let dims = Arc::new(super::super::inner::TestDimensionSource::new((10, 80)));
-    let ts = Arc::new(super::super::TestTimeSource::new());
-
-    let terminal = super::super::ProgressTerminal::builder()
-        .with_term_like(Box::new(term.clone()))
-        .with_pre_roll_capture(super::pre_roll_capture())
-        .with_dim_source(dims as Arc<dyn DimensionSource>)
-        .with_time_source(ts.clone() as Arc<dyn super::super::TimeSource>)
-        // Disable the daemon ticker: it fires group.tick() on real
-        // wall-clock time, injecting extra spinner ticks beyond this
-        // test's manual ticks.  (indicatif's set_position also advances
-        // the tick counter through a wall-clock position rate limiter,
-        // so the assertion below checks a distinct-glyph set.)
-        .with_ticker_enabled(false)
-        .build();
-    let (group, overall) = terminal.screen().with_overall("syncing", 3).build();
-
-    // Name and phase as components; the ticker is what this test measures.
-    let bar = |phase: &str, total: u64| {
-        group.add_bar_with_prefix(
-            total,
-            &PrefixComponents {
-                tool_name: "tool".to_string(),
-                phase: phase.to_string(),
-                ..Default::default()
-            },
-        )
-    };
-
-    let bar1 = bar("resolve", 100);
-    let bar2 = bar("fetch", 100);
-    // Animation is opt-in (Task 6): the glyph this test measures only cycles
-    // for rows that declared in-flight work.
-    bar1.set_animating(true);
-    bar2.set_animating(true);
-    overall.set_animating(true);
-
-    // Advance time so rate computation has positive dt.
-    ts.advance(std::time::Duration::from_millis(100));
-
-    // Collect the first-char (spinner) from each line across many ticks.
-    let mut snapshots: Vec<Vec<char>> = Vec::new();
-    for _ in 0..30 {
-        // Change positions each tick to trigger tick_inner via setters.
-        bar1.advance(1);
-        bar2.advance(2);
-        overall.advance(0);
+fn collect_spinner_frames(
+    term: &indicatif::InMemoryTerm,
+    ts: &super::super::TestTimeSource,
+    group: &ProgressScreen,
+    ticks: usize,
+    mut advance: impl FnMut(),
+) -> Vec<Vec<char>> {
+    let mut snapshots = Vec::new();
+    for _ in 0..ticks {
+        advance();
         ts.advance(std::time::Duration::from_millis(50));
         group.tick();
-
-        let output = term.contents();
-        let line_chars: Vec<char> = output
+        let line_chars: Vec<char> = term
+            .contents()
             .lines()
             .filter(|l| !l.is_empty())
             .map(|l| l.chars().next().unwrap_or(' '))
@@ -633,22 +582,16 @@ fn spinner_advances_per_cycle_for_all_bars() {
             snapshots.push(line_chars);
         }
     }
+    snapshots
+}
 
-    // Must have captured several distinct snapshots.
-    assert!(snapshots.len() >= 10, "expected >=10 captured snapshots, got {}", snapshots.len());
-
-    // Every bar's spinner must be animating.  We can't assert
-    // first-vs-last inequality: the glyph is indicatif's tick counter
-    // mod 9, and that counter advances via BOTH set_position (gated by
-    // a real-wall-clock position rate limiter) and the end-of-tick
-    // bar.tick(), so the exact per-iteration advance varies with real
-    // timing.  What IS guaranteed: every active bar is ticked at least
-    // once per group.tick(), so 30 ticks over a 9-glyph cycle always
-    // produce several distinct glyphs per bar.  Assert >= 2 distinct.
+fn assert_spinner_cycles(snapshots: &[Vec<char>], min_bars: usize, label: &str) {
+    assert!(snapshots.len() >= 10, "{label}: expected >=10 snapshots, got {}", snapshots.len());
     let n_bars = snapshots.iter().map(Vec::len).max().unwrap_or(0);
+    assert!(n_bars >= min_bars, "{label}: expected >= {min_bars} bars, got {n_bars}");
     let mut distinct_per_bar: Vec<std::collections::BTreeSet<char>> =
         vec![std::collections::BTreeSet::new(); n_bars];
-    for snap in &snapshots {
+    for snap in snapshots {
         for (i, c) in snap.iter().enumerate().take(n_bars) {
             distinct_per_bar[i].insert(*c);
         }
@@ -656,47 +599,28 @@ fn spinner_advances_per_cycle_for_all_bars() {
     for (i, set) in distinct_per_bar.iter().enumerate() {
         assert!(
             set.len() >= 2,
-            "bar {i}: spinner must cycle through >= 2 distinct glyphs, \
-                 saw only {set:?} across {} snapshots",
+            "{label}: bar {i} must cycle through >= 2 distinct glyphs, saw only {set:?} across {} snapshots",
             snapshots.len()
         );
     }
 }
 
 #[test]
-fn recycled_bar_spinner_animates() {
-    // Force slot recycling by creating a renderer with a single child
-    // slot.  When bar1 finishes and bar2 attaches, bar2 reuses bar1's
-    // slot.  Without the fix, bar2's indicatif bar would still have
-    // Status::DoneVisible and the spinner would show the final char
-    // (⠏ for our tick set) without cycling.
+fn spinner_advances_per_cycle_for_all_bars() {
     use super::super::inner::DimensionSource;
     use std::sync::Arc;
 
     let term = indicatif::InMemoryTerm::new(10, 80);
     let dims = Arc::new(super::super::inner::TestDimensionSource::new((10, 80)));
     let ts = Arc::new(super::super::TestTimeSource::new());
-
-    // dynamic_height=false fixed capacity prevents auto-growing.
     let terminal = super::super::ProgressTerminal::builder()
         .with_term_like(Box::new(term.clone()))
         .with_pre_roll_capture(super::pre_roll_capture())
         .with_dim_source(dims as Arc<dyn DimensionSource>)
         .with_time_source(ts.clone() as Arc<dyn super::super::TimeSource>)
-        // Disable the daemon ticker: it fires group.tick() on real
-        // wall-clock time, injecting extra spinner ticks beyond this
-        // test's manual ticks.  (indicatif's set_position also advances
-        // the tick counter through a wall-clock position rate limiter,
-        // so the assertion below checks a distinct-glyph set.)
         .with_ticker_enabled(false)
-        // 1 child slot: with the overall bar's own slot that is the 2 slots
-        // (1 recyclable child + overall) this test needs. `capacity` counts
-        // child slots; the overall bar is pushed as an extra slot.
-        .capacity(1)
-        .dynamic_height(false)
         .build();
     let (group, overall) = terminal.screen().with_overall("syncing", 3).build();
-
     let bar = |phase: &str, total: u64| {
         group.add_bar_with_prefix(
             total,
@@ -707,67 +631,71 @@ fn recycled_bar_spinner_animates() {
             },
         )
     };
+    let bar1 = bar("resolve", 100);
+    let bar2 = bar("fetch", 100);
+    for handle in [&bar1, &bar2, &overall] {
+        handle.set_animating(true);
+    }
+    ts.advance(std::time::Duration::from_millis(100));
+    let snapshots = collect_spinner_frames(&term, &ts, &group, 30, || {
+        bar1.advance(1);
+        bar2.advance(2);
+        overall.advance(0);
+    });
+    assert_spinner_cycles(&snapshots, 1, "all bars");
+}
 
-    // Phase 1: finish resolve bar (fills the single child slot).
+#[test]
+fn recycled_bar_spinner_animates() {
+    use super::super::inner::DimensionSource;
+    use std::sync::Arc;
+
+    let term = indicatif::InMemoryTerm::new(10, 80);
+    let dims = Arc::new(super::super::inner::TestDimensionSource::new((10, 80)));
+    let ts = Arc::new(super::super::TestTimeSource::new());
+    let terminal = super::super::ProgressTerminal::builder()
+        .with_term_like(Box::new(term.clone()))
+        .with_pre_roll_capture(super::pre_roll_capture())
+        .with_dim_source(dims as Arc<dyn DimensionSource>)
+        .with_time_source(ts.clone() as Arc<dyn super::super::TimeSource>)
+        .with_ticker_enabled(false)
+        .capacity(1)
+        .dynamic_height(false)
+        .build();
+    let (group, overall) = terminal.screen().with_overall("syncing", 3).build();
+    let bar = |phase: &str, total: u64| {
+        group.add_bar_with_prefix(
+            total,
+            &PrefixComponents {
+                tool_name: "tool".to_string(),
+                phase: phase.to_string(),
+                ..Default::default()
+            },
+        )
+    };
     let bar1 = bar("resolve", 1);
     bar1.finish_success();
-
-    // Tick to give the finished bar its terminal row in the frame.
     ts.advance(std::time::Duration::from_millis(50));
     group.tick();
 
-    // Phase 2: add fetch bar (recycles bar1's slot via attach Phase 2).
     let bar2 = bar("fetch", 5);
-    // The glyph this test measures only cycles for rows that declared
-    // in-flight work (Task 6's opt-in).
     bar2.set_animating(true);
     overall.set_animating(true);
     bar2.advance(2);
     ts.advance(std::time::Duration::from_millis(50));
     group.tick();
-
-    // Capture spinner chars across many ticks.
-    let mut snapshots: Vec<Vec<char>> = Vec::new();
-    for _ in 0..30 {
+    let snapshots = collect_spinner_frames(&term, &ts, &group, 30, || {
         bar2.advance(1);
         overall.advance(0);
-        ts.advance(std::time::Duration::from_millis(50));
-        group.tick();
-
-        let output = term.contents();
-        let line_chars: Vec<char> = output
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(|l| l.chars().next().unwrap_or(' '))
-            .collect();
-        if !line_chars.is_empty() {
-            snapshots.push(line_chars);
-        }
-    }
-
-    // Must have captured several distinct snapshots.
-    assert!(snapshots.len() >= 10, "expected >=10 captured snapshots, got {}", snapshots.len());
-
-    // The spinner char for the child bar (first line) must differ
-    // between the first and last snapshot — if it's the same, the
-    // spinner is frozen because the indicatif bar stayed DoneVisible.
+    });
+    assert!(snapshots.len() >= 10, "expected >=10 snapshots, got {}", snapshots.len());
     let first = &snapshots[0];
-    assert!(
-        first.len() >= 2,
-        "expected at least 2 visible bars (child + overall), got {}",
-        first.len()
-    );
-    // Same window-robust glyph check as spinner_advances_per_cycle_for_all_bars:
-    // the child bar's glyph is the tick counter mod 9, advanced by both
-    // set_position (wall-clock rate-limited) and the end-of-tick bar.tick(),
-    // so assert >= 2 distinct glyphs across the window instead of
-    // first-vs-last inequality.
+    assert!(first.len() >= 2, "expected at least 2 visible bars (child + overall), got {}", first.len());
     let distinct_child: std::collections::BTreeSet<char> =
         snapshots.iter().filter_map(|s| s.first()).copied().collect();
     assert!(
         distinct_child.len() >= 2,
-        "child bar spinner must cycle through >= 2 distinct glyphs, \
-             saw only {distinct_child:?} across {} snapshots — slot status leak",
+        "child bar spinner must cycle through >= 2 distinct glyphs, saw only {distinct_child:?} across {} snapshots — slot status leak",
         snapshots.len()
     );
 }

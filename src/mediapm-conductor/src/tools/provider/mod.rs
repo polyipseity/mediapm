@@ -9911,7 +9911,7 @@ mod tests {
     // Nickel schema).
 
     #[test]
-    fn config_version_spec_serde_round_trips_valid_specs() {
+    fn config_version_spec_serde_round_trips_and_rejects() {
         use super::{ConfigVersionSpec, VersionSpecFields};
 
         for (json, expected) in [
@@ -9919,51 +9919,29 @@ mod tests {
             (serde_json::json!("inherit"), ConfigVersionSpec::Inherit),
             (
                 serde_json::json!({"vcs_hash": "abc123"}),
-                ConfigVersionSpec::Exact(VersionSpecFields {
-                    vcs_hash: Some("abc123".into()),
-                    version: None,
-                    tag: None,
-                }),
+                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: Some("abc123".into()), version: None, tag: None }),
             ),
             (
                 serde_json::json!({"version": "1.0"}),
-                ConfigVersionSpec::Exact(VersionSpecFields {
-                    vcs_hash: None,
-                    version: Some("1.0".into()),
-                    tag: None,
-                }),
+                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: None, version: Some("1.0".into()), tag: None }),
             ),
             (
                 serde_json::json!({"tag": "v1.2.3"}),
-                ConfigVersionSpec::Exact(VersionSpecFields {
-                    vcs_hash: None,
-                    version: None,
-                    tag: Some("v1.2.3".into()),
-                }),
+                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: None, version: None, tag: Some("v1.2.3".into()) }),
             ),
             (
                 serde_json::json!({"vcs_hash": "abc", "version": "1.0", "tag": "v1.0"}),
-                ConfigVersionSpec::Exact(VersionSpecFields {
-                    vcs_hash: Some("abc".into()),
-                    version: Some("1.0".into()),
-                    tag: Some("v1.0".into()),
-                }),
+                ConfigVersionSpec::Exact(VersionSpecFields { vcs_hash: Some("abc".into()), version: Some("1.0".into()), tag: Some("v1.0".into()) }),
             ),
         ] {
             let spec: ConfigVersionSpec = serde_json::from_value(json.clone()).expect("valid spec");
             assert_eq!(spec, expected, "decoded {json}");
             assert_eq!(serde_json::to_value(&spec).expect("serialize"), json, "round-trip {json}");
         }
-    }
-
-    #[test]
-    fn config_version_spec_serde_rejects_invalid_specs() {
-        use super::ConfigVersionSpec;
 
         let empty: Result<ConfigVersionSpec, _> = serde_json::from_value(serde_json::json!({}));
         let err = empty.expect_err("empty object should fail deserialization").to_string();
         assert!(err.contains("at least one"), "error should mention at least one field: {err}");
-
         let unknown: Result<ConfigVersionSpec, _> =
             serde_json::from_value(serde_json::json!({"vcs_hash": "abc", "unknown": "x"}));
         assert!(unknown.is_err(), "unknown fields should be rejected");
@@ -11116,14 +11094,11 @@ mod tests {
                 "{format} stripped layout"
             );
         }
-    }
 
-    #[tokio::test]
-    async fn archive_strip_zero_keeps_the_root_directory() {
         let zip = synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES)]);
         let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", ArchiveLayout::none()).await;
-        assert_eq!(result.expect("archive processes").exec_path, "ffmpeg-8.0/bin/ffmpeg");
+        assert_eq!(result.expect("archive processes").exec_path, "ffmpeg-8.0/bin/ffmpeg", "strip_zero keeps the root directory");
     }
 
     #[tokio::test]

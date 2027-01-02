@@ -9,152 +9,63 @@ fn render_prefix_components_renders_fields_markers_and_reset() {
 
     let cases: &[(PrefixComponents, TrackStatus, &str, &str)] = &[
         (
-            PrefixComponents {
-                marker: String::new(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
+            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
             TrackStatus::Active,
             "\x1b[0mwget 1.2.3 [fch] 2/5",
             "all fields rendered",
         ),
         (
-            PrefixComponents {
-                marker: String::new(),
-                tool_name: "wget".into(),
-                version: String::new(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
+            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: String::new(), phase: "fch".into(), count: "2".into(), total: "5".into() },
             TrackStatus::Active,
             "\x1b[0mwget [fch] 2/5",
             "version omitted when empty",
         ),
         (
-            PrefixComponents {
-                marker: String::new(),
-                tool_name: "wget".into(),
-                version: String::new(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
+            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
             TrackStatus::Active,
             "\x1b[0mwget",
             "only tool name when rest empty",
         ),
         (
-            PrefixComponents {
-                marker: String::new(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
+            PrefixComponents { marker: String::new(), tool_name: "wget".into(), version: "1.2.3".into(), phase: String::new(), count: String::new(), total: String::new() },
             TrackStatus::Active,
             "\x1b[0mwget 1.2.3",
             "version without phase/count",
         ),
+        (
+            PrefixComponents { marker: "F".into(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            TrackStatus::Failed,
+            "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
+            "failed marker rendered red",
+        ),
+        (
+            PrefixComponents { marker: "W".into(), tool_name: "wget".into(), version: "1.2.3".into(), phase: "fch".into(), count: "2".into(), total: "5".into() },
+            TrackStatus::Warning,
+            "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
+            "warning marker rendered yellow",
+        ),
+        (
+            PrefixComponents { marker: "F".into(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
+            TrackStatus::Active,
+            "\x1b[0m[F] wget",
+            "marker bracket uncolored for normal status",
+        ),
     ];
-
     for (parts, status, expected, label) in cases {
         let result = render_prefix_components(parts, *status);
         assert_eq!(result, *expected, "{label}");
         assert!(result.starts_with("\x1b[0m"), "{label}: reset prefix");
     }
-
-    // Normal states with an empty marker render no bracket.
     for status in [TrackStatus::Active, TrackStatus::Success] {
         let result = render_prefix_components(
-            &PrefixComponents {
-                marker: String::new(),
-                tool_name: "child".into(),
-                version: String::new(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
+            &PrefixComponents { marker: String::new(), tool_name: "child".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() },
             status,
         );
         assert_eq!(result, "\x1b[0mchild", "{status:?}: no bracket for empty marker");
     }
-}
-
-#[test]
-fn render_prefix_components_renders_markers_by_status() {
-    use super::super::TrackStatus;
-    use super::super::inner::{PrefixComponents, render_prefix_components};
-
-    assert_eq!(
-        render_prefix_components(
-            &PrefixComponents {
-                marker: "F".into(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
-            TrackStatus::Failed,
-        ),
-        "\x1b[0m\x1b[31m[F]\x1b[0m wget 1.2.3 [fch] 2/5",
-        "failed marker rendered red"
-    );
-    assert_eq!(
-        render_prefix_components(
-            &PrefixComponents {
-                marker: "W".into(),
-                tool_name: "wget".into(),
-                version: "1.2.3".into(),
-                phase: "fch".into(),
-                count: "2".into(),
-                total: "5".into(),
-            },
-            TrackStatus::Warning,
-        ),
-        "\x1b[0m\x1b[33m[W]\x1b[0m wget 1.2.3 [fch] 2/5",
-        "warning marker rendered yellow"
-    );
-    assert_eq!(
-        render_prefix_components(
-            &PrefixComponents {
-                marker: "F".into(),
-                tool_name: "wget".into(),
-                version: String::new(),
-                phase: String::new(),
-                count: String::new(),
-                total: String::new(),
-            },
-            TrackStatus::Active,
-        ),
-        "\x1b[0m[F] wget",
-        "marker bracket uncolored for normal status"
-    );
-
-    // A non-normal marker glyph is still rendered uncolored for non-failed/warning status.
-    let warning_parts = PrefixComponents {
-        marker: "W".into(),
-        tool_name: "wget".into(),
-        version: String::new(),
-        phase: String::new(),
-        count: String::new(),
-        total: String::new(),
-    };
-    assert_eq!(
-        render_prefix_components(&warning_parts, TrackStatus::Active),
-        "\x1b[0m[W] wget",
-        "active renders marker uncolored"
-    );
-    assert_eq!(
-        render_prefix_components(&warning_parts, TrackStatus::Success),
-        "\x1b[0m[W] wget",
-        "success renders marker uncolored"
-    );
+    let warning_parts = PrefixComponents { marker: "W".into(), tool_name: "wget".into(), version: String::new(), phase: String::new(), count: String::new(), total: String::new() };
+    assert_eq!(render_prefix_components(&warning_parts, TrackStatus::Active), "\x1b[0m[W] wget", "active renders marker uncolored");
+    assert_eq!(render_prefix_components(&warning_parts, TrackStatus::Success), "\x1b[0m[W] wget", "success renders marker uncolored");
 }
 
 /// Render truncated prefix components with Active status for assertions.
@@ -165,28 +76,18 @@ fn render_prefix(parts: &super::super::inner::PrefixComponents) -> String {
 // ---- Regression: TrackStatus marker behavior (post-simplification) ----
 
 #[test]
-fn regression_finish_warning_stores_warning_and_decodes() {
-    let h = ProgressBarHandle::new(10);
-    assert!(!h.is_finished());
-    h.finish_warning();
-    assert!(h.is_finished(), "finish_warning marks the handle finished");
-    assert_eq!(h.snapshot().status, TrackStatus::Warning, "finish_warning stores Warning");
-}
-
-#[test]
-fn regression_finish_error_stores_failed_and_decodes() {
-    let h = ProgressBarHandle::new(10);
-    h.finish_error();
-    assert!(h.is_finished(), "finish_error marks the handle finished");
-    assert_eq!(h.snapshot().status, TrackStatus::Failed, "finish_error stores Failed");
-}
-
-#[test]
-fn regression_finish_success_stores_success_and_decodes() {
-    let h = ProgressBarHandle::new(10);
-    h.finish_success();
-    assert!(h.is_finished(), "finish_success marks the handle finished");
-    assert_eq!(h.snapshot().status, TrackStatus::Success, "finish_success stores Success");
+fn regression_finish_methods_store_expected_status() {
+    for (name, finish, expected) in [
+        ("warning", ProgressBarHandle::finish_warning as fn(&ProgressBarHandle), TrackStatus::Warning),
+        ("error", ProgressBarHandle::finish_error as fn(&ProgressBarHandle), TrackStatus::Failed),
+        ("success", ProgressBarHandle::finish_success as fn(&ProgressBarHandle), TrackStatus::Success),
+    ] {
+        let h = ProgressBarHandle::new(10);
+        assert!(!h.is_finished(), "{name}: starts unfinished");
+        finish(&h);
+        assert!(h.is_finished(), "{name}: marks finished");
+        assert_eq!(h.snapshot().status, expected, "{name}: stores status");
+    }
 }
 
 #[test]
@@ -235,68 +136,22 @@ fn regression_snapshot_status_code_round_trip() {
 // ---- prefix_components_from_str tests (Phase 2) -----------------------
 
 #[test]
-fn prefix_components_from_str_tool_name_only() {
-    let result = super::super::inner::prefix_components_from_str("wget");
-    assert_eq!(result.tool_name, "wget");
-    assert_eq!(result.marker.len(), 0, "a bare tool name carries no status marker");
-    assert_eq!(result.version.len(), 0, "a bare tool name carries no version");
-    assert_eq!(result.phase.len(), 0, "a bare tool name carries no phase tag");
-    assert_eq!(result.count.len(), 0, "a bare tool name carries no count");
-    assert_eq!(result.total.len(), 0, "a bare tool name carries no total");
-}
-
-#[test]
-fn prefix_components_from_str_all_fields() {
-    let result = super::super::inner::prefix_components_from_str("yt-dlp 2024.12.20 [fch] 2/5");
-    assert_eq!(result.tool_name, "yt-dlp");
-    assert_eq!(result.version, "2024.12.20");
-    assert_eq!(result.phase, "fch");
-    assert_eq!(result.count, "2");
-    assert_eq!(result.total, "5");
-}
-
-#[test]
-fn prefix_components_from_str_multiword_no_bracket() {
-    // No-bracket labels with multiple words keep the whole string as
-    // tool_name (regression: previously only the first token was kept).
-    let result = super::super::inner::prefix_components_from_str("syncing tools");
-    assert_eq!(result.tool_name, "syncing tools");
-    assert_eq!(result.version.len(), 0, "a multi-word label without a bracket carries no version");
-    assert_eq!(result.phase.len(), 0, "a multi-word label without a bracket carries no phase tag");
-    assert_eq!(result.count.len(), 0, "a multi-word label without a bracket carries no count");
-    assert_eq!(result.total.len(), 0, "a multi-word label without a bracket carries no total");
-}
-
-#[test]
-fn prefix_components_from_str_multiword_with_count_total() {
-    // A trailing count/total token after a multi-word tool name is split
-    // off; the rest of the string stays the tool name.
-    let result = super::super::inner::prefix_components_from_str("syncing tools 2/5");
-    assert_eq!(result.tool_name, "syncing tools");
-    assert_eq!(
-        result.version.len(),
-        0,
-        "a trailing count/total token does not turn the leading words into a version"
-    );
-    assert_eq!(
-        result.phase.len(),
-        0,
-        "a trailing count/total token does not turn the leading words into a phase tag"
-    );
-    assert_eq!(result.count, "2");
-    assert_eq!(result.total, "5");
-}
-
-#[test]
-fn prefix_components_from_str_keeps_no_bracket_trailing_nonslash_word() {
-    // A trailing word without `/` is NOT a count/total token — the whole
-    // string remains the tool name.
-    let result = super::super::inner::prefix_components_from_str("materializing files");
-    assert_eq!(result.tool_name, "materializing files");
-    assert_eq!(result.version.len(), 0, "a trailing non-slash word does not become a version");
-    assert_eq!(result.phase.len(), 0, "a trailing non-slash word does not become a phase tag");
-    assert_eq!(result.count.len(), 0, "a trailing non-slash word does not become a count");
-    assert_eq!(result.total.len(), 0, "a trailing non-slash word does not become a total");
+fn prefix_components_from_str_parses_expected_shapes() {
+    for (label, tool, version, phase, count, total) in [
+        ("wget", "wget", "", "", "", ""),
+        ("yt-dlp 2024.12.20 [fch] 2/5", "yt-dlp", "2024.12.20", "fch", "2", "5"),
+        ("syncing tools", "syncing tools", "", "", "", ""),
+        ("syncing tools 2/5", "syncing tools", "", "", "2", "5"),
+        ("materializing files", "materializing files", "", "", "", ""),
+    ] {
+        let result = super::super::inner::prefix_components_from_str(label);
+        assert_eq!(result.tool_name, tool, "{label}: tool");
+        assert_eq!(result.marker.len(), 0, "{label}: no marker");
+        assert_eq!(result.version, version, "{label}: version");
+        assert_eq!(result.phase, phase, "{label}: phase");
+        assert_eq!(result.count, count, "{label}: count");
+        assert_eq!(result.total, total, "{label}: total");
+    }
 }
 
 #[test]
@@ -333,20 +188,6 @@ fn shared_state_parses_label_into_components() {
         0,
         "an empty label parses to an empty phase tag"
     );
-}
-
-#[test]
-fn truncate_parsed_resolve_label_preserves_phase() {
-    // The user-reported symptom: a long resolve label truncated to the
-    // prefix budget must shrink the version first and keep `[res]`.
-    let parts =
-        super::super::inner::prefix_components_from_str("ffmpeg autobuild-2026-07-31 [res]");
-    let result = super::super::inner::semantic_truncate_prefix(&parts, 26);
-    assert_eq!(result.tool_name, "ffmpeg");
-    assert_eq!(result.version, "autobuild-202");
-    assert_eq!(result.phase, "res");
-    assert_eq!(result.count.len(), 0, "truncation leaves a phase-only label with no count");
-    assert_eq!(result.total.len(), 0, "truncation leaves a phase-only label with no total");
 }
 
 // ---- semantic_truncate_prefix tests (Phase 2) -----------------------
@@ -413,6 +254,14 @@ fn semantic_truncate_prefix_fits_removes_and_shrinks_in_order() {
         "\x1b[0mffmpeg",
         "all optional components dropped"
     );
+
+    let parsed = super::super::inner::prefix_components_from_str("ffmpeg autobuild-2026-07-31 [res]");
+    let parsed = super::super::inner::semantic_truncate_prefix(&parsed, 26);
+    assert_eq!(parsed.tool_name, "ffmpeg");
+    assert_eq!(parsed.version, "autobuild-202");
+    assert_eq!(parsed.phase, "res");
+    assert_eq!(parsed.count.len(), 0, "truncation leaves a phase-only label with no count");
+    assert_eq!(parsed.total.len(), 0, "truncation leaves a phase-only label with no total");
 }
 
 #[test]
@@ -578,41 +427,76 @@ fn semantic_truncate_suffix_is_idempotent() {
 }
 
 #[test]
-fn render_suffix_components_with_rate() {
-    // rate present, no eta
-    let parts = SuffixComponents {
-        count: "0".into(),
-        total: "5".into(),
-        elapsed: "0s".into(),
-        rate: Some("0/d".into()),
-        eta: None,
-        custom: String::new(),
-        finalizing: false,
-    };
-    let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d");
-    assert!(result.ends_with("0s 0/d"), "expected elapsed then rate at end: {result:?}");
-}
+fn render_suffix_components_formats_rate_eta_color_and_custom() {
+    for (label, parts, code, expected, tail) in [
+        (
+            "rate only",
+            SuffixComponents {
+                count: "0".into(),
+                total: "5".into(),
+                elapsed: "0s".into(),
+                rate: Some("0/d".into()),
+                eta: None,
+                custom: String::new(),
+                finalizing: false,
+            },
+            "33",
+            "\u{1b}[33m0/5\u{1b}[0m 0s 0/d",
+            Some("0s 0/d"),
+        ),
+        (
+            "rate and eta",
+            SuffixComponents {
+                count: "0".into(),
+                total: "5".into(),
+                elapsed: "0s".into(),
+                rate: Some("0/d".into()),
+                eta: Some("5s".into()),
+                custom: String::new(),
+                finalizing: false,
+            },
+            "33",
+            "\u{1b}[33m0/5\u{1b}[0m 0s 0/d 5s",
+            Some("0s 0/d 5s"),
+        ),
+        (
+            "eta suppressed without rate",
+            SuffixComponents {
+                count: "0".into(),
+                total: "5".into(),
+                elapsed: "0s".into(),
+                rate: None,
+                eta: Some("5s".into()),
+                custom: String::new(),
+                finalizing: false,
+            },
+            "33",
+            "\u{1b}[33m0/5\u{1b}[0m 0s",
+            None,
+        ),
+        (
+            "custom appended",
+            SuffixComponents {
+                count: "0".into(),
+                total: "5".into(),
+                elapsed: "0s".into(),
+                rate: Some("0/d".into()),
+                eta: None,
+                custom: "cached (1)".into(),
+                finalizing: false,
+            },
+            "33",
+            "\u{1b}[33m0/5\u{1b}[0m 0s 0/d cached (1)",
+            None,
+        ),
+    ] {
+        let result = super::super::inner::render_suffix_components(&parts, code);
+        assert_eq!(result, expected, "{label}");
+        if let Some(tail) = tail {
+            assert!(result.ends_with(tail), "{label}: tail {result:?}");
+        }
+    }
 
-#[test]
-fn render_suffix_components_with_rate_and_eta() {
-    // rate + eta
-    let parts = SuffixComponents {
-        count: "0".into(),
-        total: "5".into(),
-        elapsed: "0s".into(),
-        rate: Some("0/d".into()),
-        eta: Some("5s".into()),
-        custom: String::new(),
-        finalizing: false,
-    };
-    let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d 5s");
-    assert!(result.ends_with("0s 0/d 5s"), "expected elapsed rate eta at end: {result:?}");
-}
-
-#[test]
-fn render_suffix_components_different_color_codes() {
     for (code, status_name) in [("31", "failed"), ("33", "child"), ("35", "overall")] {
         let parts = SuffixComponents {
             count: "1".into(),
@@ -624,41 +508,7 @@ fn render_suffix_components_different_color_codes() {
             finalizing: false,
         };
         let result = super::super::inner::render_suffix_components(&parts, code);
-        assert!(
-            result.contains(&format!("\x1b[{code}m")),
-            "{status_name} should use code {code}: {result:?}"
-        );
+        assert!(result.contains(&format!("\x1b[{code}m")), "{status_name} should use code {code}: {result:?}");
         assert!(result.contains("1/2"), "{status_name} count/total absent: {result:?}");
     }
-}
-
-#[test]
-fn render_suffix_components_eta_suppressed_without_rate() {
-    // Historical build_right_msg guard: eta renders only when rate is present.
-    let parts = SuffixComponents {
-        count: "0".into(),
-        total: "5".into(),
-        elapsed: "0s".into(),
-        rate: None,
-        eta: Some("5s".into()),
-        custom: String::new(),
-        finalizing: false,
-    };
-    let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s", "eta suppressed without rate");
-}
-
-#[test]
-fn render_suffix_components_custom_appended() {
-    let parts = SuffixComponents {
-        count: "0".into(),
-        total: "5".into(),
-        elapsed: "0s".into(),
-        rate: Some("0/d".into()),
-        eta: None,
-        custom: "cached (1)".into(),
-        finalizing: false,
-    };
-    let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d cached (1)", "custom appended");
 }

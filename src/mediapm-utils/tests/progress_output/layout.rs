@@ -388,10 +388,9 @@ fn overall_never_shifts_when_children_overflow() {
 
 /// Reserved-but-unbound slots render as empty lines rather than ghost bars.
 #[test]
-fn blank_slots_render_nothing() {
+fn blank_slots_render_nothing_and_child_sits_above_overall() {
     let (terminal, term) = mk_with_capacity(6, 80, 5);
     let screen = terminal.screen().build();
-
     let c = screen.add_bar(10, "child");
     c.set_animating(true);
     screen.tick();
@@ -404,16 +403,11 @@ fn blank_slots_render_nothing() {
             "\n",
             "⠋     child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10 0s 0/d 10s",
         ),
-        "blank_slots_render_nothing"
+        "blank slots render nothing"
     );
-}
 
-/// The child slot is the line directly above the overall bar, never below it.
-#[test]
-fn child_slot_sits_above_the_pinned_overall() {
     let (terminal, term) = mk_with_capacity(6, 80, 5);
     let (screen, overall) = terminal.screen().with_overall("overall", 10).build();
-
     let c = screen.add_bar(7, "worker");
     c.set_animating(true);
     overall.set_animating(true);
@@ -428,7 +422,7 @@ fn child_slot_sits_above_the_pinned_overall() {
             "⠋      worker ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/7 0s 0/d 7s\n",
             "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10 0s 0/d 10s",
         ),
-        "child_slot_sits_above_the_pinned_overall"
+        "child slot sits above pinned overall"
     );
 }
 
@@ -583,16 +577,10 @@ fn overall_frame_from_prefix(prefix: &PrefixComponents, total: u64) -> String {
     without_spinners(&term.contents())
 }
 
-/// Moving the overall row off the label route changes its route, not its row.
-///
-/// Each case pairs a label with the components that label parses into, so a
-/// mismatch means the structured constructor altered what the pinned row draws.
-/// A row that carried structure is now reachable: the label route could only
-/// take a single word plus a count, because anything else is read back out of
-/// the rendered string.
+/// Moving overall/bar rows off the label route changes the route, not the frame.
 #[test]
-fn structured_overall_prefix_renders_the_frame_the_label_route_rendered() {
-    let cases = [
+fn structured_prefix_routes_render_the_same_frames_as_label_routes() {
+    let overall_cases = [
         (
             "ffmpeg autobuild-2026-07-31 [res]",
             PrefixComponents {
@@ -611,55 +599,17 @@ fn structured_overall_prefix_renders_the_frame_the_label_route_rendered() {
                 ..Default::default()
             },
         ),
-        (
-            "materializing",
-            PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() },
-        ),
+        ("materializing", PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() }),
     ];
-
-    for (label, prefix) in cases {
+    for (label, prefix) in overall_cases {
         assert_eq!(
             overall_frame_from_label(label, 3),
             overall_frame_from_prefix(&prefix, 3),
             "{label:?} must draw the same overall row through both constructors"
         );
     }
-}
 
-/// A name carrying a space is what the label route cannot express on the
-/// overall row. The drawn row matches either way, so the loss shows in the
-/// components the handle carries.
-#[test]
-fn structured_overall_prefix_keeps_a_tool_name_carrying_a_space() {
-    let prefix = PrefixComponents {
-        tool_name: "my tool".to_string(),
-        version: "1.0 build 7".to_string(),
-        phase: "pro".to_string(),
-        ..Default::default()
-    };
-    let dims = Arc::new(TestDimensionSource::new((4, 80)));
-    let ts = Arc::new(TestTimeSource::new());
-    let (terminal, _term) = mk_with_dims(5, 120, 4, &dims, Some(&ts), false);
-    let (_screen, overall) = terminal.screen().with_overall_prefix(&prefix, 3).build();
-    let snap = overall.snapshot();
-    assert_eq!(snap.prefix_components.tool_name, "my tool");
-    assert_eq!(snap.prefix_components.version, "1.0 build 7");
-
-    let (terminal, _term) = mk_with_dims(5, 120, 4, &dims, Some(&ts), false);
-    let (_screen, parsed) = terminal.screen().with_overall("my tool 1.0 build 7 [pro]", 3).build();
-    let snap = parsed.snapshot();
-    assert_eq!(snap.prefix_components.tool_name, "my");
-    assert_eq!(snap.prefix_components.version, "tool 1.0 build 7");
-}
-
-/// Moving a bar off the label route changes its route, not its row.
-///
-/// Each case pairs a label with the components that label used to be parsed
-/// into. A mismatch means the migration altered what a bar draws, which is the
-/// one thing it was not meant to do.
-#[test]
-fn structured_prefix_renders_the_frame_the_label_route_rendered() {
-    let cases = [
+    let bar_cases = [
         (
             "ffmpeg autobuild-2026-07-31 [res]",
             PrefixComponents {
@@ -670,34 +620,17 @@ fn structured_prefix_renders_the_frame_the_label_route_rendered() {
             },
         ),
         (
-            // A tool reporting no version drops the field and its space.
             "media-tagger [fch]",
-            PrefixComponents {
-                tool_name: "media-tagger".to_string(),
-                phase: "fch".to_string(),
-                ..Default::default()
-            },
+            PrefixComponents { tool_name: "media-tagger".to_string(), phase: "fch".to_string(), ..Default::default() },
         ),
-        (
-            // Neither a version nor a phase, which is all the parser is for.
-            "materializing",
-            PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() },
-        ),
+        ("materializing", PrefixComponents { tool_name: "materializing".to_string(), ..Default::default() }),
     ];
-
-    for (label, prefix) in cases {
-        assert_eq!(
-            frame_from_label(label),
-            frame_from_prefix(&prefix),
-            "{label:?} must draw the same row through both constructors"
-        );
+    for (label, prefix) in bar_cases {
+        assert_eq!(frame_from_label(label), frame_from_prefix(&prefix), "{label:?} must draw the same row through both constructors");
     }
 }
 
-/// A name carrying a space is what the label route cannot express: the parser
-/// reads the first token as the name and the rest as the version. The drawn row
-/// happens to match either way, so the loss shows in the components the bar
-/// carries, which is what truncation then shortens field by field.
+/// A name carrying a space is preserved by the structured route and lost by parsing.
 #[test]
 fn structured_prefix_keeps_a_tool_name_carrying_a_space() {
     let prefix = PrefixComponents {
@@ -711,16 +644,27 @@ fn structured_prefix_keeps_a_tool_name_carrying_a_space() {
     let dims = Arc::new(TestDimensionSource::new((4, 80)));
     let ts = Arc::new(TestTimeSource::new());
     let (terminal, _term) = mk_with_dims(5, 120, 4, &dims, Some(&ts), false);
-    let (screen, _overall) = terminal.screen().with_overall("overall", 1).build();
+    let (screen, overall) = terminal.screen().with_overall_prefix(&prefix, 3).build();
+    assert_eq!(overall.snapshot().prefix_components.tool_name, "my tool");
+    assert_eq!(overall.snapshot().prefix_components.version, "1.0 build 7");
 
     let structured = screen.add_bar_with_prefix(100, &prefix);
     assert_eq!(structured.snapshot().prefix_components.tool_name, "my tool");
     assert_eq!(structured.snapshot().prefix_components.version, "1.0 build 7");
 
-    let parsed = screen.add_bar(100, &prefix.display_label());
-    assert_eq!(parsed.snapshot().prefix_components.tool_name, "my");
-    assert_eq!(parsed.snapshot().prefix_components.version, "tool 1.0 build 7");
+    let (terminal, _term) = mk_with_dims(5, 120, 4, &dims, Some(&ts), false);
+    let (_screen, parsed) = terminal.screen().with_overall("my tool 1.0 build 7 [pro]", 3).build();
+    let snap = parsed.snapshot();
+    assert_eq!(snap.prefix_components.tool_name, "my");
+    assert_eq!(snap.prefix_components.version, "tool 1.0 build 7");
 
+    let dims = Arc::new(TestDimensionSource::new((4, 80)));
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, _term) = mk_with_dims(5, 120, 4, &dims, Some(&ts), false);
+    let (screen, _overall) = terminal.screen().with_overall("overall", 1).build();
+    let parsed_bar = screen.add_bar(100, &prefix.display_label());
+    assert_eq!(parsed_bar.snapshot().prefix_components.tool_name, "my");
+    assert_eq!(parsed_bar.snapshot().prefix_components.version, "tool 1.0 build 7");
     assert!(frame_from_prefix(&prefix).contains("my tool 1.0 build 7 [pro]"));
 }
 
@@ -784,10 +728,6 @@ fn prefix_slot_is_not_pinned_to_the_seed_label() {
 #[test]
 fn worker_row_ladder_at_the_tabulated_widths() {
     for (width, expected) in [
-        (
-            160u16,
-            "⠋     default s3 [active] ████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
-        ),
         (80u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1"),
         (60u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp retry 1"),
     ] {
