@@ -1,4 +1,4 @@
-//! Fallback chain builder and external-stage resolver for mediapm builtin tools.
+//! Source chain builder and external-stage resolver for mediapm builtin tools.
 //!
 //! Mediapm builtins (`media-tagger`, `media-tag-edit`) are provisioned as normal
 //! CAS payloads through a generic conductor [`SourceProducer::Chain`]. This
@@ -18,7 +18,7 @@ use mediapm_platforms::Platform;
 
 use super::GitHubAuth;
 
-/// Build profile controlling debug-only fallback candidates.
+/// Build profile controlling debug-only source candidates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PayloadBuildProfile {
     /// Debug build: allows debug-only candidates (cargo target, Actions artifact).
@@ -35,8 +35,7 @@ impl PayloadBuildProfile {
     }
 }
 
-type PayloadGeneratorFn =
-    dyn Fn(&str, &str, &str) -> Result<Vec<u8>, String> + Send + Sync;
+type PayloadGeneratorFn = dyn Fn(&str, &str, &str) -> Result<Vec<u8>, String> + Send + Sync;
 
 /// Runtime generator for a managed tool payload.
 ///
@@ -73,33 +72,8 @@ impl std::fmt::Debug for ToolPayloadGenerator {
 
 /// Returns the resolved source descriptors for a mediapm builtin.
 ///
-/// This is a thin wrapper over [`mediapm_builtin_fetch`] using the current
-/// executable and current build profile so existing callers keep compiling.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "thin wrapper kept so existing callers compile per the fallback-chain contract; production arms use mediapm_builtin_fetch explicitly"
-    )
-)]
-#[must_use]
-pub(crate) fn mediapm_builtin_sources(
-    tool_id: &str,
-    generator_installed: bool,
-) -> ResolvedToolFetch {
-    let current_exe = std::env::current_exe().unwrap_or_default();
-    mediapm_builtin_fetch(
-        tool_id,
-        &current_exe,
-        PayloadBuildProfile::current(),
-        generator_installed,
-    )
-}
-
-/// Returns the resolved source descriptors for a mediapm builtin.
-///
 /// Each supported platform becomes one source whose producer is a
-/// [`SourceProducer::Chain`] tried in fallback order: installed sibling,
+/// [`SourceProducer::Chain`] tried in source-chain order: installed sibling,
 /// debug-only existing cargo target candidate, exact-version GitHub release,
 /// debug-only GitHub Actions artifact, then an optional runtime generator.
 #[must_use]
@@ -132,8 +106,7 @@ pub(crate) fn mediapm_builtin_fetch(
     ResolvedToolFetch { tool_id: tool_id.to_string(), sources }
 }
 
-/// Builds the fallback candidates for one platform slot in the order the brief
-/// specifies.
+/// Builds the source candidates for one platform slot in source-chain order.
 fn build_candidates(
     tool_id: &str,
     current_exe: &std::path::Path,
@@ -206,8 +179,8 @@ fn installed_sibling_candidate(
 /// Debug-only cargo target candidate:
 /// `<CARGO_TARGET_DIR or ./target>/<target_triple>/debug/mediapm[.exe]` when it exists.
 fn debug_target_candidate(platform: Platform) -> Option<PathBuf> {
-    let target_root = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| PathBuf::from("target"), PathBuf::from);
+    let target_root =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from);
     let candidate = target_root
         .join(platform.target_triple)
         .join("debug")

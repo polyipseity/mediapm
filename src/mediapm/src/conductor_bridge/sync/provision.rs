@@ -718,9 +718,8 @@ mod tests {
     /// A hermetic mock-server-backed fetch for resolve-bar tests.
     ///
     /// The resolve-bar tests assert progress/label behavior, not real network
-    /// fetching. `provider::media_tagger::sources(false)` now returns the real
-    /// fallback chain (local/release URL/debug artifact), which is not hermetic.
-    /// This helper serves a tiny payload per OS so the fetch+import succeeds.
+    /// fetching. The real source chain (local/release URL/debug artifact) is
+    /// not hermetic, so this helper serves a tiny payload per OS.
     async fn mock_fetch_for_tool(tool_id: &str) -> (MockServer, ResolvedToolFetch) {
         let mock_server = MockServer::start().await;
         let binaries: &[(&str, &str, &[u8])] = &[
@@ -1665,7 +1664,10 @@ mod tests {
     // -- Phase 3: metadata_cached / metadata_fetch_count progress bar tests --
 
     #[tokio::test]
-    #[expect(clippy::too_many_lines, reason = "integration-style test keeps setup/assertions in one flow")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "integration-style test keeps setup/assertions in one flow"
+    )]
     async fn resolve_bar_reports_cache_and_fetch_counts() {
         struct Case {
             name: &'static str,

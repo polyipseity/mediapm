@@ -576,7 +576,7 @@ async fn provision_entry(
                     ),
                 });
             };
-            let resolver = crate::tools::provider::fallback::ToolPayloadResolver {
+            let resolver = crate::tools::provider::chain::ToolPayloadResolver {
                 github_token,
                 generator,
                 cache: Some(cache),

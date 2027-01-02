@@ -71,7 +71,7 @@ pub mod state;
 pub mod sync_report;
 pub(crate) mod tools;
 #[doc(hidden)]
-pub use tools::provider::fallback::ToolPayloadGenerator;
+pub use tools::provider::chain::ToolPayloadGenerator;
 pub(crate) mod util;
 
 use std::collections::BTreeMap;

@@ -7,8 +7,8 @@
 //! The dispatcher [`resolve_tool_fetch`] routes tool names to the
 //! appropriate per-tool module.
 
+pub(crate) mod chain;
 pub(crate) mod deno;
-pub(crate) mod fallback;
 pub(crate) mod ffmpeg;
 pub(crate) mod import;
 #[cfg(feature = "media-tag-edit")]
@@ -27,7 +27,7 @@ use mediapm_conductor::tools::provider::{
     DownloadedSource, ResolvedToolFetch, SourceProducer, VersionSpec,
 };
 
-pub use fallback::ToolPayloadGenerator;
+pub use chain::ToolPayloadGenerator;
 use rand::Rng;
 
 #[cfg(test)]
@@ -1310,7 +1310,7 @@ pub(crate) fn canonical_version_after_fetch(
 /// `Fetch` becomes `Chain([Fetch, Generated])`. `Chain` gains a trailing
 /// `Generated` candidate when not already present. `NoPayload` stays
 /// `NoPayload`.
-fn wrap_generated_fallback(fetch: &mut ResolvedToolFetch, tool_name: &str) {
+fn append_generated_candidate(fetch: &mut ResolvedToolFetch, tool_name: &str) {
     for source in &mut fetch.sources {
         let generated = mediapm_conductor::tools::provider::PayloadCandidate::External {
             stage: mediapm_conductor::tools::provider::ExternalPayloadStage::Generated {
@@ -1384,7 +1384,7 @@ pub(crate) async fn resolve_tool_fetch(
 }
 
 /// Resolves source descriptors and canonical version for the named managed tool,
-/// optionally wrapping fetch producers with a runtime generator fallback.
+/// optionally wrapping fetch producers with a runtime generator source candidate.
 ///
 /// When `generator` is installed, `Fetch` producers become a chain of
 /// `[Fetch, Generated]` and existing chains gain a trailing `Generated`
@@ -1562,10 +1562,10 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                 ))
             })?;
             (
-                fallback::mediapm_builtin_fetch(
+                chain::mediapm_builtin_fetch(
                     "media-tagger",
                     &current_exe,
-                    fallback::PayloadBuildProfile::current(),
+                    chain::PayloadBuildProfile::current(),
                     generator.is_some(),
                 ),
                 mediapm_builtin_build_metadata(),
@@ -1585,10 +1585,10 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                 ))
             })?;
             (
-                fallback::mediapm_builtin_fetch(
+                chain::mediapm_builtin_fetch(
                     crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
                     &current_exe,
-                    fallback::PayloadBuildProfile::current(),
+                    chain::PayloadBuildProfile::current(),
                     generator.is_some(),
                 ),
                 mediapm_builtin_build_metadata(),
@@ -1636,7 +1636,7 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
             .collect();
     }
     if generator.is_some() {
-        wrap_generated_fallback(&mut fetch, tool_name);
+        append_generated_candidate(&mut fetch, tool_name);
     }
     Ok((fetch, metadata))
 }
@@ -2454,7 +2454,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(clippy::too_many_lines, reason = "integration-style test keeps setup/assertions in one flow")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "integration-style test keeps setup/assertions in one flow"
+    )]
     async fn resolve_tool_fetch_each_fetched_tool_covers_three_oses() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -4034,8 +4037,17 @@ mod tests_task5 {
     use super::ToolPayloadGenerator;
     use crate::tools::downloader::ToolDownloadCache;
 
-    fn assert_builtin_chain(tool_id: &str, generator_installed: bool) {
-        let fetch = super::fallback::mediapm_builtin_sources(tool_id, generator_installed);
+    fn assert_builtin_source_chain(
+        tool_id: &str,
+        profile: super::chain::PayloadBuildProfile,
+        stubs_enabled: bool,
+    ) {
+        let fetch = super::chain::mediapm_builtin_fetch(
+            tool_id,
+            std::path::Path::new("/definitely/missing/mediapm"),
+            profile,
+            stubs_enabled,
+        );
         assert_eq!(fetch.tool_id, tool_id);
         assert_eq!(fetch.sources.len(), mediapm_platforms::PLATFORMS.len());
         for (source, platform) in fetch.sources.iter().zip(mediapm_platforms::PLATFORMS.iter()) {
@@ -4045,9 +4057,9 @@ mod tests_task5 {
                 panic!("expected chain producer for {tool_id} {}", platform.os);
             };
             assert!(
-                candidates
-                    .iter()
-                    .any(|c| matches!(c, PayloadCandidate::LocalFile { path } if path.ends_with(platform.release_name()))),
+                candidates.iter().any(|c| {
+                    matches!(c, PayloadCandidate::LocalFile { path } if path.ends_with(platform.release_name()))
+                }),
                 "missing local sibling candidate for {tool_id} {}: {candidates:?}",
                 platform.os
             );
@@ -4083,39 +4095,38 @@ mod tests_task5 {
                         && member == &platform.release_name()
                 )
             });
-            if cfg!(debug_assertions) {
-                assert!(
-                    has_artifact,
-                    "debug build should include artifact stage for {tool_id} {}",
-                    platform.os
-                );
-            } else {
-                assert!(
-                    !has_artifact,
-                    "release build must not include artifact stage for {tool_id} {}",
-                    platform.os
-                );
-            }
             let has_generated = candidates.iter().any(|c| {
                 matches!(
                     c,
-                    PayloadCandidate::External { stage: ExternalPayloadStage::Generated { tool_id: tid, os, arch } }
-                        if tid == tool_id && os == platform.os && arch == platform.arch
+                    PayloadCandidate::External {
+                        stage: ExternalPayloadStage::Generated { tool_id: tid, os, arch }
+                    } if tid == tool_id && os == platform.os && arch == platform.arch
                 )
             });
+            let expect_debug = profile == super::chain::PayloadBuildProfile::Debug;
             assert_eq!(
-                has_generated, generator_installed,
-                "generated candidate presence mismatch for {tool_id} {}",
+                has_artifact, expect_debug,
+                "artifact candidate presence mismatch for {tool_id} {} ({profile:?})",
+                platform.os
+            );
+            assert_eq!(
+                has_generated, stubs_enabled,
+                "generated candidate presence mismatch for {tool_id} {} ({profile:?})",
                 platform.os
             );
         }
     }
 
     #[test]
-    fn mediapm_builtin_sources_are_fallback_chain() {
-        assert_builtin_chain("media-tagger", false);
-        assert_builtin_chain("media-tag-edit", false);
-        assert_builtin_chain("media-tagger", true);
+    fn mediapm_builtin_sources_form_source_chain() {
+        for tool_id in ["media-tagger", "media-tag-edit"] {
+            assert_builtin_source_chain(tool_id, super::chain::PayloadBuildProfile::Debug, false);
+            assert_builtin_source_chain(tool_id, super::chain::PayloadBuildProfile::Debug, true);
+            assert_builtin_source_chain(tool_id, super::chain::PayloadBuildProfile::Release, false);
+            // Current behavior: stubs_enabled gates generation regardless of profile.
+            // Task 4 tightens this to Debug-only.
+            assert_builtin_source_chain(tool_id, super::chain::PayloadBuildProfile::Release, true);
+        }
     }
 
     #[tokio::test]
@@ -4269,10 +4280,10 @@ mod tests_task5 {
 
     #[test]
     fn mediapm_builtin_release_tag_is_exact_v_version() {
-        let fetch = super::fallback::mediapm_builtin_fetch(
+        let fetch = super::chain::mediapm_builtin_fetch(
             "media-tagger",
             std::path::Path::new("/tmp/mediapm"),
-            super::fallback::PayloadBuildProfile::Release,
+            super::chain::PayloadBuildProfile::Release,
             false,
         );
         let v = env!("CARGO_PKG_VERSION");
@@ -4303,16 +4314,16 @@ mod tests_task5 {
 
     #[test]
     fn release_profile_omits_actions_artifact_stage() {
-        let debug = super::fallback::mediapm_builtin_fetch(
+        let debug = super::chain::mediapm_builtin_fetch(
             "media-tagger",
             std::path::Path::new("/tmp/mediapm"),
-            super::fallback::PayloadBuildProfile::Debug,
+            super::chain::PayloadBuildProfile::Debug,
             false,
         );
-        let release = super::fallback::mediapm_builtin_fetch(
+        let release = super::chain::mediapm_builtin_fetch(
             "media-tagger",
             std::path::Path::new("/tmp/mediapm"),
-            super::fallback::PayloadBuildProfile::Release,
+            super::chain::PayloadBuildProfile::Release,
             false,
         );
         for source in &debug.sources {
@@ -4347,10 +4358,10 @@ mod tests_task5 {
 
     #[test]
     fn disabled_generator_omits_generation_candidate() {
-        let fetch = super::fallback::mediapm_builtin_fetch(
+        let fetch = super::chain::mediapm_builtin_fetch(
             "media-tagger",
             std::path::Path::new("/tmp/mediapm"),
-            super::fallback::PayloadBuildProfile::Release,
+            super::chain::PayloadBuildProfile::Release,
             false,
         );
         for source in &fetch.sources {

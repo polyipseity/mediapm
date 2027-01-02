@@ -1416,7 +1416,7 @@ async fn fetch_bytes_from_candidates(
                     continue;
                 }
                 // The stream ended and the checksum passed. The caller owns
-                // measured-work completion so chain fallback can continue.
+                // measured-work completion so the next chain candidate can continue.
                 return Ok(FetchedBytes {
                     bytes: buffer,
                     cache_key: content_cache_key(url, identity),
@@ -10048,7 +10048,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chain_falls_back_from_missing_local_to_fetch_url() {
+    async fn chain_tries_next_candidate_after_missing_local_file() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -10083,7 +10083,7 @@ mod tests {
         let downloaded =
             fetch_tool_sources_with_resolver(&fetch, &cache, "tools", None, &TaskPool::new(), None)
                 .await
-                .expect("fetch fallback wins");
+                .expect("fetch candidate wins");
 
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"remote-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some(url.as_str()));
@@ -10101,7 +10101,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chain_falls_back_to_external_stage_after_fetch_failure() {
+    async fn chain_tries_next_candidate_after_fetch_failure() {
         use wiremock::MockServer;
 
         struct Resolver;
@@ -10163,7 +10163,7 @@ mod tests {
             Some(&Resolver),
         )
         .await
-        .expect("external fallback wins");
+        .expect("external candidate wins");
 
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"generated-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some("generated://demo"));
@@ -10535,7 +10535,7 @@ mod tests {
             layout: ArchiveLayout::none(),
         };
 
-        let served_fallback = fetch(
+        let served_candidate = fetch(
             vec![
                 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip",
                 jellyfin,
@@ -10543,7 +10543,7 @@ mod tests {
             Some(jellyfin),
         );
         assert_eq!(
-            resolve_format_and_filename(&served_fallback, "ffmpeg").0,
+            resolve_format_and_filename(&served_candidate, "ffmpeg").0,
             Some(ARCHIVE_TAR_XZ),
             "the served URL names the container that arrived"
         );
@@ -10828,20 +10828,20 @@ mod tests {
             .mount(&server)
             .await;
         // Fallback: serves bytes with the matching checksum.
-        let fallback_body = b"fallback-payload";
+        let next_body = b"next-payload";
         Mock::given(method("GET"))
-            .and(path("/fallback.zip"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(fallback_body.to_vec()))
+            .and(path("/next.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(next_body.to_vec()))
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/fallback.zip.sha256"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(sha256_hex(fallback_body)))
+            .and(path("/next.zip.sha256"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sha256_hex(next_body)))
             .mount(&server)
             .await;
 
         let primary_url = format!("{}/redirect-a.zip", server.uri());
-        let fallback_url = format!("{}/fallback.zip", server.uri());
+        let fallback_url = format!("{}/next.zip", server.uri());
         let fetch = ResolvedToolFetch {
             tool_id: "ffmpeg".to_string(),
             sources: vec![ResolvedSource {
@@ -10864,7 +10864,7 @@ mod tests {
 
         assert_eq!(
             &downloaded.entries[0].bytes[..],
-            &fallback_body[..],
+            &next_body[..],
             "the checksum-verified fallback member's bytes must win"
         );
         assert_eq!(
@@ -10955,13 +10955,13 @@ mod tests {
         // Second endpoint: the payload; no `.sha256` sibling is mounted, so
         // the "verify when served" probe finds none and accepts the bytes.
         Mock::given(method("GET"))
-            .and(path("/fallback.zip"))
+            .and(path("/next.zip"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"payload"))
             .mount(&server)
             .await;
 
         let missing_url = format!("{}/missing.zip", server.uri());
-        let fallback_url = format!("{}/fallback.zip", server.uri());
+        let fallback_url = format!("{}/next.zip", server.uri());
         let fetch = ResolvedToolFetch {
             tool_id: "ffmpeg".to_string(),
             sources: vec![ResolvedSource {

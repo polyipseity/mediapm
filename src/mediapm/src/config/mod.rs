@@ -313,7 +313,7 @@ pub struct MediaRuntimeStorage {
     pub provisioned_tool_ttl_override: Option<u64>,
     /// Runtime generator for mediapm builtin payloads (runtime-only, not serialized).
     #[doc(hidden)]
-    pub tool_payload_generator: Option<crate::tools::provider::fallback::ToolPayloadGenerator>,
+    pub tool_payload_generator: Option<crate::tools::provider::chain::ToolPayloadGenerator>,
 }
 
 impl MediaRuntimeStorage {
