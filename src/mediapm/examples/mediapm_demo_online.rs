@@ -521,8 +521,8 @@ struct DemoManifest {
     /// Total logical size of every CAS blob object (sum of `info.len` for
     /// each hash found under `blobs/v1/`).
     store_size_bytes: u64,
-    /// The evidence a stub-chain run leaves; absent on a real-upstream run,
-    /// which has no chain to record.
+    /// The evidence an offline stub run leaves; absent on a real-upstream run,
+    /// which has no stub fixture to record.
     offline: Option<OfflineEvidence>,
     /// The one path anchor: this run's media folder, which is what the golden
     /// contract names anyway.
@@ -757,7 +757,7 @@ struct DemoResolvedMetadata {
     ///
     /// The recording title carries no artist, so the artist is its own metadata entry and the
     /// prefix is what puts it into the name. On the real-upstream route it is the artist the
-    /// tagging steps wrote; on the stub-chain route no copy applies the tagging document, so the
+    /// tagging steps wrote; on the offline stub route no copy applies the tagging document, so the
     /// name carries the container's own `ARTIST` tag and this holds that value instead of
     /// [`DEMO_METADATA_ARTIST`].
     artist: String,
@@ -810,8 +810,8 @@ fn resolve_demo_metadata_template(template: &str, metadata: &DemoResolvedMetadat
 /// The name mediapm renders is `<artist> - <title> [<media-id>]`, so this reads
 /// all three back. Whether the artist is the one the tagging steps must have
 /// written is a separate assertion, made by [`assert_canonical_media_root_name`]
-/// on the real-upstream route: no chain copy applies the tagging step's
-/// `FFmetadata` document, so a stub-chain run's name carries the container's own
+/// on the real-upstream route: no offline stub copy applies the tagging step's
+/// `FFmetadata` document, so an offline stub run's name carries the container's own
 /// tags and still has this shape.
 fn parse_media_root_folder_name(folder_name: &str) -> Option<(String, String, String)> {
     let (stem, media_id_segment) = folder_name.rsplit_once(" [")?;
@@ -1298,7 +1298,7 @@ async fn assert_materialized_output_hardlinked_to_cas(
 /// Builds the full platform inherited-env-var map for the demo document.
 ///
 /// The demo writes all three platforms so the same `mediapm.ncl` can be synced
-/// from any host. `extra` names extend every platform for the stub chain's
+/// from any host. `extra` names extend every platform for the offline stub's
 /// manifest and log paths.
 fn all_platform_inherited_env_vars(
     extra: &[&str],
@@ -1330,7 +1330,7 @@ fn all_platform_inherited_env_vars(
 ///
 /// `musicbrainz_endpoint` is the tagging step's backend when the run must not
 /// reach the real one: the tagger's endpoint is a step option rather than a
-/// provider seam, and a stub-chain run passes the mock's loopback URL. `None`
+/// provider seam, and an offline stub run passes the mock's loopback URL. `None`
 /// leaves the option out, which is what the real-upstream route does — the
 /// tagger's default endpoint then applies.
 #[expect(
@@ -2072,7 +2072,7 @@ fn derive_ffprobe_path_from_ffmpeg_command(ffmpeg_command: &str) -> Option<PathB
 /// Derives the ffprobe command for the generated machine document.
 ///
 /// Falls back to bare `ffprobe` when the managed ffmpeg payload has no sibling
-/// ffprobe binary (the offline stub chain resolves ffprobe through `PATH`).
+/// ffprobe binary (the offline stub resolves ffprobe through `PATH`).
 fn demo_ffprobe_command(
     machine: &NickelDocument,
     tool_binaries: &BTreeMap<String, String>,
@@ -2921,9 +2921,9 @@ fn assert_mkv_video_audio_with_ffprobe(
 ///
 /// Online the container is a real tool's output, so the facts come from a real
 /// `ffprobe`. Offline the artifact's bytes are the committed fixture's — every
-/// chain copy writes its input's bytes — so the facts come from an in-process read
-/// of the materialized file. The offline arm deliberately does not ask the chain's
-/// `ffprobe`: that answer is a pinned document, so a probe of it would confirm
+/// offline stub copy writes its input's bytes — so the facts come from an in-process read
+/// of the materialized file. The offline arm deliberately does not ask the fixture ffprobe:
+/// that answer is a pinned document, so a probe of it would confirm
 /// itself rather than the file.
 fn assert_media_facts(
     route: ToolRoute,
@@ -4700,7 +4700,7 @@ fn resolve_managed_tool_id(machine: &NickelDocument, media_tool_id: &str) -> Exa
 struct DemoArgs {
     /// Shared roots, retention, and credentials path.
     example: ExampleArgs,
-    /// `--online`: run against the real upstream instead of the stub chain.
+    /// `--online`: run against the real upstream instead of the offline stub.
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
@@ -7292,14 +7292,14 @@ mod tests {
         }
     }
 
-    /// Executes the documented entry point on its default, stub-chain path.
+    /// Executes the documented entry point on its default, offline stub path.
     ///
     /// The default path needs no network, so the test runs a full sync rather than
     /// a reduced one and reads what the run recorded: the manifest's mode, the
-    /// idempotency re-run's tally, the chain's recorded invocations, the request paths
+    /// idempotency re-run's tally, the stub fixture's recorded invocations, the request paths
     /// the mocked tagger backend answered, and the media root the hierarchy
     /// materialized. The media facts come from an in-process read of the
-    /// materialized file, never from the chain's own `ffprobe`.
+    /// materialized file, never from the fixture ffprobe.
     ///
     /// Conductor budgets: the demo exports one RPC/executable budget pair from
     /// the workflow phase budget and leaves a caller-set budget alone.
@@ -7444,7 +7444,7 @@ mod tests {
         .expect("manifest.json should be valid JSON");
         assert!(
             manifest.get("offline").is_some(),
-            "default main() must select the offline/stub-chain route (offline manifest evidence present)"
+            "default main() must select the offline stub route (offline manifest evidence present)"
         );
         assert!(
             manifest.get("run_mode").is_none(),
@@ -7455,7 +7455,7 @@ mod tests {
             "the default path must run the idempotency re-run the full path performs"
         );
 
-        // The hierarchy materialized from the chain's media, and the media is
+        // The hierarchy materialized from the stub fixture's media, and the media is
         // the committed fixture: the codec, dimension and duration facts come
         // from an in-process read of the file, never from the stub under test.
         let media_folder = std::path::PathBuf::from(
@@ -7497,8 +7497,8 @@ mod tests {
         );
 
         // The media root's name is the run's resolved metadata made visible on
-        // disk. Offline that metadata comes from the chain `ffprobe`'s pinned
-        // document — the materializer asks a bare `ffprobe`, and the chain `PATH`
+        // disk. Offline that metadata comes from the fixture ffprobe's pinned
+        // document — the materializer asks a bare `ffprobe`, and the offline stub's `PATH`
         // entry answers it. The root artist comes from that pre-tagging source;
         // the tagger writes a different artist, so the comparison reads the
         // untagged artifact, not the tagged one. The title is the canonical value
@@ -7521,7 +7521,7 @@ mod tests {
         assert_eq!(
             offline["root_artist"].as_str(),
             untagged_facts.artist.as_deref(),
-            "the materialized root's artist must match the chain probe's pre-tagging document"
+            "the materialized root's artist must match the fixture ffprobe's pre-tagging document"
         );
         assert_eq!(
             untagged_facts.artist.as_deref(),
