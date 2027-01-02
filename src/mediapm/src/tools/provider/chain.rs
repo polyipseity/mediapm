@@ -115,18 +115,23 @@ fn build_candidates(
     stubs_enabled: bool,
 ) -> Vec<PayloadCandidate> {
     let mut candidates = Vec::new();
+    let mut push_local = |path: PathBuf| {
+        if !candidates
+            .iter()
+            .any(|c| matches!(c, PayloadCandidate::LocalFile { path: p } if p == &path))
+        {
+            candidates.push(PayloadCandidate::LocalFile { path });
+        }
+    };
 
     if let Some(path) = installed_sibling_candidate(current_exe, platform) {
-        candidates.push(PayloadCandidate::LocalFile { path });
+        push_local(path);
     }
-    if profile == PayloadBuildProfile::Debug
-        && let Some(path) = debug_target_candidate(platform)
-    {
-        let dominated = candidates
-            .iter()
-            .any(|c| matches!(c, PayloadCandidate::LocalFile { path: p } if p == &path));
-        if !dominated {
-            candidates.push(PayloadCandidate::LocalFile { path });
+    if profile == PayloadBuildProfile::Debug {
+        for path in debug_target_candidates(current_exe, platform) {
+            if path.is_file() {
+                push_local(path);
+            }
         }
     }
 
@@ -152,8 +157,8 @@ fn build_candidates(
         });
     }
 
-    // Optional runtime generation.
-    if stubs_enabled {
+    // Development-only runtime generation.
+    if profile == PayloadBuildProfile::Debug && stubs_enabled {
         candidates.push(PayloadCandidate::External {
             stage: ExternalPayloadStage::Generated {
                 tool_id: tool_id.to_string(),
@@ -172,20 +177,64 @@ fn installed_sibling_candidate(
     platform: Platform,
 ) -> Option<PathBuf> {
     let dir = current_exe.parent()?;
-    let path = dir.join("libexec").join("mediapm").join(platform.release_name());
-    Some(path)
+    Some(dir.join("libexec").join("mediapm").join(platform.release_name()))
 }
 
-/// Debug-only cargo target candidate:
-/// `<CARGO_TARGET_DIR or ./target>/<target_triple>/debug/mediapm[.exe]` when it exists.
-fn debug_target_candidate(platform: Platform) -> Option<PathBuf> {
-    let target_root =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from);
-    let candidate = target_root
-        .join(platform.target_triple)
-        .join("debug")
-        .join(format!("mediapm{}", platform.exe_suffix));
-    if candidate.is_file() { Some(candidate) } else { None }
+/// Debug cargo target candidates for a builtin platform payload.
+///
+/// For the host platform this checks the plain `target/debug/mediapm[.exe]`
+/// layout produced by normal `cargo build`/`cargo run` as well as the
+/// triple-scoped layout. For non-host platforms it checks only the
+/// triple-scoped layout.
+fn debug_target_candidates(current_exe: &std::path::Path, platform: Platform) -> Vec<PathBuf> {
+    debug_target_candidates_for_roots(platform, &target_roots(current_exe))
+}
+
+fn target_roots(current_exe: &std::path::Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        push_unique_path(&mut roots, PathBuf::from(dir));
+    }
+    if let Some(root) = target_root_from_exe(current_exe) {
+        push_unique_path(&mut roots, root);
+    }
+    push_unique_path(&mut roots, PathBuf::from("target"));
+    roots
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
+    }
+}
+
+fn target_root_from_exe(current_exe: &std::path::Path) -> Option<PathBuf> {
+    for ancestor in current_exe.ancestors() {
+        let name = ancestor.file_name()?.to_string_lossy();
+        if name != "debug" && name != "release" {
+            continue;
+        }
+        let parent = ancestor.parent()?;
+        let parent_name = parent.file_name().map(|n| n.to_string_lossy());
+        if parent_name.as_deref().is_some_and(|n| n.contains('-')) {
+            return parent.parent().map(PathBuf::from);
+        }
+        return Some(parent.to_path_buf());
+    }
+    None
+}
+
+fn debug_target_candidates_for_roots(platform: Platform, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let is_host = platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH;
+    let exe_name = format!("mediapm{}", platform.exe_suffix);
+    for root in roots {
+        if is_host {
+            push_unique_path(&mut out, root.join("debug").join(&exe_name));
+        }
+        push_unique_path(&mut out, root.join(platform.target_triple).join("debug").join(&exe_name));
+    }
+    out
 }
 
 #[derive(serde::Deserialize)]
@@ -213,6 +262,8 @@ struct RunArtifact {
 
 /// Resolves external payload stages for mediapm builtin chains.
 pub(crate) struct ToolPayloadResolver<'a> {
+    /// Build profile controlling dev-only source stages.
+    pub(crate) profile: PayloadBuildProfile,
     /// GitHub auth for Actions artifact downloads (optional).
     pub(crate) github_token: Option<&'a GitHubAuth<'a>>,
     /// Optional runtime generator.
@@ -236,7 +287,7 @@ impl ToolPayloadResolver<'_> {
         artifact: &str,
         member: &str,
     ) -> Result<Option<ExternalPayloadResult>, String> {
-        if !cfg!(debug_assertions) {
+        if self.profile != PayloadBuildProfile::Debug {
             return Ok(None);
         }
         let client = mediapm_conductor::http::client::shared_http_client()
@@ -371,11 +422,18 @@ impl PayloadStageResolver for ToolPayloadResolver<'_> {
         Box::pin(async move {
             match stage {
                 ExternalPayloadStage::Generated { tool_id, os, arch } => {
+                    if self.profile != PayloadBuildProfile::Debug {
+                        return Ok(None);
+                    }
                     let Some(generator) = self.generator else {
                         return Ok(None);
                     };
                     let bytes = generator.generate(tool_id, os, arch)?;
-                    Ok(Some(ExternalPayloadResult { bytes, actual_url: None, cached: false }))
+                    Ok(Some(ExternalPayloadResult {
+                        bytes,
+                        actual_url: Some(format!("generated://{tool_id}/{os}/{arch}")),
+                        cached: false,
+                    }))
                 }
                 ExternalPayloadStage::GithubActionsArtifact {
                     owner,
@@ -508,6 +566,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: None,
@@ -583,6 +642,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: None,
@@ -624,6 +684,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: None,
@@ -675,6 +736,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: Some(&cache),
@@ -722,6 +784,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: None,
@@ -759,6 +822,7 @@ mod tests {
 
         let (_guard, prev) = set_api_base(&server);
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: None,
             cache: None,
@@ -782,6 +846,7 @@ mod tests {
             Ok(format!("{tool_id}:{os}:{arch}").into_bytes())
         });
         let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Debug,
             github_token: None,
             generator: Some(&generator),
             cache: None,
@@ -797,7 +862,185 @@ mod tests {
             .expect("generation should succeed")
             .expect("generator should produce bytes");
         assert_eq!(result.bytes, b"media-tagger:linux:x86_64");
-        assert_eq!(result.actual_url, None);
+        assert_eq!(result.actual_url.as_deref(), Some("generated://media-tagger/linux/x86_64"));
         assert!(!result.cached);
+    }
+
+    #[tokio::test]
+    async fn release_profile_resolver_skips_generation_without_calling_generator() {
+        let generator = ToolPayloadGenerator::new(|_, _, _| {
+            panic!("generator must not run in release profile")
+        });
+        let resolver = ToolPayloadResolver {
+            profile: PayloadBuildProfile::Release,
+            github_token: None,
+            generator: Some(&generator),
+            cache: None,
+            cache_domain: "default",
+        };
+        let result = resolver
+            .resolve(&ExternalPayloadStage::Generated {
+                tool_id: "media-tagger".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+            })
+            .await
+            .expect("release profile should skip generation");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn debug_target_candidates_include_host_layout_for_host_platform() {
+        let root = std::path::PathBuf::from("/tmp/fake-target");
+        let host = mediapm_platforms::PLATFORMS
+            .iter()
+            .copied()
+            .find(|p| p.os == std::env::consts::OS && p.arch == std::env::consts::ARCH)
+            .expect("host platform must be supported");
+        let candidates =
+            super::debug_target_candidates_for_roots(host, std::slice::from_ref(&root));
+        let exe = format!("mediapm{}", host.exe_suffix);
+        assert_eq!(candidates[0], root.join("debug").join(&exe));
+        assert!(
+            candidates.iter().any(|p| p == &root.join(host.target_triple).join("debug").join(&exe)),
+            "triple layout should also be checked: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn debug_target_candidates_skip_host_layout_for_non_host_platform() {
+        let root = std::path::PathBuf::from("/tmp/fake-target");
+        let host = (std::env::consts::OS, std::env::consts::ARCH);
+        let Some(non_host) =
+            mediapm_platforms::PLATFORMS.iter().copied().find(|p| (p.os, p.arch) != host)
+        else {
+            return;
+        };
+        let candidates =
+            super::debug_target_candidates_for_roots(non_host, std::slice::from_ref(&root));
+        let exe = format!("mediapm{}", non_host.exe_suffix);
+        assert_eq!(candidates, vec![root.join(non_host.target_triple).join("debug").join(&exe)]);
+    }
+
+    #[test]
+    fn target_root_from_example_exe_finds_workspace_target() {
+        let exe = std::path::PathBuf::from("/repo/target/debug/examples/mediapm_demo_online");
+        assert_eq!(
+            super::target_root_from_exe(&exe),
+            Some(std::path::PathBuf::from("/repo/target"))
+        );
+        let exe = std::path::PathBuf::from("/repo/target/aarch64-apple-darwin/debug/mediapm");
+        assert_eq!(
+            super::target_root_from_exe(&exe),
+            Some(std::path::PathBuf::from("/repo/target"))
+        );
+    }
+
+    #[test]
+    fn build_candidates_debug_profile_uses_host_debug_binary() {
+        let _env = crate::example_isolation::lock_process_env();
+        let prev = std::env::var_os("CARGO_TARGET_DIR");
+        // SAFETY: process env lock is held.
+        unsafe {
+            std::env::remove_var("CARGO_TARGET_DIR");
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("target");
+        let host = mediapm_platforms::PLATFORMS
+            .iter()
+            .copied()
+            .find(|p| p.os == std::env::consts::OS && p.arch == std::env::consts::ARCH)
+            .expect("host platform must be supported");
+        let exe_name = format!("mediapm{}", host.exe_suffix);
+        let host_bin = root.join("debug").join(&exe_name);
+        std::fs::create_dir_all(host_bin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&host_bin, b"bin").expect("write");
+
+        let current_exe = root.join("debug").join("examples").join("mediapm_demo_online");
+        let candidates = super::build_candidates(
+            "media-tagger",
+            &current_exe,
+            super::PayloadBuildProfile::Debug,
+            host,
+            false,
+        );
+        // SAFETY: process env lock is held.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("CARGO_TARGET_DIR", v),
+                None => std::env::remove_var("CARGO_TARGET_DIR"),
+            }
+        }
+        let local_paths: Vec<_> = candidates
+            .iter()
+            .filter_map(|c| match c {
+                PayloadCandidate::LocalFile { path } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            local_paths.contains(&host_bin),
+            "host debug binary should be a local candidate: {candidates:?}"
+        );
+        let fetch_idx = candidates
+            .iter()
+            .position(|c| matches!(c, PayloadCandidate::Fetch { .. }))
+            .expect("fetch candidate");
+        let bin_idx = candidates
+            .iter()
+            .position(|c| matches!(c, PayloadCandidate::LocalFile { path } if path == &host_bin))
+            .expect("host binary candidate");
+        assert!(bin_idx < fetch_idx, "debug binary should be tried before fetch: {candidates:?}");
+    }
+
+    #[test]
+    fn release_profile_omits_debug_and_generated_candidates() {
+        let _env = crate::example_isolation::lock_process_env();
+        let prev = std::env::var_os("CARGO_TARGET_DIR");
+        // SAFETY: process env lock is held.
+        unsafe {
+            std::env::remove_var("CARGO_TARGET_DIR");
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("target");
+        let host = mediapm_platforms::PLATFORMS
+            .iter()
+            .copied()
+            .find(|p| p.os == std::env::consts::OS && p.arch == std::env::consts::ARCH)
+            .expect("host platform must be supported");
+        let exe_name = format!("mediapm{}", host.exe_suffix);
+        let host_bin = root.join("debug").join(&exe_name);
+        std::fs::create_dir_all(host_bin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&host_bin, b"bin").expect("write");
+        let current_exe = root.join("debug").join("examples").join("mediapm_demo_online");
+        let candidates = super::build_candidates(
+            "media-tagger",
+            &current_exe,
+            super::PayloadBuildProfile::Release,
+            host,
+            true,
+        );
+        // SAFETY: process env lock is held.
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("CARGO_TARGET_DIR", v),
+                None => std::env::remove_var("CARGO_TARGET_DIR"),
+            }
+        }
+        assert!(
+            !candidates
+                .iter()
+                .any(|c| matches!(c, PayloadCandidate::LocalFile { path } if path == &host_bin))
+        );
+        assert!(!candidates.iter().any(|c| matches!(
+            c,
+            PayloadCandidate::External {
+                stage: ExternalPayloadStage::GithubActionsArtifact { .. }
+            }
+        )));
+        assert!(!candidates.iter().any(|c| matches!(
+            c,
+            PayloadCandidate::External { stage: ExternalPayloadStage::Generated { .. } }
+        )));
     }
 }

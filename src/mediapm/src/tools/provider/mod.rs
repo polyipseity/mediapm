@@ -1309,8 +1309,15 @@ pub(crate) fn canonical_version_after_fetch(
 ///
 /// `Fetch` becomes `Chain([Fetch, Generated])`. `Chain` gains a trailing
 /// `Generated` candidate when not already present. `NoPayload` stays
-/// `NoPayload`.
-fn append_generated_candidate(fetch: &mut ResolvedToolFetch, tool_name: &str) {
+/// `NoPayload`. Only active in development builds.
+fn append_generated_candidate(
+    fetch: &mut ResolvedToolFetch,
+    tool_name: &str,
+    profile: crate::tools::provider::chain::PayloadBuildProfile,
+) {
+    if profile != crate::tools::provider::chain::PayloadBuildProfile::Debug {
+        return;
+    }
     for source in &mut fetch.sources {
         let generated = mediapm_conductor::tools::provider::PayloadCandidate::External {
             stage: mediapm_conductor::tools::provider::ExternalPayloadStage::Generated {
@@ -1636,7 +1643,11 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
             .collect();
     }
     if generator.is_some() {
-        append_generated_candidate(&mut fetch, tool_name);
+        append_generated_candidate(
+            &mut fetch,
+            tool_name,
+            crate::tools::provider::chain::PayloadBuildProfile::current(),
+        );
     }
     Ok((fetch, metadata))
 }
@@ -3676,6 +3687,7 @@ mod tests {
                     layout,
                 }],
                 cached_count: 0,
+                notices: Vec::new(),
                 warnings: Vec::new(),
             };
             let result =
@@ -3895,6 +3907,7 @@ mod tests {
                     layout,
                 }],
                 cached_count: 0,
+                notices: Vec::new(),
                 warnings: Vec::new(),
             };
             let result =
@@ -3931,6 +3944,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let result =
@@ -3999,6 +4013,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -4110,7 +4125,8 @@ mod tests_task5 {
                 platform.os
             );
             assert_eq!(
-                has_generated, stubs_enabled,
+                has_generated,
+                expect_debug && stubs_enabled,
                 "generated candidate presence mismatch for {tool_id} {} ({profile:?})",
                 platform.os
             );

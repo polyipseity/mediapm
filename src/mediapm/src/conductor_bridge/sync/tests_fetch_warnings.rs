@@ -1,10 +1,10 @@
-//! The fetch-warning channel: a chain member that failed is reported even when
-//! a later member served the source.
+//! The fetch-notice channel: a chain member that was not found is reported even
+//! when a later member served the source.
 //!
-//! The conductor layer detects the failure and carries it on
-//! `DownloadedSources.warnings` (its own test pins that). This module pins the
-//! mediapm-side hop, without which the list would be dropped on the floor and
-//! a tool whose declared source is not serving would report a clean sync.
+//! The conductor layer detects the miss and carries it on
+//! `DownloadedSources.notices` (its own test pins that). This module pins the
+//! mediapm-side hop, without which the list would be dropped and a covered
+//! source outage would be invisible.
 
 use crate::output::ProgressScreen;
 use mediapm_conductor::NickelDocument;
@@ -12,14 +12,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-/// Applies one `Fetched` outcome for an ffmpeg payload carrying `warnings`,
-/// and returns the sync report that pass produced.
-///
-/// Mirrors the production shape closely enough that the assertion is about the
-/// merge and not about the fixture: a non-empty content map (so the tool gets
-/// a content-addressed key), one os-keyed executable path, and provider
-/// metadata of the kind ffmpeg actually resolves.
-fn report_after_fetched(warnings: Vec<String>) -> ToolSyncReport {
+/// Applies one `Fetched` outcome for an ffmpeg payload carrying notices and
+/// warnings, and returns the sync report that pass produced.
+fn report_after_fetched(notices: Vec<String>, warnings: Vec<String>) -> ToolSyncReport {
     let screen = ProgressScreen::disabled();
     let bar: Arc<dyn ProgressBarApi> = Arc::new(screen.add_bar(0, "fetched"));
     let progress = OverallProgress::new(&bar);
@@ -50,6 +45,7 @@ fn report_after_fetched(warnings: Vec<String>) -> ToolSyncReport {
                 resolved_tag: Some("autobuild-2025-07-15-12-00".to_string()),
                 resolved_version: None,
                 resolved_vcs_hash: None,
+                notices,
                 warnings,
             },
         },
@@ -64,39 +60,41 @@ fn report_after_fetched(warnings: Vec<String>) -> ToolSyncReport {
 }
 
 /// A payload whose source was served by a later chain member carries the
-/// candidates that failed first; every one of them must reach the sync report.
-///
-/// That list is what the CLI prints as a `Δ` line and what turns the run's
-/// exit status into `Warning`, so losing it here makes a covered source outage
-/// look exactly like a clean sync.
+/// candidates that were not found first; every one of them must reach the sync
+/// report as an informational notice, not a warning.
 #[test]
-fn fetched_payload_warnings_reach_the_sync_report() {
-    let warning = "tool ffmpeg os macos (arch aarch64): candidate failed (HTTP 404 at \
-                   https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip); \
-                   served by \
-                   https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/arm64/\
-                   jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz"
+fn fetched_payload_notices_reach_the_sync_report() {
+    let notice = "tool ffmpeg os macos (arch aarch64): candidate not found (HTTP 404 at \
+                  https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip); \
+                  served by \
+                  https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/arm64/\
+                  jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz"
         .to_string();
 
-    let report = report_after_fetched(vec![warning.clone()]);
+    let report = report_after_fetched(vec![notice.clone()], Vec::new());
 
-    assert_eq!(
-        report.warnings,
-        vec![warning],
-        "the fetch warning must survive the apply pass, or the operator is told the sync was clean"
+    assert_eq!(report.notices, vec![notice], "the fetch notice must survive the apply pass");
+    assert!(
+        report.warnings.is_empty(),
+        "a covered candidate miss is not a warning: {:?}",
+        report.warnings
     );
     assert_eq!(
         report.tools_added, 1,
-        "the tool still registers: a covered chain failure is a warning, not a failure"
+        "the tool still registers: a covered chain miss is a notice, not a failure"
     );
 }
 
-/// A source served by its first candidate reports nothing, so the warning
-/// channel cannot be tripped by a healthy fetch.
+/// A source served by its first candidate reports nothing.
 #[test]
-fn a_clean_fetch_adds_no_warnings_to_the_report() {
-    let report = report_after_fetched(Vec::new());
+fn a_clean_fetch_adds_no_notices_or_warnings_to_the_report() {
+    let report = report_after_fetched(Vec::new(), Vec::new());
 
+    assert!(
+        report.notices.is_empty(),
+        "a first-candidate fetch is silent, got: {:?}",
+        report.notices
+    );
     assert!(
         report.warnings.is_empty(),
         "a first-candidate fetch is silent, got: {:?}",

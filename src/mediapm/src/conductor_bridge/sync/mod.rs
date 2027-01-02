@@ -577,6 +577,7 @@ async fn provision_entry(
                 });
             };
             let resolver = crate::tools::provider::chain::ToolPayloadResolver {
+                profile: crate::tools::provider::chain::PayloadBuildProfile::current(),
                 github_token,
                 generator,
                 cache: Some(cache),
@@ -1094,10 +1095,10 @@ fn apply_entry_outcome(
             Some(resolved_key)
         }
         EntryOutcome::Fetched { tool_id, mut payload } => {
-            // Chain-member failures a later member covered: the tool
-            // provisioned, but a source it declares does not serve. The sync
-            // summary colours a non-empty warning list as a warning rather
-            // than an error, so the run still succeeds while saying so.
+            // Chain-member misses a later member covered: the tool
+            // provisioned, but a candidate it declares was not found. These are
+            // informational notices, not warnings.
+            report.notices.append(&mut payload.notices);
             report.warnings.append(&mut payload.warnings);
             // Compute content-addressed hash. The payload's content map was
             // already inlined with same-step dep payloads by `provision_entry`.
@@ -1313,6 +1314,8 @@ pub(crate) struct ToolSyncReport {
     /// entries mediapm did not produce (they belong in the user-owned
     /// `mediapm.conductor.ncl`).
     pub(crate) pruned_tools: usize,
+    /// Informational notices collected during reconciliation.
+    pub(crate) notices: Vec<String>,
     /// Non-fatal warnings collected during reconciliation.
     pub(crate) warnings: Vec<String>,
     /// Per-tool deployment records populated during provisioning.

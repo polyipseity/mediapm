@@ -1818,6 +1818,7 @@ mod tests {
                 layout: FFMPEG_BUILDS_LAYOUT,
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();

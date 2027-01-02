@@ -599,17 +599,12 @@ pub struct DownloadedSources {
     /// Number of sources that were served from the download cache
     /// (not fetched from the network).
     pub cached_count: usize,
-    /// Per-candidate failures that a later chain member covered, in fetch
-    /// order: the source provisioned, but a candidate it declares does not
-    /// serve. Each entry is a user-facing sentence naming the tool, its OS
-    /// and arch, the failed candidate with its cause, and the candidate that
-    /// served instead. An empty list means every source was served by its
-    /// first candidate, or from cache.
-    ///
-    /// Carried rather than merely logged so the mediapm layer can surface it
-    /// in its `ToolSyncReport.warnings`: this crate must not depend on a
-    /// terminal progress layer, and a silently-covered fallback is exactly
-    /// the case an operator needs to see.
+    /// Per-candidate misses that a later chain member covered, in fetch
+    /// order. Each entry names the tool, OS, arch, the skipped candidate, and
+    /// the source that served instead. These are informational and do not mark
+    /// a sync as warned.
+    pub notices: Vec<String>,
+    /// Real warnings from source resolution.
     pub warnings: Vec<String>,
 }
 
@@ -846,7 +841,8 @@ pub async fn fetch_tool_sources_with_resolver(
     let mut entries = Vec::with_capacity(fetch.sources.len());
     let mut fetch_iter = fetch_results.into_iter().peekable();
     let mut total_cached: usize = 0;
-    let mut warnings: Vec<String> = Vec::new();
+    let mut notices: Vec<String> = Vec::new();
+    let warnings: Vec<String> = Vec::new();
 
     for source in &fetch.sources {
         let (_, result) = fetch_iter.next().expect("parallel fetch result missing for source");
@@ -854,10 +850,15 @@ pub async fn fetch_tool_sources_with_resolver(
         if resolved_source.cached_hit {
             total_cached += 1;
         }
-        let served_url = resolved_source.actual_url.as_deref().unwrap_or("an unknown source");
+        let served_source = match resolved_source.actual_url.as_deref() {
+            Some(url) => url
+                .strip_prefix("generated://")
+                .map_or_else(|| url.to_string(), |rest| format!("generated payload ({rest})")),
+            None => "an unknown source".to_string(),
+        };
         for failure in &resolved_source.failures {
-            warnings.push(format!(
-                "tool {} os {} (arch {}): candidate failed ({failure}); served by {served_url}",
+            notices.push(format!(
+                "tool {} os {} (arch {}): candidate not found ({failure}); served by {served_source}",
                 fetch.tool_id, source.os, source.arch
             ));
         }
@@ -896,6 +897,7 @@ pub async fn fetch_tool_sources_with_resolver(
         tool_id: fetch.tool_id.clone(),
         entries,
         cached_count: total_cached,
+        notices,
         warnings,
     })
 }
@@ -6959,6 +6961,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -7066,6 +7069,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -8317,6 +8321,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -8353,6 +8358,7 @@ mod tests {
                     layout: ArchiveLayout::none(),
                 }],
                 cached_count: 0,
+                notices: Vec::new(),
                 warnings: Vec::new(),
             };
             let cas = InMemoryCas::default();
@@ -8510,6 +8516,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
@@ -10088,15 +10095,21 @@ mod tests {
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"remote-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some(url.as_str()));
         assert_eq!(downloaded.cached_count, 0);
-        assert_eq!(
-            downloaded.warnings.len(),
-            1,
-            "covered local failure should warn: {:?}",
+        assert!(
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
             downloaded.warnings
         );
-        let warning = &downloaded.warnings[0];
-        assert!(warning.contains("local file"), "names local stage: {warning}");
-        assert!(warning.contains(&missing.display().to_string()), "names missing path: {warning}");
+        assert_eq!(
+            downloaded.notices.len(),
+            1,
+            "covered local failure should be reported as a notice: {:?}",
+            downloaded.notices
+        );
+        let notice = &downloaded.notices[0];
+        assert!(notice.contains("local file"), "names local stage: {notice}");
+        assert!(notice.contains(&missing.display().to_string()), "names missing path: {notice}");
+        assert!(notice.contains("candidate not found"), "states candidate not found: {notice}");
         cache.shutdown().await;
     }
 
@@ -10168,11 +10181,26 @@ mod tests {
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"generated-payload");
         assert_eq!(downloaded.entries[0].actual_url.as_deref(), Some("generated://demo"));
         assert_eq!(downloaded.cached_count, 0);
-        assert_eq!(downloaded.warnings.len(), 1);
         assert!(
-            downloaded.warnings[0].contains(&url),
-            "warning names failed fetch URL: {}",
-            downloaded.warnings[0]
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
+            downloaded.warnings
+        );
+        assert_eq!(downloaded.notices.len(), 1);
+        assert!(
+            downloaded.notices[0].contains(&url),
+            "notice names failed fetch URL: {}",
+            downloaded.notices[0]
+        );
+        assert!(
+            downloaded.notices[0].contains("generated payload"),
+            "notice names the generated served source: {}",
+            downloaded.notices[0]
+        );
+        assert!(
+            !downloaded.notices[0].contains("unknown source"),
+            "notice must not call the source unknown: {}",
+            downloaded.notices[0]
         );
         cache.shutdown().await;
     }
@@ -10373,6 +10401,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10444,6 +10473,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10636,6 +10666,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10718,6 +10749,7 @@ mod tests {
                 source("macos", "x86_64", "https://example.com/ffmpeg-mac-intel.tar.xz", mac_intel),
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10781,6 +10813,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -10984,22 +11017,28 @@ mod tests {
 
         assert_eq!(downloaded.entries.len(), 1, "one source, one entry");
         assert_eq!(downloaded.entries[0].bytes.as_ref(), b"payload");
-        assert_eq!(
-            downloaded.warnings.len(),
-            1,
-            "exactly the covered failure is reported: {:?}",
+        assert!(
+            downloaded.warnings.is_empty(),
+            "miss is a notice, not a warning: {:?}",
             downloaded.warnings
         );
-        let warning = downloaded.warnings.first().expect("one warning");
-        assert!(
-            warning.contains("tool ffmpeg os macos (arch aarch64)"),
-            "the warning says which tool, OS and arch: {warning}"
+        assert_eq!(
+            downloaded.notices.len(),
+            1,
+            "exactly the covered miss is reported as a notice: {:?}",
+            downloaded.notices
         );
-        assert!(warning.contains(&missing_url), "names the failed candidate: {warning}");
-        assert!(warning.contains("HTTP 404"), "names that candidate's cause: {warning}");
+        let notice = downloaded.notices.first().expect("one notice");
         assert!(
-            warning.contains(&fallback_url),
-            "names the candidate that served instead: {warning}"
+            notice.contains("tool ffmpeg os macos (arch aarch64)"),
+            "the notice says which tool, OS and arch: {notice}"
+        );
+        assert!(notice.contains(&missing_url), "names the failed candidate: {notice}");
+        assert!(notice.contains("HTTP 404"), "names that candidate's cause: {notice}");
+        assert!(notice.contains("candidate not found"), "states candidate not found: {notice}");
+        assert!(
+            notice.contains(&fallback_url),
+            "names the candidate that served instead: {notice}"
         );
         cache.shutdown().await;
     }
@@ -11282,6 +11321,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11414,6 +11454,7 @@ mod tests {
                 },
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11448,6 +11489,7 @@ mod tests {
                 layout,
             }],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
@@ -11621,6 +11663,7 @@ mod tests {
                 source("macos", "aarch64", "https://example.com/macos-aarch64.zip", b"arm"),
             ],
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -11732,6 +11775,7 @@ mod tests {
             tool_id: "echo".to_string(),
             entries: Vec::new(),
             cached_count: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
         };
         let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())

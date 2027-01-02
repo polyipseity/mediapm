@@ -1808,6 +1808,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 removed_tools: report.tools_removed,
                 unchanged_tools: report.tools_skipped,
                 failed_tools: report.tools_failed,
+                notices: report.notices,
                 warnings: report.warnings,
                 elapsed: std::time::Duration::default(),
             },
@@ -2280,11 +2281,15 @@ impl MediaPmService<FileSystemCas> {
             if let Some(ref sink) = summary_sink {
                 sink.emit_line(&crate::output::render_tools_sync_step_line(tools_report));
             }
-            if let Some(ref sink) = diagnostic_sink {
-                for warning in &tools_report.warnings {
-                    sink.emit_warning(&mediapm_utils::report::format_diagnostic_warning_line(
-                        warning,
-                    ));
+            for notice in &tools_report.notices {
+                eprintln!("{}", mediapm_utils::report::format_note_line(notice));
+            }
+            for warning in &tools_report.warnings {
+                let line = mediapm_utils::report::format_diagnostic_warning_line(warning);
+                if let Some(ref sink) = diagnostic_sink {
+                    sink.emit_warning(&line);
+                } else {
+                    eprintln!("{line}");
                 }
             }
 
@@ -3626,6 +3631,7 @@ mod tests {
                 removed_tools: 1,
                 unchanged_tools: unchanged,
                 failed_tools: failed,
+                notices: Vec::new(),
                 warnings: Vec::new(),
                 elapsed: std::time::Duration::default(),
             };

@@ -1294,6 +1294,7 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 7,
             failed_tools: 0,
+            notices: Vec::new(),
             warnings: Vec::new(),
             elapsed: std::time::Duration::from_millis(200),
         };
@@ -1310,8 +1311,18 @@ mod tests {
         let changed = ToolsSyncSummary { added_tools: 1, ..unchanged.clone() };
         assert_eq!(tool_sync_outcome(&changed), ToolSyncOutcome::Clean);
         assert_eq!(tool_sync_icon(&changed), StatusIcon::Success);
+        let noted = ToolsSyncSummary {
+            notices: vec!["candidate not found (missing); served by /tmp/mediapm".to_string()],
+            ..unchanged.clone()
+        };
+        assert_eq!(
+            tool_sync_outcome(&noted),
+            ToolSyncOutcome::NoOp,
+            "notices alone are not warnings"
+        );
+        assert_eq!(tool_sync_icon(&noted), StatusIcon::NoChange, "notices alone do not render [W]");
         let warned =
-            ToolsSyncSummary { warnings: vec!["a notice".to_string()], ..unchanged.clone() };
+            ToolsSyncSummary { warnings: vec!["a warning".to_string()], ..unchanged.clone() };
         assert_eq!(tool_sync_outcome(&warned), ToolSyncOutcome::Warning);
         assert_eq!(tool_sync_icon(&warned), StatusIcon::Warning);
         let failed = ToolsSyncSummary { failed_tools: 1, ..unchanged };
