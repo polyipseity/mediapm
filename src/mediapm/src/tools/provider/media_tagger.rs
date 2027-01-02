@@ -12,4 +12,3 @@
 //! media-tagger is shipped inside mediapm with no upstream tagged release; its
 //! identity is the mediapm build (`resolved_version` = crate version,
 //! `resolved_vcs_hash` = mediapm git hash).
-

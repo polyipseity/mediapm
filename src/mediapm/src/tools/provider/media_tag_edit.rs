@@ -6,4 +6,3 @@
 //! generation).
 //!
 //! The tool keeps a mediapm-build version identity.
-

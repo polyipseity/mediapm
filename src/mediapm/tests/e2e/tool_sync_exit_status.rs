@@ -20,7 +20,9 @@
 use std::path::Path;
 use std::process::Output;
 
-use super::subprocess::{AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, run_tool_sync, seed_auth_file};
+use super::subprocess::{
+    AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, describe, run_tool_sync, seed_auth_file,
+};
 use mediapm::{ConfigVersionSpec, MediaPmDocument, ToolRequirement, save_mediapm_document};
 
 /// Tool id no provider is registered for.
@@ -76,17 +78,6 @@ fn workspace_with_tools(tool_ids: &[&str]) -> mediapm_utils::temp::ManagedTempDi
 /// streams carry the summary line and its warnings and nothing else.
 fn tool_sync(workspace: &Path, cache_home: &Path) -> Output {
     run_tool_sync(workspace, cache_home, true)
-}
-
-/// Renders an [`std::process::Output`] as a diagnostic naming both streams and
-/// the status.
-fn describe(what: &str, output: &Output) -> String {
-    format!(
-        "{what}\nstatus: {:?}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    )
 }
 
 /// A tool sync announces the stored auth at the start and keeps the account

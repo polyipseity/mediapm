@@ -19,25 +19,6 @@ use mediapm_conductor::tools::provider::{
 pub(crate) const LAYOUT: ArchiveLayout =
     ArchiveLayout { strip_components: 0, executable: ExecutableName::Canonical };
 
-use super::MetadataCacheTracker;
-
-/// Resolves the "latest" tag for yt-dlp from GitHub releases.
-///
-/// Delegates to [`super::resolve_latest_github_tag`]. The metadata cache
-/// key is the GitHub API endpoint URL — see the shared helper for details.
-/// The caller must NOT call `touch()` on the metadata cache.
-///
-/// Returns `(tag, commit_hash, metadata_cached)` where `tag` is used for URL
-/// substitution and `commit_hash` is the canonical version identifier.
-/// `metadata_cached` is `true` when the result was served from the metadata
-/// cache.
-pub(crate) async fn resolve_latest_tag(
-    metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&super::GitHubAuth<'_>>,
-) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("yt-dlp", "yt-dlp", metadata_cache, token).await
-}
-
 /// Returns the arch label for one OS slot.
 ///
 /// yt-dlp's `yt-dlp_macos` binary is a universal2 build covering both
@@ -52,8 +33,8 @@ fn arch_for_os(os: &str) -> String {
 
 /// Returns the resolved sources for `yt-dlp`.
 ///
-/// The URLs contain a `latest` placeholder that is replaced with a
-/// concrete tag by [`resolve_latest_tag`] in [`super::resolve_tool_fetch`].
+/// The URLs contain a `latest` placeholder that is replaced with a concrete
+/// tag in [`super::resolve_tool_fetch`].
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
     ResolvedToolFetch {

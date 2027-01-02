@@ -13,8 +13,10 @@
 //! [`MANIFEST_ENV`] and [`INVOCATION_RECORD_ENV`]; the stub binary reads them
 //! from its environment.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::stub_payload::{PayloadFormat, StubEntry};
 use crate::stub_tool::stub_tool_path;
@@ -366,6 +368,14 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
     vec![StubEntry::executable(name, body)]
 }
 
+/// Cache of packed stub payload bytes keyed by tool/OS/arch.
+///
+/// Provisioning repeats the same (tool, os, arch) payload across many tests;
+/// packing reads the stub binary and builds an archive, so the result is cached
+/// per process and cloned at the boundary.
+static STUB_PAYLOAD_CACHE: OnceLock<Mutex<BTreeMap<(String, String, String), Vec<u8>>>> =
+    OnceLock::new();
+
 /// Builds stub payload bytes for `tool_id` on (`os`, `arch`).
 ///
 /// The bytes match the container/entry shape the mock upstream serves for that
@@ -373,6 +383,17 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
 /// carry the real stub tool binary when available; non-host payloads carry a
 /// small deterministic placeholder.
 pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let key = (tool_id.to_owned(), os.to_owned(), arch.to_owned());
+    let cache = STUB_PAYLOAD_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(bytes) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Ok(bytes.clone());
+    }
+    let bytes = build_stub_payload_bytes_for(tool_id, os, arch)?;
+    cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, bytes.clone());
+    Ok(bytes)
+}
+
+fn build_stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec<u8>, String> {
     let stub = std::fs::read(crate::stub_tool::stub_tool_path())
         .map_err(|e| format!("read stub tool: {e}"))?;
 
@@ -483,5 +504,23 @@ mod tests {
         assert_eq!(name("linux"), "deno", "the Linux slot's entry is the plain name");
         assert_eq!(name("macos"), "deno", "the macOS slot's entry is the plain name");
         assert_eq!(name("aarch64"), "deno", "a macOS architecture label is not a Windows slot");
+    }
+
+    /// Repeated payload generation returns identical bytes and reuses the
+    /// process cache so tests do not re-read and re-pack on every call.
+    #[test]
+    fn stub_payload_bytes_are_cached_and_deterministic() {
+        let first = stub_payload_bytes_for("yt-dlp", "linux", "x86_64").expect("payload bytes");
+        let second = stub_payload_bytes_for("yt-dlp", "linux", "x86_64").expect("payload bytes");
+        assert_eq!(first, second, "cached payload bytes must be deterministic");
+        let cache = STUB_PAYLOAD_CACHE
+            .get()
+            .expect("cache initialized")
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            cache.contains_key(&("yt-dlp".to_owned(), "linux".to_owned(), "x86_64".to_owned(),)),
+            "cache must hold the requested key after lookup"
+        );
     }
 }

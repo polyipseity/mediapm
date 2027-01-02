@@ -15,21 +15,6 @@ use mediapm_conductor::tools::provider::{
 /// already named `deno`.
 pub(crate) const LAYOUT: ArchiveLayout = ArchiveLayout::none();
 
-use super::MetadataCacheTracker;
-
-/// Resolves the latest tag for deno from GitHub releases.
-///
-/// Returns `(tag, commit_hash, metadata_cached)` where `tag` is used for URL
-/// substitution and `commit_hash` is the canonical version identifier.
-/// `metadata_cached` is `true` when the result was served from the metadata
-/// cache.
-pub(crate) async fn resolve_tag(
-    metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&super::GitHubAuth<'_>>,
-) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("denoland", "deno", metadata_cache, token).await
-}
-
 /// Returns the per-OS asset slots as `(os, asset-name pattern, arch, size hint)`.
 ///
 /// deno publishes `x86_64`-only Windows builds and both `x86_64` and `aarch64`
@@ -53,7 +38,7 @@ fn os_slots() -> [(String, String, String, u64); 3] {
 /// Returns the resolved sources for `deno`.
 ///
 /// The URLs contain a `latest` placeholder that is replaced with a concrete
-/// tag by [`resolve_tag`] in [`super::resolve_tool_fetch`].
+/// tag in [`super::resolve_tool_fetch`].
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
     ResolvedToolFetch {

@@ -62,7 +62,8 @@ fn stub_generator_is_generic_for_builtin_and_external_tools() {
     assert!(!builtin.is_empty(), "builtin tool must produce bytes");
     assert!(!external.is_empty(), "external tool must produce bytes");
 
-    let other_arch = stub_payload_bytes_for("media-tagger", "linux", "aarch64").expect("other arch");
+    let other_arch =
+        stub_payload_bytes_for("media-tagger", "linux", "aarch64").expect("other arch");
     let other_os = stub_payload_bytes_for("yt-dlp", "windows", "x86_64").expect("other os");
     assert_ne!(builtin, other_arch, "bytes must differ per arch");
     assert_ne!(external, other_os, "bytes must differ per os");
