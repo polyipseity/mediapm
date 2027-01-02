@@ -1284,98 +1284,26 @@ mod tests {
     }
 
     #[test]
-    fn v7_array_binding_round_trips_through_load_serialize() {
+    fn v7_array_binding_round_trips_and_kind_mismatches_fail() {
         let source = r#"{
             version = 7,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["echo"],
-                    inputs = { "text" = { kind = "string_list", required = true } },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [
-                        { id = "s1", tool = "t", inputs = { "text" = ["hello", "world"] } },
-                    ],
-                },
-            ],
+            tools = { "t" = { kind = "executable", name = "t", command = ["echo"],
+                inputs = { "text" = { kind = "string_list", required = true } } } },
+            workflows = [{ name = "default", steps = [{ id = "s1", tool = "t", inputs = { "text" = ["hello", "world"] } }] }],
         }"#;
         let doc = decode_document(source.as_bytes()).expect("v7 array binding must load");
-        let binding = doc.workflows.value()[0].steps.value()[0]
-            .inputs
-            .value()
-            .get("text")
-            .expect("text binding");
-        assert_eq!(
-            binding,
-            &crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()])
-        );
+        let want = crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()]);
+        assert_eq!(doc.workflows.value()[0].steps.value()[0].inputs.value().get("text"), Some(&want));
+        let decoded = decode_document(&encode_document(doc).expect("encode")).expect("round trip decode");
+        assert_eq!(decoded.workflows.value()[0].steps.value()[0].inputs.value().get("text"), Some(&want));
 
-        let encoded = encode_document(doc).expect("encode");
-        let decoded = decode_document(&encoded).expect("round trip decode");
-        assert_eq!(
-            decoded.workflows.value()[0].steps.value()[0].inputs.value().get("text"),
-            Some(&crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()]))
-        );
-    }
-
-    #[test]
-    fn v7_scalar_bound_to_string_list_input_is_load_error() {
-        let source = r#"{
-            version = 7,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    inputs = { "args" = { kind = "string_list", required = true } },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [
-                        { id = "s1", tool = "t", inputs = { "args" = "not-an-array" } },
-                    ],
-                },
-            ],
-        }"#;
-        let err =
-            decode_document(source.as_bytes()).expect_err("scalar into string_list must fail");
-        let msg = err.to_string();
-        assert!(msg.contains("string_list"), "error should name the kind: {msg}");
-        assert!(msg.contains("args"), "error should name the input: {msg}");
-    }
-
-    #[test]
-    fn v7_array_bound_to_string_input_is_load_error() {
-        let source = r#"{
-            version = 7,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    inputs = { "name" = { kind = "string", required = true } },
-                },
-            },
-            workflows = [
-                {
-                    name = "default",
-                    steps = [
-                        { id = "s1", tool = "t", inputs = { "name" = ["a", "b"] } },
-                    ],
-                },
-            ],
-        }"#;
-        let err = decode_document(source.as_bytes()).expect_err("array into string must fail");
-        let msg = err.to_string();
-        assert!(msg.contains("name"), "error should name the input: {msg}");
-        assert!(msg.contains("array"), "error should mention array: {msg}");
+        for (label, source, needles) in [
+            ("scalar into string_list", r#"{ version = 7, tools = { "t" = { kind = "executable", name = "t", command = ["true"], inputs = { "args" = { kind = "string_list", required = true } } } }, workflows = [{ name = "default", steps = [{ id = "s1", tool = "t", inputs = { "args" = "not-an-array" } }] }] }"#, ["string_list", "args"].as_slice()),
+            ("array into string", r#"{ version = 7, tools = { "t" = { kind = "executable", name = "t", command = ["true"], inputs = { "name" = { kind = "string", required = true } } } }, workflows = [{ name = "default", steps = [{ id = "s1", tool = "t", inputs = { "name" = ["a", "b"] } }] }] }"#, ["name", "array"].as_slice()),
+        ] {
+            let msg = decode_document(source.as_bytes()).expect_err(label).to_string();
+            for needle in needles { assert!(msg.contains(needle), "{label}: expected {needle} in {msg}"); }
+        }
     }
 
     #[test]
@@ -1783,93 +1711,24 @@ mod tests {
     fn v9_v10_migration_rewrites_step_output_references() {
         let source = r#"{
             version = 9,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = [
-                        "tool",
-                        "${step_output.2.1/ffmpeg/media/transcode.primary:zip(track.en.vtt)}",
-                        "\\${step_output.literal.out}",
-                        "plain",
-                        "${inputs.flag ? step_output.q.r | ''}",
-                        "${step_output.s.t ? x | y}",
-                        "${context.os == \"macos\" ? step_output.u.v : ''}",
-                        "${context.os == \"step_output.a.b\" ? x : y}",
-                        "${context.os == \"x ${step_output.a.b}\" ? y : z}",
-                    ],
-                    default_inputs = {
-                        "one" = "${step_output.a.b} and ${step_output.c.d}",
-                        "many" = ["${step_output.e.f}", "literal"],
-                    },
-                    env_vars = { "KEEP" = "${step_output.not.a_template}" },
-                },
-            },
-            workflows = [
-                {
-                    name = "w",
-                    steps = [
-                        { id = "s", tool = "t", inputs = { "x" = "${step_output.g.h:file(member)}" } },
-                    ],
-                },
-            ],
+            tools = { "t" = { kind = "executable", name = "t", command = [ "tool", "${step_output.2.1/ffmpeg/media/transcode.primary:zip(track.en.vtt)}", "\\${step_output.literal.out}", "plain", "${inputs.flag ? step_output.q.r | ''}", "${step_output.s.t ? x | y}", "${context.os == \"macos\" ? step_output.u.v : ''}", "${context.os == \"step_output.a.b\" ? x : y}", "${context.os == \"x ${step_output.a.b}\" ? y : z}" ], default_inputs = { "one" = "${step_output.a.b} and ${step_output.c.d}", "many" = ["${step_output.e.f}", "literal"] }, env_vars = { "KEEP" = "${step_output.not.a_template}" } } },
+            workflows = [ { name = "w", steps = [ { id = "s", tool = "t", inputs = { "x" = "${step_output.g.h:file(member)}" } } ] } ],
         }"#;
-        let migrated: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                source,
-                10,
-                "configuration document",
-            )
-            .expect("a v9 document must migrate to v10");
+        let migrated: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(source, 10, "configuration document").expect("a v9 document must migrate to v10");
         assert_eq!(migrated["version"].as_f64(), Some(10.0));
         let command = &migrated["tools"]["t"]["command"];
         assert_eq!(command[0], "tool", "plain argv entries are untouched");
-        assert_eq!(
-            command[1],
-            "${step_output[\"2.1/ffmpeg/media/transcode\"][\"primary\"]:zip(track.en.vtt)}",
-            "the last dot splits id and output, the selector stays attached"
-        );
-        assert_eq!(
-            command[2], "\\${step_output.literal.out}",
-            "an escaped reference is literal text and keeps its content"
-        );
-        assert_eq!(
-            command[4], "${inputs.flag ? step_output[\"q\"][\"r\"] | ''}",
-            "a bare reference in a ternary branch is wrapped by the resolver and must be rewritten"
-        );
-        assert_eq!(
-            command[5], "${step_output[\"s\"][\"t\"] ? x | y}",
-            "a guard reference must stop at the `?`, not swallow the branches"
-        );
-        assert_eq!(
-            command[6], "${context.os == \"macos\" ? step_output[\"u\"][\"v\"] : ''}",
-            "a branch of a platform conditional is rewritten too"
-        );
-        assert_eq!(
-            command[7], "${context.os == \"step_output.a.b\" ? x : y}",
-            "a comparison literal that looks like a reference is quoted text and stays untouched"
-        );
-        assert_eq!(
-            command[8], "${context.os == \"x ${step_output.a.b}\" ? y : z}",
-            "a `${{` nested in a quoted literal is text: the split follows quote context, so the \
-             literal keeps its content and its quotes stay balanced"
-        );
-        assert_eq!(
-            migrated["tools"]["t"]["default_inputs"]["one"],
-            "${step_output[\"a\"][\"b\"]} and ${step_output[\"c\"][\"d\"]}"
-        );
-        assert_eq!(
-            migrated["tools"]["t"]["default_inputs"]["many"][0],
-            "${step_output[\"e\"][\"f\"]}"
-        );
-        assert_eq!(
-            migrated["workflows"][0]["steps"][0]["inputs"]["x"],
-            "${step_output[\"g\"][\"h\"]:file(member)}"
-        );
-        assert_eq!(
-            migrated["tools"]["t"]["env_vars"]["KEEP"], "${step_output.not.a_template}",
-            "a field Rust never parses as a template is not rewritten"
-        );
+        assert_eq!(command[1], "${step_output[\"2.1/ffmpeg/media/transcode\"][\"primary\"]:zip(track.en.vtt)}", "the last dot splits id and output, the selector stays attached");
+        assert_eq!(command[2], "\\${step_output.literal.out}", "an escaped reference is literal text and keeps its content");
+        assert_eq!(command[4], "${inputs.flag ? step_output[\"q\"][\"r\"] | ''}", "a bare reference in a ternary branch is wrapped by the resolver and must be rewritten");
+        assert_eq!(command[5], "${step_output[\"s\"][\"t\"] ? x | y}", "a guard reference must stop at the `?`, not swallow the branches");
+        assert_eq!(command[6], "${context.os == \"macos\" ? step_output[\"u\"][\"v\"] : ''}", "a branch of a platform conditional is rewritten too");
+        assert_eq!(command[7], "${context.os == \"step_output.a.b\" ? x : y}", "a comparison literal that looks like a reference is quoted text and stays untouched");
+        assert_eq!(command[8], "${context.os == \"x ${step_output.a.b}\" ? y : z}", "a `${{` nested in a quoted literal is text: the split follows quote context, so the literal keeps its content and its quotes stay balanced");
+        assert_eq!(migrated["tools"]["t"]["default_inputs"]["one"], "${step_output[\"a\"][\"b\"]} and ${step_output[\"c\"][\"d\"]}");
+        assert_eq!(migrated["tools"]["t"]["default_inputs"]["many"][0], "${step_output[\"e\"][\"f\"]}");
+        assert_eq!(migrated["workflows"][0]["steps"][0]["inputs"]["x"], "${step_output[\"g\"][\"h\"]:file(member)}");
+        assert_eq!(migrated["tools"]["t"]["env_vars"]["KEEP"], "${step_output.not.a_template}", "a field Rust never parses as a template is not rewritten");
     }
 
     /// The early boundary walk visits every template-parsed field: a
@@ -1976,55 +1835,19 @@ mod tests {
     /// cannot round-trip through a document, so mediapm refuses to emit one
     /// instead of letting the run fail after a successful sync.
     #[test]
-    fn v10_contract_rejects_an_escaped_bracket_key() {
-        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\\\"]b\"][\"c\"]}"] } } }"#;
-        decode_document(source.as_bytes())
-            .expect_err("a bracket key ends at its closing quote, with no escapes");
-    }
-
-    /// A bracket key ends at its first quote and the next character must be
-    /// `]`, so a quote inside the key is rejected instead of being read as
-    /// part of a two-character `"]` terminator.
-    ///
-    /// Both Rust parsers already refuse it; the contract now agrees, so a
-    /// document cannot carry a key that would resolve differently at run
-    /// time.
-    ///
-    /// The second case is the discriminating one: one malformed key leaves an
-    /// odd quote count, which the brace scan already rejects as unclosed, so
-    /// a case that only the first-quote rule catches needs two. Under the old
-    /// two-character scan `${step_output["a"b"]["c"d"]:zip(x)}` read `a"b` and
-    /// `c"d` as the names and `:zip(x)` as a selector, and the contract
-    /// accepted it; the first-quote rule rejects it.
-    #[test]
-    fn v10_contract_rejects_a_quote_inside_a_bracket_key() {
-        let one_key = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"]}"] } } }"#;
-        let two_keys_with_selector = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"d\"]:zip(x)}"] } } }"#;
-        for source in [one_key, two_keys_with_selector] {
-            decode_document(source.as_bytes())
-                .expect_err("a bracket key ends at its closing quote");
+    fn v10_contract_rejects_malformed_bracket_keys_and_accepts_literals() {
+        for source in [
+            r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\\\"]b\"][\"c\"]}"] } } }"#,
+            r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"]}"] } } }"#,
+            r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"d\"]:zip(x)}"] } } }"#,
+        ] {
+            decode_document(source.as_bytes()).expect_err("malformed bracket key must be rejected");
         }
-    }
-
-    /// Literal text outside `${...}` is not a template expression: quotes and
-    /// a `step_output.` substring there must not be interpreted.
-    #[test]
-    fn v10_contract_accepts_literal_text_outside_expressions() {
         let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["He said \"hi", "step_output.txt", "${context.os == \"macos\" ? x : y}", "${context.os == \"step_output.a\" ? x : y}", "${step_output[\"a\"][\"b\"]:file(step_output.txt)}"] } } }"#;
         decode_document(source.as_bytes()).expect("literal text is not a template expression");
-    }
-
-    /// The v10 contract validates the reference shape it can see without
-    /// resolving anything: a `step_output` bracket form needs both names and
-    /// an expression must name a known reference root.
-    #[test]
-    fn v10_contract_rejects_incomplete_step_output_and_unknown_roots() {
         for template in ["${step_output[\"a\"]}", "${bogus.ref}"] {
-            let source = format!(
-                r#"{{ version = 10, tools = {{ t = {{ kind = "executable", name = "t", command = ["{template}"] }} }} }}"#
-            );
-            decode_document(source.as_bytes())
-                .expect_err("the v10 contract must reject the expression");
+            let source = format!(r#"{{ version = 10, tools = {{ t = {{ kind = "executable", name = "t", command = ["{template}"] }} }} }}"#);
+            decode_document(source.as_bytes()).expect_err("v10 contract must reject malformed expression");
         }
     }
 
@@ -2086,83 +1909,16 @@ mod tests {
     /// `runtime.step_output` and external-data `save` fields alone.
     #[test]
     fn v10_v11_migration_rewrites_every_output_capture_site() {
-        let source = r#"{
-            version = 10,
-            tools = {
-                "b" = {
-                    kind = "builtin",
-                    name = "b",
-                    builtin_id = "echo@v1",
-                    outputs = { "o" = { name = "o", capture = "stdout", save = "false" } },
-                },
-                "e" = {
-                    kind = "executable",
-                    name = "e",
-                    command = ["true"],
-                    outputs = {
-                        "kept" = { name = "kept", capture = "stdout", save = "true" },
-                        "full" = { name = "full", capture = "stdout", save = "full" },
-                        "absent" = { name = "absent", capture = "stdout" },
-                    },
-                },
-            },
-            workflows = [
-                {
-                    name = "w",
-                    steps = [
-                        {
-                            id = "s",
-                            tool = "e",
-                            outputs = { "o" = { name = "o", capture = "stdout", save = "true" } },
-                        },
-                    ],
-                },
-            ],
-            external_data = { "key" = { save = "full" } },
-            runtime = { step_output = { save = false } },
-        }"#;
-        let migrated: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                source,
-                11,
-                "configuration document",
-            )
-            .expect("a v10 document must migrate to v11");
+        let source = r#"{ version = 10, tools = { "b" = { kind = "builtin", name = "b", builtin_id = "echo@v1", outputs = { "o" = { name = "o", capture = "stdout", save = "false" } } }, "e" = { kind = "executable", name = "e", command = ["true"], outputs = { "kept" = { name = "kept", capture = "stdout", save = "true" }, "full" = { name = "full", capture = "stdout", save = "full" }, "absent" = { name = "absent", capture = "stdout" } } } }, workflows = [ { name = "w", steps = [ { id = "s", tool = "e", outputs = { "o" = { name = "o", capture = "stdout", save = "true" } } } ] } ], external_data = { "key" = { save = "full" } }, runtime = { step_output = { save = false } } }"#;
+        let migrated: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(source, 11, "configuration document").expect("a v10 document must migrate to v11");
         assert_eq!(migrated["version"].as_f64(), Some(11.0));
-        assert_eq!(
-            migrated["tools"]["b"]["outputs"]["o"]["save"],
-            serde_json::json!(false),
-            "a builtin tool output rewrites its legacy string"
-        );
-        assert_eq!(
-            migrated["tools"]["e"]["outputs"]["kept"]["save"],
-            serde_json::json!(true),
-            "an executable tool output rewrites its legacy string"
-        );
-        assert_eq!(
-            migrated["tools"]["e"]["outputs"]["full"]["save"],
-            serde_json::json!("full"),
-            "full is already the v11 spelling"
-        );
-        assert!(
-            migrated["tools"]["e"]["outputs"]["absent"].get("save").is_none(),
-            "an absent save stays absent: {migrated}"
-        );
-        assert_eq!(
-            migrated["workflows"][0]["steps"][0]["outputs"]["o"]["save"],
-            serde_json::json!(true),
-            "a workflow step output rewrites its legacy string"
-        );
-        assert_eq!(
-            migrated["external_data"]["key"]["save"],
-            serde_json::json!("full"),
-            "external-data save keeps its own contract"
-        );
-        assert_eq!(
-            migrated["runtime"]["step_output"]["save"],
-            serde_json::json!(false),
-            "runtime.step_output.save is already a boolean and is untouched"
-        );
+        assert_eq!(migrated["tools"]["b"]["outputs"]["o"]["save"], serde_json::json!(false), "a builtin tool output rewrites its legacy string");
+        assert_eq!(migrated["tools"]["e"]["outputs"]["kept"]["save"], serde_json::json!(true), "an executable tool output rewrites its legacy string");
+        assert_eq!(migrated["tools"]["e"]["outputs"]["full"]["save"], serde_json::json!("full"), "full is already the v11 spelling");
+        assert!(migrated["tools"]["e"]["outputs"]["absent"].get("save").is_none(), "an absent save stays absent: {migrated}");
+        assert_eq!(migrated["workflows"][0]["steps"][0]["outputs"]["o"]["save"], serde_json::json!(true), "a workflow step output rewrites its legacy string");
+        assert_eq!(migrated["external_data"]["key"]["save"], serde_json::json!("full"), "external-data save keeps its own contract");
+        assert_eq!(migrated["runtime"]["step_output"]["save"], serde_json::json!(false), "runtime.step_output.save is already a boolean and is untouched");
     }
 
     /// The downgrade restores the string spelling, and the result passes the
@@ -2345,91 +2101,25 @@ mod tests {
     /// v11<->v12 verify-on-read knob presence carries across the list/object reshape.
     #[test]
     fn v11_v12_round_trip_preserves_verify_on_read_knob_presence() {
-        let source = r#"{
-            version = 11,
-            runtime = {
-                verify_on_read = ["always", "sample", "stale"],
-            },
-        }"#;
         let up = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-            source,
-            12,
-            "configuration document",
-        )
-        .expect("v11 migrates up");
+            r#"{ version = 11, runtime = { verify_on_read = ["always", "sample", "stale"] } }"#, 12, "configuration document").expect("v11 migrates up");
         assert_eq!(up["runtime"]["cas"]["verify_on_read"]["sample"], true);
         assert_eq!(up["runtime"]["cas"]["verify_on_read"]["stale"], true);
 
-        let down =
-            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-                r"{
-                version = 12,
-                runtime = {
-                    cas = {
-                        verify_on_read = {
-                            always = true,
-                            modified = false,
-                            sample = true,
-                            stale = true,
-                        },
-                    },
-                },
-            }",
-                11,
-                "configuration document",
-            )
-            .expect("v12 migrates down");
-        assert_eq!(
-            down["runtime"]["verify_on_read"],
-            serde_json::json!(["always", "sample", "stale"])
-        );
-        assert!(
-            down["runtime"].get("verify_on_read_sample_denominator").is_none(),
-            "unstated denominator must not be injected: {down}"
-        );
-        assert!(
-            down["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
-            "unstated stale timeout must not be injected: {down}"
-        );
+        let down = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+            r"{ version = 12, runtime = { cas = { verify_on_read = { always = true, modified = false, sample = true, stale = true } } } }", 11, "configuration document").expect("v12 migrates down");
+        assert_eq!(down["runtime"]["verify_on_read"], serde_json::json!(["always", "sample", "stale"]));
+        assert!(down["runtime"].get("verify_on_read_sample_denominator").is_none(), "unstated denominator must not be injected: {down}");
+        assert!(down["runtime"].get("verify_on_read_stale_timeout_secs").is_none(), "unstated stale timeout must not be injected: {down}");
 
-        // Explicit knobs are preserved.
-        let with_knobs = r#"{
-            version = 11,
-            runtime = {
-                verify_on_read = ["sample"],
-                verify_on_read_sample_denominator = 7,
-            },
-        }"#;
-        let up_knobs = crate::config::nickel_io::migrate_document_source_to_version::<
-            serde_json::Value,
-        >(with_knobs, 12, "configuration document")
-        .expect("v11 migrates up");
+        let up_knobs = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+            r#"{ version = 11, runtime = { verify_on_read = ["sample"], verify_on_read_sample_denominator = 7 } }"#, 12, "configuration document").expect("v11 migrates up");
         assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["sample"]["denominator"], 7.0);
         assert_eq!(up_knobs["runtime"]["cas"]["verify_on_read"]["stale"], false);
-        let down_knobs =
-            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
-                r"{
-                version = 12,
-                runtime = {
-                    cas = {
-                        verify_on_read = {
-                            always = false,
-                            modified = false,
-                            sample = { denominator = 7 },
-                            stale = false,
-                        },
-                    },
-                },
-            }",
-                11,
-                "configuration document",
-            )
-            .expect("v12 migrates down");
+        let down_knobs = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+            r"{ version = 12, runtime = { cas = { verify_on_read = { always = false, modified = false, sample = { denominator = 7 }, stale = false } } } }", 11, "configuration document").expect("v12 migrates down");
         assert_eq!(down_knobs["runtime"]["verify_on_read_sample_denominator"], 7.0);
-        assert!(
-            down_knobs["runtime"].get("verify_on_read_stale_timeout_secs").is_none(),
-            "unstated stale timeout must stay absent: {down_knobs}"
-        );
+        assert!(down_knobs["runtime"].get("verify_on_read_stale_timeout_secs").is_none(), "unstated stale timeout must stay absent: {down_knobs}");
     }
 
     /// The v13 contract refuses unknown fields inside every runtime group.
@@ -2728,101 +2418,33 @@ mod tests {
 
     #[test]
     fn v14_tool_runtime_impure_migration_cases_and_v15_rejections() {
-        let doc = decode_document(
-            br#"{
-            version = 14,
-            tools = {
-                "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = true } },
-            },
-            workflows = [],
-        }"#,
-        )
-        .expect("v14 impure=true should migrate");
-        let tool = doc.tools.value().get("imp").expect("tool");
-        assert_eq!(*tool.runtime.value().pure.value(), Some(false));
-        assert!(tool.effective_impure());
-
-        let doc = decode_document(
-            br#"{
-            version = 14,
-            tools = {
-                "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = false } },
-            },
-            workflows = [],
-        }"#,
-        )
-        .expect("v14 impure=false should migrate");
-        let tool = doc.tools.value().get("imp").expect("tool");
-        assert_eq!(*tool.runtime.value().pure.value(), Some(true));
-        assert!(!tool.effective_impure());
-
-        let doc = decode_document(
-            br#"{
-            version = 14,
-            tools = { "t" = { kind = "executable", name = "t", command = ["true"] } },
-            workflows = [],
-        }"#,
-        )
-        .expect("v14 omitted impure should migrate");
+        for (impure, pure, eff) in [(true, Some(false), true), (false, Some(true), false)] {
+            let src = format!(r#"{{ version = 14, tools = {{ "imp" = {{ kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = {{ impure = {impure} }} }} }}, workflows = [] }}"#);
+            let doc = decode_document(src.as_bytes()).expect("v14 should migrate");
+            let tool = doc.tools.value().get("imp").expect("tool");
+            assert_eq!(*tool.runtime.value().pure.value(), pure);
+            assert_eq!(tool.effective_impure(), eff);
+        }
+        let doc = decode_document(br#"{ version = 14, tools = { "t" = { kind = "executable", name = "t", command = ["true"] } }, workflows = [] }"#).expect("v14 omitted impure should migrate");
         let tool = doc.tools.value().get("t").expect("tool");
         assert_eq!(*tool.runtime.value().pure.value(), None);
         assert!(!tool.effective_impure());
 
-        let doc = decode_document(
-            br#"{
-            version = 14,
-            tools = {},
-            workflows = [{ name = "w", impure = true, steps = [] }],
-        }"#,
-        )
-        .expect("v14 workflow impure should migrate by dropping");
+        let doc = decode_document(br#"{ version = 14, tools = {}, workflows = [{ name = "w", impure = true, steps = [] }] }"#).expect("v14 workflow impure should migrate by dropping");
         assert_eq!(doc.workflows.value().len(), 1);
         assert_eq!(doc.workflows.value()[0].name, "w");
 
-        let err = decode_document(
-            br#"{
-            version = 15,
-            tools = {},
-            workflows = [{ name = "w", impure = true, steps = [] }],
-        }"#,
-        )
-        .expect_err("v15 must reject workflow impure");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
-            "error should mention rejected field: {msg}"
-        );
+        for (label, src) in [
+            ("workflow impure", br#"{ version = 15, tools = {}, workflows = [{ name = "w", impure = true, steps = [] }] }"#.as_slice()),
+            ("runtime.impure", br#"{ version = 15, tools = { "t" = { kind = "executable", name = "t", command = ["true"], runtime = { impure = true } } }, workflows = [] }"#.as_slice()),
+        ] {
+            let err = decode_document(src).expect_err(&format!("v15 must reject {label}"));
+            let msg = format!("{err:#}");
+            assert!(msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"), "error should mention rejected field: {msg}");
+        }
 
-        let err = decode_document(
-            br#"{
-            version = 15,
-            tools = {
-                "t" = { kind = "executable", name = "t", command = ["true"], runtime = { impure = true } },
-            },
-            workflows = [],
-        }"#,
-        )
-        .expect_err("v15 must reject runtime.impure");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("impure") || msg.contains("extra field") || msg.contains("unexpected"),
-            "error should mention rejected field: {msg}"
-        );
-
-        let v14 = decode_document(
-            br#"{
-            version = 14,
-            tools = {
-                "impure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = true } },
-                "pure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = false } },
-                "inherited" = { kind = "builtin", name = "fs", builtin_id = "fs@v1" },
-            },
-            workflows = [{ name = "w", impure = true, steps = [] }],
-        }"#,
-        )
-        .expect("v14 doc should decode");
-        let bytes = encode_document(v14).expect("encode");
-        let decoded = decode_document(&bytes).expect("decode re-encoded");
+        let v14 = decode_document(br#"{ version = 14, tools = { "impure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = true } }, "pure_tool" = { kind = "builtin", name = "fs", builtin_id = "fs@v1", runtime = { impure = false } }, "inherited" = { kind = "builtin", name = "fs", builtin_id = "fs@v1" } }, workflows = [{ name = "w", impure = true, steps = [] }] }"#).expect("v14 doc should decode");
+        let decoded = decode_document(&encode_document(v14).expect("encode")).expect("decode re-encoded");
         let impure_tool = decoded.tools.value().get("impure_tool").expect("impure_tool");
         let pure_tool = decoded.tools.value().get("pure_tool").expect("pure_tool");
         let inherited = decoded.tools.value().get("inherited").expect("inherited");
@@ -3651,43 +3273,11 @@ mod tests {
     /// v13 -> v14 migration preserves explicit values and moves fields.
     #[test]
     fn v13_to_v14_migration_preserves_explicit_values() {
-        let source = r#"{
-  version = 13,
-  runtime = {
-    environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
-    conductor = { provisioned_tool_payload_staging = "copy" },
-    paths = {
-      step_outputs = ".conductor/outputs",
-      conductor_config = "conductor.ncl",
-      conductor_generated_config = "conductor.generated.ncl",
-      conductor_state_config = ".conductor/state.json",
-      conductor_schema_dir = ".conductor/config/conductor",
-      env_file = ".conductor/.env",
-      env_generated_file = ".conductor/.env.generated",
-    },
-    lifecycle = {
-      instance_ttl_seconds = 11,
-      conductor_maintenance_interval_seconds = 22,
-      cas_maintenance_interval_seconds = 33,
-      provisioned_tool_ttl_seconds = 44,
-      cas_reconstructed_cache_ttl_seconds = 55,
-    },
-    cas = { verify_on_read = true },
-    step_outputs = { save = false, retention_seconds = 9 },
-    instance_key_secret = { use_secret = false, require_generated_format = true },
-  },
-}"#;
-        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
-            serde_json::Value,
-        >(source, 14, "configuration document")
-        .expect("v13->v14 migration must evaluate");
+        let source = r#"{ version = 13, runtime = { environment = { platform_inherited_env_vars = { linux = ["PATH"] } }, conductor = { provisioned_tool_payload_staging = "copy" }, paths = { step_outputs = ".conductor/outputs", conductor_config = "conductor.ncl", conductor_generated_config = "conductor.generated.ncl", conductor_state_config = ".conductor/state.json", conductor_schema_dir = ".conductor/config/conductor", env_file = ".conductor/.env", env_generated_file = ".conductor/.env.generated" }, lifecycle = { instance_ttl_seconds = 11, conductor_maintenance_interval_seconds = 22, cas_maintenance_interval_seconds = 33, provisioned_tool_ttl_seconds = 44, cas_reconstructed_cache_ttl_seconds = 55 }, cas = { verify_on_read = true }, step_outputs = { save = false, retention_seconds = 9 }, instance_key_secret = { use_secret = false, require_generated_format = true } } }"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(source, 14, "configuration document").expect("v13->v14 migration must evaluate");
         assert_eq!(migrated["version"].as_f64(), Some(14.0));
         let runtime = &migrated["runtime"];
-        assert!(runtime.get("lifecycle").is_none());
-        assert!(runtime.get("environment").is_none());
-        assert!(runtime.get("step_outputs").is_none());
-        assert!(runtime.get("instance_key_secret").is_none());
-
+        for removed in ["lifecycle","environment","step_outputs","instance_key_secret"] { assert!(runtime.get(removed).is_none(), "{removed} must be removed"); }
         let paths = &runtime["paths"];
         assert_eq!(paths["conductor_step_outputs_dir"].as_str(), Some(".conductor/outputs"));
         assert_eq!(paths["conductor_config_file"].as_str(), Some("conductor.ncl"));
@@ -3695,128 +3285,40 @@ mod tests {
         assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".conductor/config/conductor"));
         assert_eq!(paths["conductor_env_file"].as_str(), Some(".conductor/.env"));
         assert!(paths.get("env_generated_file").is_none(), "env_generated_file must be dropped");
-        assert!(
-            paths.get("conductor_generated_config").is_none(),
-            "conductor_generated_config must be dropped"
-        );
-
+        assert!(paths.get("conductor_generated_config").is_none(), "conductor_generated_config must be dropped");
         let cas = &runtime["cas"];
         assert_eq!(cas["verify_on_read"].as_bool(), Some(true));
         assert_eq!(cas["maintenance_interval_seconds"].as_f64(), Some(33.0));
         assert_eq!(cas["reconstructed_cache_ttl_seconds"].as_f64(), Some(55.0));
-
         let conductor = &runtime["conductor"];
         assert_eq!(conductor["instance_ttl_seconds"].as_f64(), Some(11.0));
         assert_eq!(conductor["maintenance_interval_seconds"].as_f64(), Some(22.0));
         assert_eq!(conductor["provisioned_tools"]["ttl_seconds"].as_f64(), Some(44.0));
-        assert_eq!(
-            conductor["provisioned_tools"]["payload_staging_strategy"].as_str(),
-            Some("copy")
-        );
+        assert_eq!(conductor["provisioned_tools"]["payload_staging_strategy"].as_str(), Some("copy"));
         assert_eq!(conductor["step_outputs"]["save"].as_bool(), Some(false));
         assert_eq!(conductor["step_outputs"]["retention_seconds"].as_f64(), Some(9.0));
         assert_eq!(conductor["instance_key_secret"]["use_secret"].as_bool(), Some(false));
-        assert_eq!(
-            conductor["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(),
-            Some("PATH")
-        );
-
-        evaluate_v14_contract_expression(
-            "v14.validate_document_v14 (let shared = (import \"config/mod.ncl\") in shared.migrate_to 14 ({ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 11 } } }))",
-        )
-        .expect("migrated v14 document must satisfy v14 contract");
+        assert_eq!(conductor["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(), Some("PATH"));
+        evaluate_v14_contract_expression("v14.validate_document_v14 (let shared = (import \"config/mod.ncl\") in shared.migrate_to 14 ({ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 11 } } }))")
+            .expect("migrated v14 document must satisfy v14 contract");
     }
 
     /// v14 -> v13 down-migration preserves representable values and drops lossy v14-only fields.
     #[test]
     fn v14_to_v13_migration_is_lossy_only_for_new_or_derived_path_fields() {
-        let source = r#"{
-  version = 14,
-  runtime = {
-    paths = {
-      conductor_dir = ".conductor",
-      conductor_cache_dir = ".conductor/cache",
-      conductor_config_file = "conductor.ncl",
-      conductor_schema_dir = ".conductor/config/conductor",
-      conductor_state_config_file = ".conductor/state.json",
-      conductor_env_file = ".conductor/.env",
-      conductor_step_outputs_dir = ".conductor/outputs",
-      conductor_gitignore_file = ".conductor/.gitignore",
-      conductor_env_example_file = ".conductor/.env.example",
-      cas_store_dir = ".conductor/store",
-      conductor_provisioned_tools_dir = ".conductor/tools",
-    },
-    cas = {
-      verify_on_read = true,
-      maintenance_interval_seconds = 33,
-      reconstructed_cache_ttl_seconds = 55,
-    },
-    conductor = {
-      environment = { platform_inherited_env_vars = { linux = ["PATH"] } },
-      provisioned_tools = { payload_staging_strategy = "copy", ttl_seconds = 44 },
-      instance_key_secret = { use_secret = false, require_generated_format = true },
-      step_outputs = { save = false, retention_seconds = 9 },
-      instance_ttl_seconds = 11,
-      maintenance_interval_seconds = 22,
-    },
-  },
-}"#;
-        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<
-            serde_json::Value,
-        >(source, 13, "configuration document")
-        .expect("v14->v13 migration must evaluate");
+        let source = r#"{ version = 14, runtime = { paths = { conductor_dir = ".conductor", conductor_cache_dir = ".conductor/cache", conductor_config_file = "conductor.ncl", conductor_schema_dir = ".conductor/config/conductor", conductor_state_config_file = ".conductor/state.json", conductor_env_file = ".conductor/.env", conductor_step_outputs_dir = ".conductor/outputs", conductor_gitignore_file = ".conductor/.gitignore", conductor_env_example_file = ".conductor/.env.example", cas_store_dir = ".conductor/store", conductor_provisioned_tools_dir = ".conductor/tools" }, cas = { verify_on_read = true, maintenance_interval_seconds = 33, reconstructed_cache_ttl_seconds = 55 }, conductor = { environment = { platform_inherited_env_vars = { linux = ["PATH"] } }, provisioned_tools = { payload_staging_strategy = "copy", ttl_seconds = 44 }, instance_key_secret = { use_secret = false, require_generated_format = true }, step_outputs = { save = false, retention_seconds = 9 }, instance_ttl_seconds = 11, maintenance_interval_seconds = 22 } } }"#;
+        let migrated = crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(source, 13, "configuration document").expect("v14->v13 migration must evaluate");
         assert_eq!(migrated["version"].as_f64(), Some(13.0));
         let runtime = &migrated["runtime"];
-
         let paths = &runtime["paths"];
-        assert_eq!(paths["conductor_config"].as_str(), Some("conductor.ncl"));
-        assert_eq!(paths["conductor_state_config"].as_str(), Some(".conductor/state.json"));
-        assert_eq!(paths["conductor_schema_dir"].as_str(), Some(".conductor/config/conductor"));
-        assert_eq!(paths["env_file"].as_str(), Some(".conductor/.env"));
-        assert_eq!(paths["step_outputs"].as_str(), Some(".conductor/outputs"));
-        assert!(
-            paths.get("env_generated_file").is_none(),
-            "env_generated_file is not representable in v14/v13 round-trip"
-        );
-        assert!(
-            paths.get("conductor_generated_config").is_none(),
-            "generated conductor config path is not representable in v14 conductor context"
-        );
-        assert!(paths.get("conductor_dir").is_none(), "lossy v14-only path must be dropped");
-        assert!(paths.get("conductor_cache_dir").is_none(), "lossy v14-only path must be dropped");
-        assert!(
-            paths.get("conductor_gitignore_file").is_none(),
-            "lossy v14-only path must be dropped"
-        );
-        assert!(
-            paths.get("conductor_env_example_file").is_none(),
-            "lossy v14-only path must be dropped"
-        );
-        assert!(paths.get("cas_store_dir").is_none(), "lossy v14-only path must be dropped");
-        assert!(
-            paths.get("conductor_provisioned_tools_dir").is_none(),
-            "lossy v14-only path must be dropped"
-        );
-
-        assert_eq!(runtime["lifecycle"]["instance_ttl_seconds"].as_f64(), Some(11.0));
-        assert_eq!(
-            runtime["lifecycle"]["conductor_maintenance_interval_seconds"].as_f64(),
-            Some(22.0)
-        );
-        assert_eq!(runtime["lifecycle"]["cas_maintenance_interval_seconds"].as_f64(), Some(33.0));
-        assert_eq!(runtime["lifecycle"]["provisioned_tool_ttl_seconds"].as_f64(), Some(44.0));
-        assert_eq!(
-            runtime["lifecycle"]["cas_reconstructed_cache_ttl_seconds"].as_f64(),
-            Some(55.0)
-        );
+        for (k,v) in [("conductor_config","conductor.ncl"),("conductor_state_config",".conductor/state.json"),("conductor_schema_dir",".conductor/config/conductor"),("env_file",".conductor/.env"),("step_outputs",".conductor/outputs")] { assert_eq!(paths[k].as_str(), Some(v), "{k}"); }
+        for lossy in ["env_generated_file","conductor_generated_config","conductor_dir","conductor_cache_dir","conductor_gitignore_file","conductor_env_example_file","cas_store_dir","conductor_provisioned_tools_dir"] { assert!(paths.get(lossy).is_none(), "lossy v14-only path must be dropped: {lossy}"); }
+        for (k,v) in [("instance_ttl_seconds",11.0),("conductor_maintenance_interval_seconds",22.0),("cas_maintenance_interval_seconds",33.0),("provisioned_tool_ttl_seconds",44.0),("cas_reconstructed_cache_ttl_seconds",55.0)] { assert_eq!(runtime["lifecycle"][k].as_f64(), Some(v), "{k}"); }
         assert_eq!(runtime["conductor"]["provisioned_tool_payload_staging"].as_str(), Some("copy"));
         assert_eq!(runtime["cas"]["verify_on_read"].as_bool(), Some(true));
         assert_eq!(runtime["step_outputs"]["save"].as_bool(), Some(false));
         assert_eq!(runtime["instance_key_secret"]["use_secret"].as_bool(), Some(false));
-        assert_eq!(
-            runtime["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(),
-            Some("PATH")
-        );
+        assert_eq!(runtime["environment"]["platform_inherited_env_vars"]["linux"][0].as_str(), Some("PATH"));
     }
 
     /// v6->v5 down-migration preserves explicit step `max_retries` and preserves
@@ -3826,66 +3328,16 @@ mod tests {
     #[test]
     fn v6_v5_down_migration_preserves_step_retry_presence_and_omission() {
         let down: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 6,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    runtime = { max_retries = 2 },
-                },
-            },
-            workflows = [{
-                name = "w",
-                steps = [
-                    { id = "s1", tool = "t", runtime = { max_retries = 3 } },
-                    { id = "s2", tool = "t", runtime = { max_retries = null } },
-                    { id = "s3", tool = "t", runtime = {} },
-                    { id = "s4", tool = "t" },
-                ],
-            }],
-        }"#,
-            5,
-            "configuration document",
-        )
-        .expect("v6 migrates down to v5");
+            r#"{ version = 6, tools = { "t" = { kind = "executable", name = "t", command = ["true"], runtime = { max_retries = 2 } } }, workflows = [{ name = "w", steps = [ { id = "s1", tool = "t", runtime = { max_retries = 3 } }, { id = "s2", tool = "t", runtime = { max_retries = null } }, { id = "s3", tool = "t", runtime = {} }, { id = "s4", tool = "t" } ] }] }"#,
+            5, "configuration document").expect("v6 migrates down to v5");
         assert_eq!(down["version"].as_f64(), Some(5.0));
-        // Explicit numeric max_retries preserved as bare v5 field.
-        assert_eq!(
-            down["workflows"][0]["steps"][0]["max_retries"].as_f64(),
-            Some(3.0),
-            "explicit step max_retries must be preserved on v6->v5: {down}"
-        );
-        assert!(
-            down["workflows"][0]["steps"][0].get("runtime").is_none(),
-            "v5 step must not carry a runtime group: {down}"
-        );
-        // Null max_retries (inherit tool) is dropped - v5 has no nullable retry.
-        assert!(
-            down["workflows"][0]["steps"][1].get("max_retries").is_none(),
-            "null max_retries must be dropped on v6->v5 (falls back to v5 default): {down}"
-        );
-        // Empty runtime / no runtime also produce no max_retries.
-        assert!(
-            down["workflows"][0]["steps"][2].get("max_retries").is_none(),
-            "empty runtime must not inject max_retries on v6->v5: {down}"
-        );
-        assert!(
-            down["workflows"][0]["steps"][3].get("max_retries").is_none(),
-            "absent runtime must not inject max_retries on v6->v5: {down}"
-        );
-        // Tool runtime max_concurrent_calls absent stays absent.
-        assert!(
-            down["tools"]["t"]["runtime"].get("max_concurrent_calls").is_none(),
-            "absent max_concurrent_calls must not be injected on v6->v5: {down}"
-        );
-        // Other tool runtime fields preserved.
-        assert_eq!(
-            down["tools"]["t"]["runtime"]["max_retries"].as_f64(),
-            Some(2.0),
-            "tool runtime max_retries must be preserved: {down}"
-        );
+        assert_eq!(down["workflows"][0]["steps"][0]["max_retries"].as_f64(), Some(3.0), "explicit step max_retries must be preserved on v6->v5: {down}");
+        assert!(down["workflows"][0]["steps"][0].get("runtime").is_none(), "v5 step must not carry a runtime group: {down}");
+        assert!(down["workflows"][0]["steps"][1].get("max_retries").is_none(), "null max_retries must be dropped on v6->v5 (falls back to v5 default): {down}");
+        assert!(down["workflows"][0]["steps"][2].get("max_retries").is_none(), "empty runtime must not inject max_retries on v6->v5: {down}");
+        assert!(down["workflows"][0]["steps"][3].get("max_retries").is_none(), "absent runtime must not inject max_retries on v6->v5: {down}");
+        assert!(down["tools"]["t"]["runtime"].get("max_concurrent_calls").is_none(), "absent max_concurrent_calls must not be injected on v6->v5: {down}");
+        assert_eq!(down["tools"]["t"]["runtime"]["max_retries"].as_f64(), Some(2.0), "tool runtime max_retries must be preserved: {down}");
     }
 
     /// v7->v6 down-migration stringifies array step inputs and preserves
@@ -3893,40 +3345,14 @@ mod tests {
     #[test]
     fn v7_v6_down_migration_preserves_input_presence_and_stringifies_arrays() {
         let down: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 7,
-            workflows = [{
-                name = "w",
-                steps = [
-                    { id = "s1", tool = "t", inputs = { a = ["x", "y"], b = "plain" } },
-                    { id = "s2", tool = "t" },
-                ],
-            }],
-        }"#,
-            6,
-            "configuration document",
-        )
-        .expect("v7 migrates down to v6");
+            r#"{ version = 7, workflows = [{ name = "w", steps = [ { id = "s1", tool = "t", inputs = { a = ["x", "y"], b = "plain" } }, { id = "s2", tool = "t" } ] }] }"#,
+            6, "configuration document").expect("v7 migrates down to v6");
         assert_eq!(down["version"].as_f64(), Some(6.0));
-        let a = down["workflows"][0]["steps"][0]["inputs"]["a"]
-            .as_str()
-            .expect("array input must be stringified on v7->v6");
-        let parsed: serde_json::Value =
-            serde_json::from_str(a).expect("stringified array input must be valid JSON");
-        assert_eq!(
-            parsed,
-            serde_json::json!(["x", "y"]),
-            "array input content must be preserved on v7->v6: {down}"
-        );
-        assert_eq!(
-            down["workflows"][0]["steps"][0]["inputs"]["b"],
-            serde_json::json!("plain"),
-            "string input must be preserved on v7->v6: {down}"
-        );
-        assert!(
-            down["workflows"][0]["steps"][1].get("inputs").is_none(),
-            "omitted inputs must stay omitted on v7->v6: {down}"
-        );
+        let a = down["workflows"][0]["steps"][0]["inputs"]["a"].as_str().expect("array input must be stringified on v7->v6");
+        let parsed: serde_json::Value = serde_json::from_str(a).expect("stringified array input must be valid JSON");
+        assert_eq!(parsed, serde_json::json!(["x", "y"]), "array input content must be preserved on v7->v6: {down}");
+        assert_eq!(down["workflows"][0]["steps"][0]["inputs"]["b"], serde_json::json!("plain"), "string input must be preserved on v7->v6: {down}");
+        assert!(down["workflows"][0]["steps"][1].get("inputs").is_none(), "omitted inputs must stay omitted on v7->v6: {down}");
     }
 
     /// v7<->v8 preserves explicit/omitted presence: v7->v8 drops
@@ -3934,79 +3360,22 @@ mod tests {
     /// v8->v7 preserves the document shape (no `payload_root` injection).
     #[test]
     fn v7_v8_migration_preserves_runtime_presence_and_drops_payload_root() {
-        let up: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 7,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    runtime = { payload_root = "/tmp/payload", max_retries = 2 },
-                },
-                "no_payload" = {
-                    kind = "executable",
-                    name = "no_payload",
-                    command = ["true"],
-                    runtime = { max_retries = 1 },
-                },
-                "no_runtime" = {
-                    kind = "executable",
-                    name = "no_runtime",
-                    command = ["true"],
-                },
-            },
-        }"#,
-            8,
-            "configuration document",
-        )
-        .expect("v7 migrates up to v8");
+        let migrate = |src: &str, to: u32| -> serde_json::Value {
+            crate::config::nickel_io::migrate_document_source_to_version(src, to, "configuration document")
+                .unwrap_or_else(|e| panic!("migrate to v{to}: {e}"))
+        };
+        let up = migrate(r#"{ version = 7, tools = { "t" = { kind = "executable", name = "t", command = ["true"], runtime = { payload_root = "/tmp/payload", max_retries = 2 } }, "no_payload" = { kind = "executable", name = "no_payload", command = ["true"], runtime = { max_retries = 1 } }, "no_runtime" = { kind = "executable", name = "no_runtime", command = ["true"] } } }"#, 8);
         assert_eq!(up["version"].as_f64(), Some(8.0));
-        assert!(
-            up["tools"]["t"]["runtime"].get("payload_root").is_none(),
-            "payload_root must be dropped on v7->v8: {up}"
-        );
-        assert_eq!(
-            up["tools"]["t"]["runtime"]["max_retries"].as_f64(),
-            Some(2.0),
-            "other runtime fields must be preserved on v7->v8: {up}"
-        );
-        assert!(
-            up["tools"]["no_payload"]["runtime"].get("payload_root").is_none(),
-            "absent payload_root must stay absent on v7->v8: {up}"
-        );
-        assert_eq!(up["tools"]["no_payload"]["runtime"]["max_retries"].as_f64(), Some(1.0),);
-        assert!(
-            up["tools"]["no_runtime"].get("runtime").is_none(),
-            "absent runtime must stay absent on v7->v8: {up}"
-        );
+        assert!(up["tools"]["t"]["runtime"].get("payload_root").is_none(), "payload_root must be dropped on v7->v8: {up}");
+        assert_eq!(up["tools"]["t"]["runtime"]["max_retries"].as_f64(), Some(2.0), "other runtime fields must be preserved on v7->v8: {up}");
+        assert!(up["tools"]["no_payload"]["runtime"].get("payload_root").is_none(), "absent payload_root must stay absent on v7->v8: {up}");
+        assert_eq!(up["tools"]["no_payload"]["runtime"]["max_retries"].as_f64(), Some(1.0));
+        assert!(up["tools"]["no_runtime"].get("runtime").is_none(), "absent runtime must stay absent on v7->v8: {up}");
 
-        let down: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 8,
-            tools = {
-                "t" = {
-                    kind = "executable",
-                    name = "t",
-                    command = ["true"],
-                    runtime = { max_retries = 2 },
-                },
-            },
-        }"#,
-            7,
-            "configuration document",
-        )
-        .expect("v8 migrates down to v7");
+        let down = migrate(r#"{ version = 8, tools = { "t" = { kind = "executable", name = "t", command = ["true"], runtime = { max_retries = 2 } } } }"#, 7);
         assert_eq!(down["version"].as_f64(), Some(7.0));
-        assert!(
-            down["tools"]["t"]["runtime"].get("payload_root").is_none(),
-            "v8->v7 must not inject payload_root (omission preserved): {down}"
-        );
-        assert_eq!(
-            down["tools"]["t"]["runtime"]["max_retries"].as_f64(),
-            Some(2.0),
-            "runtime fields must be preserved on v8->v7: {down}"
-        );
+        assert!(down["tools"]["t"]["runtime"].get("payload_root").is_none(), "v8->v7 must not inject payload_root (omission preserved): {down}");
+        assert_eq!(down["tools"]["t"]["runtime"]["max_retries"].as_f64(), Some(2.0), "runtime fields must be preserved on v8->v7: {down}");
     }
 
     /// v12<->v13 preserves explicit/omitted presence for the payload-staging
@@ -4015,87 +3384,26 @@ mod tests {
     /// when the field is absent.
     #[test]
     fn v12_v13_migration_preserves_payload_staging_presence_and_omission() {
-        let up: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 12,
-            runtime = {
-                materialization = { payload_staging = "copy" },
-            },
-        }"#,
-            13,
-            "configuration document",
-        )
-        .expect("v12 migrates up to v13");
+        let migrate = |src: &str, to: u32| -> serde_json::Value {
+            crate::config::nickel_io::migrate_document_source_to_version(src, to, "configuration document")
+                .unwrap_or_else(|e| panic!("migrate to v{to}: {e}"))
+        };
+        let up = migrate(r#"{ version = 12, runtime = { materialization = { payload_staging = "copy" } } }"#, 13);
         assert_eq!(up["version"].as_f64(), Some(13.0));
-        assert_eq!(
-            up["runtime"]["conductor"]["provisioned_tool_payload_staging"],
-            serde_json::json!("copy"),
-            "payload_staging must move to conductor.provisioned_tool_payload_staging: {up}"
-        );
-        assert!(
-            up["runtime"].get("materialization").is_none(),
-            "v12 materialization group must be removed on v12->v13: {up}"
-        );
+        assert_eq!(up["runtime"]["conductor"]["provisioned_tool_payload_staging"], serde_json::json!("copy"));
+        assert!(up["runtime"].get("materialization").is_none(), "v12 materialization group must be removed on v12->v13: {up}");
+        let up_omitted = migrate(r"{ version = 12, runtime = { materialization = {} } }", 13);
+        assert!(up_omitted["runtime"].get("conductor").is_none(), "absent payload_staging must not inject conductor group: {up_omitted}");
+        assert!(up_omitted["runtime"].get("materialization").is_none(), "empty materialization must not survive as v13 field: {up_omitted}");
 
-        let up_omitted: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r"{ version = 12, runtime = { materialization = {} } }",
-                13,
-                "configuration document",
-            )
-            .expect("v12 without payload_staging migrates up");
-        assert!(
-            up_omitted["runtime"].get("conductor").is_none(),
-            "absent payload_staging must not inject conductor group: {up_omitted}"
-        );
-        assert!(
-            up_omitted["runtime"].get("materialization").is_none(),
-            "empty materialization must not survive as v13 field: {up_omitted}"
-        );
-
-        let down: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 13,
-            runtime = {
-                conductor = { provisioned_tool_payload_staging = "copy" },
-                paths = { step_outputs = "out", conductor_config_file = "c.ncl" },
-            },
-        }"#,
-            12,
-            "configuration document",
-        )
-        .expect("v13 migrates down to v12");
+        let down = migrate(r#"{ version = 13, runtime = { conductor = { provisioned_tool_payload_staging = "copy" }, paths = { step_outputs = "out", conductor_config_file = "c.ncl" } } }"#, 12);
         assert_eq!(down["version"].as_f64(), Some(12.0));
-        assert_eq!(
-            down["runtime"]["materialization"]["payload_staging"],
-            serde_json::json!("copy"),
-            "provisioned_tool_payload_staging must move back to materialization.payload_staging: {down}"
-        );
-        assert!(
-            down["runtime"].get("conductor").is_none(),
-            "v13 conductor group must not survive on v13->v12: {down}"
-        );
-        assert_eq!(
-            down["runtime"]["paths"]["step_outputs"],
-            serde_json::json!("out"),
-            "step_outputs path must be preserved on v13->v12: {down}"
-        );
-        assert!(
-            down["runtime"]["paths"].get("conductor_config_file").is_none(),
-            "v13-only path fields must be dropped on v13->v12: {down}"
-        );
-
-        let down_omitted: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r"{ version = 13, runtime = { conductor = {} } }",
-                12,
-                "configuration document",
-            )
-            .expect("v13 without payload_staging migrates down");
-        assert!(
-            down_omitted["runtime"].get("materialization").is_none(),
-            "absent payload_staging must not inject materialization on v13->v12: {down_omitted}"
-        );
+        assert_eq!(down["runtime"]["materialization"]["payload_staging"], serde_json::json!("copy"));
+        assert!(down["runtime"].get("conductor").is_none(), "v13 conductor group must not survive on v13->v12: {down}");
+        assert_eq!(down["runtime"]["paths"]["step_outputs"], serde_json::json!("out"));
+        assert!(down["runtime"]["paths"].get("conductor_config_file").is_none(), "v13-only path fields must be dropped on v13->v12: {down}");
+        let down_omitted = migrate(r"{ version = 13, runtime = { conductor = {} } }", 12);
+        assert!(down_omitted["runtime"].get("materialization").is_none(), "absent payload_staging must not inject materialization on v13->v12: {down_omitted}");
     }
 
     /// v16<->v17 preserves explicit/omitted presence for the renamed conductor
@@ -4103,112 +3411,28 @@ mod tests {
     /// default). No runtime/paths group is injected when absent.
     #[test]
     fn v16_v17_migration_preserves_schema_dir_presence_and_old_default_values() {
-        let up: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 16,
-            runtime = {
-                paths = {
-                    conductor_schema_dir = "custom/schemas",
-                },
-            },
-        }"#,
-            17,
-            "configuration document",
-        )
-        .expect("v16 migrates up to v17");
+        let migrate = |src: &str, to: u32| -> serde_json::Value {
+            crate::config::nickel_io::migrate_document_source_to_version(src, to, "configuration document")
+                .unwrap_or_else(|e| panic!("migrate to v{to}: {e}"))
+        };
+        let up = migrate(r#"{ version = 16, runtime = { paths = { conductor_schema_dir = "custom/schemas" } } }"#, 17);
         assert_eq!(up["version"].as_f64(), Some(17.0));
-        assert_eq!(
-            up["runtime"]["paths"]["conductor_schemas_dir"],
-            serde_json::json!("custom/schemas"),
-            "conductor_schema_dir must be renamed to conductor_schemas_dir: {up}"
-        );
-        assert!(
-            up["runtime"]["paths"].get("conductor_schema_dir").is_none(),
-            "old key must not remain after up migration: {up}"
-        );
-
-        // Explicit value equal to old default is preserved verbatim.
-        let up_default: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 16, runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor" } } }"#,
-                17,
-                "configuration document",
-            )
-            .expect("v16 old-default schema dir migrates up");
-        assert_eq!(
-            up_default["runtime"]["paths"]["conductor_schemas_dir"],
-            serde_json::json!(".mediapm/schemas/conductor"),
-        );
-
-        // Omitted key stays omitted.
-        let up_omitted: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r"{ version = 16, runtime = { paths = {} } }",
-                17,
-                "configuration document",
-            )
-            .expect("v16 without schema dir migrates up");
-        assert!(
-            up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
-            "omitted conductor_schema_dir must not be injected: {up_omitted}"
-        );
-
-        // Absent runtime/paths: no injection.
-        let up_no_paths: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r"{ version = 16, runtime = {} }",
-                17,
-                "configuration document",
-            )
-            .expect("v16 empty runtime migrates up");
+        assert_eq!(up["runtime"]["paths"]["conductor_schemas_dir"], serde_json::json!("custom/schemas"));
+        assert!(up["runtime"]["paths"].get("conductor_schema_dir").is_none(), "old key must not remain after up migration: {up}");
+        let up_default = migrate(r#"{ version = 16, runtime = { paths = { conductor_schema_dir = ".mediapm/schemas/conductor" } } }"#, 17);
+        assert_eq!(up_default["runtime"]["paths"]["conductor_schemas_dir"], serde_json::json!(".mediapm/schemas/conductor"));
+        let up_omitted = migrate(r"{ version = 16, runtime = { paths = {} } }", 17);
+        assert!(up_omitted["runtime"]["paths"].get("conductor_schemas_dir").is_none(), "omitted conductor_schema_dir must not be injected: {up_omitted}");
+        let up_no_paths = migrate(r"{ version = 16, runtime = {} }", 17);
         assert_eq!(up_no_paths, serde_json::json!({ "version": 17.0, "runtime": {} }));
 
-        let down: serde_json::Value = crate::config::nickel_io::migrate_document_source_to_version(
-            r#"{
-            version = 17,
-            runtime = {
-                paths = {
-                    conductor_schemas_dir = "custom/schemas",
-                },
-            },
-        }"#,
-            16,
-            "configuration document",
-        )
-        .expect("v17 migrates down to v16");
+        let down = migrate(r#"{ version = 17, runtime = { paths = { conductor_schemas_dir = "custom/schemas" } } }"#, 16);
         assert_eq!(down["version"].as_f64(), Some(16.0));
-        assert_eq!(
-            down["runtime"]["paths"]["conductor_schema_dir"],
-            serde_json::json!("custom/schemas"),
-            "conductor_schemas_dir must be renamed back to conductor_schema_dir: {down}"
-        );
-        assert!(
-            down["runtime"]["paths"].get("conductor_schemas_dir").is_none(),
-            "new key must not remain after down migration: {down}"
-        );
-
-        let down_default: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r#"{ version = 17, runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor" } } }"#,
-                16,
-                "configuration document",
-            )
-            .expect("v17 old-default schema dir migrates down");
-        assert_eq!(
-            down_default["runtime"]["paths"]["conductor_schema_dir"],
-            serde_json::json!(".mediapm/schemas/conductor"),
-        );
-
-        let down_omitted: serde_json::Value =
-            crate::config::nickel_io::migrate_document_source_to_version(
-                r"{ version = 17, runtime = { paths = {} } }",
-                16,
-                "configuration document",
-            )
-            .expect("v17 empty paths migrate down");
-        assert!(
-            down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none(),
-            "omitted conductor_schemas_dir must not be injected on down: {down_omitted}"
-        );
+        assert_eq!(down["runtime"]["paths"]["conductor_schema_dir"], serde_json::json!("custom/schemas"));
+        assert!(down["runtime"]["paths"].get("conductor_schemas_dir").is_none(), "new key must not remain after down migration: {down}");
+        let down_default = migrate(r#"{ version = 17, runtime = { paths = { conductor_schemas_dir = ".mediapm/schemas/conductor" } } }"#, 16);
+        assert_eq!(down_default["runtime"]["paths"]["conductor_schema_dir"], serde_json::json!(".mediapm/schemas/conductor"));
+        let down_omitted = migrate(r"{ version = 17, runtime = { paths = {} } }", 16);
+        assert!(down_omitted["runtime"]["paths"].get("conductor_schema_dir").is_none(), "omitted conductor_schemas_dir must not be injected on down: {down_omitted}");
     }
 }
