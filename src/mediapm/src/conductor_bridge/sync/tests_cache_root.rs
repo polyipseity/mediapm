@@ -28,7 +28,6 @@ async fn reconcile_desired_tools_with_override_does_not_touch_real_cache() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -79,7 +78,6 @@ async fn reconcile_desired_tools_cache_override_supports_explicit_paths() {
         None,
         &state,
         Some(cache_root.path()),
-        None,
         &ProgressScreen::disabled(),
         None,
     )

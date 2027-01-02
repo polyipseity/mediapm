@@ -84,7 +84,6 @@ use mediapm::{
     load_mediapm_state_document, save_mediapm_document,
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
-use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use mediapm_utils::report::{
     format_example_end, format_example_section, format_example_start, format_note_line, format_rule,

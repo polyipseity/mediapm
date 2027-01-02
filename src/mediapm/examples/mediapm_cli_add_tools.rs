@@ -47,6 +47,9 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
         user_cache_dir_override: Some(roots.cache_root.clone()),
         user_config_dir_override: Some(roots.workspace_root.join(".mediapm-user-config")),
+        tool_payload_generator: Some(mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+            mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)
+        })),
         ..MediaRuntimeStorage::default()
     }
 }

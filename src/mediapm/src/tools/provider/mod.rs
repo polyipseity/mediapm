@@ -1362,7 +1362,9 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                     yt_dlp::resolve_latest_tag(tracker_ref, github_token).await?;
                 let mut fetch = yt_dlp::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
+                    let SourceProducer::Fetch { urls } = &mut source.producer else {
+                        continue;
+                    };
                     for url in urls.iter_mut() {
                         *url = url.replace("/latest/download/", &format!("/download/{tag}/"));
                     }
@@ -1469,7 +1471,9 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                 let (tag, commit_hash, mc) = deno::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = deno::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
+                    let SourceProducer::Fetch { urls } = &mut source.producer else {
+                        continue;
+                    };
                     for url in urls.iter_mut() {
                         *url = url.replace("/latest/download/", &format!("/download/{tag}/"));
                     }
@@ -1505,7 +1509,9 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                 let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
                 let mut fetch = rsgain::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
+                    let SourceProducer::Fetch { urls } = &mut source.producer else {
+                        continue;
+                    };
                     for url in urls.iter_mut() {
                         *url = url
                             .replace("/latest/download/", &format!("/download/{tag}/"))
@@ -1604,7 +1610,9 @@ pub(crate) async fn resolve_tool_fetch_with_generator(
                 let (tag, commit_hash, mc) = sd::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = sd::sources();
                 for source in &mut fetch.sources {
-                    let SourceProducer::Fetch { urls } = &mut source.producer else { continue; };
+                    let SourceProducer::Fetch { urls } = &mut source.producer else {
+                        continue;
+                    };
                     for url in urls.iter_mut() {
                         *url = url
                             .replace("/latest/download/", &format!("/download/{tag}/"))
@@ -2366,7 +2374,9 @@ mod tests {
             "the tag still resolves, so the aliases have a version to key"
         );
         for source in fetch.sources.iter().filter(|source| source.os != "macos") {
-            let SourceProducer::Fetch { urls } = &source.producer;
+            let SourceProducer::Fetch { urls } = &source.producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(
                 urls.len(),
                 2,
@@ -2451,7 +2461,9 @@ mod tests {
             "the missed asset list is still one of the six lookups"
         );
         for source in fetch.sources.iter().filter(|source| source.os != "macos") {
-            let SourceProducer::Fetch { urls } = &source.producer;
+            let SourceProducer::Fetch { urls } = &source.producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(urls.len(), 2, "{}: the degraded leg holds the two aliases", source.os);
         }
         cache.shutdown().await;
@@ -2639,7 +2651,9 @@ mod tests {
             );
             assert!(!fetch.sources.is_empty(), "tool {tool_name}: should have at least one source");
             for source in &fetch.sources {
-                let SourceProducer::Fetch { urls } = &source.producer;
+                let SourceProducer::Fetch { urls } = &source.producer else {
+                    panic!("expected Fetch producer")
+                };
                 for url in urls {
                     // No URL should still contain the /latest/download/ placeholder,
                     // except ffmpeg's FFmpeg-Builds aliases, which trail the tag
@@ -2693,7 +2707,9 @@ mod tests {
             // its shared asset, then the two `latest/download` aliases; the
             // martin-riedl permalink and jellyfin fallback carry neither shape.
             for source in &fetch.sources {
-                let SourceProducer::Fetch { urls } = &source.producer;
+                let SourceProducer::Fetch { urls } = &source.producer else {
+                    panic!("expected Fetch producer")
+                };
                 if !urls.iter().any(|url| url.contains("FFmpeg-Builds")) {
                     continue;
                 }
@@ -2791,21 +2807,27 @@ mod tests {
             );
             assert_eq!(fetch.sources.len(), 3, "yt-dlp: expected 3 OS sources");
             // Assert exact URLs per OS source.
-            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[0].os, "windows");
             assert_eq!(
                 urls,
                 &["https://github.com/yt-dlp/yt-dlp/releases/download/2025.07.15/yt-dlp.exe"]
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[1].os, "macos");
             assert_eq!(
                 urls,
                 &["https://github.com/yt-dlp/yt-dlp/releases/download/2025.07.15/yt-dlp_macos"]
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[2].os, "linux");
             assert_eq!(
                 urls,
@@ -2833,7 +2855,9 @@ mod tests {
             );
             assert_eq!(fetch.sources.len(), 4, "ffmpeg: windows + 2 macOS arches + linux");
             // windows: the tag's two assets, then the two aliases
-            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[0].os, "windows");
             assert_eq!(urls.len(), 4);
             assert!(
@@ -2858,7 +2882,9 @@ mod tests {
             // permalink, then the jellyfin fallback
             for source in &fetch.sources[1..3] {
                 assert_eq!(source.os, "macos");
-                let SourceProducer::Fetch { urls } = &source.producer;
+                let SourceProducer::Fetch { urls } = &source.producer else {
+                    panic!("expected Fetch producer")
+                };
                 assert_eq!(
                     urls.len(),
                     3,
@@ -2883,7 +2909,9 @@ mod tests {
             assert_eq!(fetch.sources[1].arch, "aarch64");
             assert_eq!(fetch.sources[2].arch, "x86_64");
             // linux: the tag's two assets, then the two aliases
-            let SourceProducer::Fetch { urls } = &fetch.sources[3].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[3].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[3].os, "linux");
             assert_eq!(urls.len(), 4);
             assert!(
@@ -2912,7 +2940,9 @@ mod tests {
                 "deno canonical version"
             );
             assert_eq!(fetch.sources.len(), 3, "deno: expected 3 OS sources");
-            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[0].os, "windows");
             assert!(urls[0].contains("v2.2.12"), "deno windows URL should contain tag");
             assert!(
@@ -2920,7 +2950,9 @@ mod tests {
                 "deno windows URL filename mismatch",
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[1].os, "macos");
             assert!(urls[0].contains("v2.2.12"), "deno macos URL should contain tag");
             assert!(
@@ -2934,7 +2966,9 @@ mod tests {
                 "deno macos should have exactly one host-arch URL, not a cross-arch list"
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[2].os, "linux");
             assert!(urls[0].contains("v2.2.12"), "deno linux URL should contain tag");
             assert_eq!(
@@ -2960,7 +2994,9 @@ mod tests {
                 "rsgain canonical version"
             );
             assert_eq!(fetch.sources.len(), 3, "rsgain: expected 3 OS sources");
-            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[0].os, "windows");
             assert_eq!(
                 urls,
@@ -2969,7 +3005,9 @@ mod tests {
                 ]
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[1].os, "macos");
             assert_eq!(
                 urls,
@@ -2978,7 +3016,9 @@ mod tests {
                 ]
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[2].os, "linux");
             assert_eq!(
                 urls,
@@ -3000,7 +3040,9 @@ mod tests {
                 "sd canonical version"
             );
             assert_eq!(fetch.sources.len(), 3, "sd: expected 3 OS sources");
-            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[0].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[0].os, "windows");
             assert_eq!(
                 urls,
@@ -3009,7 +3051,9 @@ mod tests {
                 ]
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[1].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[1].os, "macos");
             let expected = format!(
                 "https://github.com/chmln/sd/releases/download/v1.1.0/sd-v1.1.0-{}-apple-darwin.tar.gz",
@@ -3021,7 +3065,9 @@ mod tests {
                 "sd macos should have exactly one host-arch URL, not a cross-arch list"
             );
 
-            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer;
+            let SourceProducer::Fetch { urls } = &fetch.sources[2].producer else {
+                panic!("expected Fetch producer")
+            };
             assert_eq!(fetch.sources[2].os, "linux");
             assert_eq!(
                 urls,
@@ -3525,7 +3571,9 @@ mod tests {
 
             let mut payload_urls = 0_usize;
             for source in &fetch.sources {
-                let SourceProducer::Fetch { urls } = &source.producer;
+                let SourceProducer::Fetch { urls } = &source.producer else {
+                    panic!("expected Fetch producer")
+                };
                 for url in urls {
                     payload_urls += 1;
                     assert!(
@@ -4026,9 +4074,17 @@ mod tests_task5 {
                 )
             });
             if cfg!(debug_assertions) {
-                assert!(has_artifact, "debug build should include artifact stage for {tool_id} {}", platform.os);
+                assert!(
+                    has_artifact,
+                    "debug build should include artifact stage for {tool_id} {}",
+                    platform.os
+                );
             } else {
-                assert!(!has_artifact, "release build must not include artifact stage for {tool_id} {}", platform.os);
+                assert!(
+                    !has_artifact,
+                    "release build must not include artifact stage for {tool_id} {}",
+                    platform.os
+                );
             }
             let has_generated = candidates.iter().any(|c| {
                 matches!(
@@ -4037,7 +4093,11 @@ mod tests_task5 {
                         if tid == tool_id && os == platform.os && arch == platform.arch
                 )
             });
-            assert_eq!(has_generated, generator_installed, "generated candidate presence mismatch for {tool_id} {}", platform.os);
+            assert_eq!(
+                has_generated, generator_installed,
+                "generated candidate presence mismatch for {tool_id} {}",
+                platform.os
+            );
         }
     }
 
@@ -4050,9 +4110,10 @@ mod tests_task5 {
 
     #[tokio::test]
     async fn mediapm_builtin_canonical_version_is_unchanged_by_stage() {
-        let (_fetch, meta) = super::resolve_tool_fetch("media-tagger", &VersionSpec::Latest, None, None)
-            .await
-            .expect("resolve");
+        let (_fetch, meta) =
+            super::resolve_tool_fetch("media-tagger", &VersionSpec::Latest, None, None)
+                .await
+                .expect("resolve");
         assert_eq!(meta.canonical_version, crate::global::MEDIAPM_GIT_HASH);
         let (_fetch2, meta2) = super::resolve_tool_fetch_with_generator(
             "media-tagger",
@@ -4068,9 +4129,8 @@ mod tests_task5 {
 
     async fn seeded_yt_dlp_cache() -> (ToolDownloadCache, mediapm_utils::temp::ManagedTempDir) {
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
-        let cache = ToolDownloadCache::open(temp_dir.path(), "test_metadata.json", 3600)
-            .await
-            .unwrap();
+        let cache =
+            ToolDownloadCache::open(temp_dir.path(), "test_metadata.json", 3600).await.unwrap();
         let api = super::github_api_base();
         let api_url = format!("{api}/repos/yt-dlp/yt-dlp/releases/latest");
         cache
@@ -4124,7 +4184,9 @@ mod tests_task5 {
                     assert!(matches!(candidates.first(), Some(PayloadCandidate::Fetch { .. })));
                     assert!(matches!(
                         candidates.last(),
-                        Some(PayloadCandidate::External { stage: ExternalPayloadStage::Generated { .. } })
+                        Some(PayloadCandidate::External {
+                            stage: ExternalPayloadStage::Generated { .. }
+                        })
                     ));
                 }
                 other => panic!("expected chain, got {other:?}"),

@@ -3,13 +3,12 @@
 //! One `main`, two routes, and the offline one is the default. `--online` only
 //! selects; neither route is skipped here, and there is no CI gate.
 //!
-//! - **Offline (default).** A bare invocation runs the stub tool chain: each managed tool
-//!   provisions from a mocked upstream whose payload is a chain executable that
-//!   copies its input, and the tagging step asks a mocked `MusicBrainz`. The run
-//!   is the full pipeline and needs no network, so it is what the embedded test
-//!   exercises. The provider seams are read in every debug build, so no feature
-//!   is involved; a release run refuses this route, naming `--release`, instead
-//!   of provisioning from the real upstream.
+//! - **Offline (default).** A bare invocation runs the offline stub route: managed tools provision
+//!   from metadata-only mocked upstreams with generated stub payload bytes, and the tagging step
+//!   asks a mocked `MusicBrainz`. The run is the full pipeline and needs no network, so it is what
+//!   the embedded test exercises. The provider seams are read in every debug build, so no feature
+//!   is involved; a release run refuses this route, naming `--release`, instead of provisioning from
+//!   the real upstream.
 //! - **Online (opt-in).** `cargo run --package mediapm --example mediapm_demo_online -- --online` selects the real providers,
 //!   the real tool binaries and the real `MusicBrainz`, and only an explicit run
 //!   reaches it. Such a run uses the resolved user-level tool cache, shared
@@ -118,7 +117,7 @@
 //! Their title text is live metadata, so post-sync asserts resolve it from the materialized tree
 //! instead of pinning it; only the media root basename itself is pinned, by
 //! `expected_demo_media_root_name` (the tree above shows the name the real-upstream path
-//! materializes, and offline the name follows the chain probe's pinned `ffprobe` document, which is
+//! materializes, and offline the name follows the stub probe's pinned `ffprobe` document, which is
 //! why that route asserts the name against the base the run itself resolved).
 //!
 //! See `.agents/instructions/examples-and-demos.instructions.md`.
@@ -150,8 +149,8 @@
 //! cargo test-pkg mediapm demo_hierarchy_golden
 //! cargo test-pkg mediapm demo_online_hierarchy_materialization
 //! # The offline path, which the embedded test runs: the full pipeline against the
-//! # stub chain, no network. The sync executes the media-tagger payload; a missing
-//! # binary is built on demand (`cargo test-pkg` builds every target).
+//! # metadata-only mock upstream and generated stub payloads, no network. The sync executes the
+//! # media-tagger payload; a missing binary is built on demand (`cargo test-pkg` builds every target).
 //! cargo test-pkg mediapm --example mediapm_demo_online main_is_exercised
 //! # The same path as a binary; the shared example roots resolve the workspace
 //! # and user-level tool cache unless `--workspace-root`/`--cache-root` are given.
@@ -206,7 +205,7 @@ use mediapm_test_support::media_fixture::{
 };
 use mediapm_test_support::mock_musicbrainz::MockMusicBrainz;
 use mediapm_test_support::seams::SeamGuard;
-use mediapm_test_support::stub_media::{self, OfflineToolChain};
+use mediapm_test_support::stub_media;
 use mediapm_utils::report::{
     format_example_end, format_example_section, format_example_start, format_note_line, format_rule,
 };
@@ -394,13 +393,13 @@ const PATH_ENV: &str = "PATH";
 /// The value is threaded from `main` into every decision the route governs — the
 /// tagger endpoint the document states, which post-sync assertions the run makes,
 /// and whether it records offline evidence — so the route is decided in one place
-/// and a run cannot reach the real providers on one decision and the stub chain on
+/// and a run cannot reach the real providers on one decision and the stub route on
 /// another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolRoute {
     /// The real providers, the real tool binaries and the real tagger backend.
     RealUpstream,
-    /// The stub tool chain, the mocked provisioner and the mocked tagger backend.
+    /// The metadata-only mock upstream, generated stub payloads, and mocked tagger backend.
     StubChain,
 }
 
@@ -427,8 +426,8 @@ const OFFLINE_ROUTE_NEEDS_DEBUG_BUILD: &str = "the offline demo route needs a de
 ///
 /// The seam readers honor their environment variables only when
 /// `cfg!(debug_assertions)` holds, so on a release build the offline route
-/// would mount the chain, install the seam variables, and provision from the
-/// real upstream anyway, because nothing reads them. The boolean is a
+/// would install the seam variables and provision from the real upstream anyway,
+/// because nothing reads them. The boolean is a
 /// parameter rather than an enclosing `cfg` block so the tests assert both
 /// values in either build — a check inside `#[cfg(not(debug_assertions))]`
 /// would be compiled out of every debug build, and nothing would fail if the
@@ -464,24 +463,23 @@ struct SecondRunTally {
 /// answer is the one the run used.
 ///
 /// The halves are positive evidence rather than the absence of a failure: the invocation
-/// record is written by the stub binaries themselves, so it cannot exist unless a chain
-/// copy ran, and the request paths are the tagger backend's own traffic. The paths are
+/// record is written by stub binaries themselves, so it cannot exist unless a stub copy ran, and
+/// the request paths are the tagger backend's own traffic. The paths are
 /// what separates a tagger that used the mock from one that merely reached it: a path
 /// naming the recording MBID the demo binds is only recorded by a tagger that asked for
 /// that recording. The two name fields are the media root the run materialized, split by
 /// [`load_resolved_demo_metadata`]; they are named for the root rather than for the
 /// tagging step because the name is what a reader can check against the artifact. Offline
-/// that name carries the container's own tags — no chain copy applies the tagging step's
+/// that name carries the container's own tags — no stub copy applies the tagging step's
 /// `FFmetadata` document — but it is not read from the file either: the materializer asks a
-/// bare `ffprobe`, which the chain `PATH` entry answers with the stub's pinned document, so
+/// bare `ffprobe`, which the fixture `PATH` entry answers with the stub's pinned document, so
 /// the two name fields record what that document states. They are therefore not a record of
 /// what the tagger wrote, and the tagging half of the evidence is
 /// [`OfflineEvidence::musicbrainz_request_paths`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 struct OfflineEvidence {
-    /// Every chain executable this run invoked, in order, by the logical tool it
-    /// stands in for.
-    chain_invocations: Vec<String>,
+    /// Every stub executable this run invoked, in order, by the logical tool it stands in for.
+    stub_invocations: Vec<String>,
     /// Every request path the mocked tagger backend answered, in the order it received
     /// them.
     musicbrainz_request_paths: Vec<String>,
@@ -1959,11 +1957,11 @@ fn configure_document_for_online_demo(
     // written mediapm.ncl documents every runtime knob by default.
     // `runtime_boundary` spells the whole surface out; the deviations below are
     // the only knobs this demo moves away from it.
-    // The stub chain publishes its manifest and invocation-log paths in the
+    // The offline fixture publishes its manifest and invocation-log paths in the
     // host environment for offline runs. Extend every platform with those names
     // so the whitelist is present regardless of which host wrote the document;
     // an unset host value is omitted by the resolver.
-    let stub_env_names = mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
+    let stub_env_names = mediapm_test_support::stub_media::StubFixture::inherited_env_names();
 
     document.runtime =
         mediapm_utils::value::Raw::Stated(runtime_boundary(RuntimeBoundaryDeviations {
@@ -4129,29 +4127,18 @@ fn resolve_demo_output_paths(
     })
 }
 
-/// The stub tool chain, the mocked upstream and the mocked tagger backend a
-/// stub-chain run reaches, plus the process environment that points the run at
-/// them.
-///
-/// The value is built while the caller holds the process env lock and owns two
-/// [`SeamGuard`]s that borrow it: the four provider seams that answer tool
-/// provisioning, and the chain's own environment — its manifest and
-/// invocation-record names, and the `PATH` entry the bare `ffprobe` lookups resolve
-/// through. Both guards restore their variables when dropped, which the borrow
-/// orders before the lock is released.
+/// The stub fixture, the metadata-only mocked upstream, and the mocked tagger backend an
+/// offline run reaches, plus the process environment that points the run at them.
 struct OfflineRun<'a> {
-    /// The directory the chain's executables, manifest and record live in, kept
-    /// alive for the run.
-    _chain_dir: mediapm_utils::temp::ManagedTempDir,
-    /// The chain's records: the executables' invocation log and the pairs that
-    /// name it.
-    chain: OfflineToolChain,
-    /// The provisioner's answer. Declared before the environment guards so a
-    /// route mounted on it stays available for the whole run.
+    /// The fixture directory, kept alive for the run.
+    _fixture_dir: mediapm_utils::temp::ManagedTempDir,
+    /// The stub fixture: yt-dlp manifest, invocation log, and ffprobe copy.
+    stub_fixture: stub_media::StubFixture,
+    /// The provisioner's metadata-only mock.
     _upstream: MockUpstream,
     /// The tagger backend, kept for the record of what it answered.
     mock: MockMusicBrainz,
-    /// The chain's environment, restored when the run ends.
+    /// The stub fixture environment, restored when the run ends.
     _environment: SeamGuard<'a>,
     /// The provider seams, restored when the run ends.
     _seams: SeamGuard<'a>,
@@ -4243,36 +4230,27 @@ async fn mount_pinned_release_override(mock: &MockMusicBrainz) {
 }
 
 impl<'a> OfflineRun<'a> {
-    /// Mounts the chain and both mocks, and installs the environment they need.
-    ///
-    /// `env_lock` is the caller's already-held process env lock. Both installers
-    /// borrow it rather than taking it again: the mutex is reentrant, so a
-    /// second acquisition on this thread would also succeed, but one guard
-    /// keeps the release order trivial.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the chain directory cannot be created, or when the
-    /// caller's `PATH` cannot carry the chain's directory.
+    /// Mounts the stub fixture, the metadata-only upstream mock, and the tagger mock.
     async fn mount(
         env_lock: &'a parking_lot::ReentrantMutexGuard<'static, ()>,
     ) -> ExampleResult<Self> {
-        let chain_dir = mediapm_utils::temp::output_dir()
-            .map_err(|error| format!("cannot create the stub chain directory: {error}"))?;
-        let fixture =
+        let fixture_dir = mediapm_utils::temp::output_dir()
+            .map_err(|error| format!("cannot create the stub fixture directory: {error}"))?;
+        let media_fixture =
             mediapm_test_support::media_fixture_path(Path::new(env!("CARGO_MANIFEST_DIR")));
-        let chain = stub_media::mount_offline_tool_chain(chain_dir.path(), &fixture);
+        let stub_fixture = stub_media::mount_stub_fixture(fixture_dir.path(), &media_fixture);
 
         let upstream = MockUpstream::start().await;
+        upstream.mount_managed_tool_metadata().await;
         let mock = MockMusicBrainz::start().await;
         mount_pinned_release_override(&mock).await;
 
-        let environment = SeamGuard::borrowing(env_lock, &chain_environment(&chain)?);
+        let environment = SeamGuard::borrowing(env_lock, &stub_environment(&stub_fixture)?);
         let seams = SeamGuard::borrowing(env_lock, &upstream.seam_pairs());
 
         Ok(Self {
-            _chain_dir: chain_dir,
-            chain,
+            _fixture_dir: fixture_dir,
+            stub_fixture,
             _upstream: upstream,
             mock,
             _environment: environment,
@@ -4286,12 +4264,6 @@ impl<'a> OfflineRun<'a> {
     }
 
     /// What this run recorded, for the manifest's offline block.
-    ///
-    /// The chain's record is written by the stub binaries themselves, so it
-    /// cannot exist unless a chain copy ran; the request paths are the tagger
-    /// backend's own traffic, which is what says the tagger asked the mock for the
-    /// recording the demo binds. `resolved` is the media root the run materialized,
-    /// split by [`load_resolved_demo_metadata`].
     async fn evidence(&self, resolved: &DemoResolvedMetadata) -> OfflineEvidence {
         let musicbrainz_request_paths = self
             .mock
@@ -4303,11 +4275,11 @@ impl<'a> OfflineRun<'a> {
             .map(|request| request.url.path().to_string())
             .collect();
         OfflineEvidence {
-            chain_invocations: self
-                .chain
+            stub_invocations: self
+                .stub_fixture
                 .invocations()
                 .iter()
-                .map(|invocation| logical_chain_tool(&invocation.tool).to_string())
+                .map(|invocation| logical_stub_tool(&invocation.tool).to_string())
                 .collect(),
             musicbrainz_request_paths,
             root_artist: resolved.artist.clone(),
@@ -4317,61 +4289,36 @@ impl<'a> OfflineRun<'a> {
 }
 
 /// The logical tool a recorded program name stands in for.
-///
-/// yt-dlp's provider renames its download to the tool id, so a chain run records
-/// `yt-dlp` (a Windows `.exe` suffix aside) where the demo configured `yt-dlp`.
-/// The platform asset names are still normalized here because a recording may
-/// carry the name of the bytes upstream served. Every other tool is provisioned
-/// under its own name.
-fn logical_chain_tool(recorded: &str) -> &str {
+fn logical_stub_tool(recorded: &str) -> &str {
     match recorded {
         "yt-dlp_macos" | "yt-dlp_linux" => "yt-dlp",
         name => name,
     }
 }
 
-/// The chain's environment: its two names plus the entry that makes a bare
-/// `ffprobe` resolve to the chain's copy.
-///
-/// Two probe sites look `ffprobe` up by name rather than through a resolved tool
-/// command: [`configure_demo_ffprobe_command`] falls back to the bare name because
-/// the mocked ffmpeg payload carries no sibling `ffprobe` file, and the
-/// materializer's in-process metadata probe runs a bare `ffprobe`
-/// (`extract_metadata_key_from_media_bytes_via_ffprobe` in
-/// `src/mediapm/src/materializer/metadata.rs`). A step spawn inherits this
-/// process's environment — the conductor's spawn site never clears it — so the
-/// entry covers the in-process probe and the spawned copies alike.
-///
-/// # Errors
-///
-/// Returns an error when the chain directory cannot be expressed as a `PATH`
-/// entry, which a path holding the platform's separator cannot be.
-fn chain_environment(chain: &OfflineToolChain) -> ExampleResult<Vec<(&'static str, String)>> {
-    let mut pairs = chain.env_pairs();
-    pairs.push((PATH_ENV, path_with_chain_dir(chain.dir())?));
+/// The stub fixture environment: manifest/invocation vars plus a PATH entry for the bare `ffprobe` copy.
+fn stub_environment(
+    fixture: &stub_media::StubFixture,
+) -> ExampleResult<Vec<(&'static str, String)>> {
+    let mut pairs = fixture.env_pairs();
+    pairs.push((PATH_ENV, path_with_stub_dir(fixture.dir())?));
     Ok(pairs)
 }
 
 /// Prepends `dir` to this process's `PATH`, keeping every entry it already has.
-///
-/// # Errors
-///
-/// Returns an error when the resulting list cannot be carried as one environment value:
-/// `std::env::join_paths` rejects an entry holding the platform's separator, and a list
-/// whose rendering is not valid UTF-8 cannot travel in the `String` a seam pair holds.
-fn path_with_chain_dir(dir: &Path) -> ExampleResult<String> {
+fn path_with_stub_dir(dir: &Path) -> ExampleResult<String> {
     let mut entries =
         std::env::split_paths(&std::env::var_os(PATH_ENV).unwrap_or_default()).collect::<Vec<_>>();
     entries.insert(0, dir.to_path_buf());
     let joined = std::env::join_paths(entries).map_err(|error| {
         format!(
-            "the stub chain directory '{}' cannot be prepended to {PATH_ENV}: {error}",
+            "the stub fixture directory '{}' cannot be prepended to {PATH_ENV}: {error}",
             dir.display()
         )
     })?;
     joined.into_string().map_err(|path| {
         format!(
-            "{PATH_ENV} is not valid UTF-8, so it cannot carry the stub chain directory '{}'",
+            "{PATH_ENV} is not valid UTF-8, so it cannot carry the stub fixture directory '{}'",
             Path::new(&path).display()
         )
         .into()
@@ -4460,7 +4407,7 @@ async fn run_demo_sync(
 ///
 /// `route` decides which upstream the run reaches and which post-sync assertions
 /// it makes; `offline` is present exactly when it is [`ToolRoute::StubChain`], and
-/// supplies the chain's environment and the evidence the manifest records.
+/// supplies the stub fixture environment and the evidence the manifest records.
 /// `skip_auth_preflight` carries `--skip-auth-preflight` from `main` to the
 /// check made before the document is written or the service is constructed.
 /// `auth_file_flag` is the parsed `--auth-file`: only the online route resolves
@@ -4498,7 +4445,7 @@ async fn run_online_demo(
     debug_assert_eq!(
         route.is_online(),
         offline.is_none(),
-        "the chain handle is present exactly when the route is the stub chain, so the run reads \
+        "the offline handle is present exactly when the route is the stub route, so the run reads \
          one decision rather than two that could disagree"
     );
 
@@ -5078,13 +5025,13 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     // payload downloads.
 
     // The route has exactly one selector now: `--online`. A bare invocation is
-    // the stub chain, so a run has to ask for the real upstream by name
+    // the offline stub route, so a run has to ask for the real upstream by name
     // rather than getting it by saying nothing.
     let route = if args.online { ToolRoute::RealUpstream } else { ToolRoute::StubChain };
 
     // The refusal lives in `stub_chain_refusal`, which the tests reach
     // directly; the arm is unconditional because every build can take the
-    // offline route into it. It runs before a chain is mounted and before a
+    // offline route into it. It runs before the stub fixture is mounted and before a
     // tool is resolved.
     if let Some(refusal) = stub_chain_refusal(route, cfg!(debug_assertions)) {
         return Err(refusal.into());
@@ -5123,7 +5070,7 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
             .await
         }
         ToolRoute::StubChain => {
-            // Held for the whole run: the provider seams and the chain's
+            // Held for the whole run: the provider seams and the stub fixture
             // environment are process-global, so a sibling that installed its own
             // would replace them mid-sync. One acquisition serves both installers:
             // the mutex is reentrant, so nesting would be safe, but one guard keeps
@@ -6439,8 +6386,7 @@ mod tests {
             .expect("conductor")
             .environment
             .platform_inherited_env_vars;
-        let stub_env_names =
-            mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
+        let stub_env_names = mediapm_test_support::stub_media::StubFixture::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {
             let names = envs
                 .value()
@@ -7588,18 +7534,18 @@ mod tests {
             "the tagged title must be the canonical title the tagger resolved"
         );
 
-        // Offline is proved, not assumed: every tool the run reached is a chain
+        // Offline is proved, not assumed: every tool the run reached is a stub
         // copy (the record is written by the stub binaries themselves), and the
         // tagger's backend answered on loopback.
-        let chain_invocations = offline["chain_invocations"]
+        let stub_invocations = offline["stub_invocations"]
             .as_array()
-            .expect("the manifest lists the chain invocations");
+            .expect("the manifest lists the stub invocations");
         let invoked =
-            |tool: &str| chain_invocations.iter().any(|entry| entry.as_str() == Some(tool));
+            |tool: &str| stub_invocations.iter().any(|entry| entry.as_str() == Some(tool));
         for tool in ["yt-dlp", "ffmpeg", "ffprobe", "rsgain"] {
             assert!(
                 invoked(tool),
-                "the offline run must reach the chain's '{tool}', recorded: {chain_invocations:?}"
+                "the offline run must reach the stub '{tool}', recorded: {stub_invocations:?}"
             );
         }
 

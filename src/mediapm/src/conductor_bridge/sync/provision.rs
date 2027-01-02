@@ -27,8 +27,6 @@ use crate::conductor_bridge::sync::{ProvisionFailure, ProvisionPhase};
 use crate::error::MediaPmError;
 use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::tools::downloader::ToolDownloadCache;
-#[cfg(test)]
-use crate::tools::provider;
 use crate::tools::provider::ResolvedToolMetadata;
 
 /// Result of fetching and importing a tool payload into CAS.
@@ -650,12 +648,14 @@ async fn probe_expected_sizes(sources: &[ResolvedSource], cap: usize) -> Vec<(us
         .filter_map(|(idx, source)| {
             let url = match &source.producer {
                 SourceProducer::Fetch { urls } => urls.first()?.clone(),
-                SourceProducer::Chain { candidates } => candidates.iter().find_map(|c| match c {
-                    mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
-                        urls.first().cloned()
-                    }
-                    _ => None,
-                })?,
+                SourceProducer::Chain { candidates } => {
+                    candidates.iter().find_map(|c| match c {
+                        mediapm_conductor::tools::provider::PayloadCandidate::Fetch { urls } => {
+                            urls.first().cloned()
+                        }
+                        _ => None,
+                    })?
+                }
                 SourceProducer::NoPayload => return None,
             };
             let client = client.clone();
@@ -775,6 +775,53 @@ mod tests {
     ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
         let resolve_row = resolve_row(group, tool_id, &outcome);
         fetch_and_import_tool_payload(cas, tool_id, cache, group, resolve_row, outcome, None).await
+    }
+
+    /// A hermetic mock-server-backed fetch for resolve-bar tests.
+    ///
+    /// The resolve-bar tests assert progress/label behavior, not real network
+    /// fetching. `provider::media_tagger::sources(false)` now returns the real
+    /// fallback chain (local/release URL/debug artifact), which is not hermetic.
+    /// This helper serves a tiny payload per OS so the fetch+import succeeds.
+    async fn mock_fetch_for_tool(tool_id: &str) -> (MockServer, ResolvedToolFetch) {
+        let mock_server = MockServer::start().await;
+        let binaries: &[(&str, &str, &[u8])] = &[
+            ("windows", "fake-windows.bin", b"fake windows bytes"),
+            ("macos", "fake-macos.bin", b"fake macos bytes"),
+            ("linux", "fake-linux.bin", b"fake linux bytes"),
+        ];
+        for (_os_name, filename, bytes) in binaries {
+            Mock::given(method("GET"))
+                .and(path(format!("/{filename}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(bytes.to_vec())
+                        .insert_header("Content-Length", bytes.len().to_string()),
+                )
+                .mount(&mock_server)
+                .await;
+        }
+        let fetch = ResolvedToolFetch {
+            tool_id: tool_id.to_string(),
+            sources: binaries
+                .iter()
+                .map(|(os_name, filename, _)| ResolvedSource {
+                    os: (*os_name).to_string(),
+                    arch: host_arch_label(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec![format!(
+                            "http://127.0.0.1:{}/{filename}",
+                            mock_server.address().port()
+                        )],
+                    },
+                    expected_size: None,
+                    size_hint_bytes: None,
+                    identity: None,
+                    layout: ArchiveLayout::none(),
+                })
+                .collect(),
+        };
+        (mock_server, fetch)
     }
 
     #[tokio::test]
@@ -924,7 +971,9 @@ mod tests {
         // Patch download URLs to point at wiremock (so the prefetch probe and
         // download hit the local server instead of GitHub).
         for source in &mut fetch.sources {
-            let SourceProducer::Fetch { urls } = &mut source.producer;
+            let SourceProducer::Fetch { urls } = &mut source.producer else {
+                panic!("expected Fetch producer")
+            };
             for url in urls.iter_mut() {
                 let filename = url.rsplit('/').next().unwrap_or(url);
                 *url = format!("http://127.0.0.1:{}/{}", mock_server.address().port(), filename);
@@ -1685,7 +1734,7 @@ mod tests {
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -1711,7 +1760,7 @@ mod tests {
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 2));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -1806,7 +1855,7 @@ mod tests {
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -1835,7 +1884,7 @@ mod tests {
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 0));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -1866,7 +1915,7 @@ mod tests {
             Cache::open(tmp.path(), &CacheTtls::default().domains()).await.expect("cache open");
         let cache = UserLevelCache::from_cache(cache);
         let tracker = RecordingProgressTracker::new();
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 2));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -2663,7 +2712,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_bar_label_includes_version() {
         let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("v7.1", "v7.1", false, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -2685,7 +2734,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_bar_label_omits_version_when_empty() {
         let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -2731,7 +2780,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_bar_label_uses_shortened_phases() {
         let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
             fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
@@ -2780,7 +2829,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_bar_label_strips_build_metadata() {
         let (cas, cache, tracker, _tmp) = label_setup().await;
-        let fetch = provider::media_tagger::sources();
+        let (_mock_server, fetch) = mock_fetch_for_tool("media-tagger").await;
         let outcome = PreResolveOutcome::Resolved(
             fetch,
             test_metadata("0.0.0+cfa32c3182b", "0.0.0+cfa32c3182b", false, 1),

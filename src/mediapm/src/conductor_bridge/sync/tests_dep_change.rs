@@ -148,7 +148,6 @@ async fn run_pass(
         None,
         state,
         Some(cache_root),
-        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -257,10 +256,10 @@ async fn dep_change_reprovisions_the_requester_and_reinlines() -> Result<(), Med
     // only the inlined dep keys may differ. The payload README is the one own
     // key that moves: it records the composite canonical version, which carries
     // the dep's version.
-    for (key, hash) in requester_map_before
-        .iter()
-        .filter(|(key, _)| !key.starts_with("deps/") && key.as_str() != PAYLOAD_README_FILE_NAME)
-    {
+    for (key, hash) in requester_map_before.iter().filter(|(key, _)| {
+        !key.starts_with("deps/")
+            && key.as_str() != mediapm_conductor::tools::PAYLOAD_README_FILE_NAME
+    }) {
         assert_eq!(
             requester_map_after.get(key),
             Some(hash),
@@ -268,8 +267,8 @@ async fn dep_change_reprovisions_the_requester_and_reinlines() -> Result<(), Med
         );
     }
     assert_ne!(
-        requester_map_before.get(PAYLOAD_README_FILE_NAME),
-        requester_map_after.get(PAYLOAD_README_FILE_NAME),
+        requester_map_before.get(mediapm_conductor::tools::PAYLOAD_README_FILE_NAME),
+        requester_map_after.get(mediapm_conductor::tools::PAYLOAD_README_FILE_NAME),
         "the payload README records the composite canonical version, so a dep change moves it",
     );
     assert_eq!(

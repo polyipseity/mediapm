@@ -5,9 +5,8 @@
 //! downstream steps so a rerun can reuse real bytes.
 //!
 //! These tests pin that contract on an offline three-step media
-//! (`import` -> `ffmpeg` -> `ffmpeg`) provisioned through the stub upstream, so
-//! the only network is the local mock and the only tool binaries are the
-//! compiled stub copies the mock serves.
+//! (`import` -> `ffmpeg` -> `ffmpeg`) provisioned through a metadata-only mock upstream, so
+//! the only network is the local mock and tool payload bytes come from the stub payload generator.
 
 use std::collections::BTreeMap;
 
@@ -146,11 +145,12 @@ async fn seed_three_step_workspace(
 }
 
 /// Installs managed-tool upstream seams pointing at a fresh mock that serves
-/// the real stub binaries, so provisioned tools execute as chain copies.
+/// version/asset metadata only, so provisioning resolves versions but payload bytes come from the
+/// stub payload generator.
 async fn stub_upstreams()
 -> (mediapm_test_support::MockUpstream, mediapm_test_support::SeamGuard<'static>) {
     let mock = mediapm_test_support::MockUpstream::start().await;
-    let _managed = mediapm_test_support::stub_media::mount_managed_tool_upstreams(&mock).await;
+    mock.mount_managed_tool_metadata().await;
     let seams = mock.all_seams(mediapm::example_isolation::env_lock());
     (mock, seams)
 }
@@ -268,9 +268,9 @@ async fn a_step_option_change_re_executes_only_the_changed_step_when_bytes_are_u
 /// step material, not payload.
 #[tokio::test]
 async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPmError> {
-    // First provision: real stub binaries so the workflow can run.
+    // First provision: metadata resolves from the mock; payload bytes come from the stub generator.
     let mock = mediapm_test_support::MockUpstream::start().await;
-    let _managed = mediapm_test_support::stub_media::mount_managed_tool_upstreams(&mock).await;
+    mock.mount_managed_tool_metadata().await;
     let seams = mock.all_seams(mediapm::example_isolation::env_lock());
 
     let mut runtime = MediaRuntimeStorage::default();
@@ -311,6 +311,13 @@ async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPm
     let mut runtime2 = runtime;
     runtime2.user_cache_dir_override = Some(fresh_cache.path().to_path_buf());
     runtime2.user_config_dir_override = Some(fresh_cache.path().join("user-config"));
+    runtime2.tool_payload_generator =
+        Some(mediapm::ToolPayloadGenerator::new(|tool_id, os, arch| {
+            let mut bytes =
+                mediapm_test_support::stub_media::stub_payload_bytes_for(tool_id, os, arch)?;
+            bytes.extend_from_slice(b"\nupdated");
+            Ok(bytes)
+        }));
     let mut service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime2).await?;
 
@@ -338,81 +345,47 @@ async fn a_tool_payload_update_does_not_re_execute_steps() -> Result<(), MediaPm
     Ok(())
 }
 
-/// Mounts ffmpeg from a different upstream build with different payload bytes.
+/// Mounts ffmpeg metadata from a different upstream build.
 ///
 /// Only ffmpeg is declared in this test's desired tools, so no other managed
-/// tool needs to be mounted.
+/// tool needs to be mounted. Payload bytes come from the test's stub generator.
 async fn mount_ffmpeg_updated_build(mock: &mediapm_test_support::MockUpstream) {
-    use mediapm_test_support::{PayloadFormat, StubAsset, StubEntry};
-
-    // A different resolved build and different bytes.
+    // A different resolved build.
     const UPDATED_AUTOBUILD_TAG: &str = "autobuild-2026-02-01-12-00";
     const UPDATED_MARTIN_RIEDL_BUILD_ID: &str = "1867225600_N-127999-gdeadbeef";
     const UPDATED_COMMIT_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     const JELLYFIN_LINE: &str = "latest-10.x";
     const JELLYFIN_VERSION: &str = "7.1.1";
 
-    fn slot_exec(tool: &str, slot: &str) -> String {
-        let name = if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() };
-        // FFmpeg-Builds archives (Windows, Linux) are rooted at one
-        // `ffmpeg-master-latest-<platform>-gpl/` directory; the macOS archives
-        // (martin-riedl, jellyfin) are flat.
-        if matches!(slot, "windows" | "linux") { format!("ffmpeg-8.0/{name}") } else { name }
-    }
-    fn host_arch() -> &'static str {
-        match std::env::consts::ARCH {
-            "aarch64" => "aarch64",
-            _ => "x86_64",
-        }
-    }
-
     mock.mount_github_release_list("FFmpeg-Builds", "FFmpeg-Builds", &[UPDATED_AUTOBUILD_TAG])
         .await;
-
-    let mut assets = Vec::new();
-    for (os, name, format) in [
-        ("windows", "ffmpeg-master-latest-win64-gpl-shared.zip", PayloadFormat::Zip),
-        ("windows", "ffmpeg-master-latest-win64-gpl.zip", PayloadFormat::Zip),
-        ("linux", "ffmpeg-master-latest-linux64-gpl-shared.tar.xz", PayloadFormat::TarXz),
-        ("linux", "ffmpeg-master-latest-linux64-gpl.tar.xz", PayloadFormat::TarXz),
-    ] {
-        let body = format!("updated ffmpeg payload for {os}\n").into_bytes();
-        let entries = vec![StubEntry::executable(slot_exec("ffmpeg", os), body)];
-        assets.push(StubAsset { name: name.to_string(), bytes: format.pack(&entries) });
-    }
-    mock.mount_github_release(
+    mock.mount_github_release_metadata(
         "FFmpeg-Builds",
         "FFmpeg-Builds",
         UPDATED_AUTOBUILD_TAG,
         UPDATED_COMMIT_SHA,
-        &assets,
+        &[
+            "ffmpeg-master-latest-win64-gpl-shared.zip",
+            "ffmpeg-master-latest-win64-gpl.zip",
+            "ffmpeg-master-latest-linux64-gpl-shared.tar.xz",
+            "ffmpeg-master-latest-linux64-gpl.tar.xz",
+        ],
     )
     .await;
 
-    let arch = host_arch();
-    for (canonical, site_label) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
-        let body = if canonical == arch {
-            b"updated ffmpeg macos payload\n".to_vec()
-        } else {
-            format!("updated ffmpeg payload for {canonical}\n").into_bytes()
-        };
-        let entries = vec![StubEntry::executable(slot_exec("ffmpeg", canonical), body)];
-        let payload = PayloadFormat::Zip.pack(&entries);
+    for (_canonical, site_label) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
         for channel in ["snapshot", "release"] {
-            mock.mount_martin_riedl(site_label, channel, UPDATED_MARTIN_RIEDL_BUILD_ID, &payload)
+            mock.mount_martin_riedl_metadata(site_label, channel, UPDATED_MARTIN_RIEDL_BUILD_ID)
                 .await;
         }
     }
 
-    for (canonical, site_dir, site_token) in
+    for (_canonical, site_dir, site_token) in
         [("aarch64", "arm64", "macarm64"), ("x86_64", "x86_64", "mac64")]
     {
         let archive =
             format!("jellyfin-ffmpeg_{JELLYFIN_VERSION}_portable_{site_token}-gpl.tar.xz");
-        let body = format!("updated jellyfin ffmpeg for {canonical}\n").into_bytes();
-        let entries = vec![StubEntry::executable(slot_exec("ffmpeg", canonical), body)];
-        let payload = PayloadFormat::TarXz.pack(&entries);
-        mock.mount_jellyfin(JELLYFIN_LINE, site_dir, site_token, &archive, &payload).await;
+        mock.mount_jellyfin_metadata(JELLYFIN_LINE, site_dir, site_token, &archive).await;
     }
 }
 

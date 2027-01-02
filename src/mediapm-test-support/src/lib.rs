@@ -61,13 +61,12 @@
 //!
 //! # A whole offline run
 //!
-//! [`stub_media`] composes the pieces above into the two halves a hermetic run
-//! needs: [`stub_media::mount_offline_tool_chain`] writes an executable per
-//! managed tool, and the generic stub payload generator supplies provisioned bytes.
-//! provider seams with those same executables, so a sync provisions them without
-//! a network. [`MockMusicBrainz`] answers the tagger's recording and release
-//! lookups. [`MockAuthServer`] answers the OAuth and `AcoustID` auth probes and
-//! keeps token state local to the test.
+//! [`stub_media`] composes the pieces a hermetic run needs:
+//! [`stub_media::stub_payload_bytes_for`] supplies deterministic generated payload bytes, and
+//! [`stub_media::mount_stub_fixture`] writes the minimal yt-dlp manifest/invocation fixture plus a
+//! single `ffprobe` copy for materializer probing. [`MockUpstream`] mounts metadata-only provider
+//! routes. [`MockMusicBrainz`] answers the tagger's recording and release lookups. [`MockAuthServer`]
+//! answers the OAuth and `AcoustID` auth probes and keeps token state local to the test.
 
 pub mod env_registry;
 pub mod media_fixture;
@@ -77,7 +76,7 @@ pub mod mock_upstream;
 pub mod normalize;
 pub mod picard_contract;
 pub mod seams;
- 
+
 pub mod stub_media;
 pub mod stub_payload;
 pub mod stub_tool;
@@ -99,8 +98,7 @@ pub use seams::{
 };
 
 pub use stub_media::{
-    CHAIN_TOOLS, INVOCATION_RECORD_ENV, MANIFEST_ENV, OfflineToolChain, StubInvocation,
-    mount_offline_tool_chain,
+    INVOCATION_RECORD_ENV, MANIFEST_ENV, StubFixture, StubInvocation, mount_stub_fixture,
 };
 pub use stub_payload::{
     PayloadFormat, StubAsset, StubEntry, StubPayload, StubPayloadBuilder, host_arch, host_os,
