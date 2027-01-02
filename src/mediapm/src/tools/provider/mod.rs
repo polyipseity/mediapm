@@ -2454,6 +2454,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::too_many_lines, reason = "integration-style test keeps setup/assertions in one flow")]
     async fn resolve_tool_fetch_each_fetched_tool_covers_three_oses() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2508,6 +2509,13 @@ mod tests {
         // No-fetch-source media tools (conductor builtins / mediapm builtins)
         // have no external OS payload sources to assert here.
         let expected_oses = ["windows", "linux", "macos"];
+        #[cfg_attr(
+            not(any(feature = "media-tag-edit", feature = "media-tagger")),
+            expect(
+                unused_mut,
+                reason = "inserts are compiled only when builtin tool features are enabled"
+            )
+        )]
         let mut expected_canonicals: std::collections::BTreeMap<&str, &str> = [
             ("ffmpeg", "autobuild-2025-07-15-12-00+1759500000_N-127260-g7bc3576910"),
             ("yt-dlp", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
@@ -4158,7 +4166,7 @@ mod tests_task5 {
         )
         .await
         .expect("resolve yt-dlp");
-        assert!(!fetch.sources.is_empty());
+        assert_ne!(fetch.sources.len(), 0, "yt-dlp should have sources");
         for source in &fetch.sources {
             assert!(matches!(source.producer, SourceProducer::Fetch { .. }));
         }
@@ -4179,7 +4187,7 @@ mod tests_task5 {
         )
         .await
         .expect("resolve yt-dlp with generator");
-        assert!(!fetch.sources.is_empty());
+        assert_ne!(fetch.sources.len(), 0, "yt-dlp should have sources");
         for source in &fetch.sources {
             match &source.producer {
                 SourceProducer::Chain { candidates } => {

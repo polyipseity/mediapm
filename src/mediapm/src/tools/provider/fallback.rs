@@ -35,15 +35,16 @@ impl PayloadBuildProfile {
     }
 }
 
+type PayloadGeneratorFn =
+    dyn Fn(&str, &str, &str) -> Result<Vec<u8>, String> + Send + Sync;
+
 /// Runtime generator for a managed tool payload.
 ///
 /// Returns the raw payload bytes for `(tool_id, os, arch)` on success. A
 /// runtime that does not install a generator leaves the corresponding chain
 /// candidate absent, so the generator is never called when it is not present.
 #[derive(Clone)]
-pub struct ToolPayloadGenerator(
-    Arc<dyn Fn(&str, &str, &str) -> Result<Vec<u8>, String> + Send + Sync>,
-);
+pub struct ToolPayloadGenerator(Arc<PayloadGeneratorFn>);
 
 impl ToolPayloadGenerator {
     /// Wraps a generator closure.
@@ -145,14 +146,14 @@ fn build_candidates(
     if let Some(path) = installed_sibling_candidate(current_exe, platform) {
         candidates.push(PayloadCandidate::LocalFile { path });
     }
-    if profile == PayloadBuildProfile::Debug {
-        if let Some(path) = debug_target_candidate(platform) {
-            let dominated = candidates
-                .iter()
-                .any(|c| matches!(c, PayloadCandidate::LocalFile { path: p } if p == &path));
-            if !dominated {
-                candidates.push(PayloadCandidate::LocalFile { path });
-            }
+    if profile == PayloadBuildProfile::Debug
+        && let Some(path) = debug_target_candidate(platform)
+    {
+        let dominated = candidates
+            .iter()
+            .any(|c| matches!(c, PayloadCandidate::LocalFile { path: p } if p == &path));
+        if !dominated {
+            candidates.push(PayloadCandidate::LocalFile { path });
         }
     }
 
@@ -192,7 +193,7 @@ fn build_candidates(
     candidates
 }
 
-/// LocalFile sibling next to the executing binary: `<exe_dir>/libexec/mediapm/<release_name()>`.
+/// `LocalFile` sibling next to the executing binary: `<exe_dir>/libexec/mediapm/<release_name()>`.
 fn installed_sibling_candidate(
     current_exe: &std::path::Path,
     platform: Platform,
@@ -206,8 +207,7 @@ fn installed_sibling_candidate(
 /// `<CARGO_TARGET_DIR or ./target>/<target_triple>/debug/mediapm[.exe]` when it exists.
 fn debug_target_candidate(platform: Platform) -> Option<PathBuf> {
     let target_root = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target"));
+        .map_or_else(|| PathBuf::from("target"), PathBuf::from);
     let candidate = target_root
         .join(platform.target_triple)
         .join("debug")
@@ -251,6 +251,10 @@ pub(crate) struct ToolPayloadResolver<'a> {
 }
 
 impl ToolPayloadResolver<'_> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "artifact metadata/download/cache flow stays linear until Task 4 consolidates it"
+    )]
     async fn resolve_github_actions_artifact(
         &self,
         owner: &str,
@@ -269,7 +273,7 @@ impl ToolPayloadResolver<'_> {
             super::github_api_base()
         );
         let runs_bytes =
-            super::github_api_get(&client, &runs_url, self.github_token).await.map_err(|e| {
+            super::github_api_get(client, &runs_url, self.github_token).await.map_err(|e| {
                 format!(
                     "GitHub Actions runs request failed for {owner}/{repo} workflow {workflow}: {e}"
                 )
@@ -289,7 +293,7 @@ impl ToolPayloadResolver<'_> {
                 super::github_api_base()
             );
             let artifacts_bytes =
-                super::github_api_get(&client, &artifacts_url, self.github_token)
+                super::github_api_get(client, &artifacts_url, self.github_token)
                     .await
                     .map_err(|e| {
                         format!(
@@ -318,27 +322,27 @@ impl ToolPayloadResolver<'_> {
                 let cache_key = format!(
                     "https://api.github.com/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip#{member}@{updated_at}"
                 );
-                if let Some(cache) = self.cache {
-                    if let Some(bytes) = cache.lookup_bytes(self.cache_domain, &cache_key).await {
-                        let member_bytes = extract_zip_member(&bytes, member)?.ok_or_else(|| {
-                            format!(
-                                "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) missing member {member}"
-                            )
-                        })?;
-                        cache.touch(self.cache_domain, &cache_key);
-                        return Ok(Some(ExternalPayloadResult {
-                            bytes: member_bytes,
-                            actual_url: Some(cache_key),
-                            cached: true,
-                        }));
-                    }
+                if let Some(cache) = self.cache
+                    && let Some(bytes) = cache.lookup_bytes(self.cache_domain, &cache_key).await
+                {
+                    let member_bytes = extract_zip_member(&bytes, member)?.ok_or_else(|| {
+                        format!(
+                            "GitHub Actions artifact {artifact} (id {artifact_id}, run {run_id}) missing member {member}"
+                        )
+                    })?;
+                    cache.touch(self.cache_domain, &cache_key);
+                    return Ok(Some(ExternalPayloadResult {
+                        bytes: member_bytes,
+                        actual_url: Some(cache_key),
+                        cached: true,
+                    }));
                 }
                 let download_url = format!(
                     "{}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip",
                     super::github_api_base()
                 );
                 let zip_bytes =
-                    super::github_api_get(&client, &download_url, self.github_token)
+                    super::github_api_get(client, &download_url, self.github_token)
                         .await
                         .map_err(|e| {
                             let msg = e.to_string();

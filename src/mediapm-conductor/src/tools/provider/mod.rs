@@ -748,6 +748,11 @@ pub async fn fetch_tool_sources(
 ///
 /// Returns [`ConductorError`](crate::error::ConductorError) when a source
 /// cannot be resolved by any candidate.
+///
+/// # Panics
+///
+/// Panics if the internal parallel fetch result stream yields fewer items
+/// than the source list, which indicates a bug in the collection logic.
 #[cfg(feature = "tool-presets")]
 #[expect(
     clippy::too_many_lines,
@@ -845,25 +850,25 @@ pub async fn fetch_tool_sources_with_resolver(
 
     for source in &fetch.sources {
         let (_, result) = fetch_iter.next().expect("parallel fetch result missing for source");
-        let resolved = result?;
-        if resolved.cached_hit {
+        let resolved_source = result?;
+        if resolved_source.cached_hit {
             total_cached += 1;
         }
-        let served_url = resolved.actual_url.as_deref().unwrap_or("an unknown source");
-        for failure in &resolved.failures {
+        let served_url = resolved_source.actual_url.as_deref().unwrap_or("an unknown source");
+        for failure in &resolved_source.failures {
             warnings.push(format!(
                 "tool {} os {} (arch {}): candidate failed ({failure}); served by {served_url}",
                 fetch.tool_id, source.os, source.arch
             ));
         }
-        let actual_size = resolved.bytes.len() as u64;
+        let actual_size = resolved_source.bytes.len() as u64;
         entries.push(DownloadedSource {
             os: source.os.clone(),
             arch: source.arch.clone(),
             producer: source.producer.clone(),
             expected_size: source.expected_size.map(|s| s.max(actual_size)).or(Some(actual_size)),
-            bytes: resolved.bytes.into(),
-            actual_url: resolved.actual_url,
+            bytes: resolved_source.bytes.into(),
+            actual_url: resolved_source.actual_url,
             layout: source.layout,
         });
         if let Some(cb) = progress_cb.as_ref() {
@@ -917,6 +922,10 @@ struct FetchCandidateResult {
     clippy::too_many_arguments,
     reason = "pipeline plumbing passes per-source context explicitly"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "source-chain candidate handling stays in one match until Task 4/5 splits it by concern"
+)]
 async fn resolve_source_bytes(
     tool_id: &str,
     os_label: &str,
@@ -969,16 +978,16 @@ async fn resolve_source_bytes(
             {
                 Ok(fetched) => {
                     completed_sources.fetch_add(1, Ordering::AcqRel);
-                    if !fetched.cached_hit {
-                        if let Some(cb) = progress_cb {
-                            fire_fetch_chunk_progress(
-                                cb,
-                                completed_sources,
-                                total_sources,
-                                budget,
-                                measured_progress_state(measured_remaining),
-                            );
-                        }
+                    if !fetched.cached_hit
+                        && let Some(cb) = progress_cb
+                    {
+                        fire_fetch_chunk_progress(
+                            cb,
+                            completed_sources,
+                            total_sources,
+                            budget,
+                            measured_progress_state(measured_remaining),
+                        );
                     }
                     Ok(ResolvedSourceBytes {
                         bytes: fetched.bytes,
@@ -1065,16 +1074,16 @@ async fn resolve_source_bytes(
                         {
                             Ok(fetched) => {
                                 completed_sources.fetch_add(1, Ordering::AcqRel);
-                                if !fetched.cached_hit {
-                                    if let Some(cb) = progress_cb {
-                                        fire_fetch_chunk_progress(
-                                            cb,
-                                            completed_sources,
-                                            total_sources,
-                                            budget,
-                                            measured_progress_state(measured_remaining),
-                                        );
-                                    }
+                                if !fetched.cached_hit
+                                    && let Some(cb) = progress_cb
+                                {
+                                    fire_fetch_chunk_progress(
+                                        cb,
+                                        completed_sources,
+                                        total_sources,
+                                        budget,
+                                        measured_progress_state(measured_remaining),
+                                    );
                                 }
                                 let mut combined = failures;
                                 combined.extend(fetched.failures);
@@ -1866,25 +1875,22 @@ async fn process_tool_sources_inner(
         // records that instead (see `process_tool_sources_with_recorded_version`);
         // otherwise the first candidate is the source's primary declaration.
         let declared_url = source.producer.first_declared_fetch_url();
-        let declared_source = match declared_url {
-            Some(url) => {
-                let Some(parsed) = DeclaredSourceUrl::parse(url) else {
-                    return Err(crate::error::ConductorError::Workflow(format!(
-                        "tool {}: source for '{}' declares an unparseable URL",
-                        downloaded.tool_id, source.os
-                    )));
-                };
-                Some(parsed)
+        let declared_source = if let Some(url) = declared_url {
+            let Some(parsed) = DeclaredSourceUrl::parse(url) else {
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {}: source for '{}' declares an unparseable URL",
+                    downloaded.tool_id, source.os
+                )));
+            };
+            Some(parsed)
+        } else {
+            if recorded_version.is_none() {
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {}: source for '{}' declares no URL and no recorded version was provided",
+                    downloaded.tool_id, source.os
+                )));
             }
-            None => {
-                if recorded_version.is_none() {
-                    return Err(crate::error::ConductorError::Workflow(format!(
-                        "tool {}: source for '{}' declares no URL and no recorded version was provided",
-                        downloaded.tool_id, source.os
-                    )));
-                }
-                None
-            }
+            None
         };
         for (key, hash) in processed.content_map {
             if content_map.insert(key.clone(), hash).is_some() {
@@ -10098,8 +10104,6 @@ mod tests {
     async fn chain_falls_back_to_external_stage_after_fetch_failure() {
         use wiremock::MockServer;
 
-        let server = MockServer::start().await; // no routes mounted => 404
-
         struct Resolver;
         impl PayloadStageResolver for Resolver {
             fn resolve<'a>(
@@ -10121,6 +10125,8 @@ mod tests {
                 })
             }
         }
+
+        let server = MockServer::start().await; // no routes mounted => 404
 
         let url = format!("{}/missing.bin", server.uri());
         let fetch = ResolvedToolFetch {
@@ -10175,8 +10181,6 @@ mod tests {
     async fn chain_failure_names_every_stage() {
         use wiremock::MockServer;
 
-        let server = MockServer::start().await; // no routes => 404
-
         struct Resolver;
         impl PayloadStageResolver for Resolver {
             fn resolve<'a>(
@@ -10193,6 +10197,8 @@ mod tests {
                 Box::pin(async move { Err(format!("boom: {name}")) })
             }
         }
+
+        let server = MockServer::start().await; // no routes => 404
 
         let missing = std::path::PathBuf::from("/definitely/missing/mediapm-test-tool.bin");
         let url = format!("{}/missing.bin", server.uri());
@@ -10246,6 +10252,28 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
+        struct CachedResolver;
+        impl PayloadStageResolver for CachedResolver {
+            fn resolve<'a>(
+                &'a self,
+                _stage: &'a ExternalPayloadStage,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async {
+                    Ok(Some(ExternalPayloadResult {
+                        bytes: b"cached-payload".to_vec(),
+                        actual_url: Some("artifact://demo".to_string()),
+                        cached: true,
+                    }))
+                })
+            }
+        }
+
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/tool.bin"))
@@ -10284,28 +10312,6 @@ mod tests {
                 .expect("second fetch");
         assert_eq!(second.cached_count, 1, "second run should hit cache");
         assert_eq!(second.entries[0].bytes.as_ref(), b"cached-payload");
-
-        struct CachedResolver;
-        impl PayloadStageResolver for CachedResolver {
-            fn resolve<'a>(
-                &'a self,
-                _stage: &'a ExternalPayloadStage,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<Output = Result<Option<ExternalPayloadResult>, String>>
-                        + Send
-                        + 'a,
-                >,
-            > {
-                Box::pin(async {
-                    Ok(Some(ExternalPayloadResult {
-                        bytes: b"cached-payload".to_vec(),
-                        actual_url: Some("artifact://demo".to_string()),
-                        cached: true,
-                    }))
-                })
-            }
-        }
         let fetch2 = ResolvedToolFetch {
             tool_id: "demo".to_string(),
             sources: vec![ResolvedSource {

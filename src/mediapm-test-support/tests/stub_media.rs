@@ -41,7 +41,7 @@ fn mount_stub_fixture_writes_manifest_invocations_and_ffprobe_copy() {
 fn stub_fixture_invocations_are_empty_before_use() {
     let dir = mediapm_utils::temp::output_dir().expect("tempdir");
     let fixture = mount_stub_fixture(dir.path(), &fixture());
-    assert!(fixture.invocations().is_empty());
+    assert_eq!(fixture.invocations().as_slice(), []);
 }
 
 #[test]

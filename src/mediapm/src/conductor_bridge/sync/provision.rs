@@ -1665,6 +1665,7 @@ mod tests {
     // -- Phase 3: metadata_cached / metadata_fetch_count progress bar tests --
 
     #[tokio::test]
+    #[expect(clippy::too_many_lines, reason = "integration-style test keeps setup/assertions in one flow")]
     async fn resolve_bar_reports_cache_and_fetch_counts() {
         struct Case {
             name: &'static str,

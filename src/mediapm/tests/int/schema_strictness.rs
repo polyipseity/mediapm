@@ -2152,7 +2152,7 @@ fn v19_contract_and_migration_roundtrip() {
     let err = evaluate_mod_ncl_expression(
         r#"let v19 = (import "config/v19.ncl") in v19.validate_document_v19 ({ version = 19, tools = { "t" = { runtime = { impure = true } } } })"#,
     ).expect_err("v19 must reject legacy runtime.impure");
-    assert!(!err.to_string().is_empty());
+    assert_ne!(err.to_string(), String::new(), "v19 runtime.impure must fail with a message");
 
     let up = evaluate_mod_ncl_expression(
         r#"let shared = (import "config/mod.ncl") in shared.migrate_to 19 ({
