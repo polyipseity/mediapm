@@ -49,6 +49,7 @@ Run sequentially when needed: `cargo run --package mediapm --example mediapm_dem
 
 - Executable specs: planner determinism, sync idempotency, record/object integrity, GC safety. Layout `tests/mod.rs` + `tests/{e2e,int,prop}/`.
 - Hermetic: `mediapm_utils::temp::output_dir()`/`cache_dir()`, overrides/env locks (`temp-and-paths.instructions.md`); no fixtures in source or real OS cache.
+- Provisioning tests install the stub generator and use metadata-only upstream mocks (no payload-mount injection); stub locator/payload bytes may be memoized by test support.
 - Compare repo text line-ending-insensitively (`mediapm_test_support::normalize::normalize_line_endings`); never replace `\n` in possibly-CRLF files.
 - Terminal-rendered tests: exact `assert_eq!(term.contents(), concat!(...))`; substring/count only for nondeterministic timing/resize-dependent dimension or preliminary check followed by exact assertion.
 - Async: `tokio::test`, `start_paused = true` for timeouts/intervals, await spawned handles.

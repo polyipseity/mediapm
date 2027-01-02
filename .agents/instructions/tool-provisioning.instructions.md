@@ -14,7 +14,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Contract
 
-Procedures: `.agents/skills/mediapm-tool-provisioning/SKILL.md`.
+Action list: `.agents/skills/mediapm-tool-provisioning/SKILL.md`.
 
 - First `ProvisionFailure` aborts/cancels/writes nothing; warnings non-fatal. Skip requires newest record + hash match + workspace map.
 - `find_active_tool_spec` is the sole resolver; `content_map_hash` is the sole hash/key/skip identity; `compute_composite_canonical_version()` is the sole composite version source.
@@ -23,3 +23,4 @@ Procedures: `.agents/skills/mediapm-tool-provisioning/SKILL.md`.
 - Credentials only via hidden prompts/login flows into `<workspace>/.mediapm/auth.json`; no API-key/OAuth env fallback. Missing credentials hard-error naming login + URL.
 - Conductor instance-key switches are boolean-only env vars (never secret bytes); semantics in `src/mediapm-conductor/AGENTS.md`.
 - Hermetic tests only; skip tests seed generated-doc/state.
+- Mediapm builtin payload chain (no tool-id special-casing): local sibling `libexec/mediapm/<release_name()>`, debug-only existing cargo target candidate (debug profile, file exists), exact-version release `v{CARGO_PKG_VERSION}`, debug-only Actions artifact (`release-rolling.yml` / `mediapm-platforms`), optional runtime generation only when stubs enabled. Local/generated stages are not download-cache hits.
