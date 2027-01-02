@@ -52,3 +52,18 @@ fn stub_payload_bytes_for_returns_bytes_for_known_tools() {
         assert!(!bytes.is_empty(), "{tool} must produce bytes");
     }
 }
+
+/// The same generator must serve both mediapm builtins and external tools, and it must
+/// distinguish targets so a wrong-platform payload cannot satisfy a different slot.
+#[test]
+fn stub_generator_is_generic_for_builtin_and_external_tools() {
+    let builtin = stub_payload_bytes_for("media-tagger", "linux", "x86_64").expect("builtin");
+    let external = stub_payload_bytes_for("yt-dlp", "linux", "x86_64").expect("external");
+    assert!(!builtin.is_empty(), "builtin tool must produce bytes");
+    assert!(!external.is_empty(), "external tool must produce bytes");
+
+    let other_arch = stub_payload_bytes_for("media-tagger", "linux", "aarch64").expect("other arch");
+    let other_os = stub_payload_bytes_for("yt-dlp", "windows", "x86_64").expect("other os");
+    assert_ne!(builtin, other_arch, "bytes must differ per arch");
+    assert_ne!(external, other_os, "bytes must differ per os");
+}

@@ -423,14 +423,6 @@ pub fn stub_payload_bytes_for(tool_id: &str, os: &str, arch: &str) -> Result<Vec
             }
             _ => return Err(format!("unsupported ffmpeg os: {os}")),
         },
-        "media-tagger" | "media-tag-edit" => {
-            let is_host = is_host_os(os) && arch == provider_host_arch();
-            if is_host {
-                stub.clone()
-            } else {
-                format!("stub-payload:{tool_id}:{os}:{arch}").into_bytes()
-            }
-        }
         _ => {
             let is_host = is_host_os(os) && arch == provider_host_arch();
             if is_host {

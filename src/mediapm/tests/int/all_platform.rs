@@ -207,3 +207,27 @@ async fn runtime_generator_provisions_builtin_payload() -> Result<(), mediapm::M
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
+
+/// Metadata-only upstream routes (no payload download routes) are enough when the stub
+/// generator supplies builtin payload bytes.
+#[tokio::test]
+async fn examples_provision_builtin_payloads_without_network_payload_mounts()
+-> Result<(), mediapm::MediaPmError> {
+    let (_mock, _seams) = mock_all_managed_tools().await;
+    let mut storage = all_managed_tools_storage();
+    storage.tools.retain(|id, _| id == "media-tagger");
+    let (mut service, _root, _cache_root) = service_with_cache(storage).await?;
+
+    service
+        .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
+        .await?;
+
+    let doc = read_generated_doc(&service);
+    let spec = active_tool_spec(&doc, "media-tagger");
+    assert!(
+        !spec.runtime.value().content_map.value().is_empty(),
+        "builtin payload must provision through the generator when payload download routes are absent",
+    );
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
